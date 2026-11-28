@@ -81,8 +81,9 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 | Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion) |
 | Device-local settings | Not synced |
 
-When two devices change the same item before they have synced, the change made on the device whose clock reads
-later is kept, so on a device whose clock runs behind, a change really made later can lose. A change made after
+When two devices change the same item before they have synced, one change is kept by the time recorded with each —
+the device's own clock, but never earlier than the last change it had already seen to that item — and every device
+keeps the same one. So on a device whose clock runs behind, a change really made later can lose. A change made after
 receiving the other device's change always takes precedence, whatever the clocks say.
 
 Sync does not lose data: apart from the last-write-wins and deletion rules above, an article's `content` taking
