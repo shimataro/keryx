@@ -639,8 +639,9 @@ Merge SQL (`MergeSql`) key points:
   body group puts two elements in front of all of these (below). The pre-delta rule ("a tie goes to the cloud") converged only because the
   cloud held a single file; with deltas, devices merge files in different orders, and a side-based rule would let
   that order decide. A device's own write always stamps above what its row already holds (see "Design Philosophy"
-  in [db-schema.md](db-schema.md)), so a tie only arises between writes made independently on two devices in the
-  same millisecond.
+  in [db-schema.md](db-schema.md)), so a tie only arises between writes made independently on two devices — in the
+  same millisecond, or at different times when both clocks run behind the stamp they already held (each then stamps
+  `previous + 1`).
 - **Duplicates inside `cloud` are folded onto one id.** A folded file can hold two rows of one feed (the same
   `url` under different ids) or of one article (the same `(feed_id, guid)` under different ids) from different
   devices. The feed identity step records the first as an edge and reads the cloud side folded onto canonical ids —
