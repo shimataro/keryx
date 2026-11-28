@@ -62,7 +62,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   write stamps `MAX(now, previous + 1)` (see [db-schema.md](db-schema.md)), so a device that has received another's
   value always stamps its next change above it: a change made after seeing a value wins over it however far that
   device's clock runs behind. Two changes to the same field made without seeing each other are ordered by their
-  stamps alone, so one made later in real time on a slower clock can lose; every device settles on the same side,
+  stamps, not by real time — and on an equal stamp (both clocks behind the stamp they already held, say) by their
+  values, as every last-write-wins tie is (`SyncLww`) — so one made later in real time on a slower clock can lose; every device settles on the same side,
   and this is a last-write-wins outcome, not a loss. Ordering such changes by real time would need a clock every
   device shares, which the providers do not offer. A device's clock also decides when its deltas are garbage-collected;
   see "Delta sync measures a delta's age by the clock of the device that wrote it" in
