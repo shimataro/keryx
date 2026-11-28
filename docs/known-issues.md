@@ -1482,3 +1482,40 @@ and forth between the sidebar, the article list and the reader on a phone-width 
 article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
+
+## Cloud sync: a reset leaves the previous data in the cloud for good
+
+**Status**: not fixed — deliberately deferred. Removing it needs a design decision (automatic or manual) and a
+change to the sync design, outside the scope of the reset itself.
+
+### Symptom
+
+Every reset (`SyncRepository.resetCloudData()`) starts a new generation and leaves the previous generation's files
+(`ks-<old gen>-*`) in the cloud, together with any `keryx-YYYYMMDD-HHMMSS.db.gz.bak` archive of a pre-delta
+`keryx.db.gz`. Nothing in the app ever deletes them, so each reset adds roughly a full copy of the synced data to
+the user's storage. The only way to remove them is by hand, in the cloud provider's own UI.
+
+### Why they are kept
+
+A reset is the recovery for cloud data the app cannot use, so it deletes nothing: the old files are the only copy
+of what the app could not read, and stay recoverable by hand (see "Resetting (Archiving) Cloud Data" in
+[sync-architecture.md](sync-architecture.md)). Once the pointer names the new generation they are never read again.
+
+### What a real fix would need
+
+Whichever approach is taken, it deletes only names matching the strict file patterns, of a generation other than
+the one the pointer names as read in the same run, and is best effort like step 0's sweep (`CloudStorage.delete`;
+a failed delete is logged and retried later, never failing a sync). "Not named by the pointer" alone is not "old":
+a generation can be one a first device is still creating (base uploaded, pointer not yet created), or one another
+device's concurrent reset has just made current after the pointer was read. Each file's `<createdAt>` gives the age
+to judge by, through a grace period long enough to cover both — subject to the writer's clock (see "Delta sync
+measures a delta's age by the clock of the device that wrote it" above).
+
+- **Automatic:** after a successful sync, delete the files of other generations older than the grace period (e.g.
+  30 days). `.bak` archives are either kept for manual recovery or deleted after the same period by their name's
+  timestamp. The reset confirmation then says when the old data goes.
+- **Manual:** a "Delete old sync data" action in the Cloud Sync settings tab that asks first (it loses data —
+  "Least surprise" in [external-spec.md](external-spec.md) §9), with the same deletion rules and grace period. The
+  reset confirmation then points to it.
+
+Which one to take is decided with the user when this is implemented.
