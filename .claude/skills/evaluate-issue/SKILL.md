@@ -79,7 +79,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `Not in this issue` | The linked comment belongs to another issue (Step 4) |
 | URL | `Fetch failed: <reason>` | A Step 4 request failed |
 | URL | `Cancelled` | The user cancelled at Step 3 |
-| URL | `Needs checkout alignment` | Step 3 found a mismatch that requires a main-conversation decision before evaluation can continue |
+| URL | `Needs checkout alignment` | Step 3, or the pre-implementation check in 9.2, found a mismatch that requires a main-conversation decision before evaluation can continue |
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,
 and continue with the next URL at Step 2. After the last URL, print the cross-URL summary
@@ -156,7 +156,7 @@ followed by `#issuecomment-<comment_id>`.
    (`<remote>` is the issue remote from 3.1). Spell the refspec out: on a remote whose
    configured refspec leaves the default branch out (a `--single-branch` clone, say),
    `git fetch <remote> <default>` succeeds without updating `<remote>/<default>`, and every
-   check below (and in 3.3 and 7.1) would compare against a stale or missing ref.
+   check below (and in 7.1) would compare against a stale or missing ref.
 
    Check its exit status. If the `--continue-unaligned` flag was recorded in Step 1, report
    which checkout-alignment check is being skipped (fetch failure, HEAD not containing the
@@ -177,6 +177,9 @@ followed by `#issuecomment-<comment_id>`.
    URL still to be (re-)evaluated runs in a separate invocation without the flag, so the override
    never reaches a URL nobody approved it for. End this URL with the outcome
    `Needs checkout alignment`.
+3. **Run's branch** — print the current branch (`git branch --show-current`) and save it for the
+   9.2 hand-off as this URL's **run's branch** (`.claude/etc/per-item-commit.md` §1): the branch
+   the check right before the first edit and every commit's check compare against.
 
 ### Step 4 — Fetch the issue
 
@@ -443,6 +446,14 @@ conversation.
    - After approval, right before the first edit re-run `git status --porcelain` and confirm it
      still matches the baseline; if not, commit nothing and end this URL
      (`Working tree not clean`).
+   - In the same check, with or without `--continue-unaligned`, confirm the current branch is
+     the run's branch Step 3.3 printed or — only when that branch is a version branch (`v*`) —
+     the feature branch an earlier URL of this run created with `/feature-branch` before its
+     first commit (`.claude/etc/per-item-commit.md` §4); the main conversation records that
+     branch's name when it creates it. Any other branch: commit nothing and end this URL
+     (`Needs checkout alignment`). Each item's commit checks the same branch at
+     `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
+     and that earlier feature branch counts as the one created in §4 step 3 of this run.
    - For each Fix & commit item in order (one item's failure never stops the rest, except a
      branch mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
      step 2 — `Branch mismatch` for that item, `Not processed: run stopped` for the ones after
