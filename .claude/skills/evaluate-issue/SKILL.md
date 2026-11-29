@@ -50,7 +50,9 @@ Examples:
 The optional `--continue-unaligned` flag is used when the main conversation has decided to
 run the evaluation on the current checkout despite a checkout-alignment warning recorded by
 Step 3. It is stripped before URL validation and honored only by Step 3, which skips the
-alignment checks for this run and reports which check was skipped.
+alignment checks for this run and reports which check was skipped. It covers **every URL of the
+invocation it is given to**, so the main conversation passes it only with the URL(s) whose
+skipped check it approved (Step 3.2).
 
 ## Outcomes
 
@@ -103,7 +105,8 @@ As in `evaluate-review` Step 1: with no URL, ask for one; with several, run each
 as its own independent pass, one at a time, in the order given.
 
 If the first argument is `--continue-unaligned`, strip it and record it for Step 3. Do not pass
-it to URL validation; the flag applies to the whole run, not to any URL.
+it to URL validation; the flag applies to every URL of this invocation, which is why Step 3.2's
+hand-off re-runs only the approved URL(s) with it.
 
 ### Step 2 — Validate URL format
 
@@ -168,7 +171,10 @@ followed by `#issuecomment-<comment_id>`.
    proceed. The executable options are: realign the checkout (fast-forward the default branch,
    or switch to a branch the check passes on) and re-run the skill; or cancel. If the main
    conversation decides to evaluate on the current checkout anyway, it re-runs the skill with
-   `--continue-unaligned`. End this URL with the outcome `Needs checkout alignment`.
+   `--continue-unaligned` **only for the URL(s) whose skipped check the user approved**; any other
+   URL still to be (re-)evaluated runs in a separate invocation without the flag, so the override
+   never reaches a URL nobody approved it for. End this URL with the outcome
+   `Needs checkout alignment`.
 
 ### Step 4 — Fetch the issue
 

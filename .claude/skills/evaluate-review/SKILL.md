@@ -46,7 +46,9 @@ Examples:
 The optional `--continue-unaligned` flag is used when the main conversation has decided to run
 the evaluation on the current checkout despite a checkout-alignment warning recorded by Step 3.
 It is stripped before URL validation and honored only by Step 3, which skips the alignment checks
-for this run and reports which check was skipped.
+for this run and reports which check was skipped. It covers **every URL of the invocation it is
+given to**, so the main conversation passes it only with the URL(s) whose skipped check it
+approved (Step 3.3).
 
 ## Outcomes
 
@@ -86,7 +88,8 @@ next URL's plan approval; because a later plan is written before earlier fixes a
 8.5 hand-off re-checks each later plan against the current tree.
 
 If the first argument is `--continue-unaligned`, strip it and record it for Step 3. Do not pass
-it to URL validation; the flag applies to the whole run, not to any URL.
+it to URL validation; the flag applies to every URL of this invocation, which is why Step 3.3's
+hand-off re-runs only the approved URL(s) with it.
 
 ### Step 2 — Validate URL format
 
@@ -143,8 +146,10 @@ into a shell variable and only ever use the variable, never the retyped name.
    that tells the main conversation what decision is needed and how to proceed. The executable
    options are: realign the checkout (switch to the PR branch, or fast-forward to the PR head when
    possible; never on a fork PR) and re-run the skill; or cancel. If the main conversation decides
-   to evaluate on the current checkout anyway, it re-runs the skill with `--continue-unaligned`.
-   End this URL with the outcome `Needs checkout alignment`.
+   to evaluate on the current checkout anyway, it re-runs the skill with `--continue-unaligned`
+   **only for the URL(s) whose skipped check the user approved**; any other URL still to be
+   (re-)evaluated runs in a separate invocation without the flag, so the override never reaches a
+   URL nobody approved it for. End this URL with the outcome `Needs checkout alignment`.
 
 ### Step 4 — Fetch the comment or review
 
