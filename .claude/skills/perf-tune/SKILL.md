@@ -300,7 +300,9 @@ tests.
 
 Also capture the branch's current commit as `BASE_SHA` (`git rev-parse
 HEAD`) — Step 8 needs it to review the accumulated per-item commits, since
-by then the working tree itself will be clean.
+by then the working tree itself will be clean — and the current branch as
+`BASE_BRANCH` (`git branch --show-current`). `BASE_BRANCH` is the **run's branch**
+of `.claude/etc/per-item-commit.md` §1, checked before every commit.
 
 ### Step 2 — Measure (never guess) (fork)
 
@@ -392,7 +394,7 @@ hide a gap").
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
 - The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 8's
-  `git diff "$BASE_SHA" HEAD`.
+  `git diff "$BASE_SHA" HEAD`, and the `BASE_BRANCH` captured with it, for Step 5's checks.
 - The tiered, prioritized candidate list. For each candidate: axis, tier, location,
   measured baseline, suspected win, integrity/sync-compatibility impact (Red only),
   both sides of the trade (axis-2 only).
@@ -410,10 +412,10 @@ Return a single report containing:
   - **Commit Strategy** — one commit per approved item, in priority order, per
     `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 - A **hand-off block** that tells the main conversation exactly what to do (see
-  Steps 4–8 below). The hand-off carries the `BASE_SHA` captured in Step 1 and the
-  mandatory-review findings unchanged, and tells the main conversation to re-check the
-  baseline against that `BASE_SHA` after the Step 4 approval, before the first item is
-  applied (Step 5).
+  Steps 4–8 below). The hand-off carries the `BASE_SHA` and `BASE_BRANCH` captured in
+  Step 1 and the mandatory-review findings unchanged, and tells the main conversation to
+  re-check the baseline against that `BASE_SHA` and `BASE_BRANCH` after the Step 4
+  approval, before the first item is applied (Step 5).
 
 ### Step 4 — Confirm scope (the single gate)
 
@@ -440,10 +442,11 @@ item. Step 1's worktree check is the clean baseline.
 **Executed in the main conversation** per the hand-off block from Step 3.
 
 **Before the first item is applied**, re-check the baseline: `git status --porcelain`
-must print nothing, and `git rev-parse HEAD` must equal the `BASE_SHA` the hand-off
-carries. The measurements, tiers and approvals all rest on that commit, and the user may
-have edited, committed or switched branches while the Step 4 gate was open. If either
-check fails, apply nothing and ask the user to re-run `/perf-tune`.
+must print nothing, `git branch --show-current` must equal the `BASE_BRANCH` the hand-off
+carries, and `git rev-parse HEAD` must equal its `BASE_SHA`. The measurements, tiers and
+approvals all rest on that commit, and the user may have edited, committed or switched
+branches while the Step 4 gate was open. If any check fails, apply nothing and ask the
+user to re-run `/perf-tune`.
 
 Delegate each item's application to the **`implementer` agent** — its own frontmatter pins
 `model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
@@ -474,9 +477,9 @@ For each approved item:
 5. If this item changed something a doc *names* (per Step 7's criteria below),
    fix the stale doc reference now, **inside this same change**, so it rides
    along in this item's commit rather than a separate later one.
-6. On success, commit per `.claude/etc/per-item-commit.md` §4, with any doc
-   fix from step 5 riding along, e.g. `perf(data): batch getByFeedAndGuid
-   lookups`.
+6. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
+   branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 5
+   riding along, e.g. `perf(data): batch getByFeedAndGuid lookups`.
 
 Watch `SchemaTest` / `SyncMergerTest` / `SyncRepositoryTest` especially — a
 failure there means a DB/merge/sync regression slipped in.
