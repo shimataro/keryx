@@ -20,9 +20,9 @@ context: fork
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
 > validates URLs, fetches the review, gathers thread and code context, evaluates every item,
 > produces the summary table, detail blocks, drafted replies, a plan file and a hand-off, then
-> returns all of that as one report. **User decisions, plan approval and implementation happen in
-> the main conversation** after it receives the report, following the hand-off instructions at the
-> end of the fork's output.
+> returns all of that as one report. **User decisions, runtime evidence gathering (Step 7), plan
+> approval and implementation happen in the main conversation** after it receives the report,
+> following the hand-off instructions at the end of the fork's output.
 
 Evaluate a GitHub pull-request review comment or review summary for technical validity, then act
 on it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the
@@ -59,7 +59,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Scope | Label | When |
 | --- | --- | --- |
 | Item | `Committed <sha>` | Fixed, verified and committed (8.6) |
-| Item | `No action needed` | Invalid, valid but needing no code change, unconfirmed (Step 7), or a review body covered by the line comments (Step 7) |
+| Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
@@ -367,22 +367,27 @@ per-item detail block:
 [Your analysis. Cite specific lines or docs where applicable.]
 ```
 
-#### Confirming Medium / Low confidence with temporary instrumentation
+#### Confirming Medium / Low confidence
 
 Any item whose Confidence is **Medium** or **Low** — whatever its Validity, so an Invalid
 verdict is not dismissed on a guess either — must be backed by evidence that directly
-observes the claim before its verdict is final. Gather it, and handle any temporary code,
-per `.claude/etc/temporary-instrumentation.md` (read it before inserting anything); it keeps
-Step 8's clean-tree guard intact by requiring every probe to be removed first.
+observes the claim before its verdict is final. The fork phase is read-only: it inserts no
+temporary code and creates no test files, so start with code-trace confirmation. An item still
+at Medium or Low after that is marked **Awaiting evidence**: its Reasoning records the evidence
+that would settle it — what to observe, and where. The 8.5 hand-off has the main conversation
+gather it per `.claude/etc/temporary-instrumentation.md` before plan approval, so evidence that
+refutes the item keeps it out of the plan.
 
-- **Where the outcome goes**: update the item's Validity / Confidence and record the evidence
-  (what was inserted, what was observed, any mock and why it does not affect the conclusion —
-  or why the comment cannot be observed at runtime) in its Reasoning.
-- **A reproducing test** is temporary at this stage and is removed with the other probes; if
-  it would serve as the fix's test, include it in that item's section of the Step 8 plan.
-- **Unconfirmed** (`.claude/etc/temporary-instrumentation.md` §2): the item's Next action is
-  **No action needed**, its Reasoning records what was tried, and its reviewer reply (8.2) says
-  the point could not be confirmed and what evidence would settle it.
+- **Where the outcome goes**: the main conversation updates the item's Validity / Confidence and
+  records the evidence (what was inserted, what was observed, any mock and why it does not affect
+  the conclusion — or why the comment cannot be observed at runtime) in its Reasoning.
+- **A reproducing test** written while gathering evidence is temporary and is removed with the
+  other probes; if it would serve as the fix's test, the item's plan section says so.
+- **Outcomes** — the evidence **confirms** the item → Fix & commit; **refutes** it →
+  **No action needed**; **neither confirms nor refutes** it
+  (`.claude/etc/temporary-instrumentation.md` §2) → **No action needed** (unconfirmed), its
+  Reasoning recording what was tried, and its reviewer reply (8.2) saying the point could not be
+  confirmed and what evidence would settle it.
 
 ### Step 8 — Take action (fork prepares the report and plan; main conversation approves and implements)
 
@@ -399,9 +404,10 @@ row per item, in item order:
 - **Comment URL** — for a line-comment item, its `html_url` (fall back to `path`:`line` /
   `original_line` if missing); for a review-body item, the `pullrequestreview-...` URL.
 - **Finding summary** — a concise one-line paraphrase (not a verbatim quote) of the item's point.
-- **Validity** / **Confidence** — that item's Step 7 Validity / Confidence.
-- **Next action** — **Fix & commit** (Valid/Partially Valid + code change needed) or
-  **No action needed**.
+- **Validity** / **Confidence** — that item's Step 7 Validity / Confidence (provisional for an
+  item awaiting evidence).
+- **Next action** — **Fix & commit** (Valid/Partially Valid + code change needed),
+  **Awaiting evidence** (Step 7) or **No action needed**.
 
 This table is a preview; 8.7 reports what actually happened to each item.
 
@@ -417,6 +423,9 @@ Directly after the detail block, output a suggested reply for the reviewer as a 
   change is being made;
 - every **Partially Valid** item marked **Fix & commit**: which part is being fixed and why the
   rest is left as-is.
+
+An item **Awaiting evidence** gets no reply here: its verdict is not final. Its reply is drafted
+in this form once the evidence settles it (8.5).
 
 Compose it from the Step 7 Reasoning as plain, polite prose for a public PR reply (no internal
 labels like "Confidence: Low"), opening with a brief nod to what the item pointed out. Write it
@@ -453,7 +462,8 @@ Thanks for the review. 〈Which part is being fixed, and why the rest is left as
 
 #### 8.3 — Nothing to fix
 
-If no item is **Fix & commit**, say so and end this URL (`No implementation plan needed`).
+If no item is **Fix & commit** or **Awaiting evidence**, say so and end this URL
+(`No implementation plan needed`).
 
 #### 8.4 — Guards
 
@@ -476,11 +486,22 @@ conversation.
      - **Files to modify** — exact file paths (a review-body item may span several files)
      - **Changes** — concrete, line-level actions
      - **Verification** — the tests, build targets and manual checks that confirm this item.
-       For an item whose evidence came from Step 7's temporary instrumentation and whose effect
-       is measurable, add "re-measure per 8.6".
+       For an item whose evidence will come from temporary instrumentation and whose effect is
+       measurable, add "re-measure per 8.6".
+   - **One section per Awaiting evidence item** too, in item order with the others, marked
+     pending that evidence: confirmed, it proceeds like a Fix & commit item; refuted
+     (`No action needed`) or unconfirmed (`No action needed`, unconfirmed), its section is
+     dropped.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 2. Append a **hand-off block** that tells the main conversation exactly what to do:
+   - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
+     clean baseline (if not, commit nothing and end this URL — `Working tree not clean`), then
+     gather each such item's evidence per `.claude/etc/temporary-instrumentation.md` and
+     re-evaluate it (Step 7's outcomes). Remove every probe afterwards and confirm
+     `git status --porcelain` is back to the baseline. Drop the plan section of a refuted or
+     unconfirmed item and draft its reviewer reply in 8.2's form. If no section remains, end this
+     URL (`No implementation plan needed`).
    - Call `EnterPlanMode`, invoke the `refine-plan` skill with the plan file path as its
      argument, resolve any question it asks before proceeding, then call `ExitPlanMode` to submit
      the refined plan for user approval. This approval is the whole URL's one-time run
