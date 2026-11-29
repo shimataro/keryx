@@ -9,8 +9,11 @@ Every English design doc under `docs/` has a translation for each documentation 
 (`docs/foo.md` ⇄ `docs/foo.<lang>.md` — today only Japanese, `docs/foo.ja.md`), and they are kept
 in lockstep — a change to one is **not complete** until the same change lands in every other. All
 are checked into the repo; the translations are maintained for readers, not a stale mirror that may
-drift. Don't assume the set is Japanese only: list it with `ls docs/foo.*.md` and update every file
-it shows.
+drift. Don't assume the set is Japanese only, and don't derive it from a page's existing files
+(they show only the translations that already exist). The authoritative locale set is the one
+`docs/README.md` has translations for — list it with `ls docs/README.*.md`. Every `docs/foo.md`
+that is edited or added needs a `docs/foo.<lang>.md` for each locale in that set; create any that
+is missing, and update every one.
 
 This applies in every direction and to every file in the set (`README`, `setup`,
 `external-spec`, `build`, `app-architecture`, `error-design`, `db-schema`,

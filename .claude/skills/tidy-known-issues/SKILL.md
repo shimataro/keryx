@@ -16,10 +16,12 @@ that a later architecture change has made fixable. This skill finds and resolves
 
 ## Translations
 
-Never assume the translations are Japanese only. The set of translations is **whatever
-`ls docs/known-issues.*.md` lists at the time of the run**; every step that edits `known-issues.md`
-edits every listed translation the same way, in the same item. Likewise, when another design doc is
-edited (a reason moved into it, a reference fixed), list `docs/<name>.*.md` and update all of them.
+Never assume the translations are Japanese only. The locale set is **whatever
+`ls docs/README.*.md` lists at the time of the run** (never the files a page happens to have); every
+step that edits `known-issues.md` edits `docs/known-issues.<lang>.md` for every locale in that set
+the same way, in the same item, and a missing one is a translation-parity finding. Likewise, when
+another design doc is edited (a reason moved into it, a reference fixed), update its
+`docs/<name>.<lang>.md` for every locale in the set.
 This is `.claude/rules/docs-translation.md`.
 
 ## Step 0 — Guard
