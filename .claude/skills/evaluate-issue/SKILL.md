@@ -57,9 +57,11 @@ skipped check it approved (Step 3.2).
 
 The optional `--run-feature-branch <branch>` flag names the feature branch an earlier URL of this
 run created with `/feature-branch` before its first commit (`.claude/etc/per-item-commit.md` §4;
-the main conversation records that branch's name when it creates it). Whenever the main
-conversation re-runs this skill for a later URL of such a run — Step 3.2's hand-off, or 9.2's
-stale-plan re-run — it passes this flag with that name. Step 3.2 then skips only its
+the main conversation records that branch's name when it creates it). Throughout this skill, an
+earlier URL of this run includes one that an earlier skill invocation of the same `/evaluate`
+handled, an `evaluate-review` one included. Whenever the main conversation runs this skill for a
+later URL of such a run — Step 3.2's hand-off, 9.2's stale-plan re-run, or a later `/evaluate`
+dispatch (`evaluate` Step 3) — it passes this flag with that name. Step 3.2 then skips only its
 unrelated-work condition, and only while that branch is checked out: commits an earlier URL of
 this run made there are not unrelated work. Its fetch and ancestry checks still apply.
 
