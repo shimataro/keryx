@@ -444,8 +444,9 @@ conversation.
      (`Plan rejected`) and draft a reply (8.3's form) for each Fix & commit item saying it is not
      being addressed this time; revise the plan instead if they ask for changes.
    - After approval, right before the first edit re-run `git status --porcelain` and confirm it
-     still matches the baseline; if not, commit nothing and end this URL
-     (`Working tree not clean`).
+     still matches the baseline; if not, commit nothing, draft a reply (8.3's form) for each
+     Fix & commit item saying it is not being addressed this time and is not included yet, and
+     end this URL (`Working tree not clean`).
    - In the same check, with or without `--continue-unaligned`, confirm the current branch is
      the run's branch Step 3.3 printed or — only when that branch is a version branch (`v*`) —
      the feature branch an earlier URL of this run created with `/feature-branch` before its
