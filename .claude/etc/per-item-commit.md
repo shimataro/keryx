@@ -68,7 +68,7 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
 1. Review `git status --porcelain` / `git diff`, then run the marker check from
    `.claude/etc/temporary-instrumentation.md` §3 and confirm it prints nothing **before staging
    anything**.
-2. Confirm the current branch is the run's branch (§1) or the feature branch created in step 4 of
+2. Confirm the current branch is the run's branch (§1) or the feature branch created in step 3 of
    this run. If neither, make no commit, stop the commit flow, and report the mismatch for the
    caller's closing summary — the item's changes stay uncommitted for the caller to decide.
 3. If this is the run's first commit and the current branch is a version branch (`v*`), run
