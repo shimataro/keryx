@@ -182,9 +182,10 @@ matching `https://github.com/<owner>/<repo>/issues/<number>`, optionally followe
    that `<remote>/<default>` lacks (`git log --oneline <remote>/<default>..HEAD` is not empty;
    the **unrelated-work** condition) — the fork **does not continue**. Instead, report the
    observed state precisely and append a **hand-off block** that tells the main conversation
-   what decision is needed and how to proceed. The executable options are: realign the checkout (fast-forward the default branch,
-   or switch to a branch the check passes on) and re-run the skill; or cancel. If the main
-   conversation decides to evaluate on the current checkout anyway, it re-runs the skill with
+   what decision is needed and how to proceed. The executable options are: realign the checkout
+   (fast-forward the default branch, or switch to a branch the check passes on) and re-run the
+   skill; or cancel. If the main conversation decides to evaluate on the current checkout anyway,
+   it re-runs the skill with
    `--continue-unaligned` **only for the URL(s) whose skipped check the user approved**; any other
    URL still to be (re-)evaluated runs in a separate invocation without the flag, so the override
    never reaches a URL nobody approved it for. End this URL with the outcome
