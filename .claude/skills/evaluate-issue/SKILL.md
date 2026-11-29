@@ -369,8 +369,8 @@ at the end of the report.
 #### 8.3 — Reply drafts
 
 Output a suggested reply for every item that is not Fix & commit, not awaiting the 7.3 decision
-and not awaiting evidence — including `Needs info` (what is missing). Several items of one issue may share one reply,
-covering each of them.
+and not awaiting evidence — including `Needs info` (what is missing). Several items of one issue
+may share one reply, covering each of them.
 
 A Fix & commit item gets no reply here: until its plan is approved and its fix verified, a reply
 promising the change could turn out false. Its reply is drafted once its outcome is known, in

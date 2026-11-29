@@ -28,9 +28,9 @@ cross-checking against the current source code**, then output recommended fixes 
 
 0. **Apply restrictions before reading anything.** If `$ARGUMENTS` names restrictions, drop the
    excluded files from the `find .claude -type f` listing and **never read an excluded file** —
-   no `Read`, and no `grep` or `cat` over it — not even to check one point. Name each exclusion in the report, and report every check that
-   depends on an excluded file — such as the `settings.json` / `settings.local.json` split below —
-   as "not verified (excluded by the user)".
+   no `Read`, and no `grep` or `cat` over it — not even to check one point. Name each exclusion
+   in the report, and report every check that depends on an excluded file — such as the
+   `settings.json` / `settings.local.json` split below — as "not verified (excluded by the user)".
 1. List and read every file under `.claude/` (`find .claude -type f`), except those step 0
    excluded. Also check whether `CLAUDE.md` exists separately at the repository root.
 2. **Back up every claim against the current source** (see Verification points below). Do not guess
@@ -73,7 +73,8 @@ cross-checking against the current source code**, then output recommended fixes 
   `LICENSES_URL`, count of `.sq`/`.sqm` files).
 - **Alignment with official best practices**:
   - Keep `CLAUDE.md` concise. Consider **converting large domain-specific guides (hundreds of lines) into on-demand skills** rather than importing them constantly (saves context when only loaded for related work).
-  - Check whether the split between `settings.json` (shared, committed) and `settings.local.json` (personal, gitignored) is appropriate (safe shared permissions in the former, machine-specific / personal permissions in the latter). If step 0 excluded either file, do not read it for this check; report the check as not verified.
+  - Check whether the split between `settings.json` (shared, committed) and `settings.local.json` (personal, gitignored) is appropriate (safe shared permissions in the former, machine-specific / personal permissions in the latter).
+    If step 0 excluded either file, do not read it for this check; report the check as not verified.
   - Skill `SKILL.md` frontmatter should have a `name` and a sufficiently specific `description` for launch detection.
   - Subagent frontmatter should have `name`/`description`/plus `tools`/`model`/`effort` when needed.
 - **Model policy**: Both subagents (`agents/*.md`) and skills (`SKILL.md`) set `model:` and `effort:`
