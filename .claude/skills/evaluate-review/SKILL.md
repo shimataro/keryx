@@ -10,8 +10,11 @@ context: fork
 
 > This skill involves **high-accuracy judgments** — deciding whether a reviewer's claim is
 > actually correct against this codebase, and committing fixes for the ones that are.
-> It runs in a forked subagent context so its frontmatter pins `model: opus` at `effort: medium`
-> for the whole workflow.
+> It runs in a forked subagent context, whose frontmatter pins `model: opus` at `effort: medium`
+> for the fork phase — the evaluation and planning, this workflow's judgment-heavy half. The
+> post-approval steps run in the main conversation on the session's model, which this
+> frontmatter does not pin; their precision is carried by the opus-pinned `implementer` and
+> `test-writer` agents the hand-off dispatches.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -499,9 +502,9 @@ conversation.
      implement that item's section of the approved plan, verify per
      `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so), and commit
      per `.claude/etc/per-item-commit.md` §4.
-   - Implementation may be delegated to the `implementer` agent and test writing to the
-     `test-writer` agent; both have their own frontmatter pinning `model: opus`, so precision is
-     preserved.
+   - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
+     agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
+     though the main conversation's model is not pinned by this skill.
 
 #### 8.6 — Fix, verify, commit each item
 

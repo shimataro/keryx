@@ -10,8 +10,12 @@ context: fork
 
 > This skill involves **high-accuracy judgments** — interpreting measurements, and
 > deciding whether a change trades away durability, security, or observable behavior.
-> It runs in a forked subagent context so its frontmatter pins `model: opus` at `effort: medium`
-> for the whole workflow.
+> It runs in a forked subagent context, whose frontmatter pins `model: opus` at `effort: medium`
+> for the fork phase — the baseline, the measurements, the candidate inventory and the mandatory
+> review gate. The approved items are applied in the main conversation on the session's model,
+> which this frontmatter does not pin: each item's change is delegated to the opus-pinned
+> `implementer` agent, and the Step 3 and Step 8 reviews dispatch the `review-*` agents, each
+> pinned by its own frontmatter.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–3** only: it establishes a
@@ -419,6 +423,10 @@ item. Step 1's worktree check is the clean baseline.
 ### Step 5 — Apply one at a time, verified
 
 **Executed in the main conversation** per the hand-off block from Step 3.
+
+Delegate each item's application to the **`implementer` agent** — its own frontmatter pins
+`model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
+verification, revert and commit decisions below in the main conversation.
 
 For each approved item:
 

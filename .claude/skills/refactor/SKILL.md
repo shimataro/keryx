@@ -10,8 +10,12 @@ context: fork
 
 > This skill involves **high-accuracy judgments** — proving a change is genuinely
 > behavior-preserving, and not silently altering the sync / merge / FTS / error-taxonomy
-> invariants. It runs in a forked subagent context so its frontmatter pins `model: opus` at
-> `effort: medium` for the whole workflow.
+> invariants. It runs in a forked subagent context, whose frontmatter pins `model: opus` at
+> `effort: medium` for the fork phase — the baseline and the candidate inventory. The approved
+> batches are applied in the main conversation on the session's model, which this frontmatter
+> does not pin: each batch's application is delegated to the opus-pinned `implementer` agent,
+> and the Step 7 constraint review dispatches the `review-*` agents, each pinned by its own
+> frontmatter.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–2** only: it establishes a
@@ -246,6 +250,10 @@ worktree check is the clean baseline.
 ### Step 4 — Apply batches (behavior-preserving, verified)
 
 **Executed in the main conversation** per the hand-off block from Step 2.
+
+Delegate each batch's application to the **`implementer` agent** — its own frontmatter pins
+`model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
+verification, revert and commit decisions below in the main conversation.
 
 For each approved batch:
 

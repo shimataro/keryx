@@ -13,8 +13,10 @@ Inspect everything under `.claude/` (`CLAUDE.md`, `rules/`, `skills/*/SKILL.md`,
 best practices and
 cross-checking against the current source code**, then output recommended fixes with rationale.
 
-> This skill involves **high-accuracy judgments**. It runs in a forked subagent context so its
-> frontmatter pins `model: opus` at `effort: medium` for the whole workflow.
+> This skill involves **high-accuracy judgments**. It runs in a forked subagent context, whose
+> frontmatter pins `model: opus` at `effort: medium` for the audit run — the report, and any
+> fixes applied during it. Anything done with the report afterwards runs in the user's own
+> session.
 
 ## Process
 

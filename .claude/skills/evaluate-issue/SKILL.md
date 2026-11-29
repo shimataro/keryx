@@ -10,8 +10,11 @@ context: fork
 
 > This skill involves **high-accuracy judgments** — deciding whether an issue's premise is
 > actually true of this codebase, whether a request is worth doing, and committing fixes for the
-> ones that are. It runs in a forked subagent context so its frontmatter pins `model: opus` at
-> `effort: medium` for the whole workflow.
+> ones that are. It runs in a forked subagent context, whose frontmatter pins `model: opus` at
+> `effort: medium` for the fork phase — the evaluation and planning, this workflow's
+> judgment-heavy half. The post-approval steps run in the main conversation on the session's
+> model, which this frontmatter does not pin; their precision is carried by the opus-pinned
+> `implementer` and `test-writer` agents the hand-off dispatches.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -411,9 +414,9 @@ conversation.
      attempted but is not included yet and remains under consideration. On success, commit per
      `.claude/etc/per-item-commit.md` §4 (on a `v*` branch run `/feature-branch` before the first
      commit).
-   - Implementation may be delegated to the `implementer` agent and test writing to the
-     `test-writer` agent; both have their own frontmatter pinning `model: opus`, so precision is
-     preserved.
+   - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
+     agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
+     though the main conversation's model is not pinned by this skill.
    - If at least one item was committed, output the line to put in the pull request's body
      (`Closes #{number}`, or `Refs #{number}` when only part of the issue was done) and a reply
      draft (8.3's form) for each committed item reporting what was done. Never push and never
