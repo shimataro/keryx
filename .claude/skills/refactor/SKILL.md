@@ -179,8 +179,9 @@ Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
 (or clobbered by a revert during) a later batch's commit. Right after that check,
-**before running anything**, note the current commit (`git rev-parse HEAD`). Then
-run the tests — or invoke the **`build` skill**:
+**before running anything**, note the current commit (`git rev-parse HEAD`) and the
+current branch (`git branch --show-current`). Then run the tests — or invoke the
+**`build` skill**:
 
 ```bash
 ./gradlew :shared:desktopTest :composeApp:desktopTest
@@ -196,10 +197,13 @@ checked in Step 4. If the baseline is **red**, stop and report — never refacto
 on top of failing tests.
 
 Once the tests have finished, re-check: `git status --porcelain` must still print
-nothing, and `git rev-parse HEAD` must still equal the commit noted before the run.
-If either differs, the baseline does not belong to one commit — stop and report it
-as not established. Otherwise record the noted commit as `BASE_SHA` — Step 4
-re-checks it after the Step 3 approval, before the first batch is applied.
+nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equal
+what was noted before the run. If any differs, the baseline does not belong to one
+commit — stop and report it as not established. Otherwise record the noted commit
+as `BASE_SHA` and the noted branch as `BASE_BRANCH` — Step 4 re-checks both after
+the Step 3 approval, before the first batch is applied. `BASE_BRANCH` is the
+**run's branch** of `.claude/etc/per-item-commit.md` §1, checked before every
+commit.
 
 ### Step 2 — Inventory candidates (fork)
 
@@ -228,7 +232,8 @@ deliberate rather than a forgotten check.
 
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
-- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 4's re-check.
+- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`) and the `BASE_BRANCH` captured
+  with it, for Step 4's checks.
 - The prioritized batch list. For each batch: category, files, why it is
   behavior-preserving, and any risk/invariant it touches.
 - A plan file written to `~/.claude/plans/refactor-{timestamp}.md` with:
@@ -241,9 +246,9 @@ Return a single report containing:
   - **Commit Strategy** — one commit per approved batch, in priority order, per
     `.claude/etc/per-item-commit.md` §4, made after that batch's verification passes.
 - A **hand-off block** that tells the main conversation exactly what to do (see
-  Steps 3–7 below). The hand-off carries the `BASE_SHA` captured in Step 1 and tells
-  the main conversation to re-check the baseline against it after the Step 3
-  approval, before the first batch is applied (Step 4).
+  Steps 3–7 below). The hand-off carries the `BASE_SHA` and `BASE_BRANCH` captured in
+  Step 1 and tells the main conversation to re-check the baseline against them after
+  the Step 3 approval, before the first batch is applied (Step 4).
 
 ### Step 3 — Confirm scope (the single gate)
 
@@ -262,10 +267,11 @@ worktree check is the clean baseline.
 **Executed in the main conversation** per the hand-off block from Step 2.
 
 **Before the first batch is applied**, re-check the baseline: `git status --porcelain`
-must print nothing, and `git rev-parse HEAD` must equal the `BASE_SHA` the hand-off
-carries. The inventory and the approval both rest on that commit, and the user may have
-edited, committed or switched branches while the Step 3 gate was open. If either check
-fails, apply nothing and ask the user to re-run `/refactor`.
+must print nothing, `git branch --show-current` must equal the `BASE_BRANCH` the hand-off
+carries, and `git rev-parse HEAD` must equal its `BASE_SHA`. The inventory and the
+approval both rest on that commit, and the user may have edited, committed or switched
+branches while the Step 3 gate was open. If any check fails, apply nothing and ask the
+user to re-run `/refactor`.
 
 Delegate each batch's application to the **`implementer` agent** — its own frontmatter pins
 `model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
@@ -295,9 +301,9 @@ For each approved batch:
    fix the stale doc reference now, **inside this same change set** — Step 6 is
    applied inline here, immediately before this batch's commit, not as a
    separate later pass.
-6. On success, commit per `.claude/etc/per-item-commit.md` §4, with any doc
-   fix from step 5 riding along, e.g.
-   `refactor(domain): extract shared merge-guard helper`.
+6. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
+   branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 5
+   riding along, e.g. `refactor(domain): extract shared merge-guard helper`.
 
 Watch `SchemaTest` / `SyncMergerTest` / `SyncRepositoryTest` especially — a
 failure there means a DB/merge/sync regression slipped in.
