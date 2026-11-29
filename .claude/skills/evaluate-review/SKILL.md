@@ -494,8 +494,12 @@ conversation.
    - Re-fetch the PR head with
      `gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'` and compare it with the
      `PR head` SHA Step 3.1 printed. Never re-bind it from the API here: that returns the new
-     head, and the comparison would always pass.
-     - **Same SHA** → still verify the current branch matches the one Step 3.2 printed and that
+     head, and the comparison would always pass. The branch checks below accept either the
+     branch Step 3.2 printed or — only when that branch is a version branch (`v*`) — the feature
+     branch an earlier URL of this run created with `/feature-branch` before its first commit
+     (`.claude/etc/per-item-commit.md` §4); the main conversation records that branch's name when
+     it creates it. Any other branch fails the check.
+     - **Same SHA** → still verify the current branch is one of those accepted and that
        `git merge-base --is-ancestor <sha> HEAD` succeeds. A switch during approval can leave the
        PR head an ancestor of HEAD while the current branch is wrong, so the status check alone
        is not enough. If Step 3.3 skipped the ancestry check under `--continue-unaligned`, check
@@ -504,8 +508,8 @@ conversation.
        caught. If either check fails, commit nothing and end this URL
        (`Needs checkout alignment`).
      - **Different SHA, but the fetched SHA is already in HEAD** (`git merge-base --is-ancestor <sha> HEAD`)
-       → still verify the current branch matches the one Step 3.2 printed as above; if it does not,
-       end this URL (`Needs checkout alignment`). If it does, continue.
+       → still verify the current branch is one of those accepted, as above; if it is not,
+       end this URL (`Needs checkout alignment`). If it is, continue.
      - **Otherwise** → commit nothing and end this URL (`PR head moved`).
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest):
      implement that item's section of the approved plan, verify per
