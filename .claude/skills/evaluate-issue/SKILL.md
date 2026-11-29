@@ -91,7 +91,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `Not in this issue` | The linked comment belongs to another issue (Step 4) |
 | URL | `Fetch failed: <reason>` | A Step 4 request failed |
 | URL | `Cancelled` | The user cancelled at Step 3 |
-| URL | `Needs checkout alignment` | Step 3, or the pre-implementation check in 9.2, found a mismatch that requires a main-conversation decision before evaluation can continue |
+| URL | `Needs checkout alignment` | Step 3, or a checkout-identity check in 9.2, found a mismatch that requires a main-conversation decision before evaluation can continue |
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,
 and continue with the next URL at Step 2. After the last URL, print the cross-URL summary
@@ -203,7 +203,9 @@ matching `https://github.com/<owner>/<repo>/issues/<number>`, optionally followe
    9.2 hand-off as this URL's **run's branch** (`.claude/etc/per-item-commit.md` §1): the branch
    the check right before the first edit and every commit's check compare against. On a re-run
    on this run's feature branch (3.2), that is the feature branch itself, so 9.2's branch checks
-   accept it directly and no new feature branch is created before the first commit.
+   accept it directly and no new feature branch is created before the first commit. Also print
+   `git rev-parse HEAD` as the **evaluated HEAD**, saved for the same hand-off: the tree every
+   verdict of this URL rests on, which 9.2's checkout-identity check compares against.
 
 ### Step 4 — Fetch the issue
 
@@ -425,8 +427,8 @@ and an item awaiting the 7.3 decision none until the user has decided (9.2).
 
 No Fix & commit item, item awaiting evidence or item awaiting the 7.3 decision gets a reply
 when the URL ends before any item is applied — `Working tree not clean` at 9.2's first check,
-`Needs checkout alignment` at its pre-implementation branch check, or a stale plan sent back for
-a re-run: a re-run evaluates those items again and drafts their replies then. The stop says so,
+`Needs checkout alignment` at either of its checkout-identity checks, or a stale plan sent back
+for a re-run: a re-run evaluates those items again and drafts their replies then. The stop says so,
 and so does the closing summary (Step 10). A URL that ends before Step 5 has no item, so it
 drafts no reply at all.
 
@@ -459,6 +461,24 @@ conversation.
    - Check `git status --porcelain`. If it prints anything, warn, draft no reply (8.3), and stop
      this URL (`Working tree not clean`) before any edit — the clean result is the baseline for
      the re-check right before the first edit.
+   - Run the **checkout-identity check**, with or without `--continue-unaligned` — here, so
+     evidence is never gathered on another tree, and again right before the first edit (below):
+     - the current branch is the run's branch Step 3.3 printed or — only when that branch is a
+       version branch (`v*`) — the feature branch an earlier URL of this run created with
+       `/feature-branch` before its first commit (`.claude/etc/per-item-commit.md` §4); the
+       main conversation records that branch's name when it creates it;
+     - HEAD is the evaluated HEAD Step 3.3 printed, or descends from it
+       (`git merge-base --is-ancestor <evaluated HEAD> HEAD`) and every commit in
+       `git rev-list <evaluated HEAD>..HEAD` is one this run committed (its `Committed <sha>`
+       outcomes, an earlier URL's included).
+
+     Anything else — a commit by another process or the user, a reset, a branch switch — means
+     the verdicts rest on a tree that is gone: commit nothing, draft no reply (8.3), end this URL
+     (`Needs checkout alignment`), and re-run `/evaluate-issue` for this URL alone — with
+     `--run-feature-branch <branch>` when an earlier URL of this run created a feature branch
+     (see Usage). Each item's commit checks the same branch at
+     `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
+     and that earlier feature branch counts as the one created in §4 step 3 of this run.
    - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
      evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
      then confirm `git status --porcelain` is back to the baseline and apply its verdict (8.2's
@@ -488,14 +508,9 @@ conversation.
      still matches the baseline; if not, commit nothing, draft a reply (8.3's form) for each
      Fix & commit item saying it is not being addressed this time and is not included yet, and
      end this URL (`Working tree not clean`).
-   - In the same check, with or without `--continue-unaligned`, confirm the current branch is
-     the run's branch Step 3.3 printed or — only when that branch is a version branch (`v*`) —
-     the feature branch an earlier URL of this run created with `/feature-branch` before its
-     first commit (`.claude/etc/per-item-commit.md` §4); the main conversation records that
-     branch's name when it creates it. Any other branch: commit nothing, draft no reply (8.3),
-     and end this URL (`Needs checkout alignment`). Each item's commit checks the same branch at
-     `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
-     and that earlier feature branch counts as the one created in §4 step 3 of this run.
+   - In the same check, run the checkout-identity check again (above): plan approval leaves time
+     for a commit, a reset or a branch switch. On failure, the same stop applies — commit
+     nothing, draft no reply (8.3), end this URL (`Needs checkout alignment`) and re-run.
    - For each Fix & commit item in order (one item's failure never stops the rest, except a
      branch mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
      step 2 — `Branch mismatch` for that item, `Not processed: run stopped` for the ones after
