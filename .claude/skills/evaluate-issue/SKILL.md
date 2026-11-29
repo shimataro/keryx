@@ -368,14 +368,14 @@ at the end of the report.
 
 #### 8.3 — Reply drafts
 
-Output a suggested reply for every item that is not Fix & commit and not awaiting evidence —
-including `Needs info` (what is missing). Several items of one issue may share one reply,
+Output a suggested reply for every item that is not Fix & commit, not awaiting the 7.3 decision
+and not awaiting evidence — including `Needs info` (what is missing). Several items of one issue may share one reply,
 covering each of them.
 
 A Fix & commit item gets no reply here: until its plan is approved and its fix verified, a reply
 promising the change could turn out false. Its reply is drafted once its outcome is known, in
-the same form. Likewise an item awaiting evidence gets no reply until the evidence settles it
-(9.2).
+the same form. Likewise an item awaiting evidence gets no reply until the evidence settles it,
+and an item awaiting the 7.3 decision none until the user has decided (9.2).
 
 - Write it in the language of the author's own text; if that cannot be confidently identified,
   use English.
@@ -424,6 +424,12 @@ conversation.
      Drop the plan section of a refuted (`Not valid`) or unconfirmed (`Needs info`) item and give
      it its reply in 8.3's form. If no section remains, output
      `No implementation plan is needed.` and go to Step 10.
+   - For each item awaiting the 7.3 decision (including one the evidence just confirmed), ask
+     the user per 8.2. **Decline** → drop its plan section, record `Declined by user`, and draft
+     a reply in 8.3's form saying that, after consideration, it is not being adopted this time,
+     and why. **Adopt** → it becomes a Fix & commit item, and like one gets its reply only once
+     its outcome is known. If no section remains, output `No implementation plan is needed.` and
+     go to Step 10.
    - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
      the files it plans to modify and the anchors its Changes cite — against the current tree.
      If those commits have changed them, do not approve the stale plan; re-run `/evaluate-issue`
