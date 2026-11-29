@@ -14,7 +14,8 @@ context: fork
 > `effort: medium` for the fork phase — the evaluation and planning, this workflow's
 > judgment-heavy half. The post-approval steps run in the main conversation on the session's
 > model, which this frontmatter does not pin; their precision is carried by the opus-pinned
-> `implementer` and `test-writer` agents the hand-off dispatches.
+> `implementer` and `test-writer` agents the hand-off dispatches — including gathering and
+> judging runtime evidence and any re-measurement, which `implementer` does.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -298,10 +299,10 @@ whether it is worth doing.
   inserts no temporary code and creates no test files, so start with code-trace confirmation. If
   runtime evidence is required to reach a verdict, mark the item **Awaiting evidence**: its
   Reasoning records the evidence that would settle it — what to observe, and where. The 9.2
-  hand-off has the main conversation gather it per `.claude/etc/temporary-instrumentation.md`
-  before the verdict is final and before plan approval (8.2) — evidence that refutes the item
-  keeps it out of the plan. A bug that cannot be confirmed stays `Needs info` (the reply asks for
-  what would reproduce it), not a fix.
+  hand-off has the `implementer` agent gather and judge it per
+  `.claude/etc/temporary-instrumentation.md` before the verdict is final and before plan approval
+  (8.2) — evidence that refutes the item keeps it out of the plan. A bug that cannot be confirmed
+  stays `Needs info` (the reply asks for what would reproduce it), not a fix.
 
 `Already resolved` and `Not valid` end the item: its reasoning and reply say why.
 
@@ -330,8 +331,8 @@ defined in `.claude/etc/review/common.md` §6) and **Reasoning**. A point whose 
 Medium or Low — whatever its Validity — must be backed by evidence before the verdict is final.
 Because the fork phase is read-only, the fork marks the item **Awaiting evidence**: its Reasoning
 records the evidence that would settle it — what to observe, and where — and the 9.2 hand-off has
-the main conversation gather it per `.claude/etc/temporary-instrumentation.md` before plan
-approval (8.2). Evidence that can neither confirm nor refute the point leaves the item
+the `implementer` agent gather and judge it per `.claude/etc/temporary-instrumentation.md` before
+plan approval (8.2). Evidence that can neither confirm nor refute the point leaves the item
 unconfirmed: its outcome is `Needs info`, and no fix rests on it.
 
 An Invalid request is `Not valid`. A Partially Valid one proceeds with only its valid part, and
@@ -387,10 +388,17 @@ at the end of the report.
   conversation must use `AskUserQuestion` to ask the user: **Adopt** → Fix & commit;
   **Decline** → `Declined by user`.
 - **Awaiting evidence** — name the evidence to gather (what to observe, and where), and point to
-  `.claude/etc/temporary-instrumentation.md` for how. The main conversation gathers it at the
-  step 9.2 names, then re-evaluates the item: the evidence **confirms** it → Fix & commit (an item
-  also awaiting the 7.3 decision still goes through that decision); **refutes** it → `Not valid`;
-  **neither confirms nor refutes** it → `Needs info`.
+  `.claude/etc/temporary-instrumentation.md` for how. At the step 9.2 names, the main
+  conversation delegates gathering and judging it to the `implementer` agent, passing the item's
+  claim, its Reasoning, the evidence to observe, that file, and this instruction: remove every
+  probe, then return what was inserted and what was observed (any mock, what it replaced, and why
+  it does not affect the conclusion) and a verdict — confirms, refutes or neither. When a manual
+  run is needed (that file's §1), the agent returns the steps; the main conversation asks the user
+  for the result with `AskUserQuestion` and passes it back to the same agent with `SendMessage`
+  for the verdict. The main conversation never judges the evidence itself, since this skill does
+  not pin its model; it only maps the verdict: **confirms** → Fix & commit (an item also awaiting
+  the 7.3 decision still goes through that decision); **refutes** → `Not valid`; **neither
+  confirms nor refutes** → `Needs info`.
 
 #### 8.3 — Reply drafts
 
@@ -451,9 +459,10 @@ conversation.
    - Check `git status --porcelain`. If it prints anything, warn, draft no reply (8.3), and stop
      this URL (`Working tree not clean`) before any edit — the clean result is the baseline for
      the re-check right before the first edit.
-   - For each item awaiting evidence (8.2), gather the evidence per
-     `.claude/etc/temporary-instrumentation.md`, removing every probe afterwards so
-     `git status --porcelain` is back to the baseline, and re-evaluate the item (8.2's outcomes).
+   - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
+     evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
+     then confirm `git status --porcelain` is back to the baseline and apply its verdict (8.2's
+     outcomes).
      Drop the plan section of a refuted (`Not valid`) or unconfirmed (`Needs info`) item and give
      it its reply in 8.3's form. If no section remains, output
      `No implementation plan is needed.` and go to Step 10.
@@ -494,9 +503,11 @@ conversation.
      `Verification failed` item below), implement that item's section of the plan only,
      following `.claude/CLAUDE.md`, then verify per
      `.claude/etc/per-item-commit.md` §2 — re-measuring first when the plan says so
-     (`.claude/etc/temporary-instrumentation.md` §4) — then the item's planned Verification, at
-     minimum `./gradlew build` or the narrowest test target that clearly covers the change. On
-     failure, revert per `.claude/etc/per-item-commit.md` §3, record
+     (`.claude/etc/temporary-instrumentation.md` §4), which the `implementer` agent does: it
+     measures, judges whether the improvement is real, removes the measurement code and reports
+     the figures and its verdict, which the main conversation acts on — then the item's planned
+     Verification, at minimum `./gradlew build` or the narrowest test target that clearly covers
+     the change. On failure, revert per `.claude/etc/per-item-commit.md` §3, record
      `Verification failed: <reason>`, and draft a reply (8.3's form) saying the change was
      attempted but is not included yet and remains under consideration. On success, commit per
      `.claude/etc/per-item-commit.md` §4 (on a `v*` branch run `/feature-branch` before the first

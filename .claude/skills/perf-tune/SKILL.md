@@ -15,8 +15,9 @@ context: fork
 > review gate. The approved items are applied in the main conversation on the session's model,
 > which this frontmatter does not pin: each item's change is delegated to the opus-pinned
 > `implementer` agent and its tests to the opus-pinned `test-writer` agent, and the Step 3 and
-> Step 8 reviews dispatch the `review-*` agents, each pinned by its own frontmatter.
-> Verification, reverts and commit decisions stay in the main conversation.
+> Step 8 reviews dispatch the `review-*` agents, each pinned by its own frontmatter. Each item's
+> re-measurement — measuring and judging whether the improvement is real — is delegated to
+> `implementer` too. Verification, reverts and commit decisions stay in the main conversation.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–3** only: it establishes a
@@ -460,19 +461,23 @@ branches while the Step 4 gate was open. If any check fails, apply nothing and a
 user to re-run `/perf-tune`.
 
 Delegate each item's application to the **`implementer` agent** — its own frontmatter pins
-`model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
-verification, revert and commit decisions below in the main conversation.
+`model: opus`, which this skill's frontmatter cannot do for the main conversation. One dispatch
+per item covers steps 1–2 below up to the snapshot confirmation: the change, its re-measurement,
+the judgment of whether the improvement is real, and removing the measurement code. The agent
+returns the before/after figures, its verdict, and the path of the change-only §4 snapshot it took.
+The main conversation does not interpret the measurement itself; it keeps the snapshot
+confirmation and the verification, revert and commit decisions below.
 
 For each approved item:
 
-1. Make one cohesive change.
-2. Re-measure with that axis's method and check whether the improvement is real,
-   then remove the measurement code again (never a test the item keeps — see
-   Step 2) per
-   `.claude/etc/temporary-instrumentation.md` §3–§4 **whatever the outcome** —
-   including when the improvement is not confirmed or the run fails — and confirm
-   a fresh §4 snapshot matches the change-only one taken before re-inserting it,
-   before doing anything else.
+1. Make one cohesive change (`implementer`).
+2. Re-measure with that axis's method and judge whether the improvement is real
+   (`implementer`), then remove the measurement code again (never a test the
+   item keeps — see Step 2) per `.claude/etc/temporary-instrumentation.md`
+   §3–§4 **whatever the outcome** — including when the improvement is not
+   confirmed or the run fails. The main conversation then confirms a fresh §4
+   snapshot matches the change-only one taken before re-inserting it, before
+   doing anything else.
 3. Re-run the tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
 
    ```bash
@@ -482,9 +487,10 @@ For each approved item:
    The full suite must be green **and the Step 1 baseline set must survive in
    full** — a matching count is not sufficient, since a deleted test can hide
    behind a new one.
-4. If the improvement cannot be measured, the improvement is not confirmed, or
-   the suite goes red, revert the item per `.claude/etc/per-item-commit.md` §3
-   and record the reason for the "How to report" closing summary.
+4. If the improvement cannot be measured, the improvement is not confirmed (the
+   `implementer` verdict from step 2), or the suite goes red, revert the item per
+   `.claude/etc/per-item-commit.md` §3 and record the reason for the "How to report"
+   closing summary.
 5. If this item changed something a doc *names* (per Step 7's criteria below),
    fix the stale doc reference now, **inside this same change**, so it rides
    along in this item's commit rather than a separate later one.

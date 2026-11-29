@@ -14,15 +14,17 @@ context: fork
 > for the fork phase — the evaluation and planning, this workflow's judgment-heavy half. The
 > post-approval steps run in the main conversation on the session's model, which this
 > frontmatter does not pin; their precision is carried by the opus-pinned `implementer` and
-> `test-writer` agents the hand-off dispatches.
+> `test-writer` agents the hand-off dispatches — including gathering and judging runtime evidence
+> and any re-measurement, which `implementer` does.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
 > validates URLs, fetches the review, gathers thread and code context, evaluates every item,
 > produces the summary table, detail blocks, drafted replies, a plan file and a hand-off, then
-> returns all of that as one report. **User decisions, runtime evidence gathering (Step 7), plan
-> approval and implementation happen in the main conversation** after it receives the report,
-> following the hand-off instructions at the end of the fork's output.
+> returns all of that as one report. **User decisions, runtime evidence (Step 7, gathered and
+> judged by `implementer`), plan approval and implementation happen in the main conversation**
+> after it receives the report, following the hand-off instructions at the end of the fork's
+> output.
 
 Evaluate a GitHub pull-request review comment or review summary for technical validity, then act
 on it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the
@@ -374,13 +376,16 @@ verdict is not dismissed on a guess either — must be backed by evidence that d
 observes the claim before its verdict is final. The fork phase is read-only: it inserts no
 temporary code and creates no test files, so start with code-trace confirmation. An item still
 at Medium or Low after that is marked **Awaiting evidence**: its Reasoning records the evidence
-that would settle it — what to observe, and where. The 8.5 hand-off has the main conversation
-gather it per `.claude/etc/temporary-instrumentation.md` before plan approval, so evidence that
-refutes the item keeps it out of the plan.
+that would settle it — what to observe, and where. The 8.5 hand-off has the `implementer` agent
+gather and judge it per `.claude/etc/temporary-instrumentation.md` before plan approval, so
+evidence that refutes the item keeps it out of the plan.
 
-- **Where the outcome goes**: the main conversation updates the item's Validity / Confidence and
-  records the evidence (what was inserted, what was observed, any mock and why it does not affect
-  the conclusion — or why the comment cannot be observed at runtime) in its Reasoning.
+- **Where the outcome goes**: the `implementer` agent the 8.5 hand-off dispatches gathers and
+  judges the evidence; the main conversation records its reported evidence (what was inserted,
+  what was observed, any mock and why it does not affect the conclusion — or why the comment
+  cannot be observed at runtime) and verdict in the item's Reasoning, and updates Validity /
+  Confidence from it. The main conversation never judges the evidence itself, since this skill
+  does not pin its model.
 - **A reproducing test** written while gathering evidence is temporary and is removed with the
   other probes; if it would serve as the fix's test, the item's plan section says so.
 - **Outcomes** — the evidence **confirms** the item → Fix & commit; **refutes** it →
@@ -519,9 +524,15 @@ conversation.
    - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
      clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
      `Working tree not clean`), then
-     gather each such item's evidence per `.claude/etc/temporary-instrumentation.md` and
-     re-evaluate it (Step 7's outcomes). Remove every probe afterwards and confirm
-     `git status --porcelain` is back to the baseline. Drop the plan section of a refuted or
+     delegate gathering and judging each such item's evidence to the `implementer` agent,
+     passing the item's claim, its Reasoning, the evidence Step 7 recorded to observe,
+     `.claude/etc/temporary-instrumentation.md`, and this instruction: remove every probe, then
+     return what was inserted and what was observed (any mock, what it replaced, and why it does
+     not affect the conclusion) and a verdict — confirms, refutes or neither. When a manual run
+     is needed (that file's §1), the agent returns the steps; ask the user for the result with
+     `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
+     Then confirm `git status --porcelain` is back to the baseline and apply the verdict
+     (Step 7's outcomes). Drop the plan section of a refuted or
      unconfirmed item and draft its reviewer reply in 8.2's form. If no section remains, end this
      URL (`No implementation plan needed`).
    - Call `EnterPlanMode`, invoke the `refine-plan` skill with the plan file path as its
@@ -570,7 +581,10 @@ conversation.
      `Not processed: run stopped` for the ones after it; when the run stops, draft each of those
      items' reply (8.2)):
      implement that item's section of the approved plan, verify per
-     `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so), and commit
+     `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so, which the
+     `implementer` agent does: it measures, judges whether the improvement is real, removes the
+     measurement code and reports the figures and its verdict, which the main conversation acts
+     on), and commit
      per `.claude/etc/per-item-commit.md` §4. On failure, revert per
      `.claude/etc/per-item-commit.md` §3, record `Verification failed: <reason>`, and draft the
      item's reply (8.2).
