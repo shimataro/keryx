@@ -74,7 +74,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `No actionable feedback` | A review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
 | URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6) |
-| URL | `Needs checkout alignment` | Step 3, or the pre-implementation check in 8.5, found a mismatch that requires a main-conversation decision before evaluation can continue |
+| URL | `Needs checkout alignment` | Step 3, or a checkout-identity check in 8.5, found a mismatch that requires a main-conversation decision before evaluation can continue |
 | Run | `Cancelled` | The user cancelled at Step 3 |
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,
@@ -446,8 +446,9 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
 
 No reply is drafted for a Fix & commit or Awaiting evidence item when the URL ends before any
 item is applied — `Working tree not clean` at 8.4 or at the check before gathering evidence,
-`Needs checkout alignment` or `PR head moved` at the 8.5 hand-off's pre-implementation checks, or
-a stale plan sent back for a re-run: a re-run evaluates those items again and drafts their
+`Needs checkout alignment` at the 8.5 hand-off's checkout-identity check before gathering
+evidence, `Needs checkout alignment` or `PR head moved` at its pre-implementation checks, or a
+stale plan sent back for a re-run: a re-run evaluates those items again and drafts their
 replies then. The stop says so, and so does the closing summary (8.7). A URL that ends before
 Step 7 has no evaluated item, so it drafts no reply at all.
 
@@ -520,10 +521,31 @@ conversation.
      dropped.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
-2. Append a **hand-off block** that tells the main conversation exactly what to do:
+2. Append a **hand-off block** that tells the main conversation exactly what to do. It runs
+   the **checkout-identity check** at two points — before gathering evidence and before the first
+   edit — with or without `--continue-unaligned`. The check passes only when all of these hold:
+   - the current branch is the branch Step 3.2 printed or — only when that branch is a version
+     branch (`v*`) — the feature branch an earlier URL of this run created with `/feature-branch`
+     before its first commit (`.claude/etc/per-item-commit.md` §4); the main conversation records
+     that branch's name when it creates it;
+   - HEAD is the evaluated HEAD Step 3.2 printed, or descends from it
+     (`git merge-base --is-ancestor <evaluated HEAD> HEAD`) and every commit in
+     `git rev-list <evaluated HEAD>..HEAD` is one this run committed (its `Committed <sha>`
+     outcomes, an earlier URL's included);
+   - unless Step 3.3 skipped the ancestry check under `--continue-unaligned`,
+     `git merge-base --is-ancestor <PR head> HEAD` succeeds, with the `PR head` SHA Step 3.1
+     printed.
+
+   Commits this run made pass it; a commit by another process or the user, a reset that discarded
+   the evaluated commit, or a branch switch fails it — the verdicts then rest on a tree that is
+   gone. On failure, commit nothing, draft no reply (8.2), and end this URL
+   (`Needs checkout alignment`).
+
+   The hand-off block's steps:
    - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
      clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
-     `Working tree not clean`), then
+     `Working tree not clean`), and run the checkout-identity check, so evidence is never
+     gathered on another tree. Then
      delegate gathering and judging each such item's evidence to the `implementer` agent,
      passing the item's claim, its Reasoning, the evidence Step 7 recorded to observe,
      `.claude/etc/temporary-instrumentation.md`, and this instruction: remove every probe, then
@@ -551,27 +573,12 @@ conversation.
    - Re-fetch the PR head with
      `gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'` and compare it with the
      `PR head` SHA Step 3.1 printed. Never re-bind it from the API here: that returns the new
-     head, and the comparison would always pass. The branch checks below accept either the
-     branch Step 3.2 printed or — only when that branch is a version branch (`v*`) — the feature
-     branch an earlier URL of this run created with `/feature-branch` before its first commit
-     (`.claude/etc/per-item-commit.md` §4); the main conversation records that branch's name when
-     it creates it. Any other branch fails the check.
-
-     First, whichever path below applies and with or without `--continue-unaligned`, check
-     `git merge-base --is-ancestor <evaluated HEAD> HEAD` (the SHA Step 3.2 printed). Commits an
-     earlier URL of this run made descend from it, so they pass; a reset during approval that
-     discarded the evaluated commit fails it. If it fails, commit nothing and end this URL
-     (`Needs checkout alignment`).
-     - **Same SHA** → still verify the current branch is one of those accepted and that
-       `git merge-base --is-ancestor <sha> HEAD` succeeds. A switch during approval can leave the
-       PR head an ancestor of HEAD while the current branch is wrong, so the status check alone
-       is not enough. If Step 3.3 skipped the ancestry check under `--continue-unaligned`, skip
-       the PR-head ancestry check here too; the evaluated-HEAD check above still applied. If any
-       check fails, commit nothing and end this URL (`Needs checkout alignment`).
+     head, and the comparison would always pass.
+     - **Same SHA** → run the checkout-identity check (above). Plan approval leaves time for a
+       commit, a reset or a branch switch, and a switch can leave the PR head an ancestor of HEAD
+       while the current branch is wrong, so the status check alone is not enough.
      - **Different SHA, but the fetched SHA is already in HEAD** (`git merge-base --is-ancestor <sha> HEAD`)
-       → still verify the current branch is one of those accepted, as above, and the
-       evaluated-HEAD check above; if either fails, end this URL (`Needs checkout alignment`).
-       If both pass, continue.
+       → run the checkout-identity check (above); if it passes, continue.
      - **Otherwise** → commit nothing and end this URL (`PR head moved`).
 
      Whichever of these checks ends this URL, draft no reply (8.2).
