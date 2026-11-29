@@ -402,7 +402,9 @@ Return a single report containing:
     `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 - A **hand-off block** that tells the main conversation exactly what to do (see
   Steps 4–8 below). The hand-off carries the `BASE_SHA` captured in Step 1 and the
-  mandatory-review findings unchanged.
+  mandatory-review findings unchanged, and tells the main conversation to re-check the
+  baseline against that `BASE_SHA` after the Step 4 approval, before the first item is
+  applied (Step 5).
 
 ### Step 4 — Confirm scope (the single gate)
 
@@ -424,6 +426,12 @@ item. Step 1's worktree check is the clean baseline.
 ### Step 5 — Apply one at a time, verified
 
 **Executed in the main conversation** per the hand-off block from Step 3.
+
+**Before the first item is applied**, re-check the baseline: `git status --porcelain`
+must print nothing, and `git rev-parse HEAD` must equal the `BASE_SHA` the hand-off
+carries. The measurements, tiers and approvals all rest on that commit, and the user may
+have edited, committed or switched branches while the Step 4 gate was open. If either
+check fails, apply nothing and ask the user to re-run `/perf-tune`.
 
 Delegate each item's application to the **`implementer` agent** — its own frontmatter pins
 `model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the

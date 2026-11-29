@@ -194,6 +194,9 @@ module's `build/reports/tests/desktopTest/`). This recorded set is the oracle
 checked in Step 4. If the baseline is **red**, stop and report — never refactor
 on top of failing tests.
 
+Also capture the branch's current commit as `BASE_SHA` (`git rev-parse HEAD`) —
+Step 4 re-checks it after the Step 3 approval, before the first batch is applied.
+
 ### Step 2 — Inventory candidates (fork)
 
 Survey the in-scope files with read-only tools (Grep / Read, plus compiler
@@ -221,6 +224,7 @@ deliberate rather than a forgotten check.
 
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
+- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 4's re-check.
 - The prioritized batch list. For each batch: category, files, why it is
   behavior-preserving, and any risk/invariant it touches.
 - A plan file written to `~/.claude/plans/refactor-{timestamp}.md` with:
@@ -233,7 +237,9 @@ Return a single report containing:
   - **Commit Strategy** — one commit per approved batch, in priority order, per
     `.claude/etc/per-item-commit.md` §4, made after that batch's verification passes.
 - A **hand-off block** that tells the main conversation exactly what to do (see
-  Steps 3–7 below).
+  Steps 3–7 below). The hand-off carries the `BASE_SHA` captured in Step 1 and tells
+  the main conversation to re-check the baseline against it after the Step 3
+  approval, before the first batch is applied (Step 4).
 
 ### Step 3 — Confirm scope (the single gate)
 
@@ -250,6 +256,12 @@ worktree check is the clean baseline.
 ### Step 4 — Apply batches (behavior-preserving, verified)
 
 **Executed in the main conversation** per the hand-off block from Step 2.
+
+**Before the first batch is applied**, re-check the baseline: `git status --porcelain`
+must print nothing, and `git rev-parse HEAD` must equal the `BASE_SHA` the hand-off
+carries. The inventory and the approval both rest on that commit, and the user may have
+edited, committed or switched branches while the Step 3 gate was open. If either check
+fails, apply nothing and ask the user to re-run `/refactor`.
 
 Delegate each batch's application to the **`implementer` agent** — its own frontmatter pins
 `model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
