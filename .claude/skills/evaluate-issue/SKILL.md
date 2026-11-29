@@ -395,7 +395,9 @@ If no item is Fix & commit, awaiting the 7.3 decision, or awaiting evidence, out
 The fork phase performs only the planning write; approval and execution are left to the main
 conversation.
 
-1. **Write the plan file** — write `~/.claude/plans/evaluate-issue-{number}.md` with:
+1. **Write the plan file** — write `~/.claude/plans/evaluate-issue-{number}.md` for a bare issue
+   URL, or `~/.claude/plans/evaluate-issue-{number}-{comment_id}.md` for a URL with a focus
+   comment, so two focus comments on one issue never overwrite each other's plan. It holds:
    - **Context** — what the issue asks for and why it is being done.
    - **One section per Fix & commit item, per item awaiting the 7.3 decision and per item
      awaiting evidence**, in item order:
