@@ -1,6 +1,6 @@
 ---
 name: audit-claude-config
-description: Audit configuration under `.claude/`. Inspect CLAUDE.md, rules, skills (SKILL.md), subagents (agents/*.md), etc/ shared fragments, and settings(.local).json for outdated / incorrect / ambiguous / redundant / missing descriptions, files to add or remove, content that should be split from CLAUDE.md into rules/, role changes (rules↔skills↔agents), and model and effort assignments, then output recommended fixes with rationale. Invoke explicitly with /audit-claude-config. Also triggered by phrases like "review .claude", "audit settings/rules/skills/subagents".
+description: Audit configuration under `.claude/`. Inspect CLAUDE.md, rules, skills (SKILL.md), subagents (agents/*.md), etc/ shared fragments, and settings(.local).json for outdated / incorrect / ambiguous / redundant / missing descriptions, files to add or remove, content that should be split from CLAUDE.md into rules/, role changes (rules↔skills↔agents), and model and effort assignments, then output recommended fixes with rationale. Invoke explicitly with /audit-claude-config [<restrictions>] — e.g. files or directories to leave unread. Also triggered by phrases like "review .claude", "audit settings/rules/skills/subagents".
 model: opus
 effort: medium
 context: fork
@@ -18,10 +18,21 @@ cross-checking against the current source code**, then output recommended fixes 
 > fixes applied during it. Anything done with the report afterwards runs in the user's own
 > session.
 
+> **Restrictions travel as arguments.** The fork does not receive the conversation, so an exclusion
+> or limit agreed there (e.g. "don't read `settings.local.json`", "only `skills/`") reaches it only
+> as the skill's arguments (`$ARGUMENTS`). When Claude invokes this skill, it must put every agreed
+> restriction in the arguments. When the user types `/audit-claude-config` directly, the fork has
+> no way to learn of a restriction from the conversation — include it in the arguments then too.
+
 ## Process
 
-1. List and read every file under `.claude/` (`find .claude -type f`). Also check whether `CLAUDE.md`
-   exists separately at the repository root.
+0. **Apply restrictions before reading anything.** If `$ARGUMENTS` names restrictions, drop the
+   excluded files from the `find .claude -type f` listing and **never read an excluded file** —
+   no `Read`, and no `grep` or `cat` over it — not even to check one point. Name each exclusion in the report, and report every check that
+   depends on an excluded file — such as the `settings.json` / `settings.local.json` split below —
+   as "not verified (excluded by the user)".
+1. List and read every file under `.claude/` (`find .claude -type f`), except those step 0
+   excluded. Also check whether `CLAUDE.md` exists separately at the repository root.
 2. **Back up every claim against the current source** (see Verification points below). Do not guess
    "correct / outdated".
 3. Summarize findings per category below and write **recommended fixes with rationale**. Write "none" when there is nothing to report.
@@ -62,7 +73,7 @@ cross-checking against the current source code**, then output recommended fixes 
   `LICENSES_URL`, count of `.sq`/`.sqm` files).
 - **Alignment with official best practices**:
   - Keep `CLAUDE.md` concise. Consider **converting large domain-specific guides (hundreds of lines) into on-demand skills** rather than importing them constantly (saves context when only loaded for related work).
-  - Check whether the split between `settings.json` (shared, committed) and `settings.local.json` (personal, gitignored) is appropriate (safe shared permissions in the former, machine-specific / personal permissions in the latter).
+  - Check whether the split between `settings.json` (shared, committed) and `settings.local.json` (personal, gitignored) is appropriate (safe shared permissions in the former, machine-specific / personal permissions in the latter). If step 0 excluded either file, do not read it for this check; report the check as not verified.
   - Skill `SKILL.md` frontmatter should have a `name` and a sufficiently specific `description` for launch detection.
   - Subagent frontmatter should have `name`/`description`/plus `tools`/`model`/`effort` when needed.
 - **Model policy**: Both subagents (`agents/*.md`) and skills (`SKILL.md`) set `model:` and `effort:`
