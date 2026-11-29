@@ -178,8 +178,9 @@ divider policy, article card style, flat native-feel components, dialog rules).
 Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
-(or clobbered by a revert during) a later batch's commit. Then run the tests —
-or invoke the **`build` skill**:
+(or clobbered by a revert during) a later batch's commit. Right after that check,
+**before running anything**, note the current commit (`git rev-parse HEAD`). Then
+run the tests — or invoke the **`build` skill**:
 
 ```bash
 ./gradlew :shared:desktopTest :composeApp:desktopTest
@@ -194,8 +195,11 @@ module's `build/reports/tests/desktopTest/`). This recorded set is the oracle
 checked in Step 4. If the baseline is **red**, stop and report — never refactor
 on top of failing tests.
 
-Also capture the branch's current commit as `BASE_SHA` (`git rev-parse HEAD`) —
-Step 4 re-checks it after the Step 3 approval, before the first batch is applied.
+Once the tests have finished, re-check: `git status --porcelain` must still print
+nothing, and `git rev-parse HEAD` must still equal the commit noted before the run.
+If either differs, the baseline does not belong to one commit — stop and report it
+as not established. Otherwise record the noted commit as `BASE_SHA` — Step 4
+re-checks it after the Step 3 approval, before the first batch is applied.
 
 ### Step 2 — Inventory candidates (fork)
 

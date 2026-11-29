@@ -283,7 +283,9 @@ headroom:
 Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
-(or clobbered by a revert during) a later item's commit. Then run the tests —
+(or clobbered by a revert during) a later item's commit. Right after that check,
+**before running anything**, note the current commit (`git rev-parse HEAD`) and the
+current branch (`git branch --show-current`). Then run the tests —
 or invoke the **`build` skill**:
 
 ```bash
@@ -298,11 +300,15 @@ module's `build/reports/tests/desktopTest/`). Do not take a count from any doc.
 If the baseline is **red**, stop and report — never optimize on top of failing
 tests.
 
-Also capture the branch's current commit as `BASE_SHA` (`git rev-parse
-HEAD`) — Step 8 needs it to review the accumulated per-item commits, since
-by then the working tree itself will be clean — and the current branch as
-`BASE_BRANCH` (`git branch --show-current`). `BASE_BRANCH` is the **run's branch**
-of `.claude/etc/per-item-commit.md` §1, checked before every commit.
+Once the tests have finished, re-check: `git status --porcelain` must still print
+nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equal
+what was noted before the run. If any differs, the baseline does not belong to one
+commit — stop and report it as not established. Otherwise record the noted commit
+as `BASE_SHA` — Step 8 needs it to review the accumulated per-item commits, since
+by then the working tree itself will be clean — and the noted branch as
+`BASE_BRANCH`. `BASE_BRANCH` is the **run's branch** of
+`.claude/etc/per-item-commit.md` §1, checked before every commit. Step 2 measures
+on this same commit and re-checks it once more at its end.
 
 ### Step 2 — Measure (never guess) (fork)
 
@@ -366,6 +372,11 @@ permanent tests (CLAUDE.md constraint #7) — the keep decision
 here in Step 2 is removed like any other probe; Step 5 adds the test back as part
 of the change, without the `TEMP-INSTRUMENTATION` marker, keeps it through Step
 5's measurement cleanup, and commits it with the item.
+
+**When the measurements are done** and every probe is removed, repeat Step 1's
+re-check against `BASE_SHA` and `BASE_BRANCH`: a clean `git status --porcelain`,
+the same branch, the same HEAD. If any differs, the measurements do not rest on
+`BASE_SHA` — stop and report the baseline as not established.
 
 ### Step 3 — Inventory, tier, and gate the candidates (fork)
 
