@@ -522,17 +522,22 @@ conversation.
      branch an earlier URL of this run created with `/feature-branch` before its first commit
      (`.claude/etc/per-item-commit.md` §4); the main conversation records that branch's name when
      it creates it. Any other branch fails the check.
+
+     First, whichever path below applies and with or without `--continue-unaligned`, check
+     `git merge-base --is-ancestor <evaluated HEAD> HEAD` (the SHA Step 3.2 printed). Commits an
+     earlier URL of this run made descend from it, so they pass; a reset during approval that
+     discarded the evaluated commit fails it. If it fails, commit nothing and end this URL
+     (`Needs checkout alignment`).
      - **Same SHA** → still verify the current branch is one of those accepted and that
        `git merge-base --is-ancestor <sha> HEAD` succeeds. A switch during approval can leave the
        PR head an ancestor of HEAD while the current branch is wrong, so the status check alone
-       is not enough. If Step 3.3 skipped the ancestry check under `--continue-unaligned`, check
-       `git merge-base --is-ancestor <evaluated HEAD> HEAD` (the SHA Step 3.2 printed) in its
-       place, so the approved override is honored while a reset of HEAD during approval is still
-       caught. If either check fails, commit nothing and end this URL
-       (`Needs checkout alignment`).
+       is not enough. If Step 3.3 skipped the ancestry check under `--continue-unaligned`, skip
+       the PR-head ancestry check here too; the evaluated-HEAD check above still applied. If any
+       check fails, commit nothing and end this URL (`Needs checkout alignment`).
      - **Different SHA, but the fetched SHA is already in HEAD** (`git merge-base --is-ancestor <sha> HEAD`)
-       → still verify the current branch is one of those accepted, as above; if it is not,
-       end this URL (`Needs checkout alignment`). If it is, continue.
+       → still verify the current branch is one of those accepted, as above, and the
+       evaluated-HEAD check above; if either fails, end this URL (`Needs checkout alignment`).
+       If both pass, continue.
      - **Otherwise** → commit nothing and end this URL (`PR head moved`).
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
      except a branch mismatch at commit, which ends the run per
