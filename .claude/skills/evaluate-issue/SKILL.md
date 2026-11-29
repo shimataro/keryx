@@ -63,8 +63,8 @@ Every place that reports a result uses only these labels — plus the suffix
 | Scope | Label | When |
 | --- | --- | --- |
 | Item | `Answered` | A question answered with a drafted reply (Step 6) |
-| Item | `Needs info` | The issue lacks what is needed to judge the item; the reply asks for it (Steps 5–7) |
-| Item | `Not valid` | The premise is wrong (7.1), or the request is not worth doing (7.2) |
+| Item | `Needs info` | The issue lacks what is needed to judge the item; the reply asks for it (Steps 5–7), or the evidence gathered at 9.2 settled nothing |
+| Item | `Not valid` | The premise is wrong (7.1), the request is not worth doing (7.2), or the evidence gathered at 9.2 refuted it |
 | Item | `Already resolved` | Already implemented, fixed, or a duplicate (7.1) |
 | Item | `Declined by user` | A spec-changing item the user chose not to adopt (8.2) |
 | Item | `Committed <sha>` | Fixed, verified and committed (9.4) |
@@ -268,11 +268,12 @@ whether it is worth doing.
 - **Not valid** — the item rests on a misunderstanding of how the app behaves.
 - **Bug reports** — confirm the bug exists by reproducing it. The fork phase is read-only and
   inserts no temporary code and creates no test files, so start with code-trace confirmation. If
-  runtime evidence is required to reach a verdict, record that in the item's Reasoning and have
-  the hand-off instruct the main conversation to gather it per
-  `.claude/etc/temporary-instrumentation.md` before the verdict is final and before plan approval
-  — evidence that refutes the item keeps it out of the plan. A bug that cannot be confirmed stays
-  `Needs info` (the reply asks for what would reproduce it), not a fix.
+  runtime evidence is required to reach a verdict, mark the item **Awaiting evidence**: its
+  Reasoning records the evidence that would settle it — what to observe, and where. The 9.2
+  hand-off has the main conversation gather it per `.claude/etc/temporary-instrumentation.md`
+  before the verdict is final and before plan approval (8.2) — evidence that refutes the item
+  keeps it out of the plan. A bug that cannot be confirmed stays `Needs info` (the reply asks for
+  what would reproduce it), not a fix.
 
 `Already resolved` and `Not valid` end the item: its reasoning and reply say why.
 
@@ -299,10 +300,11 @@ than working from memory.
 Record **Validity** (Valid / Invalid / Partially Valid), **Confidence** (High / Medium / Low, as
 defined in `.claude/etc/review/common.md` §6) and **Reasoning**. A point whose Confidence is
 Medium or Low — whatever its Validity — must be backed by evidence before the verdict is final.
-Because the fork phase is read-only, the fork records what evidence is needed and the hand-off
-has the main conversation gather it per `.claude/etc/temporary-instrumentation.md` before plan
-approval. Evidence that can neither confirm nor refute the point leaves the item unconfirmed:
-its outcome is `Needs info`, and no fix rests on it.
+Because the fork phase is read-only, the fork marks the item **Awaiting evidence**: its Reasoning
+records the evidence that would settle it — what to observe, and where — and the 9.2 hand-off has
+the main conversation gather it per `.claude/etc/temporary-instrumentation.md` before plan
+approval (8.2). Evidence that can neither confirm nor refute the point leaves the item
+unconfirmed: its outcome is `Needs info`, and no fix rests on it.
 
 An Invalid request is `Not valid`. A Partially Valid one proceeds with only its valid part, and
 its reply says which part and why.
@@ -328,8 +330,9 @@ Before any action, print one table with a row per item, in item order:
   item of one issue is fine.
 - **Summary** — a one-line paraphrase, not a quote.
 - **Verdict** — the item's outcome so far (`Answered`, `Needs info`, `Not valid`,
-  `Already resolved`) or its Validity.
-- **Next action** — **Fix & commit**, **Awaiting decision** or **No action needed**.
+  `Already resolved`) or its Validity (provisional for an item awaiting evidence).
+- **Next action** — **Fix & commit**, **Awaiting decision**, **Awaiting evidence** or
+  **No action needed**.
 
 Then print each item's detail block:
 
@@ -347,20 +350,30 @@ Then print each item's detail block:
 [Analysis, citing files, lines and docs; the perspectives applied (7.2); any evidence gathered.]
 ```
 
-#### 8.2 — Decisions delegated to the main conversation
+#### 8.2 — Decisions and evidence delegated to the main conversation
 
-If any item is awaiting a decision, list all of them in a **hand-off block** at the end of the
-report. For each, give your recommendation first and its grounds. The main conversation must use
-`AskUserQuestion` to ask the user: **Adopt** → Fix & commit; **Decline** → `Declined by user`.
+If any item is awaiting a decision or awaiting evidence, list all of them in a **hand-off block**
+at the end of the report.
+
+- **Awaiting a decision** — give your recommendation first and its grounds. The main
+  conversation must use `AskUserQuestion` to ask the user: **Adopt** → Fix & commit;
+  **Decline** → `Declined by user`.
+- **Awaiting evidence** — name the evidence to gather (what to observe, and where), and point to
+  `.claude/etc/temporary-instrumentation.md` for how. The main conversation gathers it at the
+  step 9.2 names, then re-evaluates the item: the evidence **confirms** it → Fix & commit (an item
+  also awaiting the 7.3 decision still goes through that decision); **refutes** it → `Not valid`;
+  **neither confirms nor refutes** it → `Needs info`.
 
 #### 8.3 — Reply drafts
 
-Output a suggested reply for every item that is not Fix & commit — including `Needs info` (what
-is missing). Several items of one issue may share one reply, covering each of them.
+Output a suggested reply for every item that is not Fix & commit and not awaiting evidence —
+including `Needs info` (what is missing). Several items of one issue may share one reply,
+covering each of them.
 
 A Fix & commit item gets no reply here: until its plan is approved and its fix verified, a reply
 promising the change could turn out false. Its reply is drafted once its outcome is known, in
-the same form.
+the same form. Likewise an item awaiting evidence gets no reply until the evidence settles it
+(9.2).
 
 - Write it in the language of the author's own text; if that cannot be confidently identified,
   use English.
@@ -374,7 +387,8 @@ the same form.
 - Below the block, suggest labels from the repository's set (`question`, `enhancement`, `bug`,
   `documentation`, `duplicate`, `wontfix`, `invalid`) and whether the issue can be closed.
 
-If no item is Fix & commit **and none is awaiting the 7.3 decision**, output `No implementation plan is needed.` and go to Step 10.
+If no item is Fix & commit, awaiting the 7.3 decision, or awaiting evidence, output
+`No implementation plan is needed.` and go to Step 10.
 
 ### Step 9 — Plan and hand-off (fork writes the file; main conversation approves and implements)
 
@@ -383,20 +397,29 @@ conversation.
 
 1. **Write the plan file** — write `~/.claude/plans/evaluate-issue-{number}.md` with:
    - **Context** — what the issue asks for and why it is being done.
-   - **One section per Fix & commit item and per item awaiting the 7.3 decision**, in item order:
+   - **One section per Fix & commit item, per item awaiting the 7.3 decision and per item
+     awaiting evidence**, in item order:
      **Files to modify**, **Changes** (concrete actions) and **Verification** (tests, build
      targets, manual checks). Tests follow CLAUDE.md constraint #7 and `docs/testing.md`; a doc
      change updates both the English and the `.ja.md` file, and a string change both `values/`
      and `values-ja/` `strings.xml`. For an item whose evidence came from temporary instrumentation
      and whose effect is measurable, add "re-measure per 9.4". Sections for 7.3-decision items are
      marked pending that decision: adopted, they proceed like a Fix & commit item; declined, their
-     section is dropped.
+     section is dropped. Sections for awaiting-evidence items are likewise marked pending that
+     evidence: confirmed, they proceed like a Fix & commit item; refuted or unconfirmed, their
+     section is dropped (9.2).
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, after that item's verification passes.
 2. **Hand-off block** — append a block that tells the main conversation exactly what to do:
    - Check `git status --porcelain`. If it prints anything, warn and stop this URL
      (`Working tree not clean`) before any edit — the clean result is the baseline for the
      re-check right before the first edit.
+   - For each item awaiting evidence (8.2), gather the evidence per
+     `.claude/etc/temporary-instrumentation.md`, removing every probe afterwards so
+     `git status --porcelain` is back to the baseline, and re-evaluate the item (8.2's outcomes).
+     Drop the plan section of a refuted (`Not valid`) or unconfirmed (`Needs info`) item and give
+     it its reply in 8.3's form. If no section remains, output
+     `No implementation plan is needed.` and go to Step 10.
    - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
      the files it plans to modify and the anchors its Changes cite — against the current tree.
      If those commits have changed them, do not approve the stale plan; re-run `/evaluate-issue`
