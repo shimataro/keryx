@@ -14,8 +14,9 @@ context: fork
 > for the fork phase — the baseline, the measurements, the candidate inventory and the mandatory
 > review gate. The approved items are applied in the main conversation on the session's model,
 > which this frontmatter does not pin: each item's change is delegated to the opus-pinned
-> `implementer` agent, and the Step 3 and Step 8 reviews dispatch the `review-*` agents, each
-> pinned by its own frontmatter.
+> `implementer` agent and its tests to the opus-pinned `test-writer` agent, and the Step 3 and
+> Step 8 reviews dispatch the `review-*` agents, each pinned by its own frontmatter.
+> Verification, reverts and commit decisions stay in the main conversation.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–3** only: it establishes a
@@ -468,8 +469,9 @@ Changed logic in `domain/`, `data/`, or a ViewModel needs a test (#7). For
 performance work, the valuable tests are **semantic-equivalence** tests: a batched
 query returns the same rows in the same order as the loop it replaced; a
 parallelized refresh still serializes its writes; an optimistic display still
-dispatches its persisted write. Delegate to the **`test-writer` agent** if useful
-and follow `docs/testing.md`.
+dispatches its persisted write. Delegate the writing to the **`test-writer` agent**
+(its frontmatter pins `model: opus`), following `docs/testing.md`; running the tests
+and judging the result stay in Step 5's loop in the main conversation.
 
 **Never assert on wall-clock timings** — those tests are flaky by construction.
 
