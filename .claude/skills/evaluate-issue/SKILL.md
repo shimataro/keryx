@@ -457,7 +457,9 @@ conversation.
    - For each Fix & commit item in order (one item's failure never stops the rest, except a
      branch mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
      step 2 — `Branch mismatch` for that item, `Not processed: run stopped` for the ones after
-     it), implement that item's section of the plan only, following `.claude/CLAUDE.md`, then verify per
+     it; when the run stops, draft for each of those items the same reply as for a
+     `Verification failed` item below), implement that item's section of the plan only,
+     following `.claude/CLAUDE.md`, then verify per
      `.claude/etc/per-item-commit.md` §2 — re-measuring first when the plan says so
      (`.claude/etc/temporary-instrumentation.md` §4) — then the item's planned Verification, at
      minimum `./gradlew build` or the narrowest test target that clearly covers the change. On
