@@ -69,6 +69,8 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Declined by user` | A spec-changing item the user chose not to adopt (8.2) |
 | Item | `Committed <sha>` | Fixed, verified and committed (9.4) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.4) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.4) |
+| Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (9.4) |
 | Item / URL | `Plan rejected` | The user rejected the plan (9.3) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 9.1 or 9.4 |
 | URL | `Invalid URL` | Step 2 |
@@ -435,8 +437,10 @@ conversation.
    - After approval, right before the first edit re-run `git status --porcelain` and confirm it
      still matches the baseline; if not, commit nothing and end this URL
      (`Working tree not clean`).
-   - For each Fix & commit item in order (one item's failure never stops the rest), implement
-     that item's section of the plan only, following `.claude/CLAUDE.md`, then verify per
+   - For each Fix & commit item in order (one item's failure never stops the rest, except a
+     branch mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
+     step 2 — `Branch mismatch` for that item, `Not processed: run stopped` for the ones after
+     it), implement that item's section of the plan only, following `.claude/CLAUDE.md`, then verify per
      `.claude/etc/per-item-commit.md` §2 — re-measuring first when the plan says so
      (`.claude/etc/temporary-instrumentation.md` §4) — then the item's planned Verification, at
      minimum `./gradlew build` or the narrowest test target that clearly covers the change. On

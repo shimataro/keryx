@@ -61,7 +61,8 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    any untracked file it created — and confirm `git status --porcelain` is back to the baseline,
    so nothing of it reaches the next item.
 4. Make **no commit** for it. Record the reason for the caller's closing summary and move on to
-   the next item — one item's failure never stops the rest.
+   the next item — one item's failure never stops the rest (the one exception is a branch
+   mismatch, §4 step 2, which ends the run).
 
 ## 4. Commit
 
@@ -69,8 +70,11 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    `.claude/etc/temporary-instrumentation.md` §3 and confirm it prints nothing **before staging
    anything**.
 2. Confirm the current branch is the run's branch (§1) or the feature branch created in step 3 of
-   this run. If neither, make no commit, stop the commit flow, and report the mismatch for the
-   caller's closing summary — the item's changes stay uncommitted for the caller to decide.
+   this run. If neither, make no commit for this item and **end the run**: the caller applies no
+   further item, since every later commit would fail the same check. Leave this item's changes
+   uncommitted — reverting them would throw away verified, approved work — and record the mismatch
+   (the expected and the current branch) and the items left unprocessed for the caller's closing
+   summary; what to do with the uncommitted changes is the user's decision.
 3. If this is the run's first commit and the current branch is a version branch (`v*`), run
    `/feature-branch` now, with this item's changes still uncommitted. The skill infers the branch
    name from those changes, which do not exist yet at the start of the run; `git switch -c` carries

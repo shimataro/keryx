@@ -61,6 +61,8 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Committed <sha>` | Fixed, verified and committed (8.6) |
 | Item | `No action needed` | Invalid, valid but needing no code change, unconfirmed (Step 7), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
+| Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4 or 8.6 |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
@@ -511,7 +513,10 @@ conversation.
        → still verify the current branch is one of those accepted, as above; if it is not,
        end this URL (`Needs checkout alignment`). If it is, continue.
      - **Otherwise** → commit nothing and end this URL (`PR head moved`).
-   - For each **Fix & commit** item, in item order (one item's failure never stops the rest):
+   - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
+     except a branch mismatch at commit, which ends the run per
+     `.claude/etc/per-item-commit.md` §4 step 2 — `Branch mismatch` for that item,
+     `Not processed: run stopped` for the ones after it):
      implement that item's section of the approved plan, verify per
      `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so), and commit
      per `.claude/etc/per-item-commit.md` §4.
