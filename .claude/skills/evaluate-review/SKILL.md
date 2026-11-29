@@ -133,7 +133,8 @@ into a shell variable and only ever use the variable, never the retyped name.
 
    If this fails (e.g. network error, bad credentials), output a warning and proceed to Step 4.
 2. Get the current local branch with `git branch --show-current`, print it, and save it for the
-   8.5 hand-off. If the directory is not a git repository, output a warning and proceed to Step 4.
+   8.5 hand-off. Also print `git rev-parse HEAD` as the **evaluated HEAD**, saved for the same
+   hand-off. If the directory is not a git repository, output a warning and proceed to Step 4.
 3. If the `--continue-unaligned` flag was recorded in Step 1, report which checkout-alignment
    check is being skipped (branch mismatch, or PR head not an ancestor of HEAD), include the usual
    warning, and continue with the evaluation for this run only. The guard is unchanged for runs
@@ -497,7 +498,10 @@ conversation.
      - **Same SHA** → still verify the current branch matches the one Step 3.2 printed and that
        `git merge-base --is-ancestor <sha> HEAD` succeeds. A switch during approval can leave the
        PR head an ancestor of HEAD while the current branch is wrong, so the status check alone
-       is not enough. If either check fails, commit nothing and end this URL
+       is not enough. If Step 3.3 skipped the ancestry check under `--continue-unaligned`, check
+       `git merge-base --is-ancestor <evaluated HEAD> HEAD` (the SHA Step 3.2 printed) in its
+       place, so the approved override is honored while a reset of HEAD during approval is still
+       caught. If either check fails, commit nothing and end this URL
        (`Needs checkout alignment`).
      - **Different SHA, but the fetched SHA is already in HEAD** (`git merge-base --is-ancestor <sha> HEAD`)
        → still verify the current branch matches the one Step 3.2 printed as above; if it does not,
