@@ -201,7 +201,9 @@ nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equ
 what was noted before the run. If any differs, the baseline does not belong to one
 commit — stop and report it as not established. Otherwise record the noted commit
 as `BASE_SHA` and the noted branch as `BASE_BRANCH` — Step 4 re-checks both after
-the Step 3 approval, before the first batch is applied. `BASE_BRANCH` is the
+the Step 3 approval, before the first batch is applied, and Step 7 needs `BASE_SHA`
+to review the accumulated per-batch commits, since by then the working tree itself
+will be clean. `BASE_BRANCH` is the
 **run's branch** of `.claude/etc/per-item-commit.md` §1, checked before every
 commit.
 
@@ -232,8 +234,8 @@ deliberate rather than a forgotten check.
 
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
-- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`) and the `BASE_BRANCH` captured
-  with it, for Step 4's checks.
+- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 4's checks and Step 7's
+  `git diff "$BASE_SHA" HEAD`, and the `BASE_BRANCH` captured with it, for Step 4's checks.
 - The prioritized batch list. For each batch: category, files, why it is
   behavior-preserving, and any risk/invariant it touches.
 - A plan file written to `~/.claude/plans/refactor-{timestamp}.md` with:
@@ -365,10 +367,13 @@ of every doc.
 
 **Executed in the main conversation** after Step 4–6 finish.
 
-Optionally review the accumulated diff (`git diff`) for constraint violations
-before finishing. Launch these five specialist agents **in parallel, in one
-message** — not the `reviewer` orchestrator, whose dispatch table would also pull
-in perspectives a behavior-preserving refactor cannot affect:
+Optionally review the accumulated changes (`git diff "$BASE_SHA" HEAD`, using the
+`BASE_SHA` captured in Step 1 and carried by the hand-off) for constraint violations
+before finishing — that range, not a plain `git diff`, which shows nothing once every
+batch has committed itself, is the one each specialist reviews. Launch these five
+specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
+whose dispatch table would also pull in perspectives a behavior-preserving refactor
+cannot affect:
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-verification`**, **`review-state-consistency`** — the last because
 splitting a composable moves `remember`/`rememberSaveable` across a new function
