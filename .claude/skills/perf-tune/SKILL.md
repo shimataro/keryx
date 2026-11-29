@@ -26,6 +26,15 @@ context: fork
 > conversation** after it receives the report, following the hand-off instructions at the end of
 > the fork's output.
 
+> **Default scope is a starting point.** When `/perf-tune` is invoked without a path argument, the
+> fork phase sweeps the default scope listed below. That sweep is a proposal. If the main
+> conversation has already agreed on a target that maps to a path, it is passed as the skill
+> argument so the fork phase inventories exactly that path. A target that maps to no path (e.g.
+> startup speed, how one screen feels) cannot narrow the fork's sweep, so the main conversation
+> applies it at the Step 4 gate instead: candidates outside the agreed target are marked as such
+> and left out of the approval by default. An agreed target is never silently widened back to the
+> default.
+
 Make Keryx faster **without ever trading away durability, security, or observable
 behavior**. Every change must be justified by a measurement taken before it, and
 confirmed by the same measurement after it. This is the deliberate optimization
@@ -416,7 +425,10 @@ batches. Take Red items **one at a time**, each with its impact and every associ
 finding shown. Proceed with only what was approved. If the list contains any Yellow/Red
 item, Step 3's mandatory review must have completed first — this gate is downstream of
 that one, not a substitute for it. A candidate with an unresolved integrity finding is
-not approved unless that finding was shown.
+not approved unless that finding was shown. If the conversation agreed on a target the fork's
+path scope could not express (see "Default scope is a starting point" above), mark every
+candidate outside that target as such and leave it out of the approval unless the user opts it
+in.
 
 Each of these approvals is also its item's **one-time run confirmation**
 (`.claude/etc/per-item-commit.md` §1): the bulk Green/Yellow approval covers
