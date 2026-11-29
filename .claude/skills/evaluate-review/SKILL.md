@@ -74,7 +74,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `No actionable feedback` | A review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
 | URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6) |
-| URL | `Needs checkout alignment` | Step 3, or a checkout-identity check in 8.5, found a mismatch that requires a main-conversation decision before evaluation can continue |
+| URL | `Needs checkout alignment` | Step 3 or an 8.5 checkout-identity check found a mismatch the main conversation must decide on |
 | Run | `Cancelled` | The user cancelled at Step 3 |
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,

@@ -91,7 +91,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `Not in this issue` | The linked comment belongs to another issue (Step 4) |
 | URL | `Fetch failed: <reason>` | A Step 4 request failed |
 | URL | `Cancelled` | The user cancelled at Step 3 |
-| URL | `Needs checkout alignment` | Step 3, or a checkout-identity check in 9.2, found a mismatch that requires a main-conversation decision before evaluation can continue |
+| URL | `Needs checkout alignment` | Step 3 or a 9.2 checkout-identity check found a mismatch the main conversation must decide on |
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,
 and continue with the next URL at Step 2. After the last URL, print the cross-URL summary

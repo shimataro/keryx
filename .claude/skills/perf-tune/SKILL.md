@@ -396,10 +396,9 @@ the review target, and tell each specialist that these proposed changes stand in
 "changed files" of `.claude/etc/review/common.md` §2: it judges applicability and
 findings against them and the code they would touch, not against the working-tree diff,
 which is empty at this point (Step 2's re-check). This must complete before the report
-is returned. It is not
-optional, unlike a Green-only list: Green is integrity-irrelevant by this file's own
-tier definition (see "Risk tiers" above), so a candidate set with no Yellow/Red item
-skips this gate entirely. Do **not** call `review-performance` — you are the
+is returned. It is not optional, unlike a Green-only list: Green is integrity-irrelevant
+by this file's own tier definition (see "Risk tiers" above), so a candidate set with no
+Yellow/Red item skips this gate entirely. Do **not** call `review-performance` — you are the
 performance analysis; what you need from review is whether the ground you are about
 to touch is load-bearing. `review-state-consistency` is on the list because
 narrowing a query, memoizing a derived list, or changing a flow's sharing strategy
