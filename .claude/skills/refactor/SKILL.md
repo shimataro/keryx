@@ -235,7 +235,8 @@ deliberate rather than a forgotten check.
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
 - The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 4's checks and Step 7's
-  `git diff "$BASE_SHA" HEAD`, and the `BASE_BRANCH` captured with it, for Step 4's checks.
+  `git diff "$BASE_SHA" HEAD` (or, after a branch-mismatch stop, `git diff "$BASE_SHA"
+  <last committed sha>`), and the `BASE_BRANCH` captured with it, for Step 4's checks.
 - The prioritized batch list. For each batch: category, files, why it is
   behavior-preserving, and any risk/invariant it touches.
 - A plan file written to `~/.claude/plans/refactor-{timestamp}.md` with:
@@ -370,7 +371,14 @@ of every doc.
 Optionally review the accumulated changes (`git diff "$BASE_SHA" HEAD`, using the
 `BASE_SHA` captured in Step 1 and carried by the hand-off) for constraint violations
 before finishing — that range, not a plain `git diff`, which shows nothing once every
-batch has committed itself, is the one each specialist reviews. Launch these five
+batch has committed itself, is the one each specialist reviews. That holds for a run
+that completed. When the run stopped on a branch mismatch
+(`.claude/etc/per-item-commit.md` §4 step 2), HEAD may be on another branch, so review two
+targets instead, labelled, and give each specialist both: (a) the committed batches as
+`git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
+skipped when none committed — and (b) the retained uncommitted batch, from `git diff` plus
+the untracked files `git status --porcelain` lists, noting that it is shown against the
+current HEAD rather than the last committed batch. Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
 cannot affect:
@@ -399,6 +407,9 @@ message to produce here — finish by outputting the closing summary (see
   test set is intact (e.g. "all baseline tests pass, 0 failures, N added").
 - Any doc files updated for consistency (Step 6) — which file and what drifted.
 - Anything deferred or skipped, with the reason.
+- If the run stopped on a branch mismatch: the expected and the current branch, the batch left
+  uncommitted, the batches left unprocessed (`.claude/etc/per-item-commit.md` §4 step 2), and
+  which diff ranges Step 7's review covered.
 - A **"Performance opportunities (report-only, not applied)"** list — each item:
   location + the suspected speed/memory win + why it was left out
   (behavior-affecting / needs a benchmark / on a protected hot path). This is the

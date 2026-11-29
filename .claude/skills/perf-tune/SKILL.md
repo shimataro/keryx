@@ -413,7 +413,8 @@ hide a gap").
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
 - The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 8's
-  `git diff "$BASE_SHA" HEAD`, and the `BASE_BRANCH` captured with it, for Step 5's checks.
+  `git diff "$BASE_SHA" HEAD` (or, after a branch-mismatch stop, `git diff "$BASE_SHA"
+  <last committed sha>`), and the `BASE_BRANCH` captured with it, for Step 5's checks.
 - The tiered, prioritized candidate list. For each candidate: axis, tier, location,
   measured baseline, suspected win, integrity/sync-compatibility impact (Red only),
   both sides of the trade (axis-2 only).
@@ -558,7 +559,14 @@ review of every Yellow/Red candidate before it was applied. What this step catch
 instead is **interaction effects across the accumulated diff**: something that only
 becomes a problem once several independently-fine items are combined. Optionally
 review the accumulated changes (`git diff "$BASE_SHA" HEAD`, using the `BASE_SHA`
-captured in Step 1 and carried by the hand-off) for invariants broken by the optimization. Launch
+captured in Step 1 and carried by the hand-off) for invariants broken by the optimization.
+That range holds for a run that completed. When the run stopped on a branch mismatch
+(`.claude/etc/per-item-commit.md` §4 step 2), HEAD may be on another branch, so review two
+targets instead, labelled, and give each specialist both: (a) the committed items as
+`git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
+skipped when none committed — and (b) the retained uncommitted item, from `git diff` plus
+the untracked files `git status --porcelain` lists, noting that it is shown against the
+current HEAD rather than the last committed item. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
 parallel — `review-concurrency` matters here specifically because performance work
@@ -593,6 +601,9 @@ produce here — finish by outputting the closing summary (see `## How to report
 - For any applied Red change: the sync-compatibility impact (`user_version`
   change and what older devices will do).
 - Docs updated — naming both languages of each pair.
+- If the run stopped on a branch mismatch: the expected and the current branch, the item left
+  uncommitted, the items left unprocessed (`.claude/etc/per-item-commit.md` §4 step 2), and
+  which diff ranges Step 8's review covered.
 - Anything deferred, with the reason (integrity risk / no measurable win /
   schema-compatibility cost not worth it / not worth overturning an existing
   deliberate trade).
