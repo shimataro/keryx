@@ -413,6 +413,13 @@ and an item awaiting the 7.3 decision none until the user has decided (9.2).
 - Below the block, suggest labels from the repository's set (`question`, `enhancement`, `bug`,
   `documentation`, `duplicate`, `wontfix`, `invalid`) and whether the issue can be closed.
 
+No Fix & commit item, item awaiting evidence or item awaiting the 7.3 decision gets a reply
+when the URL ends before any item is applied — `Working tree not clean` at 9.2's first check,
+`Needs checkout alignment` at its pre-implementation branch check, or a stale plan sent back for
+a re-run: a re-run evaluates those items again and drafts their replies then. The stop says so,
+and so does the closing summary (Step 10). A URL that ends before Step 5 has no item, so it
+drafts no reply at all.
+
 If no item is Fix & commit, awaiting the 7.3 decision, or awaiting evidence, output
 `No implementation plan is needed.` and go to Step 10.
 
@@ -439,9 +446,9 @@ conversation.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, after that item's verification passes.
 2. **Hand-off block** — append a block that tells the main conversation exactly what to do:
-   - Check `git status --porcelain`. If it prints anything, warn and stop this URL
-     (`Working tree not clean`) before any edit — the clean result is the baseline for the
-     re-check right before the first edit.
+   - Check `git status --porcelain`. If it prints anything, warn, draft no reply (8.3), and stop
+     this URL (`Working tree not clean`) before any edit — the clean result is the baseline for
+     the re-check right before the first edit.
    - For each item awaiting evidence (8.2), gather the evidence per
      `.claude/etc/temporary-instrumentation.md`, removing every probe afterwards so
      `git status --porcelain` is back to the baseline, and re-evaluate the item (8.2's outcomes).
@@ -458,7 +465,8 @@ conversation.
      the files it plans to modify and the anchors its Changes cite — against the current tree.
      If those commits have changed them, do not approve the stale plan; re-run `/evaluate-issue`
      for this URL alone instead — with `--run-feature-branch <branch>` when an earlier URL of
-     this run created a feature branch (see Usage).
+     this run created a feature branch (see Usage) — drafting no reply for this pass's items
+     (8.3).
    - Call `EnterPlanMode`, invoke the `refine-plan` skill on the plan file path, resolve any
      question it asks, then call `ExitPlanMode` to submit the refined plan for user approval.
      This approval is the URL's one-time run confirmation
@@ -473,8 +481,8 @@ conversation.
      the run's branch Step 3.3 printed or — only when that branch is a version branch (`v*`) —
      the feature branch an earlier URL of this run created with `/feature-branch` before its
      first commit (`.claude/etc/per-item-commit.md` §4); the main conversation records that
-     branch's name when it creates it. Any other branch: commit nothing and end this URL
-     (`Needs checkout alignment`). Each item's commit checks the same branch at
+     branch's name when it creates it. Any other branch: commit nothing, draft no reply (8.3),
+     and end this URL (`Needs checkout alignment`). Each item's commit checks the same branch at
      `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
      and that earlier feature branch counts as the one created in §4 step 3 of this run.
    - For each Fix & commit item in order (one item's failure never stops the rest, except a
@@ -501,6 +509,9 @@ conversation.
 
 ### Step 10 — Closing summary
 
-List each item (its URL and summary) with its outcome from the Outcomes table. If more than one
-URL was given, finish with one cross-URL summary — in the order given — listing each URL and its
-URL outcome (or, for a URL that ran to the end, the count of each item outcome).
+List each item (its URL and summary) with its outcome from the Outcomes table. For a URL that
+ended before any item was applied (8.3), list its Fix & commit, awaiting-evidence and
+awaiting-decision items with the URL's outcome and say that they got no reply because a re-run
+evaluates them again. If more than one URL was given, finish with one cross-URL summary — in the
+order given — listing each URL and its URL outcome (or, for a URL that ran to the end, the count
+of each item outcome).

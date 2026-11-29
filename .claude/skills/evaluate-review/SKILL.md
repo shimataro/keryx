@@ -439,6 +439,13 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
 - `Working tree not clean` at the check right before the first edit — at that stop: it is not
   being addressed this time and is not included yet.
 
+No reply is drafted for a Fix & commit or Awaiting evidence item when the URL ends before any
+item is applied — `Working tree not clean` at 8.4 or at the check before gathering evidence,
+`Needs checkout alignment` or `PR head moved` at the 8.5 hand-off's pre-implementation checks, or
+a stale plan sent back for a re-run: a re-run evaluates those items again and drafts their
+replies then. The stop says so, and so does the closing summary (8.7). A URL that ends before
+Step 7 has no evaluated item, so it drafts no reply at all.
+
 A Partially Valid item's reply also says which part was left alone and why.
 
 Compose it from the Step 7 Reasoning (and the item's outcome, once known) as plain, polite
@@ -483,8 +490,8 @@ If no item is **Fix & commit** or **Awaiting evidence**, say so and end this URL
 
 Before planning anything:
 
-1. Check `git status --porcelain`. If it prints anything, warn and end this URL
-   (`Working tree not clean`) — a failed-verification revert (8.6)
+1. Check `git status --porcelain`. If it prints anything, warn, draft no reply (8.2), and end
+   this URL (`Working tree not clean`) — a failed-verification revert (8.6)
    must never be able to destroy pre-existing uncommitted work in the same file. A clean result
    here is the baseline for 8.6's re-check.
 
@@ -510,7 +517,8 @@ conversation.
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 2. Append a **hand-off block** that tells the main conversation exactly what to do:
    - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
-     clean baseline (if not, commit nothing and end this URL — `Working tree not clean`), then
+     clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
+     `Working tree not clean`), then
      gather each such item's evidence per `.claude/etc/temporary-instrumentation.md` and
      re-evaluate it (Step 7's outcomes). Remove every probe afterwards and confirm
      `git status --porcelain` is back to the baseline. Drop the plan section of a refuted or
@@ -528,7 +536,7 @@ conversation.
    - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
      the files it plans to modify and the anchors its Changes cite — against the current tree.
      If those commits have changed them, do not approve the stale plan; re-run `/evaluate-review`
-     for this URL alone instead.
+     for this URL alone instead, drafting no reply for this pass's items (8.2).
    - Re-fetch the PR head with
      `gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'` and compare it with the
      `PR head` SHA Step 3.1 printed. Never re-bind it from the API here: that returns the new
@@ -554,6 +562,8 @@ conversation.
        evaluated-HEAD check above; if either fails, end this URL (`Needs checkout alignment`).
        If both pass, continue.
      - **Otherwise** → commit nothing and end this URL (`PR head moved`).
+
+     Whichever of these checks ends this URL, draft no reply (8.2).
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
      except a branch mismatch at commit, which ends the run per
      `.claude/etc/per-item-commit.md` §4 step 2 — `Branch mismatch` for that item,
@@ -579,6 +589,11 @@ conversation.
 **Executed in the main conversation** after 8.6. Output a short summary listing, for each item
 (its Comment URL), its verdict and its item outcome from the Outcomes table. Every reply has
 already been drafted at the point 8.2 assigns it; the summary drafts none of its own.
+
+A URL that ends at one of 8.2's stops before any item is applied gets this summary where it
+ends — in the fork at 8.4 — listing each item's verdict and, for its Fix & commit and Awaiting
+evidence items, the URL's outcome and that they got no reply because a re-run evaluates them
+again.
 
 #### Multiple top-level URLs
 
