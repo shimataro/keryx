@@ -76,12 +76,12 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Not valid` | The premise is wrong (7.1), the request is not worth doing (7.2), or the evidence gathered at 9.2 refuted it |
 | Item | `Already resolved` | Already implemented, fixed, or a duplicate (7.1) |
 | Item | `Declined by user` | A spec-changing item the user chose not to adopt (8.2) |
-| Item | `Committed <sha>` | Fixed, verified and committed (9.4) |
-| Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.4) |
-| Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.4) |
-| Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (9.4) |
-| Item / URL | `Plan rejected` | The user rejected the plan (9.3) |
-| Item / URL | `Working tree not clean` | Uncommitted changes at 9.1 or 9.4 |
+| Item | `Committed <sha>` | Fixed, verified and committed (9.2) |
+| Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.2) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.2) |
+| Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (9.2) |
+| Item / URL | `Plan rejected` | The user rejected the plan (9.2) |
+| Item / URL | `Working tree not clean` | Uncommitted changes at 9.2's first check, or at its re-check right before the first edit |
 | URL | `Invalid URL` | Step 2 |
 | URL | `Wrong repository` | No remote of this checkout points at the URL's repository (Step 3) |
 | URL | `Not an issue` | The number is a pull request (Step 4) |
@@ -438,7 +438,7 @@ conversation.
      targets, manual checks). Tests follow CLAUDE.md constraint #7 and `docs/testing.md`; a doc
      change updates both the English and the `.ja.md` file, and a string change both `values/`
      and `values-ja/` `strings.xml`. For an item whose evidence came from temporary instrumentation
-     and whose effect is measurable, add "re-measure per 9.4". Sections for 7.3-decision items are
+     and whose effect is measurable, add "re-measure per 9.2". Sections for 7.3-decision items are
      marked pending that decision: adopted, they proceed like a Fix & commit item; declined, their
      section is dropped. Sections for awaiting-evidence items are likewise marked pending that
      evidence: confirmed, they proceed like a Fix & commit item; refuted or unconfirmed, their
