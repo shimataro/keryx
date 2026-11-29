@@ -64,7 +64,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
-| Item / URL | `Working tree not clean` | Uncommitted changes at 8.4 or 8.6 |
+| Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
 | URL | `Invalid URL` | Step 2 |
 | URL | `Fetch failed: <reason>` | A Step 4 request failed |
@@ -417,20 +417,34 @@ Right after the table, print every item's Step 7 detail block in item order, so 
 is visible before the plan is approved; they are not printed again during execution.
 
 Directly after the detail block, output a suggested reply for the reviewer as a fenced
-```markdown``` code block the user can copy into GitHub — this skill never posts it — for:
+```markdown``` code block the user can copy into GitHub — this skill never posts it — for every
+**No action needed** item, except a review body covered by the line comments: why no change is
+being made.
 
-- every **No action needed** item, except a review body covered by the line comments: why no
-  change is being made;
-- every **Partially Valid** item marked **Fix & commit**: which part is being fixed and why the
-  rest is left as-is.
+A **Fix & commit** item — Partially Valid included — gets no reply here: until its plan is
+approved and its fix verified and committed, a reply promising the change could turn out false.
+An item **Awaiting evidence** gets none either: its verdict is not final. Each such item's reply
+is drafted in this form **exactly once**, when its outcome is known (the 8.5 hand-off says where):
 
-An item **Awaiting evidence** gets no reply here: its verdict is not final. Its reply is drafted
-in this form once the evidence settles it (8.5).
+- refuted or unconfirmed by the evidence (`No action needed`) — when the evidence settles it: why
+  no change is being made, or that the point could not be confirmed and what would settle it
+  (Step 7); confirmed, the item becomes Fix & commit and follows the points below;
+- `Committed <sha>` — at the end of the URL's run, after its last Fix & commit item or when a
+  branch mismatch stops the run: what was changed;
+- `Verification failed: <reason>` — at the failure: the change was attempted but is not included
+  yet and remains under consideration;
+- `Branch mismatch` / `Not processed: run stopped` — when the run stops: the same as for
+  `Verification failed`;
+- `Plan rejected` — at the rejection: it is not being addressed this time;
+- `Working tree not clean` at the check right before the first edit — at that stop: it is not
+  being addressed this time and is not included yet.
 
-Compose it from the Step 7 Reasoning as plain, polite prose for a public PR reply (no internal
-labels like "Confidence: Low"), opening with a brief nod to what the item pointed out. Write it
-in the language of the reviewer's own `body`; if that cannot be confidently identified, use
-English.
+A Partially Valid item's reply also says which part was left alone and why.
+
+Compose it from the Step 7 Reasoning (and the item's outcome, once known) as plain, polite
+prose for a public PR reply (no internal labels like "Confidence: Low"), opening with a brief nod
+to what the item pointed out. Write it in the language of the reviewer's own `body`; if that
+cannot be confidently identified, use English.
 
 **Every suggested reply is paired with the URL it answers** — never output a reply block on its
 own. Put a `**Reply to**: <url>` line directly above the code block, where `<url>` is the item's
@@ -456,7 +470,7 @@ For example, for a review-body item:
 ```markdown
 In reply to https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<id>:
 
-Thanks for the review. 〈Which part is being fixed, and why the rest is left as-is.〉
+Thanks for the review. 〈Why no change is being made.〉
 ```
 ````
 
@@ -506,10 +520,11 @@ conversation.
      argument, resolve any question it asks before proceeding, then call `ExitPlanMode` to submit
      the refined plan for user approval. This approval is the whole URL's one-time run
      confirmation (`.claude/etc/per-item-commit.md` §1). If the user rejects it, implement
-     nothing, commit nothing, and end this URL (`Plan rejected`).
+     nothing, commit nothing, draft each Fix & commit item's reply (8.2), and end this URL
+     (`Plan rejected`).
    - Right before the first edit, re-run `git status --porcelain` and confirm it still matches
-     8.4's clean baseline. If it no longer does, commit nothing and end this URL
-     (`Working tree not clean`).
+     8.4's clean baseline. If it no longer does, commit nothing, draft each Fix & commit item's
+     reply (8.2), and end this URL (`Working tree not clean`).
    - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
      the files it plans to modify and the anchors its Changes cite — against the current tree.
      If those commits have changed them, do not approve the stale plan; re-run `/evaluate-review`
@@ -542,10 +557,15 @@ conversation.
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
      except a branch mismatch at commit, which ends the run per
      `.claude/etc/per-item-commit.md` §4 step 2 — `Branch mismatch` for that item,
-     `Not processed: run stopped` for the ones after it):
+     `Not processed: run stopped` for the ones after it; when the run stops, draft each of those
+     items' reply (8.2)):
      implement that item's section of the approved plan, verify per
      `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so), and commit
-     per `.claude/etc/per-item-commit.md` §4.
+     per `.claude/etc/per-item-commit.md` §4. On failure, revert per
+     `.claude/etc/per-item-commit.md` §3, record `Verification failed: <reason>`, and draft the
+     item's reply (8.2).
+   - When the run ends — after the last Fix & commit item, or when a branch mismatch stops it —
+     draft the reply (8.2) for each item committed in this run.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
      agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
      though the main conversation's model is not pinned by this skill.
@@ -557,7 +577,8 @@ conversation.
 #### 8.7 — Closing summary
 
 **Executed in the main conversation** after 8.6. Output a short summary listing, for each item
-(its Comment URL), its verdict and its item outcome from the Outcomes table.
+(its Comment URL), its verdict and its item outcome from the Outcomes table. Every reply has
+already been drafted at the point 8.2 assigns it; the summary drafts none of its own.
 
 #### Multiple top-level URLs
 
