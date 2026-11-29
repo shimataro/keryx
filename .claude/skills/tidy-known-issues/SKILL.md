@@ -114,12 +114,14 @@ For each approved entry, in table order (one item's failure never stops the rest
    - A changed heading also updates every reference that quotes it.
 2. Verify: relative links resolve, and — only when the entry was deleted or its heading changed —
    nothing still carries the old heading: no line in `docs/known-issues.md` or a translation equals
-   it exactly (`grep -Fx "## <old heading>"`), and no reference points at it — neither the old anchor
-   (`known-issues.md#<old-slug>` not followed by another slug character) nor the old heading quoted
-   whole (closed by its quotes or backticks). Match exactly, never as a substring: a new heading that
-   extends the old one (`WebView freeze` → `WebView freeze on macOS`) is not a leftover, and an edit
-   that keeps its heading keeps it. If the item
-   touched anything outside `docs/` and `.claude/` (a code comment), also run the tests
+   it exactly (`grep -Fx "## <old heading>"`), and no reference points at it — neither the old heading
+   quoted whole (closed by its quotes or backticks) nor, when the entry was deleted or the new
+   heading generates a different slug (GitHub's rule: lowercase, punctuation dropped, spaces to
+   hyphens), the old anchor (`known-issues.md#<old-slug>` not followed by another slug character).
+   A link to a slug the new heading still generates is not a leftover. Match exactly, never as a
+   substring: a new heading that extends the old one (`WebView freeze` → `WebView freeze on macOS`)
+   is not a leftover, and an edit that keeps its heading keeps it. If the item touched anything
+   outside `docs/` and `.claude/` (a code comment), also run the tests
    `.claude/etc/per-item-commit.md` §2 requires for those files.
 3. On failure, revert per `.claude/etc/per-item-commit.md` §3 and record why. On success, commit per
    §4 — one commit, Conventional Commits, e.g. `docs(known-issues): remove resolved <topic> entry`.
