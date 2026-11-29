@@ -386,10 +386,17 @@ by benefit ÷ risk. Every Red carries its integrity and sync-compatibility impac
 Every axis-2 candidate states **both sides of the trade**.
 
 **Mandatory gate for Yellow/Red candidates.** If the tiered list contains any Yellow
-or Red item, launch **`review-architecture`**, **`review-data-integrity`**,
-**`review-sync-merge`**, **`review-concurrency`**, **`review-security`**, and
-**`review-state-consistency`** in one message, in parallel, scoped to the files/areas
-those candidates touch — this must complete before the report is returned. It is not
+or Red item, first write the plan file (see "Fork-phase report" below) — at least the
+sections of the Yellow/Red candidates — so their proposed changes exist. Then launch
+**`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
+**`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
+one message, in parallel. Pass each Yellow/Red candidate's proposed change — its
+location, and its **Files to modify** and **Changes** as the plan file states them — as
+the review target, and tell each specialist that these proposed changes stand in for the
+"changed files" of `.claude/etc/review/common.md` §2: it judges applicability and
+findings against them and the code they would touch, not against the working-tree diff,
+which is empty at this point (Step 2's re-check). This must complete before the report
+is returned. It is not
 optional, unlike a Green-only list: Green is integrity-irrelevant by this file's own
 tier definition (see "Risk tiers" above), so a candidate set with no Yellow/Red item
 skips this gate entirely. Do **not** call `review-performance` — you are the
@@ -413,7 +420,8 @@ Return a single report containing:
 - The mandatory-review gate result (completed or blocked, and which perspectives
   ran). Every finding the six mandatory reviews produced — each naming the
   candidate it affects and its severity — passes through unchanged.
-- A plan file written to `~/.claude/plans/perf-tune-{timestamp}.md` with:
+- A plan file written to `~/.claude/plans/perf-tune-{timestamp}.md` (before the
+  mandatory gate when it runs, whose review target it supplies) with:
   - **Context** — what is being optimized and why.
   - **One section per candidate**, in priority order, each with:
     - **Files to modify**
