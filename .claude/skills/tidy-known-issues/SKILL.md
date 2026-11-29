@@ -116,10 +116,11 @@ For each approved entry, in table order (one item's failure never stops the rest
    - **Links resolve, fragments included.** Every link with a `#fragment` into a file this item
      edited (`docs/known-issues.md`, its translations, any design doc it edited) — collected from
      Step 1-5's inbound-reference scope — matches an anchor the *edited* file actually generates:
-     GitHub's slug rule (lowercase, punctuation dropped, spaces to hyphens), with repeated slugs
-     numbered `-1`, `-2`, … in order of appearance. Deleting or renaming an earlier heading shifts
-     those suffixes (`### Symptom` repeats throughout the file), so check that each link still lands
-     on the heading it meant — a `#…-1` that now names a different heading is broken too — and
+     GitHub's slug rule (lowercase, punctuation other than `-` and `_` dropped, each space to a
+     hyphen — `pull-to-refresh` stays `pull-to-refresh`), with repeated slugs numbered `-1`, `-2`,
+     … in order of appearance. Deleting or renaming an earlier heading shifts those suffixes
+     (`### Symptom` repeats throughout the file), so check that each link still lands on the heading
+     it meant — a `#…-1` that now names a different heading is broken too — and
      update a link whose target moved to its new anchor in the same item.
    - **Only when the entry was deleted or its heading changed**, nothing still carries the old
      heading: no line in `docs/known-issues.md` or a translation equals it exactly
