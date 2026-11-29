@@ -23,6 +23,8 @@ cross-checking against the current source code**, then output recommended fixes 
 > as the skill's arguments (`$ARGUMENTS`). When Claude invokes this skill, it must put every agreed
 > restriction in the arguments. When the user types `/audit-claude-config` directly, the fork has
 > no way to learn of a restriction from the conversation — include it in the arguments then too.
+> An exclusion limits what the skill reads; it cannot unload the memory files the fork starts with
+> (step 0).
 
 ## Process
 
@@ -31,6 +33,12 @@ cross-checking against the current source code**, then output recommended fixes 
    no `Read`, and no `grep` or `cat` over it — not even to check one point. Name each exclusion
    in the report, and report every check that depends on an excluded file — such as the
    `settings.json` / `settings.local.json` split below — as "not verified (excluded by the user)".
+   The rule covers the reads this skill makes, and nothing earlier: the fork starts with the
+   project's memory files already in its context — `.claude/CLAUDE.md`, `CLAUDE.local.md`, the
+   docs `.claude/CLAUDE.md` `@`-imports, and the user's auto-memory — before step 0 runs. Excluding
+   one of them keeps the skill from reading it again but cannot keep it out of the fork's context,
+   so when a restriction names one, the report says so: "excluded from the skill's own reads;
+   already present in the fork's startup context".
 1. List and read every file under `.claude/` (`find .claude -type f`), except those step 0
    excluded. Also check whether `CLAUDE.md` exists separately at the repository root.
 2. **Back up every claim against the current source** (see Verification points below). Do not guess
