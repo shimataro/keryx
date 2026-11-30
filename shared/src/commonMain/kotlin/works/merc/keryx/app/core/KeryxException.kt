@@ -39,6 +39,15 @@ class CloudAuthException(message: String) : KeryxException(message)
 open class CloudStorageException(message: String) : KeryxException(message)
 
 /**
+ * The cloud storage has no room left for the write (Google Drive's 403 `storageQuotaExceeded`,
+ * Dropbox's 409 `insufficient_space`, a 507 from OneDrive or Nextcloud). A storage error of its own
+ * because its next step differs — free up space, not "try again later" or "reconnect" — and because
+ * Dropbox reports it with the same status as a lost write guard, which a send must never mistake for
+ * "the file is already there".
+ */
+class CloudStorageFullException(message: String) : CloudStorageException(message)
+
+/**
  * The provider asked the app to slow down (HTTP 429, a 503 with `Retry-After`, Google Drive's 403
  * rate-limit reasons). A marker used only inside `data/cloud`: `withCloudCredential` waits
  * [retryAfterMs] (or backs off when it is `null`) and runs the operation again, and once it gives

@@ -27,6 +27,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.random.Random
 import works.merc.keryx.app.core.CloudRateLimitedException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
@@ -482,26 +483,32 @@ class GoogleDriveStorage(
      * Drive reports some rate limits as a 403 rather than a 429 — with `userRateLimitExceeded` or
      * `rateLimitExceeded` among the body's `error.errors[].reason` — and those must be backed off
      * from and retried, not reported as an authentication failure (which would tell the user to
-     * reconnect). Every other 403 stays an authentication failure.
+     * reconnect). A full Drive is a 403 too (`storageQuotaExceeded`), whose next step is freeing up
+     * space. Every other 403 stays an authentication failure.
      *
      * @param response The failed response.
      * @return The corresponding cloud storage error result.
      */
     private suspend fun mapError(response: HttpResponse): Result.Err {
         val body = response.bodyAsText()
-        if (response.status.value == 403 && isRateLimitBody(body)) {
-            return Result.Err(CloudRateLimitedException("$PROVIDER_NAME rate limit (HTTP 403)", retryAfterMs = null))
+        if (response.status.value == 403) {
+            val reasons = errorReasons(body)
+            if (reasons.any { it in RATE_LIMIT_REASONS }) {
+                return Result.Err(CloudRateLimitedException("$PROVIDER_NAME rate limit (HTTP 403)", retryAfterMs = null))
+            }
+            if (STORAGE_FULL_REASON in reasons) {
+                return Result.Err(CloudStorageFullException("$PROVIDER_NAME storage quota exceeded (HTTP 403)"))
+            }
         }
         return cloudStorageError(PROVIDER_NAME, response.status.value, body, response.headers[HttpHeaders.RetryAfter])
     }
 
-    /** Whether a Drive error [body] names one of its rate-limit reasons. */
-    private fun isRateLimitBody(body: String): Boolean {
+    /** The `error.errors[].reason` values of a Drive error [body]; empty when it is not one. */
+    private fun errorReasons(body: String): List<String> {
         val error = runCatching { json.parseToJsonElement(body) }.getOrNull()
-            ?.let { it as? JsonObject }?.get("error") as? JsonObject ?: return false
-        val reasons = (error["errors"] as? JsonArray).orEmpty()
+            ?.let { it as? JsonObject }?.get("error") as? JsonObject ?: return emptyList()
+        return (error["errors"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonObject)?.get("reason")?.jsonPrimitive?.content }
-        return reasons.any { it in RATE_LIMIT_REASONS }
     }
 
     private class DriveFile(val id: String, val version: String) {
@@ -523,6 +530,9 @@ class GoogleDriveStorage(
 
         /** The `error.errors[].reason` values Drive answers a rate limit with (on a 403 or a 429). */
         val RATE_LIMIT_REASONS = setOf("userRateLimitExceeded", "rateLimitExceeded")
+
+        /** The `error.errors[].reason` of a 403 that means the Drive is full. */
+        const val STORAGE_FULL_REASON = "storageQuotaExceeded"
 
         /** `files.list`'s largest page size, so a listing takes as few round trips as possible. */
         const val LIST_PAGE_SIZE = 1000

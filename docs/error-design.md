@@ -149,8 +149,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 ```
 
 Main subclasses. Most take a leading `message: String` (omitted below): `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`,
-`CloudDataIncompatibleException`. A few take no `message` at all and carry a fixed
+`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (and its
+subclass `CloudStorageFullException`, a cloud storage with no space left), `CloudDataIncompatibleException`. A few take no `message` at all and carry a fixed
 message text instead: `FeedDiscoveryException(candidates)` ("Feed links found on page"), `FeedTimeoutException`
 ("Feed request timed out"), `SyncConflictException` ("Sync conflict detected"),
 `SchemaVersionException(localVersion, cloudVersion)`. `UpdateException(stage, message)` is the one exception with
@@ -181,6 +181,13 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     up, the failure is a plain `CloudStorageException`; the rate-limit marker (`CloudRateLimitedException`) never
     leaves `data/cloud`, so no new `ErrorKind` exists for it — the storage error's "try again later" is the right
     next step.
+  - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
+    message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
+    as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
+    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, but a full account must
+    never become a `SyncConflictException`: a send takes a conflict on `create` to mean the same file is already
+    there, and would commit — and drop from the outbox — changes that never reached the cloud. It is not retried
+    within the operation, since waiting frees no space.
   - `DatabaseMerger.merge` classifies a merge failure from SQLite's **error code** (`SQLiteException.resultCode`,
     not message text), never from unchanged behavior alone:
     - → `CloudDataIncompatibleException` only once the cloud is confirmed as the cause: a corrupt file (once
@@ -335,6 +342,7 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
 | `SyncConflictException` | ✅ (internal) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |

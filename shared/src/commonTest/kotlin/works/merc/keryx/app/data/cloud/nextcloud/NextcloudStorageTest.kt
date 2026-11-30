@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud.nextcloud
 
+import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
@@ -221,6 +222,15 @@ class NextcloudStorageTest {
         assertIs<Result.Ok<CloudFileMeta>>(r)
         assertEquals("\"e3\"", r.value.rev)
         assertNull(history.single().header(HttpHeaders.IfMatch))
+        verify()
+    }
+
+    @Test
+    fun anUploadIntoAFullServerIsAFullStorage() = runTest {
+        val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.InsufficientStorage) })
+        val r = s.upload(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(5)))
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageFullException>(r.exception)
         verify()
     }
 

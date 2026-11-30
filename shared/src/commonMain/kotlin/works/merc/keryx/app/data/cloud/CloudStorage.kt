@@ -16,6 +16,7 @@ import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_RETRIES
 import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudRateLimitedException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
@@ -124,7 +125,8 @@ private const val CLOUD_LOG_TAG = "CloudStorage"
  * Converts an HTTP error response into a cloud authentication, rate-limit or storage error.
  *
  * A 429, or a 503 that names a `Retry-After` (how OneDrive and Nextcloud throttle), is a rate limit
- * ([CloudRateLimitedException]), which [withCloudCredential] waits out and retries.
+ * ([CloudRateLimitedException]), which [withCloudCredential] waits out and retries. A 507 (Insufficient
+ * Storage — OneDrive's `quotaLimitReached`, WebDAV's full Nextcloud) is [CloudStorageFullException].
  *
  * @param providerName The name of the cloud provider.
  * @param status The HTTP status code.
@@ -139,6 +141,7 @@ internal fun cloudStorageError(providerName: String, status: Int, body: String, 
         status == 401 || status == 403 -> Result.Err(CloudAuthException("Authentication failed"))
         status == 429 -> Result.Err(CloudRateLimitedException(message, retryAfterMs))
         status == 503 && retryAfterMs != null -> Result.Err(CloudRateLimitedException(message, retryAfterMs))
+        status == 507 -> Result.Err(CloudStorageFullException(message))
         else -> Result.Err(CloudStorageException(message))
     }
 }

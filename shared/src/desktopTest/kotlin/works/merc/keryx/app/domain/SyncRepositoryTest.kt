@@ -21,6 +21,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.DEFERRED_SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
@@ -222,6 +223,27 @@ class SyncRepositoryTest {
         assertTrue(a.outbox().isEmpty())
         assertEquals(listOf(listOf("f2")), SyncFiles.query(cloud.bytesOf(delta.fileName)!!, "SELECT id FROM feeds"))
         assertEquals(2L, a.db.sync_bookkeepingQueries.cursorAll().executeAsList().single { it.device == a.deviceId() }.seq)
+    }
+
+    @Test
+    fun aSendIntoAFullCloudKeepsTheChangesAndSaysTheStorageIsFull() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        a.db.insertFeed("f2", now = 5)
+        cloud.queueCreate(Result.Err(CloudStorageFullException("no space")))
+
+        val result = a.repo.sync()
+
+        assertIs<CloudStorageFullException>(assertIs<Result.Err>(result).exception)
+        assertEquals(ErrorKind.CLOUD_STORAGE_FULL, a.repo.lastSyncError.value)
+        assertTrue(a.outbox().isNotEmpty(), "the change is still waiting to be sent")
+        assertTrue(deltasOf(cloud).isEmpty())
+
+        a.syncOk() // space was freed up
+
+        assertEquals(listOf(listOf("f2")), SyncFiles.query(cloud.bytesOf(deltasOf(cloud).single().fileName)!!, "SELECT id FROM feeds"))
+        assertTrue(a.outbox().isEmpty())
     }
 
     @Test

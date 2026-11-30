@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
@@ -153,6 +154,16 @@ class GoogleDriveStorageTest {
         assertIs<Result.Ok<CloudFileMeta>>(r)
         assertEquals(2, history.size)
         assertTrue(testScheduler.currentTime - start >= 1_000L, "backed off before retrying")
+        verify()
+    }
+
+    @Test
+    fun aFullDriveIsAFullStorageNotAnAuthFailure() = runTest {
+        val (s, history, verify) = storage("tok", { respond(driveError("storageQuotaExceeded"), HttpStatusCode.Forbidden) })
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageFullException>(r.exception)
+        assertEquals(1, history.size, "not retried")
         verify()
     }
 

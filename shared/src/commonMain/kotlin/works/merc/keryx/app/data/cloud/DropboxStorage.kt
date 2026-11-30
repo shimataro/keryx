@@ -19,10 +19,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SyncConflictException
 
 private const val PROVIDER_NAME = "Dropbox"
+
+/** The error tag Dropbox answers a write with when the account has no space left. */
+private const val INSUFFICIENT_SPACE = "insufficient_space"
 
 /**
  * [CloudStorage] backed by the Dropbox v2 REST API. [accessTokenProvider]
@@ -137,10 +142,31 @@ class DropboxStorage(
      * Maps a `files/upload` response to the `rev` it produced (read from the FileMetadata the
      * write answers with), a sync conflict, or a storage error.
      *
+     * Dropbox answers a full account with the same 409 as a lost write guard (`path/insufficient_space`
+     * rather than `path/conflict`). That one is [CloudStorageFullException], never a conflict: a send
+     * takes a conflict on `create` to mean the file is already there, and would drop changes that
+     * never reached the cloud.
+     *
      * @param conflictStatus The HTTP status Dropbox uses to report a lost rev guard.
      */
-    private suspend fun HttpResponse.metaOrConflictOr(conflictStatus: Int): Result<CloudFileMeta> =
-        writtenMetaOrConflictOr(json, PROVIDER_NAME, "rev", conflictStatus)
+    private suspend fun HttpResponse.metaOrConflictOr(conflictStatus: Int): Result<CloudFileMeta> {
+        if (status.value == conflictStatus) {
+            val body = bodyAsText()
+            if (isInsufficientSpace(body)) {
+                return Result.Err(CloudStorageFullException("$PROVIDER_NAME has no space left (HTTP ${status.value})"))
+            }
+            return Result.Err(SyncConflictException())
+        }
+        return writtenMetaOrConflictOr(json, PROVIDER_NAME, "rev", conflictStatus)
+    }
+
+    /** Whether a Dropbox error [body] says the account is out of space (`insufficient_space`). */
+    private fun isInsufficientSpace(body: String): Boolean {
+        val obj = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return false
+        val reasonTag = ((obj["error"] as? JsonObject)?.get("reason") as? JsonObject)?.get(".tag")?.jsonPrimitive?.content
+        val summary = obj["error_summary"]?.jsonPrimitive?.content.orEmpty()
+        return reasonTag == INSUFFICIENT_SPACE || INSUFFICIENT_SPACE in summary
+    }
 
     /**
      * Fetches a file's revision without its contents.

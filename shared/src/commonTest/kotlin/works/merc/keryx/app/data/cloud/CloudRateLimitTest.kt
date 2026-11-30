@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudStorageFullException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -60,6 +61,18 @@ class CloudRateLimitTest {
         assertIs<CloudAuthException>(cloudStorageError("P", 401, "").exception)
         val other = cloudStorageError("P", 500, "").exception
         assertTrue(other is CloudStorageException && other !is CloudRateLimitedException)
+    }
+
+    @Test
+    fun a507IsAFullStorageAndIsNotRetried() = runTest {
+        assertIs<CloudStorageFullException>(cloudStorageError("P", 507, "").exception)
+        var calls = 0
+        val result = withCloudCredential({ "tok" }, "P", noJitter) {
+            calls++
+            Result.Err(CloudStorageFullException("full"))
+        }
+        assertEquals(1, calls, "waiting does not free up space")
+        assertIs<CloudStorageFullException>(assertIs<Result.Err>(result).exception)
     }
 
     @Test

@@ -138,7 +138,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 ```
 
 主なサブクラス。多くは先頭に `message: String` を取る（以下では省略）: `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`,
+`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`（と、その
+サブクラスで、クラウドストレージの空き容量が足りないことを表す `CloudStorageFullException`）,
 `CloudDataIncompatibleException`。一部は `message` を一切取らず固定メッセージを持つ:
 `FeedDiscoveryException(candidates)`（"Feed links found on page"）、`FeedTimeoutException`
 （"Feed request timed out"）、`SyncConflictException`（"Sync conflict detected"）、
@@ -171,6 +172,12 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     ある。諦めたときの失敗は素の `CloudStorageException` になる。流量制限の印（`CloudRateLimitedException`）は
     `data/cloud` の外に出ないので、そのための `ErrorKind` はない——ストレージエラーの「後でもう一度お試しください」が
     そのまま正しい次の行動になる。
+  - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
+    文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
+    して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
+    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返すが、容量不足を `SyncConflictException` にしては
+    ならない: 送信は `create` の conflict を「同じファイルがすでにある」と受け取るので、クラウドに届いていない変更を
+    コミットし、outbox から消してしまう。待っても空きは増えないので、操作の中ではやり直さない。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
     メッセージ文字列ではない）から分類する:
     - → `CloudDataIncompatibleException`：クラウドが原因だと確かめられた場合に限る。破損ファイル（ダウンロードした
@@ -350,6 +357,7 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |
 | `SyncConflictException` | ✅（内部） | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException`（破損/非互換なクラウドDB／制約違反データ） | ❌（リセットまたは手動同期の成功まで**自動**同期そのものが抑制される — `SyncTrigger.AUTOMATIC` ゲート。[sync-architecture.ja.md](sync-architecture.ja.md)「自動同期の抑制」参照） | ✅ |

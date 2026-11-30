@@ -411,6 +411,7 @@
     <string name="error_feed_parse">Couldn’t parse the feed format</string>
     <string name="error_cloud_auth">Cloud storage authentication failed</string>
     <string name="error_cloud_storage">Sync failed. Please try again later</string>
+    <string name="error_cloud_storage_full">Your cloud storage is full. Free up space there, then sync again</string>
     <string name="error_sync_conflict">Couldn’t resolve a sync conflict</string>
     <string name="error_schema_version">The cloud sync data is an unsupported version. Update the app, or delete the cloud sync data.</string>
     <string name="error_cloud_data_incompatible">The cloud sync data is corrupted or in an unsupported format. Automatic sync is suspended until you reset it. Reset the sync data to rebuild it (the original data will be kept as a backup).</string>
