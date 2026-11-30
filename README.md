@@ -13,6 +13,7 @@ A local-first, cross-platform RSS reader
 - **Multi-device sync**: via cloud storage (Dropbox / OneDrive / Google Drive — on Android, Google
   Drive requires Google Play services, so a device without it is offered Dropbox and OneDrive), or
   your own Nextcloud server (see [Syncing with Nextcloud](#syncing-with-nextcloud))
+- **Lightweight sync**: only what changed is sent, so syncs finish quickly and use little data
 - **Local-first**: no central server; works fully offline without sync
 - **Fast local full-text search**: instantly search article titles and content by keyword
 - **Organize feeds with tags and folders**: tags for cross-cutting labels, folders for hierarchical grouping
