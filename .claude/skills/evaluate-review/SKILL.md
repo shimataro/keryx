@@ -611,11 +611,13 @@ conversation.
        directory's mtime also catches a transient file created and deleted in it:
 
        ```bash
-       git ls-files -z | xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$0"; done' "$marker"
-       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | xargs -0 sh -c 'for d; do find "$d" -prune -newer "$0"; done' "$marker"
+       git ls-files -z | MARKER="$marker" xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$MARKER"; done' _
+       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | MARKER="$marker" xargs -0 sh -c 'for d; do find "$d" -prune -newer "$MARKER"; done' _
        ```
 
-       They print `./`-prefixed paths (the repository root as `./.`). Remove from the output the
+       The marker reaches `sh -c` through `MARKER`, never as a positional parameter: skill
+       loading replaces positional parameters in this text with the skill's arguments. They print
+       `./`-prefixed paths (the repository root as `./.`). Remove from the output the
        paths the `implementer` reported and their parent directories (the root for a top-level
        file). If anything is left, commit nothing, draft no reply (8.2), and end this URL
        (`Working tree not clean`) naming those paths, leaving the tree as it is, as for the
