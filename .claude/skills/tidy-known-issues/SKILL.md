@@ -116,8 +116,11 @@ For each approved entry, in table order (one item's failure never stops the rest
    - **Links resolve, fragments included.** Every link with a `#fragment` into a file this item
      edited (`docs/known-issues.md`, its translations, any design doc it edited) — collected from
      Step 1-5's inbound-reference scope — matches an anchor the *edited* file actually generates:
-     GitHub's slug rule (lowercase, punctuation other than `-` and `_` dropped, each space to a
-     hyphen — `pull-to-refresh` stays `pull-to-refresh`), with repeated slugs numbered `-1`, `-2`,
+     GitHub's slug rule (start from the heading's rendered text — Markdown formatting removed,
+     leaving only its contents: emphasis `_`/`*` and backticks gone, a link reduced to its text —
+     then lowercase, punctuation other than `-` and `_` dropped, each space to a hyphen:
+     `pull-to-refresh` stays `pull-to-refresh`, `_WebView_ freeze` becomes `webview-freeze`, and
+     `` `SQLITE_BUSY` `` becomes `sqlite_busy`), with repeated slugs numbered `-1`, `-2`,
      … in order of appearance. Deleting or renaming an earlier heading shifts those suffixes
      (`### Symptom` repeats throughout the file), so check that each link still lands on the heading
      it meant — a `#…-1` that now names a different heading is broken too — and
