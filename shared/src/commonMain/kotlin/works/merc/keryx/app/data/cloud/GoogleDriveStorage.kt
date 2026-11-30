@@ -87,7 +87,7 @@ class GoogleDriveStorage(
                 parameters.append("fields", "files(id)")
             }
         }
-        response.okOr(PROVIDER_NAME)
+        if (response.status.isSuccess()) Result.Ok(Unit) else mapError(response)
     }
 
     /**
@@ -270,7 +270,7 @@ class GoogleDriveStorage(
         val response = client.delete("$apiBase/files/$fileId") {
             bearerAuth(token)
         }
-        return response.okOrAbsentOr(PROVIDER_NAME)
+        return okOrAbsentOrDriveError(response)
     }
 
     /**
@@ -302,7 +302,17 @@ class GoogleDriveStorage(
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("name", name) }.toString())
         }
-        return response.okOrAbsentOr(PROVIDER_NAME)
+        return okOrAbsentOrDriveError(response)
+    }
+
+    /**
+     * Success for a 2xx or a 404 (an idempotent delete or rename whose file is already gone), or a
+     * failure classified by [mapError] — so a rate-limit or quota 403 reads as such here too, never
+     * as an authentication failure.
+     */
+    private suspend fun okOrAbsentOrDriveError(response: HttpResponse): Result<Unit> = when {
+        response.status.isSuccess() || response.status.value == 404 -> Result.Ok(Unit)
+        else -> mapError(response)
     }
 
     override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken { token ->
