@@ -576,15 +576,18 @@ conversation.
      check — say why, commit nothing, draft no reply (8.2), and end this URL
      (`Needs checkout alignment`) before gathering. Otherwise record the HEAD reflog digest and
      print it, so it stays in the transcript:
-     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`. Then
-     delegate gathering and judging each such item's evidence to the `implementer` agent,
+     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`. Also
+     create a marker file at a fresh path in the session scratchpad (`touch "$marker"`) and print
+     its path; the third check below compares modification times against it. Then delegate
+     gathering and judging each such item's evidence to the `implementer` agent,
      passing the item's claim, its Reasoning, the evidence Step 7 recorded to observe,
      `.claude/etc/temporary-instrumentation.md`, and this instruction: remove every probe, then
      return what was inserted and what was observed (any mock, what it replaced, and why it does
-     not affect the conclusion) and a verdict — confirms, refutes or neither. When a manual run
+     not affect the conclusion), every path it created, edited or deleted (probes, reproducing
+     tests), repo-relative, and a verdict — confirms, refutes or neither. When a manual run
      is needed (that file's §1), the agent returns the steps; ask the user for the result with
      `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
-     Then, before applying any verdict, check the tree twice:
+     Then, before applying any verdict, check the tree three times:
      - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
        reply (8.2), and leave the changes as they are — never revert them: they may be the user's
        edits or a probe the agent left behind, which the user should inspect. End this URL
@@ -596,8 +599,28 @@ conversation.
        the PR-head ancestry unchanged but still appends HEAD reflog entries. (A digest, not an
        entry count: reflog expiry during gathering could remove as many entries as a round trip
        adds; with the digest, expiry only causes a safe stop.) The digest sees only this checkout:
-       a run the user makes in another checkout is outside what this skill can observe. If either
-       fails, commit nothing, draft no reply (8.2), and end this URL (`Needs checkout alignment`).
+       a run the user makes in another checkout is outside what this skill can observe. Nor can
+       the marker check below tell an edit to a file the `implementer` itself probed from its own,
+       and a manual run's result is the user's own report (edits the user makes during it are
+       theirs). If either fails, commit nothing, draft no reply (8.2), and end this URL
+       (`Needs checkout alignment`).
+     - List the tracked files, and the directories holding tracked files, modified after the
+       marker — another process or session in this checkout can edit a tracked file, run
+       something and restore it, leaving the status, HEAD and the digest unchanged, and a
+       directory's mtime also catches a transient file created and deleted in it:
+
+       ```bash
+       git ls-files -z | xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$0"; done' "$marker"
+       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | xargs -0 sh -c 'for d; do find "$d" -prune -newer "$0"; done' "$marker"
+       ```
+
+       They print `./`-prefixed paths (the repository root as `./.`). Remove from the output the
+       paths the `implementer` reported and their parent directories (the root for a top-level
+       file). If anything is left, commit nothing, draft no reply (8.2), and end this URL
+       (`Working tree not clean`) naming those paths, leaving the tree as it is, as for the
+       status check. (Gathering in an isolated checkout instead was not adopted: a fresh worktree
+       lacks the gitignored `local.properties` — cloud API keys, see `docs/build.md` — and
+       `appleApp/Local.xcconfig`, so the evidence would describe a different build.)
 
      Only then apply the verdict (Step 7's outcomes). Drop the plan section of a refuted or
      unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
