@@ -451,16 +451,18 @@ conversation.
    - **Context** — what the issue asks for and why it is being done.
    - **One section per Fix & commit item, per item awaiting the 7.3 decision and per item
      awaiting evidence**, in item order:
-     **Files to modify**, **Changes** (concrete actions) and **Verification** (tests, build
-     targets, manual checks). Tests follow CLAUDE.md constraint #7 and `docs/testing.md`; a doc
-     change updates both the English and the `.ja.md` file, and a string change both `values/`
-     and `values-ja/` `strings.xml`. For an item whose evidence came from temporary instrumentation
-     and whose effect is measurable, add "re-measure per 9.2". Sections for 7.3-decision items are
-     marked pending that decision: adopted, they proceed like a Fix & commit item; declined, their
-     section is dropped. Sections for awaiting-evidence items are likewise marked pending that
-     evidence: confirmed, they proceed like a Fix & commit item — an item 7.2 recorded Invalid
-     only once the user adopts it, its section dropped if declined (8.2); refuted or unconfirmed,
-     their section is dropped (9.2).
+     **Files to modify**, **Changes** (concrete actions), **Verification** (tests, build
+     targets, manual checks) and **Premise files** — the files it plans to modify plus every file
+     its Reasoning cites or its evidence would observe, as exact repo-relative paths, which 9.2's
+     stale-plan test compares against. Tests follow CLAUDE.md constraint #7 and
+     `docs/testing.md`; a doc change updates both the English and the `.ja.md` file, and a string
+     change both `values/` and `values-ja/` `strings.xml`. For an item whose evidence came from
+     temporary instrumentation and whose effect is measurable, add "re-measure per 9.2".
+     Sections for 7.3-decision items are marked pending that decision: adopted, they proceed like
+     a Fix & commit item; declined, their section is dropped. Sections for awaiting-evidence items
+     are likewise marked pending that evidence: confirmed, they proceed like a Fix & commit
+     item — an item 7.2 recorded Invalid only once the user adopts it, its section dropped if
+     declined (8.2); refuted or unconfirmed, their section is dropped (9.2).
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, after that item's verification passes.
 2. **Hand-off block** — append a block that tells the main conversation exactly what to do:
@@ -486,14 +488,17 @@ conversation.
      (see Usage). Each item's commit checks the same branch at
      `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
      and that earlier feature branch counts as the one created in §4 step 3 of this run.
-   - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
-     the files it plans to modify, the anchors its Changes cite and, for an item awaiting evidence
-     or the 7.3 decision, the code its Reasoning cites and its evidence would observe — against
-     the current tree. If those commits have changed them, do not approve the stale plan; re-run
+   - If an earlier URL of this run has already committed fixes, run
+     `git diff --name-only --no-renames <evaluated HEAD> HEAD` (`--no-renames` so a renamed file
+     lists its old path too; `<evaluated HEAD>` is the one Step 3.3 printed). If any path it lists
+     appears in any section's Premise files, the plan is stale: do not approve it; re-run
      `/evaluate-issue` for this URL alone instead — with `--run-feature-branch <branch>` when an
      earlier URL of this run created a feature branch (see Usage) — drafting no reply for this
      pass's items (8.3). The re-run's 7.1 then reports an item those commits already fixed as
-     `Already resolved`.
+     `Already resolved`. With no overlap, continue. The test needs no judgment, so it may run in
+     the main conversation, whose model this skill does not pin (`audit-claude-config`'s "Pin
+     coverage after a hand-off"); an overlap that turns out harmless costs only a re-evaluation by
+     the pinned fork.
    - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
      evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
      then, before any verdict is applied, check the tree twice:
