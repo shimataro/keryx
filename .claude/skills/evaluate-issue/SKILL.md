@@ -499,16 +499,30 @@ conversation.
      the main conversation, whose model this skill does not pin (`audit-claude-config`'s "Pin
      coverage after a hand-off"); an overlap that turns out harmless costs only a re-evaluation by
      the pinned fork.
-   - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
-     evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
-     then, before any verdict is applied, check the tree twice:
+   - If any item is awaiting evidence (8.2), first — before any is gathered — check that the
+     HEAD reflog has entries: when `git reflog show HEAD | wc -l` prints 0 (the reflog is
+     disabled or missing), the run cannot prove that no branch round trip happens while
+     gathering, so treat it as a failure of the checkout-identity check above — say why, and the
+     same stop applies: commit nothing, draft no reply (8.3), end this URL
+     (`Needs checkout alignment`) and re-run. Otherwise record the HEAD reflog digest and print
+     it, so it stays in the transcript:
+     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`.
+     Then, for each such item, have the `implementer` agent gather and judge the evidence per 8.2
+     (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says), then, before any
+     verdict is applied, check the tree twice:
      - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
        reply (8.3), and leave the changes as they are — never revert them: they may be the user's
        edits or a probe the agent left behind, which the user should inspect. End this URL
        (`Working tree not clean`) and re-run once the tree is clean.
-     - Run the checkout-identity check again (above) — a manual run leaves time for a reset or a
-       switch to another clean branch, which the status check alone does not catch. On failure,
-       the same stop applies — commit nothing, draft no reply (8.3), end this URL
+     - Run the checkout-identity check again (above), and confirm the HEAD reflog digest,
+       recomputed with the same command, equals the one recorded before gathering — a manual run
+       leaves time for a reset or a switch to another clean branch, which the status check alone
+       does not catch, and a round trip (switch away, run there, switch back) leaves the branch
+       and HEAD unchanged but still appends HEAD reflog entries. (A digest, not an entry count:
+       reflog expiry during gathering could remove as many entries as a round trip adds; with the
+       digest, expiry only causes a safe stop.) The digest sees only this checkout: a run the user
+       makes in another checkout is outside what this skill can observe. If either fails, the
+       same stop applies — commit nothing, draft no reply (8.3), end this URL
        (`Needs checkout alignment`) and re-run.
 
      Only then apply its verdict (8.2's outcomes). Drop the plan section of a refuted

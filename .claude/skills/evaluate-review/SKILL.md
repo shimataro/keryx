@@ -564,7 +564,13 @@ conversation.
    - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
      clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
      `Working tree not clean`), and run the checkout-identity check, so evidence is never
-     gathered on another tree. Then
+     gathered on another tree. If it passes, check that the HEAD reflog has entries: when
+     `git reflog show HEAD | wc -l` prints 0 (the reflog is disabled or missing), the run cannot
+     prove that no branch round trip happens while gathering, so treat it as a failure of that
+     check — say why, commit nothing, draft no reply (8.2), and end this URL
+     (`Needs checkout alignment`) before gathering. Otherwise record the HEAD reflog digest and
+     print it, so it stays in the transcript:
+     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`. Then
      delegate gathering and judging each such item's evidence to the `implementer` agent,
      passing the item's claim, its Reasoning, the evidence Step 7 recorded to observe,
      `.claude/etc/temporary-instrumentation.md`, and this instruction: remove every probe, then
@@ -577,9 +583,15 @@ conversation.
        reply (8.2), and leave the changes as they are — never revert them: they may be the user's
        edits or a probe the agent left behind, which the user should inspect. End this URL
        (`Working tree not clean`) and re-run once the tree is clean.
-     - Run the checkout-identity check again — a manual run leaves time for a reset or a switch
-       to another clean branch, which the status check alone does not catch. On failure, commit
-       nothing, draft no reply (8.2), and end this URL (`Needs checkout alignment`).
+     - Run the checkout-identity check again, and confirm the HEAD reflog digest, recomputed
+       with the same command, equals the one recorded before gathering — a manual run leaves time
+       for a reset or a switch to another clean branch, which the status check alone does not
+       catch, and a round trip (switch away, run there, switch back) leaves the branch, HEAD and
+       the PR-head ancestry unchanged but still appends HEAD reflog entries. (A digest, not an
+       entry count: reflog expiry during gathering could remove as many entries as a round trip
+       adds; with the digest, expiry only causes a safe stop.) The digest sees only this checkout:
+       a run the user makes in another checkout is outside what this skill can observe. If either
+       fails, commit nothing, draft no reply (8.2), and end this URL (`Needs checkout alignment`).
 
      Only then apply the verdict (Step 7's outcomes). Drop the plan section of a refuted or
      unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
