@@ -432,7 +432,7 @@ until the user has decided (9.2).
 
 No Fix & commit item, item awaiting evidence or item awaiting the 7.3 decision gets a reply
 when the URL ends before any item is applied — `Working tree not clean` at 9.2's first check,
-`Needs checkout alignment` at either of its checkout-identity checks, or a stale plan sent back
+`Needs checkout alignment` at any of its checkout-identity checks, or a stale plan sent back
 for a re-run: a re-run evaluates those items again and drafts their replies then. The stop says so,
 and so does the closing summary (Step 10). A URL that ends before Step 5 has no item, so it
 drafts no reply at all.
@@ -468,7 +468,8 @@ conversation.
      this URL (`Working tree not clean`) before any edit — the clean result is the baseline for
      the re-check right before the first edit.
    - Run the **checkout-identity check**, with or without `--continue-unaligned` — here, so
-     evidence is never gathered on another tree, and again right before the first edit (below):
+     evidence is never gathered on another tree, again right after gathering evidence, and right
+     before the first edit (below):
      - the current branch is the run's branch Step 3.3 printed or — only when that branch is a
        version branch (`v*`) — the feature branch an earlier URL of this run created with
        `/feature-branch` before its first commit (`.claude/etc/per-item-commit.md` §4); the
@@ -495,8 +496,11 @@ conversation.
      `Already resolved`.
    - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
      evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
-     then confirm `git status --porcelain` is back to the baseline and apply its verdict (8.2's
-     outcomes).
+     then confirm `git status --porcelain` is back to the baseline and run the checkout-identity
+     check again (above) — a manual run leaves time for a reset or a switch to another clean
+     branch, which the status check alone does not catch. On failure, the same stop applies before
+     any verdict is applied — commit nothing, draft no reply (8.3), end this URL
+     (`Needs checkout alignment`) and re-run. Only then apply its verdict (8.2's outcomes).
      Drop the plan section of a refuted (`Not valid`) or unconfirmed (`Needs info`) item and give
      it its reply in 8.3's form. If no section remains, output
      `No implementation plan is needed.` and go to Step 10.

@@ -452,10 +452,10 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
 
 No reply is drafted for a Fix & commit or Awaiting evidence item when the URL ends before any
 item is applied — `Working tree not clean` at 8.4 or at the check before gathering evidence,
-`Needs checkout alignment` at the 8.5 hand-off's checkout-identity check before gathering
-evidence, `Needs checkout alignment` or `PR head moved` at its pre-implementation checks, or a
-stale plan sent back for a re-run: a re-run evaluates those items again and drafts their
-replies then. The stop says so, and so does the closing summary (8.7). A URL that ends before
+`Needs checkout alignment` at the 8.5 hand-off's checkout-identity checks before or right after
+gathering evidence, `Needs checkout alignment` or `PR head moved` at its pre-implementation
+checks, or a stale plan sent back for a re-run: a re-run evaluates those items again and drafts
+their replies then. The stop says so, and so does the closing summary (8.7). A URL that ends before
 Step 7 has no evaluated item, so it drafts no reply at all.
 
 A Partially Valid item's reply also says which part was left alone and why.
@@ -529,8 +529,9 @@ conversation.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 2. Append a **hand-off block** that tells the main conversation exactly what to do. It runs
-   the **checkout-identity check** at two points — before gathering evidence and before the first
-   edit — with or without `--continue-unaligned`. The check passes only when all of these hold:
+   the **checkout-identity check** at three points — before gathering evidence, right after
+   gathering it, and before the first edit — with or without `--continue-unaligned`. The check
+   passes only when all of these hold:
    - the current branch is the branch Step 3.2 printed or — only when that branch is a version
      branch (`v*`) — the feature branch an earlier URL of this run created with `/feature-branch`
      before its first commit (`.claude/etc/per-item-commit.md` §4); the main conversation records
@@ -565,8 +566,11 @@ conversation.
      not affect the conclusion) and a verdict — confirms, refutes or neither. When a manual run
      is needed (that file's §1), the agent returns the steps; ask the user for the result with
      `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
-     Then confirm `git status --porcelain` is back to the baseline and apply the verdict
-     (Step 7's outcomes). Drop the plan section of a refuted or
+     Then confirm `git status --porcelain` is back to the baseline and run the checkout-identity
+     check again — a manual run leaves time for a reset or a switch to another clean branch, which
+     the status check alone does not catch; on failure, commit nothing, draft no reply (8.2), and
+     end this URL (`Needs checkout alignment`) before applying any verdict. Only then apply the
+     verdict (Step 7's outcomes). Drop the plan section of a refuted or
      unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
      evidence confirmed, ask the user now whether to adopt it, per Step 7's outcomes; drop a
      declined item's plan section and draft its reviewer reply in 8.2's form. If no section
