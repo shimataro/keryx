@@ -445,9 +445,16 @@ If no item is Fix & commit, awaiting the 7.3 decision, or awaiting evidence, out
 The fork phase performs only the planning write; approval and execution are left to the main
 conversation.
 
-1. **Write the plan file** — write `~/.claude/plans/evaluate-issue-{number}.md` for a bare issue
-   URL, or `~/.claude/plans/evaluate-issue-{number}-{comment_id}.md` for a URL with a focus
-   comment, so two focus comments on one issue never overwrite each other's plan. It holds:
+1. **Write the plan file** — write `~/.claude/plans/evaluate-issue-{owner}_{repo}_{number}.md`
+   for a bare issue URL, or
+   `~/.claude/plans/evaluate-issue-{owner}_{repo}_{number}-{comment_id}.md` for a URL with a
+   focus comment, with `{owner}` and `{repo}` lowercased — 3.1 matches them case-insensitively,
+   so two casings of one repository name are the same plan. The names differ for two focus
+   comments on one issue and for one issue number in two repositories (a fork and its upstream
+   remote, both accepted by 3.1), so neither overwrites the other's plan. The `_` separators
+   are unambiguous: an owner name cannot contain `_`, so the first `_` ends it, and
+   `{number}` and `{comment_id}` are digits only, so the last `_` starts the number — whereas a
+   `-` separator would let `a-b/c` and `a/b-c` collide. It holds:
    - **Context** — what the issue asks for and why it is being done.
    - **One section per Fix & commit item, per item awaiting the 7.3 decision and per item
      awaiting evidence**, in item order:
