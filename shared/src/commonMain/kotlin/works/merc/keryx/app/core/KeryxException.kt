@@ -36,7 +36,15 @@ class FeedNotFoundException(message: String, val isGone: Boolean = false) : Kery
 
 class CloudAuthException(message: String) : KeryxException(message)
 
-class CloudStorageException(message: String) : KeryxException(message)
+open class CloudStorageException(message: String) : KeryxException(message)
+
+/**
+ * The provider asked the app to slow down (HTTP 429, a 503 with `Retry-After`, Google Drive's 403
+ * rate-limit reasons). A marker used only inside `data/cloud`: `withCloudCredential` waits
+ * [retryAfterMs] (or backs off when it is `null`) and runs the operation again, and once it gives
+ * up it reports a plain [CloudStorageException] instead, so this type never leaves that layer.
+ */
+internal class CloudRateLimitedException(message: String, val retryAfterMs: Long?) : CloudStorageException(message)
 
 /** Dropbox rev mismatch — another device wrote first. Retried internally. */
 class SyncConflictException : KeryxException("Sync conflict detected")

@@ -167,6 +167,20 @@ class NextcloudStorageTest {
     }
 
     @Test
+    fun aRateLimitedDownloadIsRetriedAfterItsRetryAfter() = runTest {
+        val bytes = byteArrayOf(4, 5)
+        val (s, history, verify) = storage(
+            credentials,
+            { respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "1")) },
+            { respond(bytes, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, "\"e2\"")) },
+        )
+        val r = s.download(CLOUD_DB_GZ_PATH, downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, history.size)
+        verify()
+    }
+
+    @Test
     fun download404IsStorageError() = runTest {
         val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.NotFound) })
         val r = s.download(CLOUD_DB_GZ_PATH, downloadDestPath())

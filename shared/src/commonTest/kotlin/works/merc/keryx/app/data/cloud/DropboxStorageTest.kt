@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.http.HttpHeaders
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
@@ -42,6 +43,25 @@ class DropboxStorageTest {
         assertIs<Result.Ok<CloudFileMeta>>(r)
         assertEquals("r42", r.value.rev)
         assertContentEquals(bytes, bytesAt(dest))
+    }
+
+    @Test
+    fun aRateLimitedDownloadIsRetriedAfterItsRetryAfter() = runTest {
+        val bytes = byteArrayOf(1, 2)
+        var calls = 0
+        val s = storage {
+            calls++
+            if (calls == 1) {
+                respond("""{"error_summary":"too_many_requests/"}""", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "1"))
+            } else {
+                respond(bytes, HttpStatusCode.OK, headersOf("dropbox-api-result", """{"rev":"r1"}"""))
+            }
+        }
+        val start = testScheduler.currentTime
+        val r = s.download(CLOUD_DB_PATH, downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, calls)
+        assertEquals(1_000L, testScheduler.currentTime - start)
     }
 
     @Test

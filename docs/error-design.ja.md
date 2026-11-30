@@ -161,6 +161,16 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     `FeedDiscoveryException` を返す。最大 5 回のリダイレクトループガードあり。
   - `DropboxStorage`: 401/403 → `CloudAuthException`、409（upload）→ `SyncConflictException`、
     409 `path/not_found`（get_metadata）→ 存在しない、を判別。
+  - **流量制限（全プロバイダー共通）**（`data/cloud/CloudStorage.kt`）: 429、`Retry-After` を伴う 503（OneDrive と
+    Nextcloud の流量制限の返し方）、および `error.errors[].reason` が `userRateLimitExceeded` / `rateLimitExceeded` の
+    Google Drive の 403——これを認証エラーとして扱うと、ユーザーに再接続を促してしまう——は、それ自体の失敗ではなく
+    流量制限として扱う。すべてのストレージ操作が通る `withCloudCredential` が、`Retry-After`（秒数の形式）か、
+    なければ 1 秒・2 秒・4 秒に最大 0.5 秒のジッターを足した時間だけ待ってから、操作を最初からやり直す。回数は最大
+    `CLOUD_RATE_LIMIT_MAX_RETRIES`（3）回、1 回の待ちは最大 `CLOUD_RATE_LIMIT_MAX_WAIT_MS`（30 秒）で、同期が mutex
+    を長く握らないようにしている。流量制限を受けたリクエストは実行されておらず、どの操作も最初からやり直して安全で
+    ある。諦めたときの失敗は素の `CloudStorageException` になる。流量制限の印（`CloudRateLimitedException`）は
+    `data/cloud` の外に出ないので、そのための `ErrorKind` はない——ストレージエラーの「後でもう一度お試しください」が
+    そのまま正しい次の行動になる。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
     メッセージ文字列ではない）から分類する:
     - → `CloudDataIncompatibleException`：クラウドが原因だと確かめられた場合に限る。破損ファイル（ダウンロードした
@@ -352,7 +362,8 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 
 \*\* `sync()` 1回の中で `repeat(SYNC_MAX_RETRY)` が再ループするのは `SyncConflictException` のみで、それ以外の
 エラー（`CloudStorageException` を含む）は即座に return する。ここでの「自動リトライ」はループ内の再試行では
-なく、次回のスケジュール済み同期試行を指す。
+なく、次回のスケジュール済み同期試行を指す。唯一の例外は流量制限で、これはストレージ層が操作の中で待ってやり直す
+（「層ごとの処理」参照）。それでも駄目だった場合に限り `CloudStorageException` になる。
 
 \*\*\* 失敗したフィードごとに 1 件ずつ入るわけではない（失敗中のフィードはフィード一覧で示す）。通知センターに入るのは、
 1 回の更新で対象のどのフィードにも接続できなかったときの `NotificationText.RefreshFailed` の警告 1 件だけで（上記の

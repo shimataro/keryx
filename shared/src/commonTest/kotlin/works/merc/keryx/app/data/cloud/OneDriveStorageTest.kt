@@ -85,6 +85,24 @@ class OneDriveStorageTest {
     }
 
     @Test
+    fun aThrottledDownloadIsRetriedAfterItsRetryAfter() = runTest {
+        val bytes = byteArrayOf(3)
+        val (s, history, verify) = storage(
+            "tok",
+            { respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "2")) },
+            { respond(meta(eTag = "e9"), HttpStatusCode.OK, jsonHeaders) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val start = testScheduler.currentTime
+        val r = s.download(CLOUD_DB_PATH, downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("e9", r.value.rev)
+        assertEquals(3, history.size, "the whole download is run again")
+        assertEquals(2_000L, testScheduler.currentTime - start)
+        verify()
+    }
+
+    @Test
     fun downloadFollowsSingleRedirect() = runTest {
         val bytes = byteArrayOf(9, 8, 7)
         val (s, history, verify) = storage(

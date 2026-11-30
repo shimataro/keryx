@@ -62,7 +62,7 @@ class DropboxStorage(
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
         }
         if (!response.status.isSuccess()) {
-            return@withToken mapError(response.status.value, response.bodyAsText())
+            return@withToken mapError(response)
         }
         val resultHeader = response.headers["dropbox-api-result"]
             ?: return@withToken Result.Err(CloudStorageException("Missing Dropbox-API-Result header"))
@@ -160,7 +160,7 @@ class DropboxStorage(
                 Result.Ok(CloudFileMeta(rev))
             }
             response.status.value == 409 -> response.okIfConflictBodyContains("path/not_found", absent = null)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
     }
 
@@ -177,7 +177,7 @@ class DropboxStorage(
             // delete_v2 reports an already-absent path as 409 with a "not_found" error summary.
             // Treat that as success so delete is idempotent.
             response.status.value == 409 -> response.okIfConflictBodyContains("not_found", absent = Unit)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
     }
 
@@ -207,7 +207,7 @@ class DropboxStorage(
             // the tagged path (rather than a bare "not_found") keeps a "to/conflict" or
             // "to/malformed_path" error from being swallowed as success.
             response.status.value == 409 -> response.okIfConflictBodyContains("from_lookup/not_found", absent = Unit)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
     }
 
@@ -232,7 +232,7 @@ class DropboxStorage(
                 if (response.status.value == 409) {
                     return@withToken response.okIfConflictBodyContains("path/not_found", absent = emptyList())
                 }
-                return@withToken mapError(response.status.value, response.bodyAsText())
+                return@withToken mapError(response)
             }
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed list_folder response"))
@@ -294,4 +294,7 @@ class DropboxStorage(
      * @return An error result representing the Dropbox failure.
      */
     private fun mapError(status: Int, body: String): Result.Err = cloudStorageError(PROVIDER_NAME, status, body)
+
+    /** [mapError] for a whole [response], whose `Retry-After` it reads as well (see [cloudStorageError]). */
+    private suspend fun mapError(response: HttpResponse): Result.Err = response.cloudError(PROVIDER_NAME)
 }

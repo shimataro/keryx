@@ -137,6 +137,35 @@ class GoogleDriveStorageTest {
         verify()
     }
 
+    private fun driveError(reason: String) =
+        """{"error":{"errors":[{"domain":"usageLimits","reason":"$reason","message":"m"}],"code":403,"message":"m"}}"""
+
+    @Test
+    fun aDriveRateLimit403IsBackedOffFromAndRetriedNotReportedAsAuth() = runTest {
+        val bytes = byteArrayOf(2)
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(driveError("userRateLimitExceeded"), HttpStatusCode.Forbidden) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val start = testScheduler.currentTime
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, history.size)
+        assertTrue(testScheduler.currentTime - start >= 1_000L, "backed off before retrying")
+        verify()
+    }
+
+    @Test
+    fun aDrive403ForAnyOtherReasonIsStillAnAuthFailure() = runTest {
+        val (s, history, verify) = storage("tok", { respond(driveError("insufficientPermissions"), HttpStatusCode.Forbidden) })
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        assertEquals(1, history.size, "not retried")
+        verify()
+    }
+
     @Test
     fun downloadFileNotFoundIsCloudStorageError() = runTest {
         val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) })

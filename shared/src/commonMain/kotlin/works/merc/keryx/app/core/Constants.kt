@@ -110,6 +110,25 @@ const val KS_COMPACT_MIN_DELTAS = 100
 /** Fold once the uncovered deltas reach this fraction of the largest base's size. */
 const val KS_COMPACT_MAX_DELTA_RATIO = 0.25
 
+/** How many times a cloud operation is run again after the provider rate-limited it. */
+const val CLOUD_RATE_LIMIT_MAX_RETRIES = 3
+
+/**
+ * The longest a rate-limited cloud operation waits before running again. A longer `Retry-After` is
+ * not waited out: the operation fails as a storage error and the next sync tries again, rather than
+ * holding the sync's mutex for that long.
+ */
+const val CLOUD_RATE_LIMIT_MAX_WAIT_MS = 30_000L
+
+/**
+ * The first wait after a rate limit that names no `Retry-After`; each later one doubles, plus up to
+ * [CLOUD_RATE_LIMIT_JITTER_MS] of jitter so parallel downloads do not retry in lockstep.
+ */
+const val CLOUD_RATE_LIMIT_BACKOFF_MS = 1_000L
+
+/** The largest random jitter added to a [CLOUD_RATE_LIMIT_BACKOFF_MS]-based wait. */
+const val CLOUD_RATE_LIMIT_JITTER_MS = 500L
+
 /**
  * How many delta files a receive or a fold downloads and validates at once ("Receiving"). Each
  * download is one or two short requests, so their round trips dominate; overlapping them hides most

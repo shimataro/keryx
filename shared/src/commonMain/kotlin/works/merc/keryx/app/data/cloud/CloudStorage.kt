@@ -2,16 +2,25 @@ package works.merc.keryx.app.data.cloud
 
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import works.merc.keryx.app.core.CLOUD_ERROR_BODY_PREVIEW_LENGTH
+import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_BACKOFF_MS
+import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_JITTER_MS
+import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_RETRIES
+import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
+import kotlin.random.Random
 
 /**
  * A cloud file's revision, without its contents.
@@ -46,20 +55,53 @@ internal suspend fun <T> withCloudToken(
     accessTokenProvider: suspend () -> String?,
     providerName: String,
     block: suspend (String) -> Result<T>,
-): Result<T> = withCloudCredential(accessTokenProvider, providerName, block)
+): Result<T> = withCloudCredential(accessTokenProvider, providerName, block = block)
 
 /**
  * Executes [block] with the credential [credentialProvider] supplies — an access token, or a
  * provider's own credentials type — and maps a missing credential to [CloudAuthException] and any
  * failure thrown by [block] to [CloudStorageException].
  *
+ * When the provider rate-limits the operation ([CloudRateLimitedException]), [block] is run again
+ * from the start, with a freshly supplied credential, after the provider's `Retry-After` or else an
+ * exponential backoff ([CLOUD_RATE_LIMIT_BACKOFF_MS], doubling, plus jitter) — at most
+ * [CLOUD_RATE_LIMIT_MAX_RETRIES] times, and never for longer than [CLOUD_RATE_LIMIT_MAX_WAIT_MS] at
+ * a time. A rate-limited request was not carried out, and every operation is written to be safe to
+ * run again from its start (a `create` checks for the file first, an `upload` its revision, a delete
+ * or rename succeeds on a missing file). Once it gives up, the failure is a plain
+ * [CloudStorageException], so the rate-limit marker never leaves this layer.
+ *
  * @param credentialProvider Supplies the credential, or `null` when not connected.
  * @param providerName The cloud provider name used in authentication and storage error messages.
+ * @param random The jitter source; replaced by tests only.
  * @param block The operation to execute with the credential.
  * @return The result produced by [block], or an error when no credential is available or [block] throws.
  * @throws CancellationException If the coroutine is cancelled while executing the operation.
  */
 internal suspend fun <C : Any, T> withCloudCredential(
+    credentialProvider: suspend () -> C?,
+    providerName: String,
+    random: Random = Random.Default,
+    block: suspend (C) -> Result<T>,
+): Result<T> {
+    var retry = 0
+    while (true) {
+        val result = runWithCredential(credentialProvider, providerName, block)
+        val limited = (result as? Result.Err)?.exception as? CloudRateLimitedException ?: return result
+        val wait = limited.retryAfterMs
+            ?: (CLOUD_RATE_LIMIT_BACKOFF_MS shl retry) + random.nextLong(CLOUD_RATE_LIMIT_JITTER_MS + 1)
+        if (retry >= CLOUD_RATE_LIMIT_MAX_RETRIES || wait > CLOUD_RATE_LIMIT_MAX_WAIT_MS) {
+            Log.warn(CLOUD_LOG_TAG, "$providerName is rate-limiting requests; giving up (retry $retry, wait ${wait}ms)")
+            return Result.Err(CloudStorageException(limited.messageText))
+        }
+        retry++
+        Log.warn(CLOUD_LOG_TAG, "$providerName is rate-limiting requests; retry $retry in ${wait}ms")
+        delay(wait)
+    }
+}
+
+/** One attempt of [withCloudCredential]. */
+private suspend fun <C : Any, T> runWithCredential(
     credentialProvider: suspend () -> C?,
     providerName: String,
     block: suspend (C) -> Result<T>,
@@ -76,18 +118,41 @@ internal suspend fun <C : Any, T> withCloudCredential(
     }
 }
 
+private const val CLOUD_LOG_TAG = "CloudStorage"
+
 /**
- * Converts an HTTP error response into a cloud authentication or storage error.
+ * Converts an HTTP error response into a cloud authentication, rate-limit or storage error.
+ *
+ * A 429, or a 503 that names a `Retry-After` (how OneDrive and Nextcloud throttle), is a rate limit
+ * ([CloudRateLimitedException]), which [withCloudCredential] waits out and retries.
  *
  * @param providerName The name of the cloud provider.
  * @param status The HTTP status code.
  * @param body The response body used to provide context for storage errors.
- * @return An authentication error for status 401 or 403; otherwise, a storage error containing the provider, status, and truncated response body.
+ * @param retryAfter The response's `Retry-After` header, if any.
+ * @return An authentication error for status 401 or 403, a rate-limit error as above; otherwise, a storage error containing the provider, status, and truncated response body.
  */
-internal fun cloudStorageError(providerName: String, status: Int, body: String): Result.Err = when (status) {
-    401, 403 -> Result.Err(CloudAuthException("Authentication failed"))
-    else -> Result.Err(CloudStorageException("$providerName error (HTTP $status): ${body.take(CLOUD_ERROR_BODY_PREVIEW_LENGTH)}"))
+internal fun cloudStorageError(providerName: String, status: Int, body: String, retryAfter: String? = null): Result.Err {
+    val message = "$providerName error (HTTP $status): ${body.take(CLOUD_ERROR_BODY_PREVIEW_LENGTH)}"
+    val retryAfterMs = retryAfterMillis(retryAfter)
+    return when {
+        status == 401 || status == 403 -> Result.Err(CloudAuthException("Authentication failed"))
+        status == 429 -> Result.Err(CloudRateLimitedException(message, retryAfterMs))
+        status == 503 && retryAfterMs != null -> Result.Err(CloudRateLimitedException(message, retryAfterMs))
+        else -> Result.Err(CloudStorageException(message))
+    }
 }
+
+/** [cloudStorageError] for [this] response: its status, body and `Retry-After`. */
+internal suspend fun HttpResponse.cloudError(providerName: String): Result.Err =
+    cloudStorageError(providerName, status.value, bodyAsText(), headers[HttpHeaders.RetryAfter])
+
+/**
+ * A `Retry-After` value in milliseconds. Only the delay-seconds form is read; the HTTP-date form,
+ * which none of the providers send for throttling, or anything malformed counts as absent.
+ */
+internal fun retryAfterMillis(value: String?): Long? =
+    value?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { it * 1_000 }
 
 /**
  * Maps a file-write response to the revision it produced, a sync conflict, or a storage error.
@@ -114,7 +179,7 @@ internal suspend fun HttpResponse.writtenMetaOrConflictOr(
         Result.Ok(CloudFileMeta(rev))
     }
     status.value == conflictStatus -> Result.Err(SyncConflictException())
-    else -> cloudStorageError(providerName, status.value, bodyAsText())
+    else -> cloudError(providerName)
 }
 
 /**
@@ -140,7 +205,7 @@ internal suspend fun HttpResponse.headerRevOrConflictOr(
         Result.Ok(CloudFileMeta(rev))
     }
     status.value in conflictStatuses -> Result.Err(SyncConflictException())
-    else -> cloudStorageError(providerName, status.value, bodyAsText())
+    else -> cloudError(providerName)
 }
 
 /**
@@ -150,7 +215,7 @@ internal suspend fun HttpResponse.headerRevOrConflictOr(
  */
 internal suspend fun HttpResponse.okOr(providerName: String): Result<Unit> = when {
     status.isSuccess() -> Result.Ok(Unit)
-    else -> cloudStorageError(providerName, status.value, bodyAsText())
+    else -> cloudError(providerName)
 }
 
 /**
@@ -162,7 +227,7 @@ internal suspend fun HttpResponse.okOr(providerName: String): Result<Unit> = whe
 internal suspend fun HttpResponse.okOrAbsentOr(providerName: String): Result<Unit> = when {
     status.isSuccess() -> Result.Ok(Unit)
     status.value == 404 -> Result.Ok(Unit)
-    else -> cloudStorageError(providerName, status.value, bodyAsText())
+    else -> cloudError(providerName)
 }
 
 /**

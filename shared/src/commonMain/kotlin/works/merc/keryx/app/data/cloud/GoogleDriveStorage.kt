@@ -10,6 +10,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.random.Random
+import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
@@ -134,7 +136,7 @@ class GoogleDriveStorage(
     /** Streams a successful contents [response] of [file] to [destPath], or maps a failed one. */
     private suspend fun saveMedia(response: HttpResponse, destPath: String, file: DriveFile): Result<CloudFileMeta> {
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
         return Result.Ok(CloudFileMeta(file.rev))
@@ -336,7 +338,7 @@ class GoogleDriveStorage(
                 }
             }
             if (!response.status.isSuccess()) {
-                return@withToken mapError(response.status.value, response.bodyAsText())
+                return@withToken mapError(response)
             }
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed files.list response"))
@@ -371,7 +373,7 @@ class GoogleDriveStorage(
             }
         }
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         val files = (json.parseToJsonElement(response.bodyAsText()) as? JsonObject)
             ?.get("files")?.jsonArray
@@ -422,7 +424,7 @@ class GoogleDriveStorage(
             )
         }
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         return parseDriveFile(response.bodyAsText())
     }
@@ -438,7 +440,7 @@ class GoogleDriveStorage(
             setBody(FileUploadContent(sourcePath))
         }
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         // `fields=id,version` is already requested, so the write's own response carries the new
         // version — no follow-up lookup, which could otherwise pick up a racing device's write.
@@ -475,13 +477,32 @@ class GoogleDriveStorage(
         withCloudToken(accessTokenProvider, PROVIDER_NAME, block)
 
     /**
-     * Maps a Google Drive HTTP response to a cloud storage error.
+     * Maps a failed Google Drive [response] to a cloud storage error.
      *
-     * @param status The HTTP response status code.
-     * @param body The response body.
+     * Drive reports some rate limits as a 403 rather than a 429 — with `userRateLimitExceeded` or
+     * `rateLimitExceeded` among the body's `error.errors[].reason` — and those must be backed off
+     * from and retried, not reported as an authentication failure (which would tell the user to
+     * reconnect). Every other 403 stays an authentication failure.
+     *
+     * @param response The failed response.
      * @return The corresponding cloud storage error result.
      */
-    private fun mapError(status: Int, body: String): Result.Err = cloudStorageError(PROVIDER_NAME, status, body)
+    private suspend fun mapError(response: HttpResponse): Result.Err {
+        val body = response.bodyAsText()
+        if (response.status.value == 403 && isRateLimitBody(body)) {
+            return Result.Err(CloudRateLimitedException("$PROVIDER_NAME rate limit (HTTP 403)", retryAfterMs = null))
+        }
+        return cloudStorageError(PROVIDER_NAME, response.status.value, body, response.headers[HttpHeaders.RetryAfter])
+    }
+
+    /** Whether a Drive error [body] names one of its rate-limit reasons. */
+    private fun isRateLimitBody(body: String): Boolean {
+        val error = runCatching { json.parseToJsonElement(body) }.getOrNull()
+            ?.let { it as? JsonObject }?.get("error") as? JsonObject ?: return false
+        val reasons = (error["errors"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonObject)?.get("reason")?.jsonPrimitive?.content }
+        return reasons.any { it in RATE_LIMIT_REASONS }
+    }
 
     private class DriveFile(val id: String, val version: String) {
         /** The `rev` this storage reports and compares; see the class KDoc for why it holds the id. */
@@ -499,6 +520,9 @@ class GoogleDriveStorage(
 
     private companion object {
         const val APP_DATA_FOLDER = "appDataFolder"
+
+        /** The `error.errors[].reason` values Drive answers a rate limit with (on a 403 or a 429). */
+        val RATE_LIMIT_REASONS = setOf("userRateLimitExceeded", "rateLimitExceeded")
 
         /** `files.list`'s largest page size, so a listing takes as few round trips as possible. */
         const val LIST_PAGE_SIZE = 1000

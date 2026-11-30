@@ -136,6 +136,11 @@ query before every download, so it downloads by the id the listed `rev` (`<id>:<
 file instead of two. When that id is gone (404) or the entry's `rev` holds no id, it falls back to the lookup by name:
 a file of the same name is the same content, since sync file names carry their content's hash.
 
+A rate limit (a 429, a 503 with `Retry-After`, or Google Drive's rate-limit 403) is waited out and the operation run
+again inside the storage layer (see "Layer-by-Layer Handling" in [error-design.md](error-design.md)). During a
+receive's parallel delta downloads, a download that waits keeps its slot of `KS_DOWNLOAD_CONCURRENCY`, so while the
+provider is throttling, no further request starts either.
+
 ### Transport schema (`domain/TransportSchema.kt`)
 
 A delta or base holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,
