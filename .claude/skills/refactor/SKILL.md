@@ -376,9 +376,10 @@ that completed. When the run stopped on a branch mismatch
 (`.claude/etc/per-item-commit.md` §4 step 2), HEAD may be on another branch, so review two
 targets instead, labelled, and give each specialist both: (a) the committed batches as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
-skipped when none committed — and (b) the retained uncommitted batch, from `git diff` plus
-the untracked files `git status --porcelain` lists, noting that it is shown against the
-current HEAD rather than the last committed batch. Launch these five
+skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
+(staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
+lists, noting that it is shown against the current HEAD rather than the last committed
+batch. Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
 cannot affect:

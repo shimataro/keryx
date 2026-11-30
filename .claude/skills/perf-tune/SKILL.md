@@ -563,9 +563,10 @@ That range holds for a run that completed. When the run stopped on a branch mism
 (`.claude/etc/per-item-commit.md` §4 step 2), HEAD may be on another branch, so review two
 targets instead, labelled, and give each specialist both: (a) the committed items as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
-skipped when none committed — and (b) the retained uncommitted item, from `git diff` plus
-the untracked files `git status --porcelain` lists, noting that it is shown against the
-current HEAD rather than the last committed item. Launch
+skipped when none committed — and (b) the retained uncommitted item, from `git diff HEAD`
+(staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
+lists, noting that it is shown against the current HEAD rather than the last committed
+item. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
 parallel — `review-concurrency` matters here specifically because performance work
