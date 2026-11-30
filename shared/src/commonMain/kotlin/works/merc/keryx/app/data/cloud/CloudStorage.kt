@@ -152,10 +152,14 @@ internal suspend fun HttpResponse.cloudError(providerName: String): Result.Err =
 
 /**
  * A `Retry-After` value in milliseconds. Only the delay-seconds form is read; the HTTP-date form,
- * which none of the providers send for throttling, or anything malformed counts as absent.
+ * which none of the providers send for throttling, or anything malformed counts as absent. A value
+ * too large to express in milliseconds saturates at [Long.MAX_VALUE] rather than wrapping round to
+ * a negative or small wait, so [withCloudCredential]'s maximum-wait check gives up instead of
+ * retrying at once.
  */
 internal fun retryAfterMillis(value: String?): Long? =
-    value?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { it * 1_000 }
+    value?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
+        ?.let { if (it > Long.MAX_VALUE / 1_000) Long.MAX_VALUE else it * 1_000 }
 
 /**
  * Maps a file-write response to the revision it produced, a sync conflict, or a storage error.

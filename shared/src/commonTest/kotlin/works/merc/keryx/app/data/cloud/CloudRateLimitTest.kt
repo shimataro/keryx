@@ -84,6 +84,26 @@ class CloudRateLimitTest {
         assertNull(retryAfterMillis(null))
     }
 
+    @Test
+    fun aRetryAfterTooLargeForMillisecondsSaturatesInsteadOfWrapping() {
+        assertEquals(Long.MAX_VALUE, retryAfterMillis("9223372036854775807"))
+        assertEquals(Long.MAX_VALUE, retryAfterMillis("9223372036854776"))
+        assertEquals(9_223_372_036_854_775_000L, retryAfterMillis("9223372036854775"))
+    }
+
+    @Test
+    fun anOversizedRetryAfterGivesUpAtOnceRatherThanRetryingImmediately() = runTest {
+        var calls = 0
+        val start = testScheduler.currentTime
+        val result = withCloudCredential({ "tok" }, "P", noJitter) {
+            calls++
+            cloudStorageError("P", 429, "", retryAfter = "9223372036854775807")
+        }
+        assertEquals(1, calls)
+        assertEquals(0L, testScheduler.currentTime - start)
+        assertEquals(CloudStorageException::class, assertIs<Result.Err>(result).exception::class)
+    }
+
     // ---- Retry ----
 
     @Test
