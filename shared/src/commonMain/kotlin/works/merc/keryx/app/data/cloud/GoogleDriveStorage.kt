@@ -7,6 +7,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
@@ -96,17 +97,47 @@ class GoogleDriveStorage(
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken { token ->
         val file = findFile(token, cloudFileName(path)).valueOrElse { return@withToken it }
             ?: return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
-        val response = client.get("$apiBase/files/${file.id}") {
+        // The rev came from the name lookup above, which is the same read this download is
+        // already based on — no extra request to learn what was just fetched.
+        saveMedia(getMedia(token, file.id), destPath, file)
+    }
+
+    /**
+     * Downloads [entry] by the file id its listing `rev` carries, skipping [download]'s name lookup
+     * (one request per file instead of two).
+     *
+     * Falls back to [download] when the rev holds no id (one this storage did not list) or the id
+     * is gone (404) — a file of the same name created after the listing has the same content, since
+     * the callers' file names are content hashes.
+     */
+    override suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> {
+        val file = DriveFile.fromRev(entry.rev) ?: return download("/${entry.name}", destPath)
+        var missing = false
+        val result = withToken { token ->
+            val response = getMedia(token, file.id)
+            if (response.status.value == 404) {
+                missing = true
+                return@withToken Result.Err(CloudStorageException("File not found: ${entry.name}"))
+            }
+            saveMedia(response, destPath, file)
+        }
+        return if (missing) download("/${entry.name}", destPath) else result
+    }
+
+    /** Requests the contents of the file [id]. */
+    private suspend fun getMedia(token: String, id: String): HttpResponse =
+        client.get("$apiBase/files/$id") {
             bearerAuth(token)
             url { parameters.append("alt", "media") }
         }
+
+    /** Streams a successful contents [response] of [file] to [destPath], or maps a failed one. */
+    private suspend fun saveMedia(response: HttpResponse, destPath: String, file: DriveFile): Result<CloudFileMeta> {
         if (!response.status.isSuccess()) {
-            return@withToken mapError(response.status.value, response.bodyAsText())
+            return mapError(response.status.value, response.bodyAsText())
         }
         response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
-        // The rev came from the name lookup above, which is the same read this download is
-        // already based on — no extra request to learn what was just fetched.
-        Result.Ok(CloudFileMeta(file.rev))
+        return Result.Ok(CloudFileMeta(file.rev))
     }
 
     override suspend fun upload(
@@ -455,6 +486,15 @@ class GoogleDriveStorage(
     private class DriveFile(val id: String, val version: String) {
         /** The `rev` this storage reports and compares; see the class KDoc for why it holds the id. */
         val rev: String get() = "$id:$version"
+
+        companion object {
+            /** Reads back a [rev] this storage produced, or `null` for any other string. */
+            fun fromRev(rev: String): DriveFile? {
+                val separator = rev.lastIndexOf(':')
+                if (separator <= 0 || separator == rev.length - 1) return null
+                return DriveFile(rev.substring(0, separator), rev.substring(separator + 1))
+            }
+        }
     }
 
     private companion object {

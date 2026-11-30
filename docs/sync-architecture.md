@@ -129,6 +129,12 @@ OneDrive's listings are eventually consistent — a file just written may be mis
 rules tolerate (a gap stops the cursor; it never skips anything). Drive may also list two files of the same name;
 for sync files that only ever means two copies of the same content.
 
+A listed sync file is downloaded through its listing entry (`CloudStorage.downloadListed`), which by default is a plain
+`download` by name. Google Drive addresses files by id and would otherwise resolve the name again with a `files.list`
+query before every download, so it downloads by the id the listed `rev` (`<id>:<version>`) carries — one request per
+file instead of two. When that id is gone (404) or the entry's `rev` holds no id, it falls back to the lookup by name:
+a file of the same name is the same content, since sync file names carry their content's hash.
+
 ### Transport schema (`domain/TransportSchema.kt`)
 
 A delta or base holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,

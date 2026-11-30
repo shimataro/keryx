@@ -263,4 +263,15 @@ interface CloudStorage {
      * the same name can appear twice with different revisions. Callers must tolerate both.
      */
     suspend fun list(prefix: String): Result<List<CloudFileEntry>>
+
+    /**
+     * Downloads the file [entry] names, as [download] does, for an [entry] taken from [list].
+     *
+     * Only for files that are never replaced in place (the sync's content-named transport files):
+     * a provider may return [entry]'s revision rather than the one it downloaded, and may use what
+     * the listing already told it to skip a lookup — Google Drive downloads by the id its listing
+     * carries instead of resolving the name again. The default simply downloads by name.
+     */
+    suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> =
+        download("/${entry.name}", destPath)
 }

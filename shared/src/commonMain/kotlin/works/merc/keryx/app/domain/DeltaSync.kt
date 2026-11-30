@@ -556,7 +556,7 @@ internal class DeltaSync(
         var vanished = false
 
         suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
-            val coverage = fetch(cloud, name, downloads).valueOrElse { return it } ?: run {
+            val coverage = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: run {
                 vanished = true
                 return Result.Ok(null)
             }
@@ -656,14 +656,17 @@ internal class DeltaSync(
      * (`metadata` finds nothing). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt.
      */
-    private suspend fun fetch(cloud: CloudStorage, name: TransportFileName, downloads: Downloads): Result<BaseCoverage?> {
+    private suspend fun fetch(cloud: CloudStorage, name: TransportFileName, listing: Listing, downloads: Downloads): Result<BaseCoverage?> {
         downloads.pathFor(name)?.let { return Result.Ok(TransportFiles.readCoverage(it, name)) }
         val plain = downloads.newPath()
         val gz = "$plain.gz"
         var problem = ""
         repeat(2) { attempt ->
             setPhase(SyncPhase.DOWNLOADING)
-            val downloaded = cloud.download("/${name.fileName}", gz)
+            // A listed file is downloaded through its listing entry, which lets a provider skip a
+            // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
+            val entry = listing.deltas[name] ?: listing.bases[name]
+            val downloaded = if (entry != null) cloud.downloadListed(entry, gz) else cloud.download("/${name.fileName}", gz)
             if (downloaded is Result.Err) {
                 FileIO.delete(gz)
                 val gone = cloud.metadata("/${name.fileName}").let { it is Result.Ok && it.value == null }
@@ -1029,7 +1032,7 @@ internal class DeltaSync(
                 // The network may stop allowing folding mid-way: stop the whole compaction, as [compact] does.
                 if (!compactionAllowed()) return Result.Ok(Unit)
                 // Gone meanwhile (garbage-collected by another device): nothing to learn from it.
-                cache[name.fileName] = fetch(cloud, name, downloads).valueOrElse { return it } ?: continue
+                cache[name.fileName] = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: continue
             }
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
             if (thresholdMet(listedKnown())) {
@@ -1076,7 +1079,7 @@ internal class DeltaSync(
                 // before the next download rather than finish a fold the policy no longer allows.
                 if (!compactionAllowed()) return Result.Ok(null)
                 // An input gone meanwhile leaves the base incomplete: build it on a later sync.
-                fetch(cloud, name, downloads).valueOrElse { return it } ?: return Result.Ok(null)
+                fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
                 setPhase(SyncPhase.PREPARING)
                 TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
             }

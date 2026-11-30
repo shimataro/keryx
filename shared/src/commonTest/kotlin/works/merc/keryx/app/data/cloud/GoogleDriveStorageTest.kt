@@ -79,6 +79,65 @@ class GoogleDriveStorageTest {
     }
 
     @Test
+    fun downloadListedFetchesByTheListedIdWithoutALookup() = runTest {
+        val bytes = byteArrayOf(5, 6, 7)
+        val (s, history, verify) = storage("tok", { respond(bytes, HttpStatusCode.OK) })
+        val dest = downloadDestPath()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", bytes.size.toLong()), dest)
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F9:r7", r.value.rev)
+        assertContentEquals(bytes, bytesAt(dest))
+        assertEquals(1, history.size, "no files.list name lookup")
+        assertEquals("/drive/v3/files/F9", history[0].url.encodedPath)
+        assertEquals("media", history[0].url.parameters["alt"])
+        verify()
+    }
+
+    @Test
+    fun downloadListedFallsBackToTheNameLookupWhenTheListedIdIsGone() = runTest {
+        val bytes = byteArrayOf(8, 9)
+        val (s, history, verify) = storage(
+            "tok",
+            { respondError(HttpStatusCode.NotFound) },
+            { respond(foundFile(id = "F2", version = "r1"), HttpStatusCode.OK) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val dest = downloadDestPath()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", bytes.size.toLong()), dest)
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F2:r1", r.value.rev)
+        assertContentEquals(bytes, bytesAt(dest))
+        assertEquals(listOf("/drive/v3/files/F9", "/drive/v3/files", "/drive/v3/files/F2"), history.map { it.url.encodedPath })
+        verify()
+    }
+
+    @Test
+    fun downloadListedFallsBackToTheNameLookupWhenTheRevHoldsNoId() = runTest {
+        val bytes = byteArrayOf(1)
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(foundFile(id = "F3", version = "r2"), HttpStatusCode.OK) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val dest = downloadDestPath()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "", bytes.size.toLong()), dest)
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F3:r2", r.value.rev)
+        assertEquals(listOf("/drive/v3/files", "/drive/v3/files/F3"), history.map { it.url.encodedPath })
+        verify()
+    }
+
+    @Test
+    fun downloadListedMapsAFailureOtherThanNotFound() = runTest {
+        val (s, history, verify) = storage("tok", { respondError(HttpStatusCode.InternalServerError) })
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+        assertEquals(1, history.size, "no fallback lookup for a server error")
+        verify()
+    }
+
+    @Test
     fun downloadFileNotFoundIsCloudStorageError() = runTest {
         val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) })
         val dest = downloadDestPath()
