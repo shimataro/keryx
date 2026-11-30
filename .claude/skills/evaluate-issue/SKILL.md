@@ -84,7 +84,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.2) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (9.2) |
 | Item / URL | `Plan rejected` | The user rejected the plan (9.2) |
-| Item / URL | `Working tree not clean` | Uncommitted changes at 9.2's first check, or at its re-check right before the first edit |
+| Item / URL | `Working tree not clean` | Uncommitted changes at 9.2's first check, at its re-check right after gathering evidence, or at its re-check right before the first edit |
 | URL | `Invalid URL` | Step 2 |
 | URL | `Wrong repository` | No remote of this checkout points at the URL's repository (Step 3) |
 | URL | `Not an issue` | The number is a pull request (Step 4) |
@@ -431,11 +431,11 @@ until the user has decided (9.2).
   `documentation`, `duplicate`, `wontfix`, `invalid`) and whether the issue can be closed.
 
 No Fix & commit item, item awaiting evidence or item awaiting the 7.3 decision gets a reply
-when the URL ends before any item is applied — `Working tree not clean` at 9.2's first check,
-`Needs checkout alignment` at any of its checkout-identity checks, or a stale plan sent back
-for a re-run: a re-run evaluates those items again and drafts their replies then. The stop says so,
-and so does the closing summary (Step 10). A URL that ends before Step 5 has no item, so it
-drafts no reply at all.
+when the URL ends before any item is applied — `Working tree not clean` at 9.2's first check or
+at its check right after gathering evidence, `Needs checkout alignment` at any of its
+checkout-identity checks, or a stale plan sent back for a re-run: a re-run evaluates those items
+again and drafts their replies then. The stop says so, and so does the closing summary (Step 10).
+A URL that ends before Step 5 has no item, so it drafts no reply at all.
 
 If no item is Fix & commit, awaiting the 7.3 decision, or awaiting evidence, output
 `No implementation plan is needed.` and go to Step 10.
@@ -496,14 +496,19 @@ conversation.
      `Already resolved`.
    - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
      evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
-     then confirm `git status --porcelain` is back to the baseline and run the checkout-identity
-     check again (above) — a manual run leaves time for a reset or a switch to another clean
-     branch, which the status check alone does not catch. On failure, the same stop applies before
-     any verdict is applied — commit nothing, draft no reply (8.3), end this URL
-     (`Needs checkout alignment`) and re-run. Only then apply its verdict (8.2's outcomes).
-     Drop the plan section of a refuted (`Not valid`) or unconfirmed (`Needs info`) item and give
-     it its reply in 8.3's form. If no section remains, output
-     `No implementation plan is needed.` and go to Step 10.
+     then, before any verdict is applied, check the tree twice:
+     - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
+       reply (8.3), and leave the changes as they are — never revert them: they may be the user's
+       edits or a probe the agent left behind, which the user should inspect. End this URL
+       (`Working tree not clean`) and re-run once the tree is clean.
+     - Run the checkout-identity check again (above) — a manual run leaves time for a reset or a
+       switch to another clean branch, which the status check alone does not catch. On failure,
+       the same stop applies — commit nothing, draft no reply (8.3), end this URL
+       (`Needs checkout alignment`) and re-run.
+
+     Only then apply its verdict (8.2's outcomes). Drop the plan section of a refuted
+     (`Not valid`) or unconfirmed (`Needs info`) item and give it its reply in 8.3's form. If no
+     section remains, output `No implementation plan is needed.` and go to Step 10.
    - For each item awaiting the 7.3 decision (including one the evidence just confirmed), and
      each Invalid item the evidence confirmed (8.2), ask the user per 8.2. **Decline** → drop
      its plan section, record `Declined by user`, and draft a reply in 8.3's form saying that,

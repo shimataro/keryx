@@ -66,7 +66,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
-| Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, or right before the first edit) |
+| Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
 | URL | `Invalid URL` | Step 2 |
 | URL | `Fetch failed: <reason>` | A Step 4 request failed |
@@ -451,12 +451,12 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
   being addressed this time and is not included yet.
 
 No reply is drafted for a Fix & commit or Awaiting evidence item when the URL ends before any
-item is applied — `Working tree not clean` at 8.4 or at the check before gathering evidence,
-`Needs checkout alignment` at the 8.5 hand-off's checkout-identity checks before or right after
-gathering evidence, `Needs checkout alignment` or `PR head moved` at its pre-implementation
-checks, or a stale plan sent back for a re-run: a re-run evaluates those items again and drafts
-their replies then. The stop says so, and so does the closing summary (8.7). A URL that ends before
-Step 7 has no evaluated item, so it drafts no reply at all.
+item is applied — `Working tree not clean` at 8.4 or at the checks before or right after
+gathering evidence, `Needs checkout alignment` at the 8.5 hand-off's checkout-identity checks
+before or right after gathering evidence, `Needs checkout alignment` or `PR head moved` at its
+pre-implementation checks, or a stale plan sent back for a re-run: a re-run evaluates those items
+again and drafts their replies then. The stop says so, and so does the closing summary (8.7).
+A URL that ends before Step 7 has no evaluated item, so it drafts no reply at all.
 
 A Partially Valid item's reply also says which part was left alone and why.
 
@@ -566,11 +566,16 @@ conversation.
      not affect the conclusion) and a verdict — confirms, refutes or neither. When a manual run
      is needed (that file's §1), the agent returns the steps; ask the user for the result with
      `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
-     Then confirm `git status --porcelain` is back to the baseline and run the checkout-identity
-     check again — a manual run leaves time for a reset or a switch to another clean branch, which
-     the status check alone does not catch; on failure, commit nothing, draft no reply (8.2), and
-     end this URL (`Needs checkout alignment`) before applying any verdict. Only then apply the
-     verdict (Step 7's outcomes). Drop the plan section of a refuted or
+     Then, before applying any verdict, check the tree twice:
+     - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
+       reply (8.2), and leave the changes as they are — never revert them: they may be the user's
+       edits or a probe the agent left behind, which the user should inspect. End this URL
+       (`Working tree not clean`) and re-run once the tree is clean.
+     - Run the checkout-identity check again — a manual run leaves time for a reset or a switch
+       to another clean branch, which the status check alone does not catch. On failure, commit
+       nothing, draft no reply (8.2), and end this URL (`Needs checkout alignment`).
+
+     Only then apply the verdict (Step 7's outcomes). Drop the plan section of a refuted or
      unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
      evidence confirmed, ask the user now whether to adopt it, per Step 7's outcomes; drop a
      declined item's plan section and draft its reviewer reply in 8.2's form. If no section
