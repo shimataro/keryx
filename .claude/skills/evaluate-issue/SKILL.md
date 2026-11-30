@@ -522,10 +522,17 @@ conversation.
      (`Needs checkout alignment`) and re-run. Otherwise record the HEAD reflog digest and print
      it, so it stays in the transcript:
      `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`.
-     Alongside it, create a marker file at a fresh path in the session scratchpad
-     (`touch "$marker"`) and print its path.
+     Alongside it, create the first item's marker file at a fresh path in the session scratchpad
+     (`touch "$marker"`) and print its path. Each item gets its own marker at a fresh path, never
+     a reused one: one shared marker would leave an earlier item's probed files and directories,
+     edited and restored, newer than it and not excluded in a later item's check.
      Then, for each such item, have the `implementer` agent gather and judge the evidence per 8.2
-     (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says), then, before any
+     (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says). Once the item's
+     agent has returned its final verdict (after any manual run passed back through
+     `SendMessage`), and before this item's checks, create the next item's marker at a fresh path
+     and print it, when another item follows — so an edit made between this item's checks and the
+     next item's gathering is newer than the next marker, leaving no gap between markers, while
+     this item's own probe edits, all made before its agent returned, are not. Then, before any
      verdict is applied, check the tree three times:
      - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
        reply (8.3), and leave the changes as they are — never revert them: they may be the user's
@@ -544,9 +551,9 @@ conversation.
        makes during it are theirs). If the identity check or the digest comparison fails, the
        same stop applies — commit nothing, draft no reply (8.3), end this URL
        (`Needs checkout alignment`) and re-run.
-     - List the tracked files, and the directories containing tracked files, modified after the
-       marker — another process or session in this checkout can edit a tracked file, run
-       something and restore it, leaving the status, HEAD and the digest unchanged, and a
+     - List the tracked files, and the directories containing tracked files, modified after this
+       item's own marker — another process or session in this checkout can edit a tracked file,
+       run something and restore it, leaving the status, HEAD and the digest unchanged, and a
        directory's mtime catches a transient file created and deleted in it:
 
        ```bash
@@ -556,11 +563,11 @@ conversation.
 
        The marker reaches `sh -c` through `MARKER`, never as a positional parameter: skill
        loading replaces positional parameters in this text with the skill's arguments. They print
-       `./`-prefixed paths (the repository root as `./.`). Remove from the output the
-       paths the `implementer` reported (8.2) and their parent directories (the root for a
-       top-level file). If anything is left, commit nothing, draft no reply (8.3), and leave the
-       tree as it is, as for the status check; end this URL (`Working tree not clean`) naming
-       the paths, and re-run. Gathering in an isolated checkout instead is not adopted: a fresh
+       `./`-prefixed paths (the repository root as `./.`), with `$marker` holding this item's
+       marker. Remove from the output only the paths this item's `implementer` reported (8.2)
+       and their parent directories (the root for a top-level file). If anything is left, commit
+       nothing, draft no reply (8.3), and leave the tree as it is, as for the status check; end
+       this URL (`Working tree not clean`) naming the paths, and re-run. Gathering in an isolated checkout instead is not adopted: a fresh
        worktree lacks the gitignored `local.properties` (cloud API keys, see `docs/build.md`) and
        `appleApp/Local.xcconfig`, so the evidence would describe a different build.
 
