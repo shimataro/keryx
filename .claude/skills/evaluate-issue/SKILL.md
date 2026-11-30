@@ -78,7 +78,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Needs info` | The issue lacks what is needed to judge the item; the reply asks for it (Steps 5–7), or the evidence gathered at 9.2 settled nothing |
 | Item | `Not valid` | The premise is wrong (7.1), the request is not worth doing (7.2), or the evidence gathered at 9.2 refuted it |
 | Item | `Already resolved` | Already implemented, fixed, or a duplicate (7.1) |
-| Item | `Declined by user` | A spec-changing item the user chose not to adopt (8.2) |
+| Item | `Declined by user` | A spec-changing item, or an Invalid item the evidence confirmed, that the user chose not to adopt (8.2) |
 | Item | `Committed <sha>` | Fixed, verified and committed (9.2) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.2) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.2) |
@@ -399,8 +399,12 @@ at the end of the report.
   for the result with `AskUserQuestion` and passes it back to the same agent with `SendMessage`
   for the verdict. The main conversation never judges the evidence itself, since this skill does
   not pin its model; it only maps the verdict: **confirms** → Fix & commit (an item also awaiting
-  the 7.3 decision still goes through that decision); **refutes** → `Not valid`; **neither
-  confirms nor refutes** → `Needs info`.
+  the 7.3 decision still goes through that decision), except an item 7.2 recorded Invalid, which
+  becomes **awaiting the user's decision** — the evidence shows its claim holds, not that the
+  change is worth making — and is asked like a 7.3 item (the bullet above: **Adopt** → Fix &
+  commit, **Decline** → `Declined by user`), with its Invalid grounds (from its Reasoning) and the
+  evidence given alongside the recommendation; **refutes** → `Not valid`; **neither confirms nor
+  refutes** → `Needs info`.
 
 #### 8.3 — Reply drafts
 
@@ -411,7 +415,8 @@ may share one reply, covering each of them.
 A Fix & commit item gets no reply here: until its plan is approved and its fix verified, a reply
 promising the change could turn out false. Its reply is drafted once its outcome is known, in
 the same form. Likewise an item awaiting evidence gets no reply until the evidence settles it,
-and an item awaiting the 7.3 decision none until the user has decided (9.2).
+and an item awaiting the 7.3 decision, or an Invalid item the evidence confirmed (8.2), none
+until the user has decided (9.2).
 
 - Write it in the language of the author's own text; if that cannot be confidently identified,
   use English.
@@ -453,8 +458,9 @@ conversation.
      and whose effect is measurable, add "re-measure per 9.2". Sections for 7.3-decision items are
      marked pending that decision: adopted, they proceed like a Fix & commit item; declined, their
      section is dropped. Sections for awaiting-evidence items are likewise marked pending that
-     evidence: confirmed, they proceed like a Fix & commit item; refuted or unconfirmed, their
-     section is dropped (9.2).
+     evidence: confirmed, they proceed like a Fix & commit item — an item 7.2 recorded Invalid
+     only once the user adopts it, its section dropped if declined (8.2); refuted or unconfirmed,
+     their section is dropped (9.2).
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, after that item's verification passes.
 2. **Hand-off block** — append a block that tells the main conversation exactly what to do:
@@ -486,12 +492,12 @@ conversation.
      Drop the plan section of a refuted (`Not valid`) or unconfirmed (`Needs info`) item and give
      it its reply in 8.3's form. If no section remains, output
      `No implementation plan is needed.` and go to Step 10.
-   - For each item awaiting the 7.3 decision (including one the evidence just confirmed), ask
-     the user per 8.2. **Decline** → drop its plan section, record `Declined by user`, and draft
-     a reply in 8.3's form saying that, after consideration, it is not being adopted this time,
-     and why. **Adopt** → it becomes a Fix & commit item, and like one gets its reply only once
-     its outcome is known. If no section remains, output `No implementation plan is needed.` and
-     go to Step 10.
+   - For each item awaiting the 7.3 decision (including one the evidence just confirmed), and
+     each Invalid item the evidence confirmed (8.2), ask the user per 8.2. **Decline** → drop
+     its plan section, record `Declined by user`, and draft a reply in 8.3's form saying that,
+     after consideration, it is not being adopted this time, and why. **Adopt** → it becomes a
+     Fix & commit item, and like one gets its reply only once its outcome is known. If no
+     section remains, output `No implementation plan is needed.` and go to Step 10.
    - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
      the files it plans to modify and the anchors its Changes cite — against the current tree.
      If those commits have changed them, do not approve the stale plan; re-run `/evaluate-issue`

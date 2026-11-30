@@ -61,7 +61,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Scope | Label | When |
 | --- | --- | --- |
 | Item | `Committed <sha>` | Fixed, verified and committed (8.6) |
-| Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), or a review body covered by the line comments (Step 7) |
+| Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), an Invalid item the evidence confirmed that the user chose not to adopt (8.5), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
@@ -388,8 +388,12 @@ evidence that refutes the item keeps it out of the plan.
   does not pin its model.
 - **A reproducing test** written while gathering evidence is temporary and is removed with the
   other probes; if it would serve as the fix's test, the item's plan section says so.
-- **Outcomes** — the evidence **confirms** the item → Fix & commit; **refutes** it →
-  **No action needed**; **neither confirms nor refutes** it
+- **Outcomes** — the evidence **confirms** the item → Fix & commit, except an item recorded
+  Invalid above: the evidence shows its claim holds, not that the change is worth making, so the
+  8.5 hand-off asks the user with `AskUserQuestion` — giving its Invalid grounds (from its
+  Reasoning), the evidence and a recommendation — whether to adopt it; adopted → Fix & commit,
+  declined → **No action needed**, its reviewer reply (8.2) saying why no change is being made;
+  **refutes** it → **No action needed**; **neither confirms nor refutes** it
   (`.claude/etc/temporary-instrumentation.md` §2) → **No action needed** (unconfirmed), its
   Reasoning recording what was tried, and its reviewer reply (8.2) saying the point could not be
   confirmed and what evidence would settle it.
@@ -433,7 +437,9 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
 
 - refuted or unconfirmed by the evidence (`No action needed`) — when the evidence settles it: why
   no change is being made, or that the point could not be confirmed and what would settle it
-  (Step 7); confirmed, the item becomes Fix & commit and follows the points below;
+  (Step 7); confirmed, the item becomes Fix & commit and follows the points below — an item Step 7
+  recorded Invalid only once the user adopts it, and declined (`No action needed`) it gets its
+  reply, why no change is being made, at that decision;
 - `Committed <sha>` — at the end of the URL's run, after its last Fix & commit item or when a
   branch mismatch stops the run: what was changed;
 - `Verification failed: <reason>` — at the failure: the change was attempted but is not included
@@ -516,9 +522,10 @@ conversation.
        For an item whose evidence will come from temporary instrumentation and whose effect is
        measurable, add "re-measure per 8.6".
    - **One section per Awaiting evidence item** too, in item order with the others, marked
-     pending that evidence: confirmed, it proceeds like a Fix & commit item; refuted
-     (`No action needed`) or unconfirmed (`No action needed`, unconfirmed), its section is
-     dropped.
+     pending that evidence: confirmed, it proceeds like a Fix & commit item — an item Step 7
+     recorded Invalid only once the user adopts it, its section dropped if declined
+     (`No action needed`); refuted (`No action needed`) or unconfirmed (`No action needed`,
+     unconfirmed), its section is dropped.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 2. Append a **hand-off block** that tells the main conversation exactly what to do. It runs
@@ -555,8 +562,10 @@ conversation.
      `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
      Then confirm `git status --porcelain` is back to the baseline and apply the verdict
      (Step 7's outcomes). Drop the plan section of a refuted or
-     unconfirmed item and draft its reviewer reply in 8.2's form. If no section remains, end this
-     URL (`No implementation plan needed`).
+     unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
+     evidence confirmed, ask the user now whether to adopt it, per Step 7's outcomes; drop a
+     declined item's plan section and draft its reviewer reply in 8.2's form. If no section
+     remains, end this URL (`No implementation plan needed`).
    - Call `EnterPlanMode`, invoke the `refine-plan` skill with the plan file path as its
      argument, resolve any question it asks before proceeding, then call `ExitPlanMode` to submit
      the refined plan for user approval. This approval is the whole URL's one-time run
