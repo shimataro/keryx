@@ -549,6 +549,11 @@ conversation.
    (`Needs checkout alignment`).
 
    The hand-off block's steps:
+   - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
+     the files it plans to modify, the anchors its Changes cite and, for an item Awaiting
+     evidence, the code its Reasoning cites and its evidence would observe — against the current
+     tree. If those commits have changed them, do not approve the stale plan; re-run
+     `/evaluate-review` for this URL alone instead, drafting no reply for this pass's items (8.2).
    - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
      clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
      `Working tree not clean`), and run the checkout-identity check, so evidence is never
@@ -575,10 +580,6 @@ conversation.
    - Right before the first edit, re-run `git status --porcelain` and confirm it still matches
      8.4's clean baseline. If it no longer does, commit nothing, draft each Fix & commit item's
      reply (8.2), and end this URL (`Working tree not clean`).
-   - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
-     the files it plans to modify and the anchors its Changes cite — against the current tree.
-     If those commits have changed them, do not approve the stale plan; re-run `/evaluate-review`
-     for this URL alone instead, drafting no reply for this pass's items (8.2).
    - Re-fetch the PR head with
      `gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'` and compare it with the
      `PR head` SHA Step 3.1 printed. Never re-bind it from the API here: that returns the new

@@ -485,6 +485,14 @@ conversation.
      (see Usage). Each item's commit checks the same branch at
      `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
      and that earlier feature branch counts as the one created in §4 step 3 of this run.
+   - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
+     the files it plans to modify, the anchors its Changes cite and, for an item awaiting evidence
+     or the 7.3 decision, the code its Reasoning cites and its evidence would observe — against
+     the current tree. If those commits have changed them, do not approve the stale plan; re-run
+     `/evaluate-issue` for this URL alone instead — with `--run-feature-branch <branch>` when an
+     earlier URL of this run created a feature branch (see Usage) — drafting no reply for this
+     pass's items (8.3). The re-run's 7.1 then reports an item those commits already fixed as
+     `Already resolved`.
    - For each item awaiting evidence (8.2), have the `implementer` agent gather and judge the
      evidence per 8.2 (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says),
      then confirm `git status --porcelain` is back to the baseline and apply its verdict (8.2's
@@ -498,12 +506,6 @@ conversation.
      after consideration, it is not being adopted this time, and why. **Adopt** → it becomes a
      Fix & commit item, and like one gets its reply only once its outcome is known. If no
      section remains, output `No implementation plan is needed.` and go to Step 10.
-   - If an earlier URL of this run has already committed fixes, re-check this plan's premises —
-     the files it plans to modify and the anchors its Changes cite — against the current tree.
-     If those commits have changed them, do not approve the stale plan; re-run `/evaluate-issue`
-     for this URL alone instead — with `--run-feature-branch <branch>` when an earlier URL of
-     this run created a feature branch (see Usage) — drafting no reply for this pass's items
-     (8.3).
    - Call `EnterPlanMode`, invoke the `refine-plan` skill on the plan file path, resolve any
      question it asks, then call `ExitPlanMode` to submit the refined plan for user approval.
      This approval is the URL's one-time run confirmation
