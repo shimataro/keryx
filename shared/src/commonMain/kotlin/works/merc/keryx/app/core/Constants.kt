@@ -111,6 +111,14 @@ const val KS_COMPACT_MIN_DELTAS = 100
 const val KS_COMPACT_MAX_DELTA_RATIO = 0.25
 
 /**
+ * How many delta files a receive or a fold downloads and validates at once ("Receiving"). Each
+ * download is one or two short requests, so their round trips dominate; overlapping them hides most
+ * of that. Below OkHttp's default of five requests per host on Android, and far within every
+ * provider's rate limits. Bases are still downloaded one at a time.
+ */
+const val KS_DOWNLOAD_CONCURRENCY = 4
+
+/**
  * How long a delta stays after it was created once a base covers it; also how old a delta must be
  * before a base's `ks_vector` (rather than its `ks_covered`) may imply it — measured from the base's
  * own creation time, so a duplicate of an implied `(device, seq)` written after that is never implied.

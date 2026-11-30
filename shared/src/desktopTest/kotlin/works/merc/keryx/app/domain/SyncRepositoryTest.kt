@@ -24,6 +24,7 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.DEFERRED_SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
 import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.LOCAL_WRITES_FLUSH_WAIT_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
@@ -1004,6 +1005,135 @@ class SyncRepositoryTest {
         assertEquals(downloadsBefore + 1, cloud.downloadCount, "no input is downloaded once the fold is no longer allowed")
         assertEquals(basesBefore, basesOf(cloud), "no base is uploaded")
         assertEquals(deltasBefore, deltasOf(cloud))
+    }
+
+    // ---- Parallel delta downloads ----
+
+    private fun isDelta(name: String) = TransportFileName.parse(name)?.kind == TransportFileKind.DELTA
+
+    private fun SyncDevice.leftoverDownloads() = tempDir.listFiles().orEmpty().map { it.name }.filter { it.startsWith("ks-in-") }
+
+    @Test
+    fun aJoiningDeviceDownloadsUpToTheConcurrencyLimitOfDeltasAtOnce() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 10)
+        val b = device("b", cloud)
+        var inFlight = 0
+        var maxInFlight = 0
+        val release = CompletableDeferred<Unit>()
+        cloud.downloadHook = { name ->
+            if (isDelta(name)) {
+                inFlight++
+                maxInFlight = maxOf(maxInFlight, inFlight)
+                release.await()
+                inFlight--
+            }
+        }
+
+        val syncing = launch { b.syncOk() }
+        runCurrent()
+        assertEquals(KS_DOWNLOAD_CONCURRENCY, inFlight, "the first downloads are all running at once")
+        release.complete(Unit)
+        syncing.join()
+
+        assertEquals(KS_DOWNLOAD_CONCURRENCY, maxInFlight, "never more than the limit")
+        assertTrue((0 until 10).all { b.db.hasFeed("x$it") }, "every delta is merged")
+    }
+
+    @Test
+    fun deltaDownloadsOverlapSoTheirRoundTripsDoNotAddUp() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 12)
+        val b = device("b", cloud)
+        cloud.downloadHook = { name -> if (isDelta(name)) kotlinx.coroutines.delay(100) }
+
+        val start = testScheduler.currentTime
+        b.syncOk()
+
+        assertEquals(12L / KS_DOWNLOAD_CONCURRENCY * 100, testScheduler.currentTime - start, "12 downloads of 100 ms each, 4 at a time")
+        assertTrue((0 until 12).all { b.db.hasFeed("x$it") })
+    }
+
+    @Test
+    fun aFailingDeltaStopsFurtherDownloadsAndNothingIsMerged() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 10)
+        // Sorts first among the deltas, so it is the first download to start.
+        val corrupt = TransportFileName(generationOf(cloud), TransportFileKind.DELTA, "00000000-0000-4000-8000-000000000000", 1, now, "0123456789ab")
+        cloud.put(corrupt.fileName, "not gzip".encodeToByteArray())
+        val b = device("b", cloud)
+        val deltaDownloads = mutableListOf<String>()
+        cloud.downloadHook = { name -> if (isDelta(name)) deltaDownloads += name }
+
+        val result = b.repo.sync()
+
+        assertIs<Result.Err>(result)
+        assertIs<CloudDataIncompatibleException>(result.exception)
+        assertEquals(listOf(corrupt.fileName, corrupt.fileName), deltaDownloads, "downloaded once more, and no other delta started after it failed")
+        assertTrue((0 until 10).none { b.db.hasFeed("x$it") }, "nothing from that sync is merged")
+        assertEquals(emptyList(), b.leftoverDownloads())
+    }
+
+    @Test
+    fun cancellingDuringParallelDownloadsLeavesNoFilesBehind() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 10)
+        val b = device("b", cloud)
+        var started = 0
+        cloud.downloadHook = { name ->
+            if (isDelta(name)) {
+                // Two finish (their valid files are on disk, not yet recorded); the rest hang.
+                if (++started > 2) kotlinx.coroutines.awaitCancellation()
+            }
+        }
+
+        val syncing = launch { b.repo.sync() }
+        runCurrent()
+        assertTrue(started > 2, "downloads are in flight")
+        syncing.cancelAndJoin()
+
+        assertEquals(emptyList(), b.leftoverDownloads())
+    }
+
+    @Test
+    fun foldingStartsNoFurtherDeltaDownloadOnceTheNetworkStopsAllowingIt() = runTest {
+        val cloud = FakeCloudStorage()
+        var allowed = false
+        val a = device("a", cloud, compactionAllowed = { allowed })
+        a.syncOk()
+        a.churn("x", 8)
+        val basesBefore = basesOf(cloud)
+        val deltasBefore = deltasOf(cloud)
+
+        allowed = true
+        var started = 0
+        val release = CompletableDeferred<Unit>()
+        cloud.downloadHook = { name ->
+            if (isDelta(name)) {
+                started++
+                release.await()
+            }
+        }
+        val syncing = launch { a.syncOk() }
+        runCurrent()
+        assertEquals(KS_DOWNLOAD_CONCURRENCY, started, "the fold's first input deltas are downloading")
+        allowed = false
+        release.complete(Unit)
+        syncing.join()
+        cloud.downloadHook = null
+
+        assertEquals(KS_DOWNLOAD_CONCURRENCY, started, "those already running finish, and no further one starts")
+        assertEquals(basesBefore, basesOf(cloud), "no base is uploaded")
+        assertEquals(deltasBefore, deltasOf(cloud))
+        assertEquals(emptyList(), a.leftoverDownloads())
     }
 
     @Test
