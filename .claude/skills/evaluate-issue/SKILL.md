@@ -394,17 +394,19 @@ at the end of the report.
   conversation delegates gathering and judging it to the `implementer` agent, passing the item's
   claim, its Reasoning, the evidence to observe, that file, and this instruction: remove every
   probe, then return what was inserted and what was observed (any mock, what it replaced, and why
-  it does not affect the conclusion) and a verdict — confirms, refutes or neither. When a manual
-  run is needed (that file's §1), the agent returns the steps; the main conversation asks the user
-  for the result with `AskUserQuestion` and passes it back to the same agent with `SendMessage`
-  for the verdict. The main conversation never judges the evidence itself, since this skill does
-  not pin its model; it only maps the verdict: **confirms** → Fix & commit (an item also awaiting
-  the 7.3 decision still goes through that decision), except an item 7.2 recorded Invalid, which
-  becomes **awaiting the user's decision** — the evidence shows its claim holds, not that the
-  change is worth making — and is asked like a 7.3 item (the bullet above: **Adopt** → Fix &
-  commit, **Decline** → `Declined by user`), with its Invalid grounds (from its Reasoning) and the
-  evidence given alongside the recommendation; **refutes** → `Not valid`; **neither confirms nor
-  refutes** → `Needs info`.
+  it does not affect the conclusion), every path it created, edited or deleted (probes,
+  reproducing tests), repo-relative — 9.2's modified-files check excludes them — and a
+  verdict — confirms, refutes or neither. When a manual run is needed (that file's §1), the agent
+  returns the steps; the main conversation asks the user for the result with `AskUserQuestion`
+  and passes it back to the same agent with `SendMessage` for the verdict. The main conversation
+  never judges the evidence itself, since this skill does not pin its model; it only maps the
+  verdict: **confirms** → Fix & commit (an item also awaiting the 7.3 decision still goes through
+  that decision), except an item 7.2 recorded Invalid, which becomes **awaiting the user's
+  decision** — the evidence shows its claim holds, not that the change is worth making — and is
+  asked like a 7.3 item (the bullet above: **Adopt** → Fix & commit, **Decline** →
+  `Declined by user`), with its Invalid grounds (from its Reasoning) and the evidence given
+  alongside the recommendation; **refutes** → `Not valid`; **neither confirms nor refutes** →
+  `Needs info`.
 
 #### 8.3 — Reply drafts
 
@@ -519,9 +521,11 @@ conversation.
      (`Needs checkout alignment`) and re-run. Otherwise record the HEAD reflog digest and print
      it, so it stays in the transcript:
      `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`.
+     Alongside it, create a marker file at a fresh path in the session scratchpad
+     (`touch "$marker"`) and print its path.
      Then, for each such item, have the `implementer` agent gather and judge the evidence per 8.2
      (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says), then, before any
-     verdict is applied, check the tree twice:
+     verdict is applied, check the tree three times:
      - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
        reply (8.3), and leave the changes as they are — never revert them: they may be the user's
        edits or a probe the agent left behind, which the user should inspect. End this URL
@@ -533,9 +537,29 @@ conversation.
        and HEAD unchanged but still appends HEAD reflog entries. (A digest, not an entry count:
        reflog expiry during gathering could remove as many entries as a round trip adds; with the
        digest, expiry only causes a safe stop.) The digest sees only this checkout: a run the user
-       makes in another checkout is outside what this skill can observe. If either fails, the
+       makes in another checkout is outside what this skill can observe. Likewise, the
+       modified-files check below cannot tell another edit to a file the `implementer` itself
+       probed from its own, and a manual run's result is the user's own report (edits the user
+       makes during it are theirs). If the identity check or the digest comparison fails, the
        same stop applies — commit nothing, draft no reply (8.3), end this URL
        (`Needs checkout alignment`) and re-run.
+     - List the tracked files, and the directories containing tracked files, modified after the
+       marker — another process or session in this checkout can edit a tracked file, run
+       something and restore it, leaving the status, HEAD and the digest unchanged, and a
+       directory's mtime catches a transient file created and deleted in it:
+
+       ```bash
+       git ls-files -z | xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$0"; done' "$marker"
+       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | xargs -0 sh -c 'for d; do find "$d" -prune -newer "$0"; done' "$marker"
+       ```
+
+       They print `./`-prefixed paths (the repository root as `./.`). Remove from the output the
+       paths the `implementer` reported (8.2) and their parent directories (the root for a
+       top-level file). If anything is left, commit nothing, draft no reply (8.3), and leave the
+       tree as it is, as for the status check; end this URL (`Working tree not clean`) naming
+       the paths, and re-run. Gathering in an isolated checkout instead is not adopted: a fresh
+       worktree lacks the gitignored `local.properties` (cloud API keys, see `docs/build.md`) and
+       `appleApp/Local.xcconfig`, so the evidence would describe a different build.
 
      Only then apply its verdict (8.2's outcomes). Drop the plan section of a refuted
      (`Not valid`) or unconfirmed (`Needs info`) item and give it its reply in 8.3's form. If no
