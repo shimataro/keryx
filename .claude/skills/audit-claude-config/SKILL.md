@@ -37,8 +37,9 @@ cross-checking against the current source code**, then output recommended fixes 
    project's memory files already in its context — `.claude/CLAUDE.md`, `CLAUDE.local.md`, the
    docs `.claude/CLAUDE.md` `@`-imports, and the user's auto-memory — before step 0 runs. Excluding
    one of them keeps the skill from reading it again but cannot keep it out of the fork's context,
-   so when a restriction names one, the report says so: "excluded from the skill's own reads;
-   already present in the fork's startup context".
+   so when a restriction excludes one of them — by naming it, or through a directory or allowlist
+   restriction that leaves it out (e.g. "only `skills/`" excludes `.claude/CLAUDE.md`) — the report
+   says so: "excluded from the skill's own reads; already present in the fork's startup context".
 1. List and read every file under `.claude/` (`find .claude -type f`), except those step 0
    excluded. Also check whether `CLAUDE.md` exists separately at the repository root.
 2. **Back up every claim against the current source** (see Verification points below). Do not guess
