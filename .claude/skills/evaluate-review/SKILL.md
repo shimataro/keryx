@@ -518,7 +518,10 @@ conversation.
    - **One section per Fix & commit item**, in item order, each with:
      - **Files to modify** — exact file paths (a review-body item may span several files)
      - **Premise files** — the files to modify plus every file the item's Reasoning cites, as
-       exact repo-relative paths; the hand-off's staleness test (step 2) checks this list
+       exact repo-relative paths; the hand-off's staleness test (step 2) checks this list. When
+       the item's Reasoning rests on something not existing ("no doc covers X", "no test for
+       Y"), it also lists every directory searched, repo-relative with a trailing `/` (`./` for
+       a repo-wide search) — a file added later cannot be listed by its own path
      - **Changes** — concrete, line-level actions
      - **Verification** — the tests, build targets and manual checks that confirm this item.
        For an item whose evidence will come from temporary instrumentation and whose effect is
@@ -527,8 +530,8 @@ conversation.
      pending that evidence: confirmed, it proceeds like a Fix & commit item — an item Step 7
      recorded Invalid only once the user adopts it, its section dropped if declined
      (`No action needed`); refuted (`No action needed`) or unconfirmed (`No action needed`,
-     unconfirmed), its section is dropped. Its **Premise files** line also lists every file its
-     evidence would observe.
+     unconfirmed), its section is dropped. Its **Premise files** line, defined as above, also
+     lists every file its evidence would observe.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
 2. Append a **hand-off block** that tells the main conversation exactly what to do. It runs
@@ -555,12 +558,15 @@ conversation.
    The hand-off block's steps:
    - If an earlier URL of this run has already committed fixes, run
      `git diff --name-only --no-renames <evaluated HEAD> HEAD`, with the evaluated HEAD Step 3.2
-     printed (`--no-renames` so a renamed file lists its old path too). If any listed path
-     appears in any section's **Premise files**, the plan is stale: do not approve it; re-run
+     printed (`--no-renames` so a renamed file lists its old path too). A listed path matches a
+     **Premise files** entry ending in `/` when it lies under that directory (`./` matches every
+     path), and any other entry only when equal. If any listed path matches an entry in any
+     section's **Premise files**, the plan is stale: do not approve it; re-run
      `/evaluate-review` for this URL alone instead, drafting no reply for this pass's items (8.2).
      No overlap → continue. The test needs no judgment, so it may run in the main conversation,
      whose model this skill does not pin (`audit-claude-config`'s "Pin coverage after a
-     hand-off"); an overlap that turns out harmless costs only a re-evaluation by the pinned fork.
+     hand-off"); an overlap that turns out harmless — a broad directory entry included — costs
+     only a re-evaluation by the pinned fork.
    - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
      clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
      `Working tree not clean`), and run the checkout-identity check, so evidence is never

@@ -461,7 +461,10 @@ conversation.
      **Files to modify**, **Changes** (concrete actions), **Verification** (tests, build
      targets, manual checks) and **Premise files** — the files it plans to modify plus every file
      its Reasoning cites or its evidence would observe, as exact repo-relative paths, which 9.2's
-     stale-plan test compares against. Tests follow CLAUDE.md constraint #7 and
+     stale-plan test compares against. When its Reasoning rests on something not existing ("no
+     doc covers X", "no test for Y"), its Premise files also list every directory searched,
+     repo-relative with a trailing `/` (`./` for a repo-wide search) — a file added later cannot
+     be listed by its own path. Tests follow CLAUDE.md constraint #7 and
      `docs/testing.md`; a doc change updates both the English and the `.ja.md` file, and a string
      change both `values/` and `values-ja/` `strings.xml`. For an item whose evidence came from
      temporary instrumentation and whose effect is measurable, add "re-measure per 9.2".
@@ -497,15 +500,17 @@ conversation.
      and that earlier feature branch counts as the one created in §4 step 3 of this run.
    - If an earlier URL of this run has already committed fixes, run
      `git diff --name-only --no-renames <evaluated HEAD> HEAD` (`--no-renames` so a renamed file
-     lists its old path too; `<evaluated HEAD>` is the one Step 3.3 printed). If any path it lists
-     appears in any section's Premise files, the plan is stale: do not approve it; re-run
+     lists its old path too; `<evaluated HEAD>` is the one Step 3.3 printed). A listed path
+     matches a Premise files entry ending in `/` when it lies under that directory (`./` matches
+     every path), and any other entry only when equal. If any path it lists matches an entry in
+     any section's Premise files, the plan is stale: do not approve it; re-run
      `/evaluate-issue` for this URL alone instead — with `--run-feature-branch <branch>` when an
      earlier URL of this run created a feature branch (see Usage) — drafting no reply for this
      pass's items (8.3). The re-run's 7.1 then reports an item those commits already fixed as
      `Already resolved`. With no overlap, continue. The test needs no judgment, so it may run in
      the main conversation, whose model this skill does not pin (`audit-claude-config`'s "Pin
-     coverage after a hand-off"); an overlap that turns out harmless costs only a re-evaluation by
-     the pinned fork.
+     coverage after a hand-off"); an overlap that turns out harmless — a broad directory entry
+     included — costs only a re-evaluation by the pinned fork.
    - If any item is awaiting evidence (8.2), first — before any is gathered — check that the
      HEAD reflog has entries: when `git reflog show HEAD | wc -l` prints 0 (the reflog is
      disabled or missing), the run cannot prove that no branch round trip happens while
