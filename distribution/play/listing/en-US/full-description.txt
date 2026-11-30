@@ -10,6 +10,8 @@ FEATURES
   Microsoft OneDrive) — no account with Keryx itself, ever. On Android, Google
   Drive sync requires Google Play services; devices without it can still sync
   via Dropbox or OneDrive.
+• Lightweight sync: only your changes are sent, so syncing is quick and light on
+  data
 • Local-first: works fully offline, with no sync required
 • Fast local full-text search across article titles and content
 • Organize feeds with tags (cross-cutting labels) and folders (hierarchical
