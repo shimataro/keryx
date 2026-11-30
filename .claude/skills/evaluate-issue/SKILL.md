@@ -548,9 +548,14 @@ conversation.
        makes in another checkout is outside what this skill can observe. Likewise, the
        modified-files check below cannot tell another edit to a file the `implementer` itself
        probed from its own, and a manual run's result is the user's own report (edits the user
-       makes during it are theirs). If the identity check or the digest comparison fails, the
-       same stop applies — commit nothing, draft no reply (8.3), end this URL
-       (`Needs checkout alignment`) and re-run.
+       makes during it are theirs). Nor can it see a transient file another process creates and
+       deletes in a directory holding a path this item's `implementer` reported: that directory is
+       excluded from this item's marker check, and the exclusion cannot be narrowed, since the
+       agent's own Edit/Write replaces a file atomically and bumps its directory's mtime even for
+       an in-place probe edit. A real fix would need filesystem event monitoring (no portable tool
+       installed by default) or an isolated checkout (not adopted, see the modified-files check
+       below). If the identity check or the digest comparison fails, the same stop applies —
+       commit nothing, draft no reply (8.3), end this URL (`Needs checkout alignment`) and re-run.
      - List the tracked files, and the directories containing tracked files, modified after this
        item's own marker — another process or session in this checkout can edit a tracked file,
        run something and restore it, leaving the status, HEAD and the digest unchanged, and a

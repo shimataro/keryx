@@ -603,7 +603,13 @@ conversation.
        a run the user makes in another checkout is outside what this skill can observe. Nor can
        the marker check below tell an edit to a file the `implementer` itself probed from its own,
        and a manual run's result is the user's own report (edits the user makes during it are
-       theirs). If either fails, commit nothing, draft no reply (8.2), and end this URL
+       theirs). Likewise it cannot see a transient file another process creates and deletes in a
+       directory holding a path the `implementer` reported: that directory is excluded, and the
+       exclusion cannot be narrowed, since the agent's own Edit/Write replaces a file atomically
+       and bumps its directory's mtime even for an in-place probe edit. A real fix would need
+       filesystem event monitoring (no portable tool installed by default) or an isolated
+       checkout (not adopted, see the marker check below). If the identity check or the digest
+       comparison fails, commit nothing, draft no reply (8.2), and end this URL
        (`Needs checkout alignment`).
      - List the tracked files, and the directories holding tracked files, modified after the
        marker — another process or session in this checkout can edit a tracked file, run
