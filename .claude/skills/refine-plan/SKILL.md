@@ -1,6 +1,8 @@
 ---
 name: refine-plan
 description: Iteratively review and refine a drafted plan (implementation plan, design doc, or the active Claude Code Plan Mode plan) against a fixed checklist — open questions, data integrity, UI/UX friction, redundant/inefficient steps, drift from the current codebase, scope creep, risk/reversibility, verification coverage, and step sequencing. Auto-fixes each issue found and restarts the checklist from the top until a full pass is clean or a genuine user decision is needed, then trims the plan down to only the finally-agreed content. Invoke explicitly with /refine-plan — e.g. right before ExitPlanMode — or when asked to "review/refine/refactor this plan" or "check the plan for issues".
+model: opus
+effort: medium
 ---
 
 # Refine Plan
@@ -69,7 +71,9 @@ Repeat until convergence:
 3. If an issue needs the user's judgment (a genuine product/design decision,
    information only they have, a tradeoff with no clearly correct answer),
    stop and ask — batch multiple such questions together with
-   `AskUserQuestion` rather than trickling them one at a time.
+   `AskUserQuestion` rather than trickling them one at a time. When running as a
+   subagent without `AskUserQuestion`, return the batched questions and stop
+   instead of asking; the caller relays the answers.
 4. Stop when one full pass finds zero fixable issues and zero open
    questions, or when you're blocked on the user.
 

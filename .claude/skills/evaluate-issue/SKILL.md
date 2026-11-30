@@ -15,7 +15,8 @@ context: fork
 > judgment-heavy half. The post-approval steps run in the main conversation on the session's
 > model, which this frontmatter does not pin; their precision is carried by the opus-pinned
 > `implementer` and `test-writer` agents the hand-off dispatches — including gathering and
-> judging runtime evidence and any re-measurement, which `implementer` does.
+> judging runtime evidence and any re-measurement, which `implementer` does — and by the
+> agent it pins to opus to run `refine-plan` before plan approval (9.2).
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -570,8 +571,13 @@ conversation.
      after consideration, it is not being adopted this time, and why. **Adopt** → it becomes a
      Fix & commit item, and like one gets its reply only once its outcome is known. If no
      section remains, output `No implementation plan is needed.` and go to Step 10.
-   - Call `EnterPlanMode`, invoke the `refine-plan` skill on the plan file path, resolve any
-     question it asks, then call `ExitPlanMode` to submit the refined plan for user approval.
+   - First, outside plan mode, refine the plan through the Agent tool with `model: "opus"` and
+     `effort: "medium"`: a general-purpose agent told to invoke the `refine-plan` skill on the
+     plan file path. Refining is judgment-bearing, so the pin must cover it, and a skill's own
+     `model:` does not apply when Claude invokes it. When the agent returns a blocking question,
+     ask the user with `AskUserQuestion` and pass the answer back to the same agent with
+     `SendMessage`; repeat until it reports convergence. Then call `EnterPlanMode` and
+     `ExitPlanMode` to submit the refined plan for user approval.
      This approval is the URL's one-time run confirmation
      (`.claude/etc/per-item-commit.md` §1). If the user rejects it, implement and commit nothing
      (`Plan rejected`) and draft a reply (8.3's form) for each Fix & commit item saying it is not

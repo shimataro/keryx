@@ -15,7 +15,8 @@ context: fork
 > post-approval steps run in the main conversation on the session's model, which this
 > frontmatter does not pin; their precision is carried by the opus-pinned `implementer` and
 > `test-writer` agents the hand-off dispatches — including gathering and judging runtime evidence
-> and any re-measurement, which `implementer` does.
+> and any re-measurement, which `implementer` does — and by the agent it pins to opus to run
+> `refine-plan` before plan approval (8.5).
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -627,10 +628,14 @@ conversation.
      evidence confirmed, ask the user now whether to adopt it, per Step 7's outcomes; drop a
      declined item's plan section and draft its reviewer reply in 8.2's form. If no section
      remains, end this URL (`No implementation plan needed`).
-   - Call `EnterPlanMode`, invoke the `refine-plan` skill with the plan file path as its
-     argument, resolve any question it asks before proceeding, then call `ExitPlanMode` to submit
-     the refined plan for user approval. This approval is the whole URL's one-time run
-     confirmation (`.claude/etc/per-item-commit.md` §1). If the user rejects it, implement
+   - First, outside plan mode, refine the plan through the Agent tool with `model: "opus"` and
+     `effort: "medium"`: a general-purpose agent told to invoke the `refine-plan` skill with the
+     plan file path as its argument. Refining is judgment-bearing, so the pin must cover it, and
+     a skill's own `model:` does not apply when Claude invokes it. When the agent returns a
+     blocking question, ask the user with `AskUserQuestion` and pass the answer back to the same
+     agent with `SendMessage`; repeat until it reports convergence. Then call `EnterPlanMode` and
+     `ExitPlanMode` to submit the refined plan for user approval. This approval is the whole
+     URL's one-time run confirmation (`.claude/etc/per-item-commit.md` §1). If the user rejects it, implement
      nothing, commit nothing, draft each Fix & commit item's reply (8.2), and end this URL
      (`Plan rejected`).
    - Right before the first edit, re-run `git status --porcelain` and confirm it still matches
