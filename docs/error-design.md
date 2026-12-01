@@ -56,6 +56,41 @@ and lose more than the access itself is worth. The accesses that are, today:
   whole `busy_timeout`. A failure is treated as "not live": the pending selection
   fallback stays pending and the next list value decides it. Propagating it would end the app on Android and
   Apple.
+  A tag, folder or feed that a list no longer shows is not believed gone while the published re-key map might be
+  stale (a merge publishes it only after it commits, and another write in between re-runs the lists over the
+  re-keyed rows): the map is first re-read from `ks_id_remap` (`HomeViewModel.catchUpIdRemapFromDb`), and only an
+  absence that survives that falls back. That absence is judged on the list value the re-read was made for, never
+  on a newer one delivered meanwhile, which can show a later re-key the re-read missed; such a newer value gets a
+  re-read of its own. A failed re-read is treated the same way — undecided, the next list value
+  asks again. The Compose and SwiftUI inline renames use the same catch-up before ending an edit whose row
+  vanished, and `HomeViewModel.showFeedDetail` (a notification's "show feed", for both UIs) before selecting the
+  feed. An article that no list, pin or selection finds any more is not dropped before the database is asked whether
+  a feed merge moved it onto another id (`ArticleRepository.movedArticleIds`, read behind the same write queue as the
+  check that found it missing); a moved one is carried to its new id (`HomeViewModel.remapHeldArticleIds`), since
+  article re-keys are not published as a whole.
+- The `ks_id_remap` read that publishes a merge's tag, folder and feed re-keys (`DeltaSync.publishIdRemapsAfterCommit` →
+  `IdRemaps.publishFromDb`; `FeedRepository.publishIdRemapsAfterMerge` after a refresh's redirect merge, which
+  also tells the lists in a `finally`, so a failed or cancelled publish still refreshes them). It runs right after
+  the merge has committed, so it can wait out the whole `busy_timeout` behind another write lock, and what it feeds
+  is only ids held outside the database (selection, expansion, `local_settings.json`). A failure is logged and
+  carried on from: every write that takes a tag, folder, feed or article id resolves a stale one itself in the same
+  statement, and the next merge's publish or the next launch's read catches the holders up. Propagating it would turn a merge that committed into a failed sync (and a
+  reset offer for a local fault).
+  The same read also runs once at startup, in the background (`IdRemaps`'s initial load, which takes
+  the same lock as a publish): it must not run in the constructor, which the UI thread reaches. A failure there is
+  logged, and the map stays empty with its `loaded` gate opened anyway, so nothing waits on it for good — a
+  restored tag or folder selection saved under a since-moved id then falls back to All Feeds, the same as one
+  whose item is gone (a feed selection is resolved from the database instead, so it is not affected), and the
+  next publish or launch catches the holders up. Propagating it would end the app on Android and Apple for a
+  read the holders can live without.
+- Saving `local_settings.json` (`SettingsRepository.saveLoggingFailure`, the background writer behind
+  `saveLocalSettings` / `mutateLocalSettings`, and the write of a re-key's rewrite). It is a file, not the
+  database, and nothing waits on it: the in-memory value that the UI and `getLocalSettings` read is already
+  updated, so the app behaves correctly with it, and the next save writes the latest value again. A failure is
+  logged and the writer carries on — letting it escape would end the writer's loop, after which no save would
+  ever reach the disk. What a failure costs is a change the next save does not overwrite, lost only if the
+  process ends before any save succeeds. `SettingsRepository.flush`, which setup completion and the shutdown hook
+  call because durability matters there, is not best-effort: its failure reaches its caller.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported
@@ -87,8 +122,8 @@ again — unless the user has acted on the same item since, in which case that n
 
 - **Read/star**: the article's pins, the selection and its read/star intents take the DB's values (re-read
   behind the write queue), only on articles whose latest read (or star) write is still the failed one. Pins
-  are refreshed rather than dropped, so a row does not vanish from the list; a tombstoned article loses its
-  pins. See "Optimistic read/star pins" in [app-architecture.md](app-architecture.md).
+  are refreshed rather than dropped, so a row does not vanish from the list; an article no longer visible (deleted
+  and not starred) loses its pins. See "Optimistic read/star pins" in [app-architecture.md](app-architecture.md).
 - **Feed list**: a folder or tag delete or a feed unsubscribe changes the UI — the selection falling back to
   All, the open article closing with it, a folder's or tag's collapsed/expanded state being forgotten — only
   once its write has landed and the feed list has stopped showing the item, so a failed one leaves all of it
@@ -114,8 +149,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 ```
 
 Main subclasses. Most take a leading `message: String` (omitted below): `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`,
-`CloudDataIncompatibleException`. A few take no `message` at all and carry a fixed
+`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (and its
+subclass `CloudStorageFullException`, a cloud storage with no space left), `CloudDataIncompatibleException`. A few take no `message` at all and carry a fixed
 message text instead: `FeedDiscoveryException(candidates)` ("Feed links found on page"), `FeedTimeoutException`
 ("Feed request timed out"), `SyncConflictException` ("Sync conflict detected"),
 `SchemaVersionException(localVersion, cloudVersion)`. `UpdateException(stage, message)` is the one exception with
@@ -135,6 +170,24 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
 - **DataSource layer**: Converts Ktor / SQLite exceptions into `KeryxException` subclasses. Never leaks raw exceptions upward.
   - `FeedFetcher`: Distinguishes 304 / 301·308 (permanent redirect, URL update) / 302·303·307 (temporary) / 410 / 404 / 4xx / timeout (retried a fixed number of times). If the response is an HTML page, `FeedDiscovery` looks for candidates and returns `FeedDiscoveryException`. Maximum 5 redirect loop guard.
   - `DropboxStorage`: 401/403 → `CloudAuthException`, 409 (upload) → `SyncConflictException`, 409 `path/not_found` (get_metadata) → does not exist.
+  - **Rate limits, every provider** (`data/cloud/CloudStorage.kt`): a 429, or a 503 that names a `Retry-After`
+    (how OneDrive and Nextcloud throttle), and Google Drive's 403 whose `error.errors[].reason` is
+    `userRateLimitExceeded` / `rateLimitExceeded` — which would otherwise read as an authentication failure and tell
+    the user to reconnect — are a rate limit, not a failure of their own. `withCloudCredential`, which every storage
+    operation runs through, runs the operation again from its start after the `Retry-After` (delay-seconds form) or
+    else 1 s, 2 s, 4 s plus up to 0.5 s of jitter: at most `CLOUD_RATE_LIMIT_MAX_RETRIES` (3) times, and never
+    waiting longer than `CLOUD_RATE_LIMIT_MAX_WAIT_MS` (30 s) at once, so a sync does not hold its mutex for long. A
+    rate-limited request was not carried out, and every operation is safe to run again from its start. Once it gives
+    up, the failure is a plain `CloudStorageException`; the rate-limit marker (`CloudRateLimitedException`) never
+    leaves `data/cloud`, so no new `ErrorKind` exists for it — the storage error's "try again later" is the right
+    next step.
+  - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
+    message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
+    as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
+    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, but a full account must
+    never become a `SyncConflictException`: a send takes a conflict on `create` to mean the same file is already
+    there, and would commit — and drop from the outbox — changes that never reached the cloud. It is not retried
+    within the operation, since waiting frees no space.
   - `DatabaseMerger.merge` classifies a merge failure from SQLite's **error code** (`SQLiteException.resultCode`,
     not message text), never from unchanged behavior alone:
     - → `CloudDataIncompatibleException` only once the cloud is confirmed as the cause: a corrupt file (once
@@ -289,6 +342,7 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
 | `SyncConflictException` | ✅ (internal) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |
@@ -301,7 +355,8 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 
 \*\* Within one `sync()` call, `repeat(SYNC_MAX_RETRY)` re-loops only on `SyncConflictException`; any other error
 (including `CloudStorageException`) returns immediately. "Auto-retry" here means the next scheduled sync attempt,
-not an in-loop retry.
+not an in-loop retry. The one exception is a rate limit, which the storage layer waits out and retries within the
+operation itself (see "Layer-by-Layer Handling"); it becomes a `CloudStorageException` only once that gives up.
 
 \*\*\* Not one entry per failed feed — the feed list already flags each failing feed. The notification center gets a single
 coalesced `NotificationText.RefreshFailed` warning only when a refresh reached none of its feeds (see the next-action

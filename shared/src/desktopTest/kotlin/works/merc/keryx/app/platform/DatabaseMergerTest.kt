@@ -3,6 +3,10 @@ package works.merc.keryx.app.platform
 import org.sqlite.SQLiteErrorCode
 import org.sqlite.SQLiteException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.SchemaVersionException
+import works.merc.keryx.app.domain.TransportFileKind
+import works.merc.keryx.app.domain.TransportMeta
+import works.merc.keryx.app.domain.TransportSchema
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.MergeSchema
 import works.merc.keryx.app.domain.MergeSql
@@ -25,6 +29,79 @@ import kotlin.test.assertTrue
  * as a genuinely incompatible schema (see [works.merc.keryx.app.domain.MergeFailureClassifier]).
  */
 class DatabaseMergerTest {
+
+    // ---- Transport mode ----
+
+    private fun transportFile(vararg statements: String): File {
+        val file = File.createTempFile("keryx-transport-", ".db").apply { deleteOnExit() }
+        TransportFiles.createEmpty(
+            file.absolutePath,
+            TransportMeta("0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, "a1b2c3d4-e5f6-4789-8abc-def012345678", 1, 1),
+        )
+        TransportConnections.open(file.absolutePath, TransportOpenMode.READ_WRITE).use { c -> statements.forEach(c::exec) }
+        return file
+    }
+
+    /** The file's tables and triggers, as `type:name`. */
+    private fun schemaEntries(file: File): Set<String> = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { c ->
+        c.createStatement().use { st ->
+            st.executeQuery("SELECT type || ':' || name FROM sqlite_master WHERE type IN ('table', 'trigger')").use { rs ->
+                buildSet { while (rs.next()) add(rs.getString(1)) }
+            }
+        }
+    }
+
+    @Test
+    fun aTransportFileIsMergedWithoutTheLocalMigrationsTouchingIt() {
+        val (local, driver, _) = fileDb()
+        driver.close()
+        val transport = transportFile(
+            "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('ft', 'https://t', 'T', 1, 1, 0)",
+        )
+        val before = schemaEntries(transport)
+        try {
+            DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport)
+            assertEquals(before, schemaEntries(transport), "no device-local table or trigger is added to a transport file")
+            assertTrue(DriverManager.getConnection("jdbc:sqlite:${local.absolutePath}").use { c ->
+                c.createStatement().use { st -> st.executeQuery("SELECT COUNT(*) FROM feeds WHERE id = 'ft'").use { rs -> rs.next(); rs.getInt(1) == 1 } }
+            })
+        } finally {
+            local.delete()
+            transport.delete()
+        }
+    }
+
+    @Test
+    fun aNewerTransportFileIsASchemaVersionException() {
+        val (local, driver, _) = fileDb()
+        driver.close()
+        val transport = transportFile("PRAGMA user_version = ${TransportSchema.VERSION + 1}")
+        try {
+            val e = assertFailsWith<SchemaVersionException> { DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport) }
+            assertEquals(TransportSchema.VERSION, e.localVersion)
+        } finally {
+            local.delete()
+            transport.delete()
+        }
+    }
+
+    @Test
+    fun aTransportFileMissingATableIsIncompatibleButALocalFaultIsNot() {
+        val (local, driver, _) = fileDb()
+        driver.close()
+        val broken = transportFile("DROP TABLE tags")
+        val intact = transportFile()
+        try {
+            assertFailsWith<CloudDataIncompatibleException> { DatabaseMerger.mergeTransport(local.absolutePath, broken.absolutePath, MergeSql.transport) }
+            DriverManager.getConnection("jdbc:sqlite:${local.absolutePath}").use { c -> c.createStatement().use { it.execute("DROP TABLE global_settings") } }
+            // A broken local schema with an intact transport file is rethrown unclassified.
+            assertFailsWith<SQLException> { DatabaseMerger.mergeTransport(local.absolutePath, intact.absolutePath, MergeSql.transport) }
+        } finally {
+            local.delete()
+            broken.delete()
+            intact.delete()
+        }
+    }
 
     @Test
     fun validSchemaReturnsTrue() {
@@ -146,8 +223,8 @@ class DatabaseMergerTest {
     }
 
     /**
-     * The real merge statements against a cloud DB whose own rows break this app's schema (two feeds
-     * sharing a url, which only the cloud file's laxer feeds table allowed) are still classified while
+     * The real merge statements against a cloud DB whose own rows break this app's schema (a feed with
+     * a NULL title, which only the cloud file's laxer feeds table allowed) are still classified while
      * main holds an unrelated FOREIGN KEY violation.
      */
     @Test
@@ -155,13 +232,7 @@ class DatabaseMergerTest {
         val cloudFile = soundDbFile { driver ->
             driver.execute(null, "DROP TABLE feeds", 0)
             driver.execute(null, LAX_FEEDS_TABLE, 0)
-            for (id in listOf("f-dup-1", "f-dup-2")) {
-                driver.execute(
-                    null,
-                    "INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('$id', 'https://dup.example/feed', '$id', 0, 0)",
-                    0,
-                )
-            }
+            driver.execute(null, "INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('f-null-title', 'https://lax.example/feed', NULL, 0, 0)", 0)
         }
         val localFile = soundDbFile { driver -> insertOrphanArticle(driver) }
 
@@ -418,7 +489,12 @@ class DatabaseMergerTest {
     /** A cloud file corrupt past its header is still classified: its own quick_check fails. */
     @Test
     fun corruptCloudFileIsCloudDataIncompatible() {
-        val cloudFile = soundDbFile { driver -> insertFeedRow(driver) }
+        // The article puts a row on the corrupted page (the articles table's root): an empty table
+        // whose index is intact is never read, so its corruption would go unnoticed.
+        val cloudFile = soundDbFile { driver ->
+            insertFeedRow(driver)
+            insertOrphanArticle(driver)
+        }
         corruptPastFirstPage(cloudFile, untilByte = 2 * ASSUMED_PAGE_SIZE)
         val localFile = soundDbFile()
 
@@ -555,11 +631,10 @@ class DatabaseMergerTest {
             "INSERT INTO main.articles (id, feed_id, guid, url, title, cached_at, updated_at, created_at) " +
                 "SELECT id, feed_id, guid, url, title, cached_at, updated_at, created_at FROM cloud.articles"
 
-        /** The app's feeds table without its UNIQUE(url), so a cloud file can hold a duplicate url. */
+        /** The app's feeds table without its UNIQUE(url) and with a nullable title, so a cloud file can hold rows the app's schema forbids. */
         const val LAX_FEEDS_TABLE =
             "CREATE TABLE feeds (id TEXT NOT NULL PRIMARY KEY, url TEXT NOT NULL, site_url TEXT, " +
-                "title TEXT NOT NULL, description TEXT, favicon_url TEXT, etag TEXT, last_modified TEXT, " +
-                "error_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, custom_title TEXT, folder_id TEXT, " +
+                "title TEXT, description TEXT, favicon_url TEXT, custom_title TEXT, folder_id TEXT, " +
                 "deleted_at INTEGER, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL, " +
                 "sort_order INTEGER NOT NULL DEFAULT 0, folder_updated_at INTEGER, " +
                 "sort_order_updated_at INTEGER, custom_title_updated_at INTEGER, deleted_updated_at INTEGER)"

@@ -5,16 +5,17 @@ import works.merc.keryx.app.data.local.db.Feeds
 import works.merc.keryx.app.data.local.db.Folders
 import works.merc.keryx.app.data.local.db.Tags
 import works.merc.keryx.app.domain.ArticleListRow
+import works.merc.keryx.app.domain.IdRemap
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import works.merc.keryx.app.presentation.home.FeedListRowSelection
 import works.merc.keryx.app.presentation.home.FeedListSelectionTarget
 import works.merc.keryx.app.presentation.home.ReorderTarget
-import works.merc.keryx.app.presentation.home.articleListTitle
 import works.merc.keryx.app.presentation.home.buildOrderedFeedListRows
 import works.merc.keryx.app.presentation.home.feedsForTag
 import works.merc.keryx.app.presentation.home.groupFeedsByFolder
@@ -664,6 +665,99 @@ class HomeCommonTest {
         assertEquals(900f, autoScrollVelocity(pointerY = 1300f))
     }
 
+    // a → b → c, folded: the map already moves both a and b straight to c.
+    private val chainedRemap = IdRemap(
+        tagIds = mapOf("a" to "c", "b" to "c"),
+        folderIds = mapOf("a" to "c", "b" to "c"),
+    )
+
+    @Test
+    fun resolvedInFindsATagUnderTheIntermediateIdTheListStillShows() {
+        // The lists lag the map: they still carry b, which neither a nor its remapped c would find.
+        assertEquals(
+            InlineEditTarget.Tag("b"),
+            InlineEditTarget.Tag("a").resolvedIn(emptyList(), emptyList(), listOf(tag("x"), tag("b")), chainedRemap),
+        )
+    }
+
+    @Test
+    fun resolvedInFindsATagUnderTheStartedOrTheRemappedId() {
+        assertEquals(
+            InlineEditTarget.Tag("c"),
+            InlineEditTarget.Tag("a").resolvedIn(emptyList(), emptyList(), listOf(tag("c")), chainedRemap),
+        )
+        assertEquals(
+            InlineEditTarget.Tag("a"),
+            InlineEditTarget.Tag("a").resolvedIn(emptyList(), emptyList(), listOf(tag("a")), IdRemap.EMPTY),
+        )
+    }
+
+    @Test
+    fun resolvedInIsNullWhenTheListsHoldNoRowOfTheIdentity() {
+        assertNull(InlineEditTarget.Tag("a").resolvedIn(emptyList(), emptyList(), listOf(tag("x")), chainedRemap))
+        assertNull(InlineEditTarget.Folder("a").resolvedIn(emptyList(), listOf(folder("x")), emptyList(), chainedRemap))
+        assertNull(InlineEditTarget.Feed("f", tagId = "a").resolvedIn(listOf(feed("f")), emptyList(), listOf(tag("x")), chainedRemap))
+        assertNull(InlineEditTarget.Feed("f").resolvedIn(listOf(feed("x")), emptyList(), emptyList(), chainedRemap))
+    }
+
+    @Test
+    fun resolvedInResolvesAFolderTheSameWay() {
+        assertEquals(
+            InlineEditTarget.Folder("b"),
+            InlineEditTarget.Folder("a").resolvedIn(emptyList(), listOf(folder("b")), emptyList(), chainedRemap),
+        )
+        assertEquals(
+            InlineEditTarget.Folder("c"),
+            InlineEditTarget.Folder("b").resolvedIn(emptyList(), listOf(folder("c")), emptyList(), chainedRemap),
+        )
+    }
+
+    @Test
+    fun resolvedInResolvesATagNestedFeedThroughItsTag() {
+        assertEquals(
+            InlineEditTarget.Feed("f", tagId = "b"),
+            InlineEditTarget.Feed("f", tagId = "a").resolvedIn(listOf(feed("f")), emptyList(), listOf(tag("b")), chainedRemap),
+        )
+    }
+
+    @Test
+    fun resolvedInReturnsAFolderGroupFeedTheListsShowAsIs() {
+        val target = InlineEditTarget.Feed("f")
+        assertEquals(target, target.resolvedIn(listOf(feed("f")), emptyList(), emptyList(), chainedRemap))
+    }
+
+    // f1 merged into f0, and an older f2 merged into f1 first: the folded map sends both to f0.
+    private val feedRemap = IdRemap(
+        tagIds = mapOf("a" to "c", "b" to "c"),
+        folderIds = emptyMap(),
+        feedIds = mapOf("f1" to "f0", "f2" to "f0"),
+    )
+
+    /** A feed a merge moved onto another id is found under whichever of its ids the list still shows. */
+    @Test
+    fun resolvedInFindsAMergedFeedUnderTheIdTheListShows() {
+        assertEquals(
+            InlineEditTarget.Feed("f0"),
+            InlineEditTarget.Feed("f1").resolvedIn(listOf(feed("f0")), emptyList(), emptyList(), feedRemap),
+        )
+        assertEquals(
+            InlineEditTarget.Feed("f2"),
+            InlineEditTarget.Feed("f1").resolvedIn(listOf(feed("f2")), emptyList(), emptyList(), feedRemap),
+        )
+        assertEquals(
+            InlineEditTarget.Feed("f0", tagId = "b"),
+            InlineEditTarget.Feed("f1", tagId = "a").resolvedIn(listOf(feed("f0")), emptyList(), listOf(tag("b")), feedRemap),
+        )
+    }
+
+    @Test
+    fun remappedByMovesAFeedTargetsFeedAndTag() {
+        assertEquals(InlineEditTarget.Feed("f0", tagId = "c"), InlineEditTarget.Feed("f1", tagId = "a").remappedBy(feedRemap))
+        assertEquals(InlineEditTarget.Feed("f0"), InlineEditTarget.Feed("f2").remappedBy(feedRemap))
+        val untouched = InlineEditTarget.Feed("live")
+        assertSame(untouched, untouched.remappedBy(feedRemap))
+    }
+
 }
 private fun tag(id: String): Tags = Tags(
     id = id,
@@ -673,6 +767,10 @@ private fun tag(id: String): Tags = Tags(
     deleted_at = null,
     updated_at = 0L,
     created_at = 0L,
+    name_updated_at = null,
+    color_updated_at = null,
+    sort_order_updated_at = null,
+    v2_id = null,
 )
 
 private fun folder(id: String): Folders = Folders(
@@ -682,6 +780,9 @@ private fun folder(id: String): Folders = Folders(
     deleted_at = null,
     updated_at = 0L,
     created_at = 0L,
+    name_updated_at = null,
+    sort_order_updated_at = null,
+    v2_id = null,
 )
 
 private fun feed(id: String, folderId: String? = null, sortOrder: Long = 0L): Feeds = Feeds(
@@ -691,10 +792,6 @@ private fun feed(id: String, folderId: String? = null, sortOrder: Long = 0L): Fe
     title = "Feed $id",
     description = null,
     favicon_url = null,
-    etag = null,
-    last_modified = null,
-    error_count = 0L,
-    last_error = null,
     custom_title = null,
     folder_id = folderId,
     deleted_at = null,

@@ -82,9 +82,11 @@ import works.merc.keryx.app.ftsManager
 import works.merc.keryx.app.ftsManagerIndexed
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.setFeedFetchState
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertTag
+import works.merc.keryx.app.rekeyTagForTest
 import works.merc.keryx.app.stampArticleDeleted
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
@@ -141,7 +143,7 @@ private fun KeryxDatabase.insertArticle(
 }
 
 /**
- * Fails the article-by-id lookup (`articles.getById`, the body a selection loads) while [failGetById]
+ * Fails the article-by-id lookup (`articles.getById` / `getByIdResolved`, the body a selection loads) while [failGetById]
  * is set — standing in for a lookup whose connection waited out the whole `busy_timeout`.
  */
 private class GetByIdFailingSqlDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
@@ -157,7 +159,10 @@ private class GetByIdFailingSqlDriver(private val delegate: SqlDriver) : SqlDriv
         parameters: Int,
         binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
     ): app.cash.sqldelight.db.QueryResult<R> {
-        val isGetById = sql.startsWith("SELECT articles.") && sql.endsWith("FROM articles WHERE id = ?")
+        // `getById`, or `getByIdResolved` (the selection's and the restore's lookup, which resolves an id a
+        // feed merge moved).
+        val isGetById = sql.startsWith("SELECT articles.") &&
+            (sql.endsWith("FROM articles WHERE id = ?") || sql.contains("FROM articles\nWHERE id = COALESCE((SELECT id FROM articles WHERE id = ?)"))
         if (isGetById) onGetById?.invoke()
         if (failGetById && isGetById) {
             throw IllegalStateException("database is locked")
@@ -313,6 +318,8 @@ class HomeViewModelTest {
         pendingLocalWrites: PendingLocalWrites = PendingLocalWrites(),
         // Where a failed write is reported; a test can pass one over its own NotificationCenter.
         localWriteFailureReporter: LocalWriteFailureReporter = LocalWriteFailureReporter(NotificationCenter(), clock),
+        // The tag/folder re-keys the ViewModel observes — a test publishes one through it.
+        idRemaps: works.merc.keryx.app.domain.IdRemaps = works.merc.keryx.app.domain.IdRemaps(db, Dispatchers.Unconfined),
     ): HomeViewModel {
         val articleRepository = ArticleRepository(db, FtsSearch(ftsDriver), syncScheduler, clock, Dispatchers.Unconfined)
         // Mirror startup: ensureIndexed() creates articles_fts so the subscribe/refresh path's indexMissing() works.
@@ -321,13 +328,17 @@ class HomeViewModelTest {
             NotificationCenter(), clock, listDispatcher,
             faviconMisses = InMemoryFaviconMissStore(),
             feedPlacementMutex = feedPlacementMutex,
+            driver = driver,
         )
         val tagRepository = TagRepository(db, syncScheduler, clock, listDispatcher)
         val folderRepository = FolderRepository(db, feedRepository, syncScheduler, clock, listDispatcher)
         // Unconfined write dispatcher so saveLocalSettings persists inline (store.load() assertions
         // in these tests are synchronous).
         val settingsRepository =
-            SettingsRepository(db, LocalSettingsStore(dirOverride = dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined)
+            SettingsRepository(
+                db, LocalSettingsStore(dirOverride = dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined,
+                idRemaps = idRemaps,
+            )
         val syncRepository = SyncRepository(
             driver = driver,
             db = db,
@@ -1352,6 +1363,38 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun aPullInFlightOnATagFollowsTheTagsReKeyAndEndsWithItsRefresh() = runTest {
+        db.insertFeed("f1")
+        db.insertTag("t-old", "News")
+        db.insertFeedTag("f1", "t-old")
+        val gate = CompletableDeferred<Unit>()
+        val fetches = java.util.concurrent.atomic.AtomicInteger(0)
+        val remaps = works.merc.keryx.app.domain.IdRemaps(db, Dispatchers.Unconfined)
+        val vm = newViewModel(feedFetcher = gatedCountingFetcher(gate, fetches), idRemaps = remaps)
+        subscribeAll(vm)
+        vm.selectFilter(ArticleFilter.Tag("t-old"))
+        testScheduler.advanceUntilIdle()
+
+        val baseline = vm.launchedJobs()
+        vm.pullToRefresh()
+        pumpUntil { fetches.get() >= 1 }
+        assertEquals(setOf<ArticleFilter>(ArticleFilter.Tag("t-old")), vm.pullRefreshingFilters.value)
+
+        driver.rekeyTagForTest("t-old", "t-new")
+        remaps.publishFromDb()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(ArticleFilter.Tag("t-new"), vm.filter.value)
+        assertEquals(setOf<ArticleFilter>(ArticleFilter.Tag("t-new")), vm.pullRefreshingFilters.value)
+        assertTrue(vm.filter.value in vm.pullRefreshingFilters.value, "the list still shows its pull")
+
+        gate.complete(Unit)
+        pumpUntil { !vm.pulling }
+        assertEquals(emptySet(), vm.pullRefreshingFilters.value)
+        pumpUntilSettled(vm, baseline)
+    }
+
+    @Test
     fun aPullOnAnotherSelectionWaitsForTheFirstAndEndsWithItsRefresh() = runTest {
         db.insertFeed("f1")
         db.insertFeed("f2")
@@ -1638,6 +1681,33 @@ class HomeViewModelTest {
 
         assertNull(vm.selectedArticle.value)
         assertTrue(vm.articles.value.none { it.id == "a1" })
+    }
+
+    /**
+     * A starred article stays visible even when another device's cache cleanup deleted it (the star and
+     * the deletion are separate merge groups), so the launch-time restore and a selection both keep it.
+     */
+    @Test
+    fun aStarredArticleDeletedElsewhereIsRestoredAndSelectableAsVisible() = runTest {
+        db.insertFeed("f1")
+        db.insertArticle("a1", "f1", isRead = 1L, isStarred = 1L, content = "<p>kept</p>")
+        db.insertArticle("a2", "f1", isRead = 0L, isStarred = 1L, content = "<p>also kept</p>")
+        val store = LocalSettingsStore(dirOverride = dir)
+        store.save(store.load().copy(lastArticleId = "a1"))
+        driver.stampArticleDeleted("a1", deletedAt = 10L)
+        driver.stampArticleDeleted("a2", deletedAt = 10L)
+
+        val vm = newViewModel()
+        subscribeAll(vm)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals("a1", vm.selectedArticle.value?.id)
+        assertEquals(setOf("a1", "a2"), vm.articles.value.map { it.id }.toSet())
+
+        vm.selectArticle(vm.articles.value.first { it.id == "a2" })
+        testScheduler.advanceUntilIdle()
+        assertEquals("a2", vm.selectedArticle.value?.id)
+        assertEquals("<p>also kept</p>", vm.selectedArticle.value?.content)
     }
 
     /**
@@ -4173,7 +4243,7 @@ class HomeViewModelTest {
     @Test
     fun refreshFeedSendsTheFeedsCurrentConditionalHeadersReadFromTheDb() = runTest {
         db.insertFeed("f1")
-        db.feedsQueries.updateCacheHeaders("etag-current", null, 0L, "f1")
+        driver.setFeedFetchState("f1", etag = "etag-current")
         val sentEtags = java.util.Collections.synchronizedList(mutableListOf<String?>())
         val vm = newViewModel(feedFetcher = fetcherWith { request ->
             sentEtags += request.headers[io.ktor.http.HttpHeaders.IfNoneMatch]
@@ -5674,7 +5744,8 @@ class HomeViewModelTest {
         vm.selectFilter(ArticleFilter.Tag("t2"))
         writes.hold()
 
-        vm.updateTag("t1", "New tag", "#123456")
+        vm.renameTag("t1", "New tag")
+        vm.setTagColor("t1", "#123456")
         vm.deleteTag("t2")
         vm.setFeedTag("f1", "t1", attached = true)
         vm.updateFolder("d1", "New folder")
@@ -5692,7 +5763,7 @@ class HomeViewModelTest {
         assertNull(db.feedsQueries.getById("f2").executeAsOne().folder_id)
         assertNull(db.foldersQueries.getById("d3").executeAsOne().deleted_at)
         // The writes wait in the ViewModel's serial feed-list queue, whose one consumer is held on
-        // the write dispatcher with the first of them; the other six wait behind it in the queue.
+        // the write dispatcher with the first of them; the other seven wait behind it in the queue.
         assertEquals(1, writes.queuedCount)
 
         writes.release()
@@ -5816,25 +5887,26 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun updateTagWithBlankNameIsNoOp() = runTest {
+    fun renameTagWithBlankNameIsNoOp() = runTest {
         db.insertTag("t1", "Old")
         val vm = newViewModel()
         subscribeAll(vm)
 
-        vm.updateTag("t1", "   ", null)
+        vm.renameTag("t1", "   ")
 
         assertEquals("Old", db.tagsQueries.getById("t1").executeAsOne().name)
     }
 
     @Test
-    fun updateTagWithValidNameUpdatesTag() = runTest {
-        db.insertTag("t1", "Old")
+    fun renameTagWithValidNameUpdatesTag() = runTest {
+        db.insertTag("t1", "Old", color = "#111111")
         val vm = newViewModel()
         subscribeAll(vm)
 
-        vm.updateTag("t1", "  New  ", null)
+        vm.renameTag("t1", "  New  ")
 
         assertEquals("New", db.tagsQueries.getById("t1").executeAsOne().name)
+        assertEquals("#111111", db.tagsQueries.getById("t1").executeAsOne().color)
     }
 
     @Test
@@ -5848,16 +5920,17 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun updateTagPropagatesColorToRepositoryWithoutLosingIt() = runTest {
+    fun setTagColorPropagatesColorToRepositoryWithoutLosingIt() = runTest {
         db.insertTag("t1", "Old")
         val vm = newViewModel()
         subscribeAll(vm)
 
-        vm.updateTag("t1", "New", "#00FF00")
+        vm.setTagColor("t1", "#00FF00")
 
-        // A non-null color passed to updateTag must actually be persisted, not silently dropped
+        // A non-null color passed to setTagColor must actually be persisted, not silently dropped
         // to null (the old hardcoded behavior before per-tag color selection existed).
         assertEquals("#00FF00", db.tagsQueries.getById("t1").executeAsOne().color)
+        assertEquals("Old", db.tagsQueries.getById("t1").executeAsOne().name)
     }
 
     @Test
@@ -6430,6 +6503,72 @@ class HomeViewModelTest {
 
         val vm2 = newViewModel()
         subscribeAll(vm2)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(ArticleFilter.All, vm2.filter.value)
+    }
+
+    /**
+     * A tag filter saved under an id a re-key has since moved is restored on the id the tag has now,
+     * not dropped to All Feeds as a deleted tag would be.
+     */
+    @Test
+    fun restartRestoresATagFilterUnderItsReKeyedId() = runTest {
+        db.insertTag("t-old", "News")
+        val vm1 = newViewModel()
+        subscribeAll(vm1)
+        vm1.selectFilter(ArticleFilter.Tag("t-old"))
+        testScheduler.advanceUntilIdle()
+        driver.rekeyTagForTest("t-old", "t-new")
+
+        val vm2 = newViewModel()
+        subscribeAll(vm2)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(ArticleFilter.Tag("t-new"), vm2.filter.value)
+        assertTrue(vm2.filterRestoredOnLaunch)
+    }
+
+    /**
+     * The same restore with the re-key map still loading in the background when the ViewModel is
+     * built: the saved filter is taken as is for now (the UI thread does not wait), then follows the
+     * re-key once the map lands — it never falls back to All Feeds because of the stale id.
+     */
+    @Test
+    fun aTagFilterRestoredBeforeTheReKeyMapHasLoadedFollowsItsReKey() = runTest {
+        db.insertTag("t-old", "News")
+        val vm1 = newViewModel()
+        subscribeAll(vm1)
+        vm1.selectFilter(ArticleFilter.Tag("t-old"))
+        testScheduler.advanceUntilIdle()
+        driver.rekeyTagForTest("t-old", "t-new")
+
+        val loader = StandardTestDispatcher(mainScheduler)
+        val vm2 = newViewModel(idRemaps = works.merc.keryx.app.domain.IdRemaps(db, loader))
+        subscribeAll(vm2)
+        assertEquals(ArticleFilter.Tag("t-old"), vm2.filter.value, "held as saved while the map loads")
+        assertTrue(vm2.filterRestoredOnLaunch)
+
+        mainScheduler.advanceUntilIdle()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(ArticleFilter.Tag("t-new"), vm2.filter.value)
+    }
+
+    /** A filter restored before the map has loaded, whose target is gone for good, still falls back to All. */
+    @Test
+    fun aDeletedTagFilterRestoredBeforeTheReKeyMapHasLoadedFallsBackToAll() = runTest {
+        db.insertTag("t1", "News")
+        val vm1 = newViewModel()
+        subscribeAll(vm1)
+        vm1.selectFilter(ArticleFilter.Tag("t1"))
+        testScheduler.advanceUntilIdle()
+        db.tagsQueries.softDelete(1L, 1L, "t1")
+
+        val loader = StandardTestDispatcher(mainScheduler)
+        val vm2 = newViewModel(idRemaps = works.merc.keryx.app.domain.IdRemaps(db, loader))
+        subscribeAll(vm2)
+        mainScheduler.advanceUntilIdle()
         testScheduler.advanceUntilIdle()
 
         assertEquals(ArticleFilter.All, vm2.filter.value)
@@ -7121,12 +7260,12 @@ class HomeViewModelTest {
     }
 
     /**
-     * [HomeViewModel.structuralFeeds] must skip a refresh's per-feed re-emission that only rewrites
-     * the cache headers, while still passing on a change a view reads (here, a rename) — and
+     * [HomeViewModel.structuralFeeds] must skip a refresh's re-emission that only rewrites
+     * `updated_at`, while still passing on a change a view reads (here, a rename) — and
      * [HomeViewModel.feeds] itself keeps emitting both.
      */
     @Test
-    fun structuralFeedsSkipsCacheHeaderOnlyChangesButEmitsOtherChanges() = runTest {
+    fun structuralFeedsSkipsUpdatedAtOnlyChangesButEmitsOtherChanges() = runTest {
         db.insertFeed("f1")
         val vm = newViewModel()
         subscribeAll(vm)
@@ -7136,12 +7275,15 @@ class HomeViewModelTest {
         assertEquals(listOf("f1"), vm.structuralFeeds.value.map { it.id })
         val afterLoad = emissions.size
 
-        db.feedsQueries.updateCacheHeaders("\"v2\"", "Wed, 30 Sep 2026 00:00:00 GMT", 1_000L, "f1")
+        // The same content, stamped later (no query writes updated_at alone, so raw SQL; the lists re-run
+        // on the notification).
+        driver.execute(null, "UPDATE feeds SET updated_at = 1000 WHERE id = 'f1'", 0)
+        driver.notifyListeners("feeds")
         testScheduler.advanceUntilIdle()
-        assertEquals("\"v2\"", vm.feeds.value.single().etag)
+        assertEquals(1_000L, vm.feeds.value.single().updated_at)
         assertEquals(afterLoad, emissions.size)
-        // The structural list keeps the row it last emitted, so its cache headers lag.
-        assertNull(vm.structuralFeeds.value.single().etag)
+        // The structural list keeps the row it last emitted, so its updated_at lags.
+        assertEquals(0L, vm.structuralFeeds.value.single().updated_at)
 
         db.feedsQueries.updateCustomTitle("Mine", 2_000L, 2_000L, "f1")
         testScheduler.advanceUntilIdle()
@@ -7150,7 +7292,7 @@ class HomeViewModelTest {
         testScheduler.runCurrent()
         assertEquals(afterLoad + 1, emissions.size)
         assertEquals(listOf<String?>("Mine"), emissions.last())
-        assertEquals("\"v2\"", vm.structuralFeeds.value.single().etag)
+        assertEquals(2_000L, vm.structuralFeeds.value.single().updated_at)
     }
 
     // --- Reader pager: pagerArticles / articleContents / requestArticleContent ---

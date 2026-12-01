@@ -13,6 +13,7 @@ A local-first, cross-platform RSS reader
 - **Multi-device sync**: via cloud storage (Dropbox / OneDrive / Google Drive — on Android, Google
   Drive requires Google Play services, so a device without it is offered Dropbox and OneDrive), or
   your own Nextcloud server (see [Syncing with Nextcloud](#syncing-with-nextcloud))
+- **Lightweight sync**: usually only what changed is sent, so syncs finish quickly and use little data
 - **Local-first**: no central server; works fully offline without sync
 - **Fast local full-text search**: instantly search article titles and content by keyword
 - **Organize feeds with tags and folders**: tags for cross-cutting labels, folders for hierarchical grouping
@@ -79,8 +80,8 @@ Choose **Nextcloud** in the first-run setup or in Settings → Cloud sync, enter
   file access there. Disconnecting in Keryx also asks your server to revoke it, but only on a best-effort
   basis — if the server can't be reached or doesn't accept the request, the app password stays valid
   there, so check Devices & sessions and revoke it yourself if it's still listed.
-- Each sync updates the sync file, so your server may keep **earlier versions** of it and list each
-  update in its **Activity** stream.
+- Every sync upload is a normal file change on your server, so it may keep **earlier versions** of the
+  sync files and list each upload in its **Activity** stream.
 - If a Nextcloud desktop client syncs your files to a computer, you may want to exclude the `Keryx`
   folder in its selective sync settings.
 

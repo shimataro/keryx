@@ -11,7 +11,7 @@
   Linux/Windows), so a common test must not use JVM APIs — temp files go through `:testing`'s
   `tempFilePath()`/`tempFileWith()` (kotlinx-io); a test that genuinely needs the JVM belongs in
   `desktopTest`. `appleTest/` holds what only the Apple actuals can show — `AppleDatabaseTest`
-  (NativeSqliteDriver, FTS5 trigram search, snapshot and a real merge on the system SQLite),
+  (NativeSqliteDriver, FTS5 trigram search and a real merge on the system SQLite),
   `ApplePlatformTest` (gzip, digests, files), `KeryxSdkTest`. `macosTest/` holds
   `KeychainTokenStorageTest`: Kotlin/Native runs iOS tests as a bare executable outside any app
   bundle, where no keychain exists (`errSecNotAvailable`), while on macOS it reaches the login
@@ -29,8 +29,8 @@
     Helpers are in `AndroidDbTestSupport.kt` (`createSchemaDbFile()`, mirroring `DbTestSupport.kt`'s
     `fileDb()` but driven through a real `AndroidSqliteDriver` so the schema is installed the same way
     production creates it).
-    - `DatabaseMergerDeviceTest.kt` / `DatabaseSnapshotDeviceTest.kt` — the schema-version guard, the
-      migration path, and merge/snapshot behavior against the bundled `requery` SQLite (a native library);
+    - `DatabaseMergerDeviceTest.kt` — the schema-version guard, the
+      migration path, and merge behavior against the bundled `requery` SQLite (a native library);
       not a full port of `desktopTest`'s suites, since the merge SQL itself (`MergeSql`) is pure and already
       covered there.
     - `MergeFailureClassificationDeviceTest.kt` — exception-*class*-based failure classification (Android's
@@ -108,9 +108,13 @@ New tests are placed at the same relative path as the code under test.
   Classification" in [sync-architecture.md](sync-architecture.md)) is verified the same way:
   `SyncMergerTest.kt`'s `mergeThrows*`/`mergeDoesNotClassify*`/`mergeRethrows*` tests call `merge`
   directly against hand-built cloud DB files (a foreign schema, a `feeds` table missing its
-  `UNIQUE(url)`/`NOT NULL` constraints so it can hold data that violates the real schema, a byte-
+  `NOT NULL` constraints so it can hold data that violates the real schema, a byte-
   flipped corrupt file, a `PRAGMA user_version` newer than local), and assert the thrown exception
-  type; `SyncRepositoryTest.kt` covers the same classification end-to-end through `sync()`. The decision
+  type. A `feeds` table missing `UNIQUE(url)` is no longer a violation case: a folded transport file
+  legitimately holds such duplicates, and `duplicateUniqueKeysInsideCloudMergeOntoTheSmallestId` checks that the merge
+  records them as one feed identity and folds them onto its smallest id.
+  The hand-built files must carry every column of the current schema (`articles.body_updated_at` included),
+  or validation reports them as corrupt before the case under test is reached; `SyncRepositoryTest.kt` covers the cloud-file classification end-to-end through `sync()`, and `DatabaseMergerTest` the transport mode (`mergeTransport`: no local migration on the file, a newer `user_version` as `SchemaVersionException`, a missing transport table as incompatible). The decision
   itself is a pure function tested in commonTest (`MergeFailureClassifierTest`: the category verdicts and
   `mainRuledOut`'s V0 / deferred re-run / V1 cases), and each platform's `actual` — the in-transaction
   foreign-key check, the deferred re-run from the failed statement, the liveness checks, the cloud-file
@@ -143,6 +147,15 @@ New tests are placed at the same relative path as the code under test.
   either way covers nothing. A window too narrow to occur "in practice" still gets this test (see
   "Error handling and race conditions" in `.claude/CLAUDE.md`).
 - A test that drives concurrent DB writes with real `Thread`s needs `fileDb()`, not `inMemoryDb()` — the latter pins every caller to one shared JDBC connection with no synchronization of its own, so two real threads can corrupt SQLDelight's transaction bookkeeping. Even with `fileDb()`, keep fixtures free of writes the test doesn't care about: SQLite's deferred `BEGIN` means a transaction that reads before it writes can fail an unrelated concurrent writer's lock upgrade with a non-retryable `SQLITE_BUSY` that `busy_timeout` does not cover — see "A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY" in `known-issues.md`.
+- **Article visibility.** Whether an article is shown is `(deleted_at IS NULL OR is_starred = 1)` (see "articles"
+  in [db-schema.md](db-schema.md)), and every check of it goes through the shared rule: the `articles.sq` queries spell
+  out the predicate, raw SQL in Kotlin uses `articleVisibleSql` and Kotlin code uses `Articles.isVisible`
+  (`data/local/ArticleVisibility.kt`). Only the `.sq` side is guarded mechanically (`ArticleVisibilityQueriesTest`
+  fails on a `deleted_at IS NULL` used alone outside its allow-list). Raw SQL and Kotlin code are not: neither can tell
+  an article's `deleted_at` from a feed's by type, so a scan would mostly flag the feed checks. A change there that
+  filters articles is covered instead by a test with a starred, deleted article, which must be treated as visible —
+  `FtsSearchTest`, `ArticleContentCacheTest` and `FtsManagerTest`'s
+  `indexMissingAndTheDailyRebuildIndexAStarredDeletedArticle` are the examples.
 - New Android Compose UI instrumented tests go in `androidApp/src/androidTest/` (`composeApp` is a
   library module, so its own instrumented tests live in the application module instead — see
   Structure above). A DB test that depends on the bundled `requery` SQLite goes in
@@ -172,7 +185,7 @@ into CI:
 
 | Suite | Task | Covers | CI |
 | --- | --- | --- | --- |
-| `shared/src/androidDeviceTest/` | `:shared:connectedAndroidDeviceTest` | `DatabaseMerger`/`DatabaseSnapshot` against the real bundled SQLite | ✓ every branch push (`android-instrumented-test` job, same emulator as the row below) |
+| `shared/src/androidDeviceTest/` | `:shared:connectedAndroidDeviceTest` | `DatabaseMerger` against the real bundled SQLite | ✓ every branch push (`android-instrumented-test` job, same emulator as the row below) |
 | `composeApp/src/androidDeviceTest/` | `:composeApp:connectedAndroidDeviceTest` | The `androidMain`-only logic that has nowhere else to live (SAF writes, Keystore token storage, the consent-screen request slot) | ✗ local only |
 | `androidApp/src/androidTest/` | `:androidApp:connectedGithubDebugAndroidTest` | Compose UI (long-press gesture, search bar) | ✓ every branch push |
 
@@ -243,7 +256,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - AppFont (Pango font-description parsing for the Linux UI font)
 - custom URI scheme registration (`UriSchemeRegistration`'s per-OS dispatch and packaged-launcher gate, `LinuxUriSchemeRegistrar`'s desktop-entry generation including the `%u` field code, non-destructive `mimeapps.list` merge, and idempotency)
 - the `.opml` file association (`LaunchArg`'s classification of an OAuth URI vs. an `.opml` path, `registerWindowsOpmlAssociation`'s ProgID registry writes, `LinuxOpmlAssociationRegistrar`'s desktop-entry generation including the `%f` field code, its shared-mime-info package XML, and idempotency, and `OpmlImporter`'s added/failed counting and folder/tag reconciliation)
-- FTS (FtsManager/FtsSearch, including `indexMissing` incremental insert / non-destructive behavior, `rebuildIndex` requiring table existence, sync upload excluding `articles_fts` via `VACUUM INTO` snapshot while preserving `user_version`)
+- FTS (FtsManager/FtsSearch, including `indexMissing` incremental insert / non-destructive behavior, `rebuildIndex` requiring table existence)
 - the Linux SNI tray (`TrayPixmapTest` for the big-endian ARGB32 / RGBA encoders and alpha preservation, `TrayMenuModelTest` for the dbusmenu layout, `TrayMenuRevisionTest` for revision / `AboutToShow` / event dispatch, `DBusSignatureTest` for the exported D-Bus signatures)
 - the Windows tray menu (`WindowsTrayMenuTest` for the built Swing widgets, their labels, their callbacks, and the forced-heavyweight popup — the AWT widgets it replaces overlap their own labels on a HiDPI Windows desktop)
 - the KDE Global Menu / AppMenu (`AppMenuTreeTest` for the shared menu-tree model shape / `isMacOs` omissions / enabled-checked mirroring / the optional "Show Menu Bar" item, `AppMenuLayoutBuilderTest` for the recursive `com.canonical.dbusmenu` layout / property filtering / checkbox mapping / pre-order id stability, `AppMenuRevisionTest` for revision bump / `AboutToShow` / click dispatch / no-dedup, `AppMenuSignatureTest` for the `com.canonical.AppMenu.Registrar` wire signatures, `MenuBarVisibilityTest` for the AWT key-code map / shortcut→node matcher / visibility persistence)
@@ -251,28 +264,88 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - `FormatTimestampTest` (pins `formatTimestamp`'s exact output, which the other timestamp assertions cannot because they derive their expected value from the function itself)
 - `LazyNativePopupTest` (nothing native is built until the first right-click; not observable through a Compose UI test, where `LocalNativeWindow` is null — plus a click resolving against the entries the menu was last shown with, never the call site's later ones)
 - `WindowGeometryTest` (dialog window geometry: owner-centering and the screen-bounds clamp, the auto-fit arithmetic `fitWindowSize`/`sizeMatches`, and `nextDialogFit`'s drift-correction state machine — including the regression case where a size applied behind Compose's back *after* the fit had settled must still be corrected, plus the per-target attempt cap that keeps a window manager that refuses the geometry from spinning the guard forever, and the `presentable` flag that keeps a dialog invisible until its fit has landed — including its release once that cap is spent, so a window manager refusing the geometry can never leave a dialog invisible)
-- cloud-data corruption/incompatibility recovery (`SyncRepositoryTest.kt`/`SyncMergerTest.kt`: constraint-violating cloud data — a `feeds` row set with a UNIQUE-`url` duplicate or a NOT-NULL-violating NULL only the cloud DB's own laxer schema allowed — classified as `CloudDataIncompatibleException` alongside corrupt-file and foreign-schema cases, `SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` guarding the inverse, and `SyncRepositoryTest.postMergeIndexFailureIsNotClassifiedAsCloudDataIncompatible` guarding that a post-commit `FtsManager.indexMissing()` failure — which shares the same ambiguous SQLite error code as a broken cloud schema — is never misclassified as the cloud's fault; `core/SqliteFileTest.kt` for the downloaded-bytes SQLite-header rejection symmetric with the upload-side check)
-- the cloud-data reset now archiving rather than deleting (`core/CloudBackupPathTest.kt` for the deterministic UTC-formatted backup path; `CloudStorage.rename` exercised per provider in `DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt` including the destination-conflict and absent-source cases; `SyncRepositoryTest.kt`'s `resetCloudData*` tests for the rename-then-recreate flow and its delete fallback)
+- the merge/fold algebra (`SyncAlgebraTest`, over `TransportFixtures`' hand-built transport files): `MergeSql` and `ReduceSql` idempotent, commutative over every order of three files, associative over folds of folds, and merging a fold equal to merging its inputs; each field group following its own winner, ties decided by value; the article body group ranked by `body_updated_at` so a newer body wins whatever reads or stars the other side made, and a light row never erasing a body; the star and the deletion as two independent groups — a deletion, a later star and a still later unstar on three devices converging in every merge and fold order, and a star kept beside a newer deletion. `SyncMergerTest` covers the local writes against a merge: same-millisecond stamps, a star made after a merged deletion keeping that deletion and showing the article, an unstar of a deleted row stamping an undelete, a cleanup after a merged undelete winning the deletion group, and `body_updated_at` moving only when a body column changes (never on a read, star or deletion). `FeedIdentityMergeTest` covers a star on one row and a cleanup of the other surviving a feed identity merge (sync and local), and `ArticleVisibilityQueriesTest` that every list, unread count, `aliveFlagsIn` / `idsByFeeds` and mark-all-read query shows a starred deleted article — with a guard that fails on an `articles.sq` filter on `deleted_at IS NULL` alone outside its allow-list (`FtsSearchTest` covers search). `SchemaV3MigrationTest` covers `2.sqm` initializing `body_updated_at` from `updated_at`; `SyncCaptureTriggerTest` that a `body_updated_at` change is recorded as heavy
+- cloud-data corruption/incompatibility recovery (`SyncRepositoryTest.kt`/`SyncMergerTest.kt`: constraint-violating cloud data — a NOT-NULL-violating NULL only the cloud DB's own laxer schema allowed — classified as `CloudDataIncompatibleException` alongside corrupt-file and foreign-schema cases, `SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` guarding the inverse, and `SyncRepositoryTest.aFailureAfterTheMergeCommittedIsNeverBlamedOnTheCloud` guarding that a post-commit `FtsManager.indexMissing()` failure — which shares the same ambiguous SQLite error code as a broken cloud schema — is never misclassified as the cloud's fault; `core/SqliteFileTest.kt` for the downloaded-bytes SQLite-header rejection symmetric with the upload-side check)
+- `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the deterministic UTC-formatted archive name the pre-delta migration uses
 - the file-streamed cloud transfers (`CloudFileTransferTest.kt`: a response body written to its destination verbatim across several read chunks, a shorter payload replacing rather than appending to an existing destination file, and `FileUploadContent` streaming a file — optionally wrapped in the prefix/suffix that make Drive's `multipart/related` envelope possible — while reporting the right `contentLength`; `ContentDigestTest.kt` for the chunked SHA-256 the upload skip is keyed on, including a change in the final chunk still registering and a missing file yielding no digest rather than a false match; `SqliteFileTest.kt` for the path-based header check deciding from the first 16 bytes of a file far larger than any buffer)
 - the Nextcloud provider (`data/cloud/nextcloud/`): `NextcloudUrlTest` (address normalization, table-driven: scheme added, browser URLs cut back to the base, `http://` and other schemes as HTTPS-required, credentials/query/fragment/bad hosts rejected); `NextcloudServerProbeTest` (`status.php` with `installed: true`, a 3xx not followed and counted as not-Nextcloud, no response as unreachable); `NextcloudStorageTest` (every `CloudStorage` method over `MockEngine`: Basic auth and User-Agent on each request, `If-Match` passed through verbatim, 412/423 as conflicts, `create`'s `MKCOL` → temporary `PUT` → `MOVE Overwrite: F` and the temporary file's removal on a 412 or a failed upload, `rename`'s 412 as a storage error, a missing ETag, 401 as auth, cancellation, non-app-password or non-HTTPS credentials refused without a request, `PROPFIND` parsed whatever the namespace prefix); `CloudStorageResponseTest` (`headerRevOrConflictOr`); `NextcloudLoginFlowTest` (404 → 200 polling, about one poll per second, the 20-minute timeout in virtual time — its `MockEngine` runs on the test scheduler, so a request in flight cannot let virtual time skip to the timeout — `LoginPageLauncher.close()` on success, failure and cancellation, non-HTTPS endpoint/page/granted server refused, the user id read from OCS and an unfinished app password revoked); `NextcloudServerControllerTest`; and the registration in `CloudSessionTest` (the Static revoke calls `DELETE core/apppassword`, `serverUrlOf`), `CloudSyncControllerTest`/`SetupControllerTest` (the `CloudConnectRequest` reaching the flow, `reconnectServerUrl`), `CloudStorageAvailabilityTest` (Nextcloud last and offered without any key), `TokenBackupExclusionTest`, `CloudProviderRowTest`/`NextcloudServerDialogContentTest`, `StringCatalogParityTest` (`InfoPlist.xcstrings`) and `KeryxSdkTest` (`openLoginPage`/`closeLoginPage`, `newNextcloudServerController`)
-- the unchanged-transfer skip (`SyncRepositoryTest.kt`):
-  - A second sync with nothing changed on either side transfers zero payload bytes and issues only
-    its one metadata request; a local edit made after such a skip is still uploaded; a remote
-    change is still downloaded and merged; the revision recorded from the upload's own response so
-    a device never re-downloads its own write; `sync_state` being absent from the uploaded snapshot
-    so its digest cannot drift on its own; `clearSyncFailureState()` not being undone by a sync
-    that was already in flight — one test per half of the shared-mutex guarantee, since a
-    *successful* gated sync is what rewrites the revision/digest markers while only a *failing* one
-    rewrites `lastSyncError`.
-  - The compressed upload / legacy-fallback split: a legacy-only cloud being merged then migrated
-    to `.gz` via create-only rather than a rev-guarded update; the legacy file surviving migration
-    byte-for-byte; a migrated device never reading the legacy file again even when it is left
-    corrupted; a corrupt legacy file during migration and an invalid (non-gzip) `.gz` payload both
-    classified as `CloudDataIncompatibleException`; a reset renaming/recreating only `.gz` while
-    leaving the legacy file untouched.
+- the delta sync (`SyncRepositoryTest.kt`, against `SyncTestSupport.kt`'s `FakeCloudStorage` — a listing that lags,
+  repeats names and keeps showing deleted files, a 404 for a missing file, create-only and revision-checked writes —
+  and `SyncDevice`, one file database and repository per device; see "Sync Flow" in
+  [sync-architecture.md](sync-architecture.md)):
+  - The steps: the first device uploading its base before creating the pointer, a sync with nothing to do moving no
+    payload (two `metadata` — the pointer and `keryx.db.gz`), a local change sent as the next delta and its outbox entries deleted, a write made while
+    a delta is being sent going into the next one, a joining device merging the cloud and sending only the rows the
+    cloud lacks (nothing at all when it has nothing new), a generation change making a device rejoin.
+  - Classification: a malformed pointer and a corrupt, hash-mismatched or wrongly typed delta as
+    `CloudDataIncompatibleException` with nothing from that sync merged (a corrupt file downloaded twice first); a
+    pointer or delta of a newer format as `SchemaVersionException` advancing no cursor; a transient download failure
+    retried by the next sync; a failure after the merge committed never blamed on the cloud.
+  - Receiving: a delta merged and recorded once (never downloaded again), a gap in the listing stopping the cursor
+    while later deltas still merge, duplicate names fetched once, a listed file gone by its download treated as not
+    listed yet, someone else's files ignored, the merged articles' `search_text` and index and the listeners' poke.
+  - Interruptions at every send step (a test hook throws, then the repository is recreated over the same database):
+    before the upload (resumed under the same name), after it (committed on resume, no second file), after the commit
+    (the stale saved file cleaned up, nothing re-sent), a damaged saved file (a new identity, the changes re-sent), a
+    failed upload (the attempt kept).
+  - Clones: a restored copy that sees the original's later delta rejoining before it sends; two copies writing the same
+    `seq` unseen by each other both rejoining with nothing lost.
+  - Folding and garbage collection: a fold dominating and replacing the first base, covered deltas deleted only once
+    older than the grace period, a new device converging from what is left; a base listing only what its vector does
+    not imply; folding skipped when the network does not allow it; a device away longer than the grace period
+    fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
+    devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
+  - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
+    joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
+    connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
+    or failing — and a reconnect joining afresh with what was written while local-only).
+- the pre-delta migration and the legacy watch (`LegacyMigrationTest.kt`, against the same `FakeCloudStorage` and
+  `SyncDevice`, with `SyncTestSupport.kt`'s `PreDeltaFiles` building version-2 databases and the stub; see "Migration
+  from the Pre-Delta Format" in [sync-architecture.md](sync-architecture.md)): a device migrating a cloud that holds only
+  `keryx.db.gz` (every row merged with its `search_text`; the first base carrying the pre-delta and the device's own
+  rows; base, pointer, `.bak` holding the downloaded bytes, then the stub, in that order; the stub's revision recorded;
+  the next sync two `metadata` calls and nothing more; a second device joining and only recording the stub); a pointer
+  created by another device's whole migration while the first is between its merge and its pointer (an ordinary join,
+  one archive); a stub placed by another device first (recorded, left in place); an older build writing a full database
+  just before the stub replaces it (merged with capture on, so its rows leave in the next delta and reach a second
+  device, and not archived); the stub replacement losing every revision check (a transient failure after
+  `SYNC_MAX_RETRY` attempts, finished by the next sync); a crash at each step — after the merge, around the base's
+  upload and commit, after the pointer, before the archive, before and after the stub — converging on the next sync
+  in one generation with a quiet sync after it; the legacy watch absorbing a full database written over the stub
+  (Google Drive's case), putting the stub back and the rows reaching the other device; a stub with no pointer treated
+  as a first device's cloud; a corrupt, wrongly typed or dangling pre-delta file as `CloudDataIncompatibleException` (a
+  corrupt one downloaded twice), and one of a newer `user_version` — including 1000 with tables in it — as
+  `SchemaVersionException`, each with nothing merged or written; and the pre-delta `DatabaseMerger.merge` an older build
+  runs refusing the stub with `SchemaVersionException` before its local database changes by a byte. The reset's
+  pre-delta step (see "Resetting (Archiving) Cloud Data"): a corrupt `keryx.db.gz` written over the stub blocking
+  every sync until a reset, after which syncing works on every device, a `.bak` holds the corrupt file's raw bytes and
+  the stub is back with its revision recorded; a full database failing validation archived the same way and never
+  merged; a valid stub left in place (recorded by a device that had not seen it, nothing written or archived); no
+  `keryx.db.gz` left absent; the file changing before the stub's revision-checked upload (archived again, then
+  replaced), and changing every time (a transient failure after `SYNC_MAX_RETRY` attempts, the file left as written,
+  finished by the next reset); a failed download failing the reset without replacing the file; and a crash before
+  the archive or before or after the stub's upload converging on the next reset or sync.
+- the multi-device simulation (`SyncSimulationTest`): three devices with their own databases share one
+  `FakeCloudStorage` whose listing lags, repeats names and shows deleted files; seeded random operations (subscribing
+  and unsubscribing through `FeedRepository` over a `MockEngine` feed, renaming, folders, tags, read/unread, star/unstar,
+  cache cleanup, a global setting) interleave with syncs in random order, syncs interrupted at every hook point (then a
+  restart), injected transient cloud failures, another device's sync run inside a fold or a garbage-collection
+  deletion, multi-day clock jumps, and one reset. Once everyone has synced until a round changes nothing, every device
+  must show the same observable state, every field group anyone wrote must hold its newest write (an oracle built from
+  every device's rows after every step — so no change was lost), and nothing may be left to send. The run asserts it
+  exercised crashes, interleavings, folds, deletions and both generations, so it cannot pass vacuously. A second run
+  starts from a pre-delta cloud that the first device migrates, while an older build now and then writes a full
+  database over the stub (Google Drive's case); at the end the stub must be back, every device must hold the pre-delta
+  rows and have recorded the stub's revision.
+- the pure rules (`TransportCoverageTest`, commonTest): what a base covers by vector or by name (a clone's duplicate
+  not implied), when a covered delta is old enough to collect, domination as a strict order that a vector alone cannot
+  satisfy for listed clone copies, the base cache, the pointer's parsing (`SchemaVersionException` for a newer format,
+  `CloudDataIncompatibleException` for anything unusable), the recorded send's encoding, and
+  `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
+  creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.
 - deferred reading-state syncs (`SyncRepositoryTest.kt`): `scheduleDeferredSync` waits the long window while `scheduleSync` uses the short one and returns to it after expiring, a structural change shortening a pending deferred window into one sync, `flushPendingSync` syncing only when changes are pending and waiting out a sync in flight, and waiting (up to its bound) for local writes still queued (`PendingLocalWrites`, counted by `SettingsRepositoryTest` / `SerialWriteQueueTest` through success, failure and a dropped write, and `HomeViewModelTest` for read/star writes), `flushOnLeavingForeground` skipping the app's own launch mark (`ExternalAppLaunchTest`), and the unsynced-changes flag surviving an error result, an exception and a cancellation and being re-armed by a change made mid-sync; `SyncSchedulerTest` for the default `scheduleDeferredSync` delegation; `ArticleRepositoryTest` for read/star writes that change nothing stamping and scheduling nothing; `RefreshCycleRunnerTest` for the startup cycle's post-refresh `scheduleSync`
 - local write failures (see "Local Write Failures" in `error-design.md`): `LocalWriteFailureDesktopTest` (BUSY / DISK_FULL / OTHER from the real JDBC driver's exceptions — a lost write lock, `max_page_count` exhausted, a read-only connection — plus a wrapped cause and a non-SQLite failure), `LocalWriteFailureAppleTest` (the result-code mapping, extended codes included) and `LocalWriteFailureDeviceTest` (androidDeviceTest: synthetic `android.database.sqlite` exceptions, as `MergeFailureClassificationDeviceTest`); `LocalWriteFailureReporterTest` (the notification's level, text and `ShowInfoDialog` action per kind, one coalesced entry per kind, `runLocalWrite`'s result and cancellation passing through unreported); `NotificationTextsTest` (rows and dialog bodies resolve); `SerialWriteQueueTest` (a failed write runs only its `onFailure`, the next write still runs, nothing is uncaught, the pending count returns to zero); `HomeViewModelWriteFailureTest` (mark unread, selection, a selection still loading, unstar under Starred and mark all read each put pins, selection and intents back to the DB's values and post one notification; a newer star made before the revert applied is not overwritten, nor is a mark all read of the whole filter that landed between the revert's re-read and its applying); `FeedListActionsTest` and `HomeViewModelTest` (a folder/tag delete changes the filter, the selected row and the collapsed/expanded state only once its write has landed, and one that fails changes none of them and is reported; likewise an unsubscribe, which also keeps the open article when it fails); `TagRepositoryTest` / `FolderRepositoryTest` (`createTagAndAttach` / `createFolderAndMoveFeed` leave nothing behind when the assignment fails, place the feed first in a new folder and after the feeds a reactivated one holds); `SettingsRepositoryTest` / `PreferencesControllerTest` (a failed global write is reported and runs only its `onFailed`, the shown value goes back to the stored one — once it can be read, when the re-read fails too — and a newer change of the same setting is not overwritten, nor kept waiting on by a pending re-read)
-- creating a folder or tag by name (`FolderRepositoryTest` / `TagRepositoryTest`): a same-named row another writer — a sync merge, a concurrent create — inserts in the middle of the call (`SameNameInsertingDriver` in `testing/`, which inserts right after the first lookup by name, with `MergeSql`'s own name guard) is reused rather than failing `UNIQUE(name)`, for `createFolder` / `createTag` and their create-and-assign variants; plus the values a create keeps: a new folder appended to the end, an active folder's name moving it to the end, a reactivated tag keeping its sort order and `created_at`, and a given color replacing the old one while a null one keeps it
+- creating a folder or tag by name (`FolderRepositoryTest` / `TagRepositoryTest`): a same-named row another writer — a sync merge, a concurrent create — inserts in the middle of the call (`SameNameInsertingDriver` in `testing/`, which inserts right after the first lookup by name, unless one exists already) is reused rather than doubled, for `createFolder` / `createTag` and their create-and-assign variants; which row of a name is reused — the canonical one, alive over deleted, then earliest `created_at`, then smallest id — when several same-named rows exist; and a rename landing on a name an alive or deleted row holds (no UNIQUE(name) forbids it any more); plus the values a create keeps: a new folder appended to the end, an active folder's name moving it to the end, a reactivated tag keeping its sort order and `created_at`, and a given color replacing the old one while a null one keeps it
 - a delete and its undoing within one millisecond (`TagRepositoryTest` / `FolderRepositoryTest` for a tag or folder deleted and recreated, `FeedRepositoryTest` for an unsubscribe and resubscribe, all at a fixed clock): the stamps (`updated_at`, `deleted_updated_at`) still strictly increase; `DeletedItemFallbackTest` / `HomeViewModelTest` for a delete's pending selection fallback being dropped — checked at the request as well as on each newer list value — when the item is recreated in that same millisecond or already shown recreated when the fallback is requested, so a later deletion from elsewhere leaves the selection alone
 - a subscribe racing a refresh of the same feed (`FeedRepositoryTest`): a refresh that lands after the prefetch keeps its validators and its article bodies, while articles only the subscribe fetched are still added; with nothing written since the prefetch, the fetched bodies replace the stored ones; and a refresh committed right where the subscribe's feed write ends and its article write begins (a file-backed DB, the refresh on another thread so on another connection, put there by `BeforeFirstArticleInsertDriver`) cannot leave its validators beside the subscribe's older bodies, since the two writes are one transaction; and in an OPML batch, a batch write and a refresh trying to commit between a prefetch's read of the batch count and its read of the row (put there by `BeforeFeedByUrlReadDriver`, the batch write on another thread) cannot make the prefetch take that older batch write as its baseline, since the batch's writes and its prefetch reads exclude each other (`SubscribeBatch`)
 - the automatic-sync suspension gate (`SyncRepositoryTest.kt`: an `AUTOMATIC`-triggered sync skipped while `autoSyncSuspended`, a `MANUAL` one never gated, `scheduleSync()` likewise suppressed, and the gate clearing on a successful sync/reset/`clearSyncFailureState()` — `SchemaVersionException` deliberately never triggers the gate)
@@ -443,21 +516,26 @@ The parallel feed refresh's core concurrency (overlapping fetches + complete per
 - "Refresh all" over many feeds: articles still appear incrementally (feed by feed) rather than all at once at the end, and the final list order is stable.
 - Feed error / 301·308 URL-change / 410 Gone notifications still fire, and missing favicons still fill in after a refresh.
 
-The unchanged-transfer skip (see "Skipping Unchanged Transfers" in [sync-architecture.md](sync-architecture.md)) is covered end to end by `SyncRepositoryTest`, but only against the `CloudStorage` fake — that each real provider actually returns a usable revision from its metadata call *and* from its own write response is not something a MockEngine test can prove. Confirm by hand, once per connected provider (Dropbox / OneDrive / Google Drive):
+Delta sync (see "Sync Flow" in [sync-architecture.md](sync-architecture.md)) is covered end to end by `SyncRepositoryTest` and the multi-device simulation test, but only against the `CloudStorage` fake — that each real provider lists files completely (every page), returns a usable revision from its own write, and refuses a stale revision-checked replace is not something a MockEngine test can prove. Confirm by hand, once per connected provider (Dropbox / OneDrive / Google Drive / Nextcloud):
 
-- Sync, then sync again immediately with nothing changed on either side: the second sync completes without transferring the database. The app log shows `Sync: nothing changed locally or remotely; skipping transfer`, and the provider's own activity/version history shows no new revision.
-- Repeat that idle sync several times (or just leave the app running across a few background intervals) and confirm it never starts uploading again on its own — a provider whose write response omitted the revision would silently re-download and re-upload every cycle instead.
-- Toggle one article's read state and wait out the 5-minute reading-state window (or hide the window to the tray / send the app to the background to flush at once): exactly one upload happens and no download (the cloud revision is still the one this device wrote). Rename a feed instead: it syncs after about 5 seconds, and carries any pending read-state change with it.
-- On each platform, mark articles read, then leave the app (Android/iOS: go to the home screen; Compose desktop and the native macOS app: hide the window to the tray): the change reaches a second device without waiting for the next refresh. On Android and iOS, opening an article in the browser and coming back must *not* upload.
-- Change something on a *second* device, then sync on the first: the download happens and the change appears — the skip must not hide another device's writes.
-- Reconnect the account (disconnect → connect) and confirm the first sync afterwards still works: the stored revision/digest belong to the previous connection.
+- Sync, then sync again immediately with nothing changed on either side: the second sync transfers no file. The app log shows only the pointer/stub metadata checks and the listing, and the provider's activity shows no new file.
+- Toggle one article's read state and wait out the 5-minute reading-state window (or hide the window to the tray / send the app to the background to flush at once): exactly one new `ks-<gen>-d-…` file appears, a few KB in size, and nothing is downloaded. Rename a feed instead: a delta appears after about 5 seconds, and carries any pending read-state change with it.
+- On each platform, mark articles read, then leave the app (Android/iOS: go to the home screen; Compose desktop and the native macOS app: hide the window to the tray): the change reaches a second device without waiting for the next refresh. On Android and iOS, opening an article in the browser and coming back must *not* write a delta.
+- Change something on a *second* device, then sync on the first: its delta is downloaded and the change appears.
+- Star an article and sync both devices once, so both hold the star; then — before either syncs again — unstar it on device A and unstar-then-star it on device B, and sync both twice: both end up starred (the later action wins). This presumes the two devices' clocks are roughly in sync — each device stamps `starred_at` from its own clock and the merge keeps the greater stamp, so enough clock skew reverses the winner. An operation that does not change the value writes nothing (the star updates are guarded on the state changing), so the initial state must make both devices' operations real changes.
+- Connect a third, freshly installed device: it downloads one `ks-<gen>-b-…` base plus the deltas after it — not every delta ever written — and its first upload is small.
+- Make enough changes to pass the fold threshold (or lower `KS_COMPACT_MIN_DELTAS` in a debug build): a new base appears; a week later (or with `KS_DELTA_GRACE_MS` lowered) the deltas it covers are deleted, and a device that had been offline the whole time still catches up.
+- Reconnect the account (disconnect → connect) and confirm the first sync afterwards still works and makes a full send under a new device id.
 
-Cloud-data corruption recovery needs a real cloud connection end to end, so confirm by hand, once per connected provider (Dropbox / OneDrive / Google Drive):
+Cloud-data corruption recovery and the migration need a real cloud connection end to end, so confirm by hand, once per connected provider:
 
-- Replace the cloud `keryx.db.gz` with an arbitrary non-gzip file, then sync: the notification center's entry offers "Reset sync data" (`ResetCloudData`). Running it leaves a `keryx-YYYYMMDD-HHMMSS.db.gz.bak` archive in the provider's app folder alongside a freshly re-created `keryx.db.gz` — the old file is not simply deleted.
-- Download `keryx.db.gz`, decompress it, then relax its `feeds` table's `UNIQUE(url)` constraint (SQLite has no `ALTER TABLE ... DROP CONSTRAINT`; recreate the table without it and copy the existing rows across) so a duplicate `url` can actually be inserted, then add a `feeds` row whose `url` duplicates an existing one (only reachable this way — the app's own schema, and the app itself, never produce this), re-compress, re-upload, then sync: the same `ResetCloudData` notification appears — confirms constraint-violating cloud data is treated the same as outright corruption.
-- **Legacy fallback** (see "Compressed Upload / Legacy Fallback" in [sync-architecture.md](sync-architecture.md)): with a provider connected, manually delete `keryx.db.gz` from the app folder if present and upload a plain (uncompressed) `keryx.db` in its place (e.g. made by decompressing a `.gz` by hand) — this simulates a cloud last written only in the legacy uncompressed form. Sync: the app must download and merge the plain file, then create a fresh `keryx.db.gz` (visible in the provider's activity log as a create, not an update) — while the plain `keryx.db` is left in the folder completely untouched. Sync again with nothing else changed: only the one metadata check for `keryx.db.gz` happens (no payload download or upload), confirming the plain file is never read again.
-- With the cloud DB still unusable, trigger several automatic syncs (toggle read/star repeatedly, or wait for the background interval) and confirm no further download happens (no network activity, no repeated/duplicate notification) until the data is reset — then confirm a manual "sync now" *does* still attempt a real sync (and fails again) even while automatic syncs are suppressed.
+- Replace one `ks-<gen>-d-…` file with an arbitrary non-gzip file (keeping its name), then sync on another device: the notification center's entry offers "Reset sync data" (`ResetCloudData`), and nothing from that sync is merged. Running the reset writes a new `keryx-sync.json` generation and a new base; the old generation's files stay in the folder, untouched. Every other device rejoins on its next sync and nothing it held is lost.
+- Download a delta, decompress it, set one article's `read_at` to a text value with the `sqlite3` CLI, re-compress it and re-upload it under a name whose hash matches the new content: the same `ResetCloudData` notification appears and the app does not crash — confirms the type check.
+- **Unusable pre-delta file**: after the migration, replace `keryx.db.gz` with an arbitrary non-gzip file: every
+  sync fails with the `ResetCloudData` entry. Running the reset leaves a new `keryx-YYYYMMDD-HHMMSS.db.gz.bak` holding
+  that file and puts the stub back, and syncing works again on every device.
+- **Migration**: with a cloud last written by a build older than delta sync (`keryx.db.gz` present, no `keryx-sync.json`), sync with this build: a `keryx-sync.json`, a first base and a `keryx-YYYYMMDD-HHMMSS.db.gz.bak` appear, and `keryx.db.gz` becomes a small stub. The older build, synced afterwards, reports that the app must be updated and writes nothing.
+- With the cloud data still unusable, trigger several automatic syncs (toggle read/star repeatedly, or wait for the background interval) and confirm no further download happens (no network activity, no repeated/duplicate notification) until the data is reset — then confirm a manual "sync now" *does* still attempt a real sync (and fails again) even while automatic syncs are suppressed.
 - After a successful reset, confirm automatic syncing resumes (a read/star toggle triggers a real sync again).
 
 "Sync now" has three routes — the feed list toolbar's cloud button, Feed ▸ Sync now in the menu bar
@@ -1585,7 +1663,8 @@ release and the oldest maintained one.
   server dialog appears only after the switch is confirmed, and cancelling it keeps the old connection) and
   reconnecting (the dialog starts from the stored server) both work.
 - **Two devices** editing and syncing at the same time converge through the conflict retry.
-- **Reset sync data** leaves a `keryx-<date-time>.db.gz.bak` in the `Keryx` folder.
+- **Reset sync data** writes a new `keryx-sync.json` generation and base in the `Keryx` folder, leaving the old
+  generation's files in place.
 - **Disconnect** removes the app password from the server's Settings ▸ Security ▸ Devices & sessions.
 - **Only on real devices / servers:**
   - iOS / macOS: an `ASWebAuthenticationSession` opened with no callback scheme is closed by `cancel()` once the

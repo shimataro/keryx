@@ -21,7 +21,7 @@ and the same source-set names, so the tree below is their combined `src/` tree:
 
 | Module | Contents |
 | --- | --- |
-| `:shared` | Everything UI-framework-free: `core/`, `data/`, `domain/`, `presentation/` (the screen state holders every UI shares, e.g. `HomeViewModel`), `LaunchArg.kt`, the SQLDelight schema (`commonMain/sqldelight/`), `di/SharedModule.kt` (`sharedModule`, the optional `updateModule`, and `presentationModule` — the shared screen state holders, included by both `:composeApp`'s `appModule` and the Apple app's `KeryxSdk`) and `di/HttpClientFactory.kt`, the non-Compose `platform/` expects (AppDirs, BrowserOpener, ContentDigest, DatabaseFile, DatabaseMerger, DatabaseSnapshot, FileSystemExtras, Gzip, InstallLocation, NetworkConditionMonitor, PlatformOs, SecureRandom, SelfUpdateCheck, Sha1, Sha256, ZipExtractor) with their desktop/Android/Apple actuals, plus `FileIO` (kotlinx-io, no expect), all of `jvmCommonMain`, and the generated `BuildConfig`/`DesktopBuildConfig`. Must never reference Compose, Compose Resources, AWT/Swing or an Android UI API — a native Apple app consumes it too (see "Apple Native Apps (SwiftUI)"). |
+| `:shared` | Everything UI-framework-free: `core/`, `data/`, `domain/`, `presentation/` (the screen state holders every UI shares, e.g. `HomeViewModel`), `LaunchArg.kt`, the SQLDelight schema (`commonMain/sqldelight/`), `di/SharedModule.kt` (`sharedModule`, the optional `updateModule`, and `presentationModule` — the shared screen state holders, included by both `:composeApp`'s `appModule` and the Apple app's `KeryxSdk`) and `di/HttpClientFactory.kt`, the non-Compose `platform/` expects (AppDirs, BrowserOpener, ContentDigest, DatabaseFile, DatabaseMerger, FileSystemExtras, Gzip, InstallLocation, NetworkConditionMonitor, PlatformOs, SecureRandom, SelfUpdateCheck, Sha1, Sha256, TransportConnections, ZipExtractor) with their desktop/Android/Apple actuals, plus `FileIO` (kotlinx-io, no expect), all of `jvmCommonMain`, and the generated `BuildConfig`/`DesktopBuildConfig`. Must never reference Compose, Compose Resources, AWT/Swing or an Android UI API — a native Apple app consumes it too (see "Apple Native Apps (SwiftUI)"). |
 | `:composeApp` | The Compose UI for desktop and Android: `ui/`, `App.kt`, `di/AppModule.kt` (`appModule` — includes `:shared`'s modules — and `expect val platformModule`), the Compose-typed `platform/` expects, `composeResources/`, and the desktop app shell (`main.kt`, tray, app menu, token storages, in-app update installer, Linux D-Bus). Depends on `:shared` via `api`. |
 | `:androidApp` | The Android application (manifest, `MainActivity`, `KeryxApplication`) — see below. |
 | `:androidGms` | Everything that needs Google Play services: Google Drive on Android (`PlayServicesGoogleDriveAuth.kt`). Its own module so the `fdroid` flavor can omit it — only `:androidApp`'s `github`/`play` flavors depend on it (see below). |
@@ -43,12 +43,12 @@ actuals — see "Apple targets in `:shared`" below.
                   CloudFileTransfer, SecretStoreTokenStorage
     data/cloud/nextcloud/  NextcloudStorage (WebDAV), NextcloudLoginFlow (Login Flow v2), NextcloudServerProbe (status.php), normalizeNextcloudUrl, revokeNextcloudAppPassword — see "Nextcloud (Login Flow v2)" in sync-architecture.md
     data/opml/    OpmlCodec
-    domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport (interface + CustomUri), AuthorizationLauncher (interface + schemeOf — how OAuthConnectFlow opens the authorize URL; desktop/Android default to the system browser, the Apple app hands it to Swift instead, see "KeryxSdk" below), LoginPageLauncher (interface + BrowserLoginPageLauncher — how Nextcloud's Login Flow v2 shows its sign-in page and gets back from it), OAuthCallbackParams, OAuthUriParser (parseOAuthUri, shared by every `keryx://` and loopback redirect handler), StartupMaintenanceTasks (runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex), BackgroundRefreshLoop (backgroundUpdateLoop — the desktop app's own polling loop, also used by the Apple app's `KeryxSdk.startMaintenance()`; Android has no equivalent, since it schedules through `WorkManager` instead), RefreshCycleRunner (the refresh → notify → sync cycle every refresh path shares), NetworkUsagePolicy (which automatic network work the current network allows — see "Network Gate" in sync-architecture.md), UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller(expect-like interface)/AvailableUpdate/UpdateState (in-app update — see "In-App Update" below)
+    domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql (the sync merge's identity step: moves every row of one tag/folder identity onto its canonical id), TagFolderIdRekey (`KERYX_SCHEMA_CALLBACKS`: the v2→v3 re-key of tags/folders onto their name-derived ids, run by every platform's database driver and by `DatabaseMerger`), FeedIdentitySql (the sync merge's and a redirect merge's feed/article identity step: moves every feed of one identity, and its articles, onto the canonical ids), RowFold (the fold rules the transport fold and the identity steps share), IdRemapSql/IdRemaps (tag, folder, feed and article id re-keys — see "Id re-keys" below), CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport (interface + CustomUri), AuthorizationLauncher (interface + schemeOf — how OAuthConnectFlow opens the authorize URL; desktop/Android default to the system browser, the Apple app hands it to Swift instead, see "KeryxSdk" below), LoginPageLauncher (interface + BrowserLoginPageLauncher — how Nextcloud's Login Flow v2 shows its sign-in page and gets back from it), OAuthCallbackParams, OAuthUriParser (parseOAuthUri, shared by every `keryx://` and loopback redirect handler), StartupMaintenanceTasks (runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex), BackgroundRefreshLoop (backgroundUpdateLoop — the desktop app's own polling loop, also used by the Apple app's `KeryxSdk.startMaintenance()`; Android has no equivalent, since it schedules through `WorkManager` instead), RefreshCycleRunner (the refresh → notify → sync cycle every refresh path shares), NetworkUsagePolicy (which automatic network work the current network allows — see "Network Gate" in sync-architecture.md), UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller(expect-like interface)/AvailableUpdate/UpdateState (in-app update — see "In-App Update" below)
     di/           SharedModule (sharedModule + updateModule + presentationModule) and HttpClientFactory [:shared]; AppModule (+ expect platformModule) and ImageLoaderSetup [:composeApp]
     presentation/ [:shared] UI-framework-free screen state shared by every UI: home/ (HomeViewModel — the
                   home screen's filter/selection/article list/search/unread-only/new-article state and
                   actions; ArticleContentCache, HomeRefreshController, NewArticleTracking; FeedListExpansion —
-                  which folders/tags are collapsed/expanded, persisted device-locally; SelectionReadIntents —
+                  which folders/tags are collapsed/expanded, persisted device-locally; NameOrdinals — the "(2)" ordinal that tells same-named tags/folders apart, decided once for both UIs (`tagFolderLabels`); IdRemapping — moves every tag, folder and feed id `HomeViewModel` holds onto the id a merge re-keyed it to; SelectionReadIntents —
                   the explicit read/unread actions taken while a selection's body is still loading, so they win
                   over that selection's implicit read; FeedListModel —
                   FeedListRowSelection and the feed-list ordering/grouping rules; ArticleListModel; ReaderPaging —
@@ -96,7 +96,7 @@ actuals — see "Apple targets in `:shared`" below.
                   implemented by `settings/CloudSyncController`), DerivedStateFlow (a read-only StateFlow computed from
                   other state flows on every read, so a derived value can never be observed out of step with its
                   inputs — used by HomeViewModel, CloudSyncController and OpmlTransferController). Pane layout/focus/widths stay per UI (`ui/home/HomeLayoutViewModel`)
-    platform/     AppDirs, FileIO (kotlinx-io, no expect), BrowserOpener, FilePicker, DatabaseMerger, DatabaseSnapshot, DatabaseFile, InstallLocation, FileSystemExtras, ZipExtractor,
+    platform/     AppDirs, FileIO (kotlinx-io, no expect), BrowserOpener, FilePicker, DatabaseMerger, TransportConnections, DatabaseFile, InstallLocation, FileSystemExtras, ZipExtractor,
                   BackHandler, ClipboardEntries, ContentDigest, CursorIcons, FileSelector, Gzip, NativeMenu, NativeWebViewAccessibility,
                   NativeWebViewScroll, NativeWebViewScrollbar, NativeWebViewSupport, NativeWebViewVisibility, NetworkConditionMonitor, NotificationPermission, PlatformOs, PlatformScrollbar,
                   ReaderWebViewFactory, SelfUpdateCheck, Sha1, WindowChrome, WindowDragArea (mostly `expect` declarations, though InstallLocation.kt already mixes its
@@ -123,7 +123,7 @@ actuals — see "Apple targets in `:shared`" below.
     AppInfo (just reads the shared generated BuildConfig), FileSystemExtras, ZipExtractor (in-app
     update — see "In-App Update" below), di/CloudPlatformModule.kt (the shared cloud-provider DI
     wiring both platformModules call — cloudSessionSingles, dropboxProvider, oneDriveProvider)
-  desktopMain/kotlin/…/  main.kt (with its startup steps in DesktopStartup, LaunchArgDispatcher, ActivationRequests and MainWindowSupport) + StartupTasks.kt (runStartupTasks/handleOpenedOpmlFile — the desktop-only orchestration; the actual maintenance work, and the periodic loop, both live in commonMain's StartupMaintenanceTasks/BackgroundRefreshLoop) + actual implementations of the `platform/` expects not covered by jvmCommonMain (e.g. AppDirs, FilePicker, DatabaseMerger, DatabaseSnapshot, DatabaseFile, PlatformModule, InstallLocation, PlatformScrollbar, BackHandler, ClipboardEntries, CursorIcons, NotificationPermission, NativeMenu, SelfUpdateCheck, WindowChrome, and the WebView-hosting set NativeWebViewSupport/NativeWebViewScrollbar/NativeWebViewAccessibility/NativeWebViewVisibility/NativeWebViewScroll/ReaderWebViewFactory — the last two no-ops / the library's default factory there, see "Article Reader" below) + LoopbackRedirectTransport, SingleInstanceCoordinator, UriSchemeRegistration + LinuxUriSchemeRegistrar + LinuxOpmlAssociationRegistrar, TokenStorage implementation (KeyringTokenStorage/SecurityCliTokenStorage/LibSecretTokenStorage — all three take their outcome-composition logic from commonMain's SecretStoreTokenStorage; SecurityCliTokenStorage does so through its SecurityKeychainStore backend, wrapped in an in-memory cache), DesktopOs (isMacOs/isWindows/isLinux/isSnap/isTouchPrimary=false/hasNativeAppMenu=true/hasSystemTray=true), DesktopLookAndFeel (Swing L&F: FlatLaf on Linux, plus text-antialiasing hint normalization — missing hint, VALUE_TEXT_ANTIALIAS_DEFAULT, and VALUE_TEXT_ANTIALIAS_OFF are resolved to greyscale antialiasing so Swing surfaces do not look jagged next to the Compose-rendered UI), plus package-root, non-`expect`-backed desktop-only classes: IconBadge (Dock/taskbar/window-icon unread digit badge — see external-spec.md §7), MacActivationPolicy (raw `objc_msgSend` calls — see "What a real fix would need" under "macOS: clicking a notification banner does not restore a tray-hidden window" in known-issues.md), WindowStatePersistence, UpdateMenuActions (onUpdateMenuItemClicked — the click handler behind the tray's and the menu bar's update entry), DesktopShell (window raise/focus, Dock icon, and `java.awt.Desktop` handler helpers for main.kt)
+  desktopMain/kotlin/…/  main.kt (with its startup steps in DesktopStartup, LaunchArgDispatcher, ActivationRequests and MainWindowSupport) + StartupTasks.kt (runStartupTasks/handleOpenedOpmlFile — the desktop-only orchestration; the actual maintenance work, and the periodic loop, both live in commonMain's StartupMaintenanceTasks/BackgroundRefreshLoop) + actual implementations of the `platform/` expects not covered by jvmCommonMain (e.g. AppDirs, FilePicker, DatabaseMerger, TransportConnections, DatabaseFile, PlatformModule, InstallLocation, PlatformScrollbar, BackHandler, ClipboardEntries, CursorIcons, NotificationPermission, NativeMenu, SelfUpdateCheck, WindowChrome, and the WebView-hosting set NativeWebViewSupport/NativeWebViewScrollbar/NativeWebViewAccessibility/NativeWebViewVisibility/NativeWebViewScroll/ReaderWebViewFactory — the last two no-ops / the library's default factory there, see "Article Reader" below) + LoopbackRedirectTransport, SingleInstanceCoordinator, UriSchemeRegistration + LinuxUriSchemeRegistrar + LinuxOpmlAssociationRegistrar, TokenStorage implementation (KeyringTokenStorage/SecurityCliTokenStorage/LibSecretTokenStorage — all three take their outcome-composition logic from commonMain's SecretStoreTokenStorage; SecurityCliTokenStorage does so through its SecurityKeychainStore backend, wrapped in an in-memory cache), DesktopOs (isMacOs/isWindows/isLinux/isSnap/isTouchPrimary=false/hasNativeAppMenu=true/hasSystemTray=true), DesktopLookAndFeel (Swing L&F: FlatLaf on Linux, plus text-antialiasing hint normalization — missing hint, VALUE_TEXT_ANTIALIAS_DEFAULT, and VALUE_TEXT_ANTIALIAS_OFF are resolved to greyscale antialiasing so Swing surfaces do not look jagged next to the Compose-rendered UI), plus package-root, non-`expect`-backed desktop-only classes: IconBadge (Dock/taskbar/window-icon unread digit badge — see external-spec.md §7), MacActivationPolicy (raw `objc_msgSend` calls — see "What a real fix would need" under "macOS: clicking a notification banner does not restore a tray-hidden window" in known-issues.md), WindowStatePersistence, UpdateMenuActions (onUpdateMenuItemClicked — the click handler behind the tray's and the menu bar's update entry), DesktopShell (window raise/focus, Dock icon, and `java.awt.Desktop` handler helpers for main.kt)
     tray/      KeryxTray (platform branch), MacTray, LinuxTray, WindowsTray + the
                StatusNotifierItem/dbusmenu D-Bus objects; TrayActionPolicy (what a tray icon/menu
                click and the update entry do — pure), TrayMenuModel (the tray menu's pure,
@@ -209,7 +209,7 @@ actuals — see "Apple targets in `:shared`" below.
     panel and `TagColorPickerPopup`; necessary, not just idiomatic, since a bare `Popup` there
     would composite behind the article reader's `WebView` the same way a bare Compose overlay does
     on desktop, see "Article Reader" below), KeryxPaneTopBar (a real M3 `TopAppBar` — backs each of
-    the 3 panes' own header row, not a shared app-wide bar), DatabaseMerger/DatabaseSnapshot
+    the 3 panes' own header row, not a shared app-wide bar), DatabaseMerger/TransportConnections
     (real implementations against a dedicated `io.requery.android.database.sqlite.SQLiteDatabase`
     connection — the Android equivalent of the desktop actual's dedicated JDBC connection; see
     "DatabaseMerger" below), AndroidSqliteSupport.kt (`NoOpDatabaseErrorHandler` — the bundled
@@ -248,7 +248,7 @@ actuals — see "Apple targets in `:shared`" below.
     here instead — currently just `drawable/ic_stat_keryx.xml`, the status-bar/notification-dot
     icon `AndroidNotificationSink.kt` posts with (see background-update.md)
   commonTest/ + desktopTest/ + androidDeviceTest/ (instrumented tests for the Android actuals that
-    need a real device/emulator — not just DatabaseMerger/DatabaseSnapshot's bundled-SQLite native
+    need a real device/emulator — not just DatabaseMerger's bundled-SQLite native
     library, but also the Android Keystore (`KeystoreTokenStorageDeviceTest`), the consent-screen
     host (`AndroidAuthorizationHostDeviceTest`), and the Storage
     Access Framework (`FilePickerDeviceTest`); see testing.md)
@@ -367,9 +367,9 @@ than the device's own SQLite: AOSP's SQLite build omits FTS5 entirely, so `artic
 ### FtsManager / FtsSearch
 
 Manages `articles_fts` (FTS5 trigram, `content='articles'`) via raw SQL. Not included in the SQLDelight schema. `FtsSearch.search()` splits terms by length: 3+-character terms run through `articles_fts MATCH` (rank-ordered), while the trigram tokenizer can't index anything shorter, so a 2-character term is applied as a `LIKE` filter instead — an extra AND clause on the MATCH-narrowed rows when at least one long term is present, or (when every term is that short) a standalone `LIKE` scan over `articles` ordered by `published_at DESC` and capped at `SEARCH_FALLBACK_RESULT_LIMIT` (no FTS rank exists to sort by). Highlight markup for both paths is produced in Kotlin (`markTerms`), not via FTS5's `highlight()`, so short LIKE-matched terms get marked consistently with FTS-matched ones. See the `articles_fts` section in [db-schema.md](db-schema.md) for the exact term-length thresholds.
-- **Never DROP the live DB's `articles_fts`** — excluded from upload via `VACUUM INTO` snapshot copy
-  (`DatabaseSnapshot`), dropping it on the copy side, so concurrent searches never hit
-  `no such table`.
+- **Never DROP the live DB's `articles_fts`** — it never leaves the device: transport files are built
+  from the synced tables only (`DeltaExporter`), and the full send's `VACUUM INTO` copy is only read
+  from, so nothing needs dropping and concurrent searches never hit `no such table`.
 - **Hot paths** (feed refresh, sync merge) incrementally index new rows via
   `FtsManager.indexMissing()` — never a full `'rebuild'`, which is O(all indexed text) and would
   block/zero-out concurrent searches.
@@ -416,6 +416,11 @@ does not override.
 
 ATTACH DATABASE merge runs through `platform/DatabaseMerger`, NOT the SQLDelight driver. SQLDelight's JVM `JdbcSqliteDriver` opens a fresh connection per statement for file DBs, so an `ATTACH` on one call is invisible to the merge statements on the next. `DatabaseMerger` does the whole attach → version check → merge → detach on a single dedicated JDBC connection.
 
+It has two entry points with one implementation per `actual`: `mergeTransport` for a delta-sync transport file
+(checked against `TransportSchema` — its version, its migrations through `TransportFiles.prepareForMerge`, and
+`TransportFiles.schemaMatches` for the classification's schema check; `KeryxDatabase.Schema.migrate` never runs on it)
+and `merge` for a pre-delta database (migrated with `KeryxDatabase.Schema.migrate`, checked against `MergeSchema`).
+
 Only the SQLite-driver conversation is platform-specific. The decision *policy* lives in
 `commonMain`: `domain/MergeFailureClassifier` (a pure function of the failure category and the
 evidence each category needs → `CloudDataIncompatibleException?`; the inputs and the checks each
@@ -435,12 +440,13 @@ connection, opened with `NoOpDatabaseErrorHandler` rather than the library's def
 a database file it judges corrupt — confirmed by disassembling the bundled AAR; see
 `platform/AndroidSqliteSupport.kt`).
 
-The same "policy in commonMain, connection in the actual" split applies to `DatabaseSnapshot`:
-`domain/SnapshotSql` (plain data, like `MergeSql`) is the shared list of cleanup statements run
-against the snapshot copy after `VACUUM INTO`, so both actuals drop the same tables/indexes in the
-same order without re-deriving (and risking drifting) the list independently. Only the connection
-each actual opens the copy through differs (JDBC vs. requery's bundled SQLite), and Android's own
-`android_metadata` table is passed in as an extra drop table rather than hardcoded into the shared list.
+The same "policy in commonMain, connection in the actual" split applies to `DeltaExporter`, which
+builds the transport files this device sends: `domain/DeltaExportSql` (plain data, like `MergeSql`)
+holds every statement a delta or a full send runs — including the full send's `VACUUM INTO` copy —
+so every platform runs the same statements in the same order. Only the connection differs, supplied
+by the `TransportConnections` `expect` (JDBC, requery's bundled SQLite, `RawSqliteConnection`).
+Android's `android_metadata` table, which requery creates on any writable connection, is dropped from
+every transport file by `DeltaExportSql.platformCleanupStatements` rather than special-cased per platform.
 
 ### CloudSession / SyncRepository
 
@@ -456,10 +462,12 @@ access token on disconnect. `PlatformOwned` asks the platform for a fresh access
 and refreshes nothing. `Static` (Nextcloud) hands out never-expiring credentials (an app password) as stored and
 calls the provider's own revoke on disconnect. `CloudSession.serverUrlOf` reads the server an
 app-password provider is connected to, which a Nextcloud reconnect offers again. See "Credential lifecycles" in
-sync-architecture.md. `SyncRepository` implements the download → merge (`DatabaseMerger`)
-→ incremental index of new articles (`indexMissing`) → `VACUUM INTO` snapshot generation
-(`DatabaseSnapshot`, excludes `articles_fts` on the copy side) → upload (rev check) flow, along
-with debouncing (`SyncScheduler`). The live DB's FTS is untouched. `SyncRepository`'s `localDbPath`
+sync-architecture.md. `SyncRepository` owns scheduling, the gates and the
+user-facing state, along with debouncing (`SyncScheduler`), and runs the flow itself through `DeltaSync`:
+read the pointer → list → receive (merge each delta and base with `DatabaseMerger`, then recompute pending
+`search_text` and index new articles with `indexMissing`) → send (`DeltaExporter` writes a delta from the
+outbox, or a full send from a `VACUUM INTO` copy) → fold and collect garbage — see "Sync Flow" in
+sync-architecture.md. Transport files carry the synced tables only, so the live DB's FTS is untouched. `SyncRepository`'s `localDbPath`
 defaults to `platform/DatabaseFile.kt`'s `databaseFilePath()`, the single `expect` function that
 resolves the live DB's real path per platform (see `db-schema.md`).
 
@@ -761,8 +769,9 @@ load-bearing:
   - **Settle → selection** (`settledPageSelects`) only promotes a settle to `HomeViewModel.selectArticle`
     (which is what marks the article read) when `ArticleSwipeController` itself recorded that page as
     the target of a committed swipe (`pendingSelectionPage`/`consumePendingSelection`). `PagerState`
-    clamps its own current page whenever the backing list shrinks below it — a search, a sync-merge
-    tombstone, "unread only" hiding the article just read — with no swipe involved at all; without
+    clamps its own current page whenever the backing list shrinks below it — a search, a sync merge
+    leaving an article no longer visible (deleted and not starred), "unread only" hiding the article
+    just read — with no swipe involved at all; without
     this gate that clamp would select, and therefore mark read, whatever article happened to land at
     the clamped index. It also refuses to act when nothing is selected yet, so a `PaneLayout.Dual`
     reader sitting on page 0 beside an untouched list cannot open the first article by itself.
@@ -802,7 +811,8 @@ authoritative row in ahead of the cache, but the cache still holds its own copy,
 the page the user just swiped away from rendered (rather than blanking out and reloading) once the
 selection moves on to its neighbour. `readerPages` is the equivalent fallback on the list side: if
 the selected article is not in `pagerArticles` yet (that flow starts empty, being `WhileSubscribed`
-rather than `Eagerly` — see below) or has just been tombstoned, the pager renders a synthesized
+rather than `Eagerly` — see below) or has just become no longer visible (deleted and not starred), the pager
+renders a synthesized
 one-page list built from the selection alone rather than swapping between an empty pager and a
 populated one, which would tear down and rebuild the one page's `WebView`. `HomeViewModel.pagerArticles`
 is `WhileSubscribed`, unlike its `Eagerly` siblings, precisely because only the reader's pager (and
@@ -1094,11 +1104,13 @@ from before the write. Only the read/unread button keeps `selectedArticleShownUn
 The list scrolls the selection into view on `selectionRevealRequests`, not on `selectedArticleId`: that counts the
 selections the user moves to another article (one per such `selectArticle`, from any route; choosing the article
 that is already selected is not one), whereas the cursor also moves on its own —
-a selection whose row a sync merge has tombstoned hands it back to the article before it — and the list must not
+a selection whose row a sync merge has left no longer visible (deleted and not starred) hands it back to the
+article before it — and the list must not
 scroll back to that article unprompted. Clearing the selection with a filter switch and a restored selection are
 not requests either (the first composition brings a restored selection into view itself). The search results
 list follows the same rule: it scrolls to the selection on a request or when its results first arrive, never because
-its contents changed — a background write re-running the search, or a selection handed back after a tombstone,
+its contents changed — a background write re-running the search, or a selection handed back after its row became no
+longer visible (deleted and not starred),
 must not pull the list back to the selected row. Changing the query is the user asking for a different list, so the
 results go back to the top, as they do when the filter changes (a pane remount keeps the position).
 
@@ -1112,10 +1124,122 @@ merge's or an FTS rebuild's write lock) does the grace timer `hydrateSelection` 
 new article's title, date and link from its list row over an empty body, the same document the pager draws for
 a page whose body has not loaded. The timer is cancelled on every exit from the hydration and re-checks on
 firing that its selection is still the newest, still the cursor's and still unloaded. The header is cleared
-once the body lands, by `selectFilter` and by a tombstoned lookup; a newer selection made while a header is
+once the body lands, by `selectFilter` and by a lookup that finds the article no longer visible; a newer selection made while a header is
 showing takes the header over at once rather than returning the reader to the previously loaded article for
 another grace period. Compose's single reader and the macOS SwiftUI reader both render it; the iOS pager does
 not (a page with no body yet shows only the reader's background, as before).
+
+### Id re-keys
+
+**Layering exception: the `DatabaseDriverFactory` actuals depend on `domain/`.** Every platform's
+`DatabaseDriverFactory` actual (`data/local/`) installs `KERYX_SCHEMA_CALLBACKS`, whose `TagFolderIdRekey`
+(`domain/`) uses `IdGenerator` and `IdRemapSql`, so `data/local/` reaches into `domain/` here, against the usual
+direction. It is deliberate and left in place: `IdGenerator` is the single source of the name-derived ids, shared with
+the repositories that create tags and folders, so the migration must call that very code rather than a copy that
+could drift; `TagFolderIdRekey` is also run by `DatabaseMerger` on a downloaded file's migration and used by
+`V2IdentitySql` and many tests, so moving it (and `IdGenerator` / `IdRemapSql` with it) to `data/local/` would only
+swap which layer points the wrong way, at the cost of a wide package rename.
+
+A tag's or folder's id can move: the v2→v3 migration re-keys every row onto its name-derived id, and a sync merge
+moves a row onto its identity's canonical id (`domain/V2IdentitySql.kt`; "Identities of tags and folders" in
+[sync-architecture.md](sync-architecture.md)). So can a feed's and an article's: a sync merge, or a refresh whose
+same-host permanent redirect lands on another feed's URL, moves every feed of one identity onto its canonical id and
+each of its articles onto the canonical id of its `(feed, guid)` key (`domain/FeedIdentitySql.kt`; "Identities of
+feeds and articles" there). Every move is recorded in `ks_id_remap` (kind `tag`, `folder`, `feed` or `article`)
+through `domain/IdRemapSql.kt`, which folds chains so an old id maps in one hop to the id its row has now (see
+[db-schema.md](db-schema.md)). What holds such an id outside the database follows it, so a re-key never strands a
+selection or a user's write:
+
+- **Publication.** `domain/IdRemaps` (a Koin single) holds the tag, folder and feed moves of the folded table as a
+  `StateFlow` (`IdRemap`: old → new, per kind), read with `idRemapPublished`. `DeltaSync` calls `publishFromDb()`
+  after every merge's commit (a receive's and the pre-delta migration's), and `FeedRepository` after a refresh's
+  redirect merge has committed, never inside either; a failure is logged and does not fail the sync or the refresh,
+  since the next merge or launch catches up and every write resolves a stale id itself. A redirect merge's own
+  generated statements notify the lists at its commit, before the publish, and a sync merge's lists can be re-run by
+  another write before it, so a holder that finds an id gone first catches the map up from the database (below).
+  Article moves are deliberately left out: a feed merge moves every article of the folded feeds, far more than
+  anything outside the database holds, so the few article ids held across time are resolved from the database one
+  at a time instead (see "Articles" below).
+  A whole-map `StateFlow` rather than a stream of batches is deliberate: a holder that starts collecting late still
+  gets every re-key so far, a superseded value is contained in the newer one, and applying a value again changes
+  nothing (the map is folded and no live row carries an old id), so nothing is lost and nothing is double-applied.
+- **Local settings.** `SettingsRepository` applies the published value to `lastFilter` (a `tag:`, `folder:` or
+  `feed:` filter), `collapsedFolderIds`, `expandedTagIds` and the feed keys of `faviconMissedAt` (two folded feeds
+  that both had a miss keep the earlier one) — one rewrite for the loaded table and every later value, persisted only
+  when it changes something. `lastArticleId` is not rewritten: `HomeViewModel` resolves it when it restores it.
+- **`HomeViewModel`.** On each published value (`presentation/home/IdRemapping.kt`) it moves the selected filter and
+  row (`filterSelection`, `_selectedRowInstance` — a feed row, nested under a folder or a re-keyed tag, included)
+  onto the new ids — directly, not through
+  `selectFilter`, so the selection does not fall back to All Feeds and its article, pins and cursor stay (external-spec
+  §9, "Least surprise") —, moves a pending pull's filter with it (`HomeRefreshController.remapPulls`; pulls are
+  tracked by a token of their own, so the pull's end still removes it), remaps `FeedListExpansion`'s collapsed/expanded sets, and moves pending delete fallbacks
+  (`DeletedItemFallback.remapPending`) onto the id the deleted item has now, whose fallback then compares and
+  forgets that id. A row the feed list rendered before the re-key may still be clicked with its old id, so
+  `selectFilter`, the folder/tag toggles and `revealFeedListRow` resolve the ids they are given through the current
+  value as well. Feed ids also follow in the selected article's feed name and favicon and in the per-row refresh
+  spinner (a refresh counts its feeds under the ids it started with). A saved feed filter is restored through
+  `feeds.resolveId`, so it survives a merge made while the app was closed even before the published map has loaded,
+  and a refresh started from a row rendered before the move resolves its id (`FeedRepository.resolveFeedId`).
+  Before it decides that a held tag, folder or feed is gone — a pending delete's fallback, an inline rename's row —
+  it catches the map up from the database (`catchUpIdRemapFromDb`), since the lists can reach it ahead of the map.
+- **Articles.** An article id held across time is resolved from the database the moment it stops naming a row,
+  rather than through a published map. When the pin/selection reconcile (run on every `articles` write) finds a held
+  id with no visible row, it first asks which of those ids moved (`articles.movedIdsIn`, through
+  `ArticleRepository.movedArticleIds`) and carries every holder over to the id each has now (`remapHeldArticleIds`):
+  the read-state and unstarred pins, the selection, its cursor (without counting as a selection, so the list does not
+  scroll), pending row and header, the read/star intents and write generations, the new-articles tracking and its
+  viewport, and the saved article — only then is anything left taken for deleted. Each move is kept, folded, for the
+  session, and an operation started before it (a body lookup, a read/star write's completion or revert) translates
+  the ids it captured through `currentArticleId`, which is public so the SwiftUI reader can compare its saved scroll
+  position's article with the selection. The selection's body lookup and the launch-time restore read the row through
+  `articles.getByIdResolved`, so a lookup racing the merge lands on the article it became. The article list's
+  new-article diff asks `articles.rekeysOnto` which candidate ids a move landed on, and treats those as the article
+  it already showed, carrying its unseen state, so a merged article is not counted as a new arrival.
+- **"Show feed".** A notification's `ShowFeedDetail` keeps the id the feed had when the notification was raised.
+  `HomeViewModel.showFeedDetail` — the one implementation both UIs call, each then focusing its own pane — catches the
+  re-key map up from the database first and then selects the feed through `selectFilter`, so it lands on the feed's
+  canonical row even when a merge has moved it since and not yet published the move.
+- **Writes.** Every repository write that takes a tag, folder, feed or article id resolves it in the write
+  statement itself (`tags.sq` / `folders.sq` / `feeds.sq` / `feed_fetch_state.sq` / `feed_tags.sq` / `articles.sq`;
+  the statements are listed in [db-schema.md](db-schema.md)), so a refresh that fetched under a feed id a merge moved
+  meanwhile, a rename field left open, a queued
+  `SerialWriteQueue` item or a drag that predates the re-key applies to the row it became, instead of matching
+  nothing or failing a foreign key (which would be a local-write failure). Being part of the statement, the
+  resolution adds no read ahead of a transaction's first write. `FolderRepository.reorderFolders` also resolves its
+  two ids before computing the new order, outside its transaction as before.
+- **Reads keyed by the selection.** The article list's tag and folder queries (`articles.sq`'s `watchByTag` /
+  `watchByFolder`), the search scope (`FtsSearch`'s `articleScopeSql`) and the feeds a pull covers
+  (`feed_tags.sq`'s `watchFeedIdsForTag`, `feeds.sq`'s `getByFolder`) resolve the id the same way. A merge's commit
+  re-runs the list before `publishFromDb()` has moved the selection, so without it the list would briefly be
+  empty under the old id — dropping the new-articles pill's count and the scroll position — whichever of the two
+  steps runs first.
+
+- **The article list stays put.** The selected filter travels with the generation of the user's selection
+  (`FilterSelection` in `presentation/home/HomeListScopes.kt`, `HomeViewModel.filterSelection`): `selectFilter`
+  starts a new generation, a re-key keeps it. Everything that answers a switch to another list keys on the
+  generation rather than on the filter value — the new-articles tracking behind the pill restarts only for a new
+  generation (`filteredArticles`), Compose's `ArticleListPane` scrolls back to the top only for a new generation to
+  a different filter (a process restored with a saved generation of its own is not a switch either), the SwiftUI
+  list's `ArticleListTopReset` and macOS table reset key on `HomeObservable.filterGeneration`, and only a new
+  generation ends the iOS pull's wait. So a re-key of the selected tag or folder keeps the scroll position, the pill
+  and a pull's indicator.
+- **The feed list stays put too.** `HomeViewModel.selectedRowGeneration` counts the user's selections of a row, and the
+  feed list's scroll-into-view (Compose's `FeedListPane`, macOS's `FeedListView`) keys on it rather than on
+  `selectedRowInstance`, whose id a re-key replaces. An inline rename keeps naming its row by the id it started under and
+  is compared with rows through `HomeViewModel.idRemap`, a tag, folder or feed row alike (Compose's
+  `InlineEditTarget.remappedBy` / `resolvedIn`; the lists and the map reach the UI on separate flows,
+  in either order), and the text typed so far is held by the pane (`InlineEditState`, `SidebarDialogState.renamingDraft`)
+  so the row composed afresh under the new id carries on from it; an editor taken out of the composition by a re-key
+  does not count as losing focus, so it commits nothing. Tag and folder names are rendered only from
+  `HomeViewModel.tagFolderLabels` — one flow of each row's name together with its ordinal — so a name and its ordinal never
+  come from two snapshots.
+
+The Apple app holds no tag, folder or feed id of its own beyond what it reads from `HomeViewModel` and transient UI
+state (an inline rename's row key, a pending delete confirmation's row, a drag), whose action goes through the
+resolving writes above; the sidebar compares a held row key with the rows through `SidebarIdRemap`, which carries the
+tag, folder and feed re-keys of `HomeViewModel.idRemap`. Its one article id of its own, the iOS reader's saved scroll
+position, is compared with the selection through `HomeViewModel.currentArticleId`, and its notification row's "show
+feed" calls `HomeViewModel.showFeedDetail`.
 
 ## Navigation
 
@@ -1372,7 +1496,7 @@ the reader keeps showing it.
 These pins are therefore a deliberately optimistic cache that can outrun the DB by design — but
 nothing about setting one re-checks that the DB actually caught up, so without revalidation a pin
 could hide an external change (another device's sync propagating a "mark unread"/restar, or a
-soft-delete tombstone) forever, not just for the brief window the write is in flight for.
+deletion of an unstarred article) forever, not just for the brief window the write is in flight for.
 
 `HomeViewModel.reconcilePinnedArticlesAndSelection` closes that gap: it runs on every write to `articles` (via
 an `articleChangeSignal` collector), revalidating every pinned id — and the current selection's own
@@ -1431,10 +1555,11 @@ their "mark as unread" write may still be in flight, and dropping one would let 
 lose the row until that write lands. The selection's pin is decided inside one `update`, against the
 map being updated, so a re-trim composes with a concurrent reconcile pass. A pin that pass dropped
 since stays dropped, and an existing pin is kept as it is: it is never re-created from the
-selection, which the pass refreshes only after the pin. Whether the selection still exists (a sync
-merge may have tombstoned it) is checked afterwards, by a read on `dbWriteDispatcher` rather than on
-the calling (main) thread, so a write lock held by a merge never stalls the UI; a tombstoned
-selection's pin is then dropped, but only if it is still the very pin the re-trim kept.
+selection, which the pass refreshes only after the pin. Whether the selection is still visible (a sync
+merge may have deleted it; a starred article stays visible even when deleted — see `articles` in
+[db-schema.md](db-schema.md)) is checked afterwards, by a read on `dbWriteDispatcher` rather than on
+the calling (main) thread, so a write lock held by a merge never stalls the UI; the pin of a selection
+no longer visible is then dropped, but only if it is still the very pin the re-trim kept.
 
 Every call site that runs it is a moment the read-state pins are expected to have accumulated
 entries worth dropping: turning unread-only on (`setUnreadOnly`), either side of a refresh
@@ -1709,7 +1834,7 @@ The Apple actuals use system libraries only: CommonCrypto (SHA-1/SHA-256), Secur
 bytes, Keychain), zlib (gzip), Foundation/POSIX (files), AppKit/UIKit (open a URL), and the system
 sqlite3 — through SQLDelight's `NativeSqliteDriver` for the app database, and
 `platform/RawSqliteConnection.kt` (SQLiter's sqlite3 bindings) for the ATTACH merge and the
-`VACUUM INTO` snapshot, which need one dedicated connection. **No bundled SQLite**: FTS5 with the
+transport files (including the full send's `VACUUM INTO` copy), which need one dedicated connection. **No bundled SQLite**: FTS5 with the
 trigram tokenizer and `VACUUM INTO` are present in the system SQLite from macOS 14 / iOS 17
 (3.43), verified by `appleTest` on macOS and the iOS simulator. Tokens go to the Data
 Protection Keychain (`data/cloud/KeychainTokenStorage.kt`; readable after first unlock, no

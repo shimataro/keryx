@@ -7,21 +7,27 @@ import io.ktor.client.request.get
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.random.Random
+import works.merc.keryx.app.core.CloudRateLimitedException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
@@ -81,7 +87,7 @@ class GoogleDriveStorage(
                 parameters.append("fields", "files(id)")
             }
         }
-        response.okOr(PROVIDER_NAME)
+        if (response.status.isSuccess()) Result.Ok(Unit) else mapError(response)
     }
 
     /**
@@ -94,17 +100,47 @@ class GoogleDriveStorage(
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken { token ->
         val file = findFile(token, cloudFileName(path)).valueOrElse { return@withToken it }
             ?: return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
-        val response = client.get("$apiBase/files/${file.id}") {
+        // The rev came from the name lookup above, which is the same read this download is
+        // already based on — no extra request to learn what was just fetched.
+        saveMedia(getMedia(token, file.id), destPath, file)
+    }
+
+    /**
+     * Downloads [entry] by the file id its listing `rev` carries, skipping [download]'s name lookup
+     * (one request per file instead of two).
+     *
+     * Falls back to [download] when the rev holds no id (one this storage did not list) or the id
+     * is gone (404) — a file of the same name created after the listing has the same content, since
+     * the callers' file names are content hashes.
+     */
+    override suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> {
+        val file = DriveFile.fromRev(entry.rev) ?: return download("/${entry.name}", destPath)
+        var missing = false
+        val result = withToken { token ->
+            val response = getMedia(token, file.id)
+            if (response.status.value == 404) {
+                missing = true
+                return@withToken Result.Err(CloudStorageException("File not found: ${entry.name}"))
+            }
+            saveMedia(response, destPath, file)
+        }
+        return if (missing) download("/${entry.name}", destPath) else result
+    }
+
+    /** Requests the contents of the file [id]. */
+    private suspend fun getMedia(token: String, id: String): HttpResponse =
+        client.get("$apiBase/files/$id") {
             bearerAuth(token)
             url { parameters.append("alt", "media") }
         }
+
+    /** Streams a successful contents [response] of [file] to [destPath], or maps a failed one. */
+    private suspend fun saveMedia(response: HttpResponse, destPath: String, file: DriveFile): Result<CloudFileMeta> {
         if (!response.status.isSuccess()) {
-            return@withToken mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
-        // The rev came from the name lookup above, which is the same read this download is
-        // already based on — no extra request to learn what was just fetched.
-        Result.Ok(CloudFileMeta(file.rev))
+        return Result.Ok(CloudFileMeta(file.rev))
     }
 
     override suspend fun upload(
@@ -234,7 +270,7 @@ class GoogleDriveStorage(
         val response = client.delete("$apiBase/files/$fileId") {
             bearerAuth(token)
         }
-        return response.okOrAbsentOr(PROVIDER_NAME)
+        return okOrAbsentOrDriveError(response)
     }
 
     /**
@@ -266,13 +302,75 @@ class GoogleDriveStorage(
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("name", name) }.toString())
         }
-        return response.okOrAbsentOr(PROVIDER_NAME)
+        return okOrAbsentOrDriveError(response)
+    }
+
+    /**
+     * Success for a 2xx or a 404 (an idempotent delete or rename whose file is already gone), or a
+     * failure classified by [mapError] — so a rate-limit or quota 403 reads as such here too, never
+     * as an authentication failure.
+     */
+    private suspend fun okOrAbsentOrDriveError(response: HttpResponse): Result<Unit> = when {
+        response.status.isSuccess() || response.status.value == 404 -> Result.Ok(Unit)
+        else -> mapError(response)
     }
 
     override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken { token ->
         // `id` and `version` are already fetched by the same name lookup this call has always
         // made (they are what upload() compares as the rev), so returning it costs no extra request.
         findFile(token, cloudFileName(path)).map { file -> file?.let { CloudFileMeta(it.rev) } }
+    }
+
+    /**
+     * Lists the app-data files whose name starts with [prefix] through `files.list`, following
+     * `nextPageToken` until the last page; a token already used is a storage error rather than a loop.
+     *
+     * The prefix is applied here rather than in the query: Drive's `contains` operator matches
+     * word prefixes, not string prefixes, so it would both miss and over-match sync file names.
+     * `appDataFolder` holds no folders this app creates, but a folder is skipped all the same.
+     *
+     * @param prefix The basename prefix to keep.
+     * @return The matching files (possibly with a name listed twice — see [CloudStorage.list]), or a mapped storage error.
+     */
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken { token ->
+        val entries = mutableListOf<CloudFileEntry>()
+        var pageToken: String? = null
+        // A token already used would answer the same page again, and the loop would never end.
+        val seenTokens = mutableSetOf<String>()
+        do {
+            val response = client.get("$apiBase/files") {
+                bearerAuth(token)
+                url {
+                    parameters.append("spaces", APP_DATA_FOLDER)
+                    parameters.append("q", "trashed = false")
+                    parameters.append("fields", "nextPageToken,files(id,name,version,size,mimeType)")
+                    parameters.append("pageSize", LIST_PAGE_SIZE.toString())
+                    pageToken?.let { parameters.append("pageToken", it) }
+                }
+            }
+            if (!response.status.isSuccess()) {
+                return@withToken mapError(response)
+            }
+            val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+                ?: return@withToken Result.Err(CloudStorageException("Malformed files.list response"))
+            val files = page["files"] as? JsonArray
+                ?: return@withToken Result.Err(CloudStorageException("Missing files array in response"))
+            for (element in files) {
+                val obj = element as? JsonObject ?: continue
+                if (obj["mimeType"]?.jsonPrimitive?.content == FOLDER_MIME_TYPE) continue
+                val name = obj["name"]?.jsonPrimitive?.content ?: continue
+                if (!name.startsWith(prefix)) continue
+                val file = parseDriveFile(obj).valueOrElse { return@withToken it }
+                val size = obj["size"]?.jsonPrimitive?.longOrNull
+                    ?: return@withToken Result.Err(CloudStorageException("File metadata missing size"))
+                entries += CloudFileEntry(name, file.rev, size)
+            }
+            pageToken = page["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }
+            if (pageToken != null && !seenTokens.add(pageToken)) {
+                return@withToken Result.Err(CloudStorageException("Repeated nextPageToken in files.list response"))
+            }
+        } while (pageToken != null)
+        Result.Ok(entries)
     }
 
     /** Lists all app-data files matching [name] (there should be at most one). */
@@ -286,7 +384,7 @@ class GoogleDriveStorage(
             }
         }
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         val files = (json.parseToJsonElement(response.bodyAsText()) as? JsonObject)
             ?.get("files")?.jsonArray
@@ -337,7 +435,7 @@ class GoogleDriveStorage(
             )
         }
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         return parseDriveFile(response.bodyAsText())
     }
@@ -353,7 +451,7 @@ class GoogleDriveStorage(
             setBody(FileUploadContent(sourcePath))
         }
         if (!response.status.isSuccess()) {
-            return mapError(response.status.value, response.bodyAsText())
+            return mapError(response)
         }
         // `fields=id,version` is already requested, so the write's own response carries the new
         // version — no follow-up lookup, which could otherwise pick up a racing device's write.
@@ -390,21 +488,66 @@ class GoogleDriveStorage(
         withCloudToken(accessTokenProvider, PROVIDER_NAME, block)
 
     /**
-     * Maps a Google Drive HTTP response to a cloud storage error.
+     * Maps a failed Google Drive [response] to a cloud storage error.
      *
-     * @param status The HTTP response status code.
-     * @param body The response body.
+     * Drive reports some rate limits as a 403 rather than a 429 — with `userRateLimitExceeded` or
+     * `rateLimitExceeded` among the body's `error.errors[].reason` — and those must be backed off
+     * from and retried, not reported as an authentication failure (which would tell the user to
+     * reconnect). A full Drive is a 403 too (`storageQuotaExceeded`), whose next step is freeing up
+     * space. Every other 403 stays an authentication failure.
+     *
+     * @param response The failed response.
      * @return The corresponding cloud storage error result.
      */
-    private fun mapError(status: Int, body: String): Result.Err = cloudStorageError(PROVIDER_NAME, status, body)
+    private suspend fun mapError(response: HttpResponse): Result.Err {
+        val body = response.bodyAsText()
+        if (response.status.value == 403) {
+            val reasons = errorReasons(body)
+            if (reasons.any { it in RATE_LIMIT_REASONS }) {
+                return Result.Err(CloudRateLimitedException("$PROVIDER_NAME rate limit (HTTP 403)", retryAfterMs = null))
+            }
+            if (STORAGE_FULL_REASON in reasons) {
+                return Result.Err(CloudStorageFullException("$PROVIDER_NAME storage quota exceeded (HTTP 403)"))
+            }
+        }
+        return cloudStorageError(PROVIDER_NAME, response.status.value, body, response.headers[HttpHeaders.RetryAfter])
+    }
+
+    /** The `error.errors[].reason` values of a Drive error [body]; empty when it is not one. */
+    private fun errorReasons(body: String): List<String> {
+        val error = runCatching { json.parseToJsonElement(body) }.getOrNull()
+            ?.let { it as? JsonObject }?.get("error") as? JsonObject ?: return emptyList()
+        return (error["errors"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonObject)?.get("reason")?.jsonPrimitive?.content }
+    }
 
     private class DriveFile(val id: String, val version: String) {
         /** The `rev` this storage reports and compares; see the class KDoc for why it holds the id. */
         val rev: String get() = "$id:$version"
+
+        companion object {
+            /** Reads back a [rev] this storage produced, or `null` for any other string. */
+            fun fromRev(rev: String): DriveFile? {
+                val separator = rev.lastIndexOf(':')
+                if (separator <= 0 || separator == rev.length - 1) return null
+                return DriveFile(rev.substring(0, separator), rev.substring(separator + 1))
+            }
+        }
     }
 
     private companion object {
         const val APP_DATA_FOLDER = "appDataFolder"
+
+        /** The `error.errors[].reason` values Drive answers a rate limit with (on a 403 or a 429). */
+        val RATE_LIMIT_REASONS = setOf("userRateLimitExceeded", "rateLimitExceeded")
+
+        /** The `error.errors[].reason` of a 403 that means the Drive is full. */
+        const val STORAGE_FULL_REASON = "storageQuotaExceeded"
+
+        /** `files.list`'s largest page size, so a listing takes as few round trips as possible. */
+        const val LIST_PAGE_SIZE = 1000
+
+        const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
         /** Grace period before trusting a post-create listing that shows no duplicates — Drive's
          *  list index is not guaranteed to already reflect a just-completed create from a

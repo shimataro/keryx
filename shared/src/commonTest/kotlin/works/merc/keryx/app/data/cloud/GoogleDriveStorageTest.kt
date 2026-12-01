@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
@@ -75,6 +76,144 @@ class GoogleDriveStorageTest {
         assertEquals("/drive/v3/files", history[0].url.encodedPath)
         assertEquals("GET", history[1].method.value)
         assertEquals("/drive/v3/files/F1", history[1].url.encodedPath)
+        verify()
+    }
+
+    @Test
+    fun downloadListedFetchesByTheListedIdWithoutALookup() = runTest {
+        val bytes = byteArrayOf(5, 6, 7)
+        val (s, history, verify) = storage("tok", { respond(bytes, HttpStatusCode.OK) })
+        val dest = downloadDestPath()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", bytes.size.toLong()), dest)
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F9:r7", r.value.rev)
+        assertContentEquals(bytes, bytesAt(dest))
+        assertEquals(1, history.size, "no files.list name lookup")
+        assertEquals("/drive/v3/files/F9", history[0].url.encodedPath)
+        assertEquals("media", history[0].url.parameters["alt"])
+        verify()
+    }
+
+    @Test
+    fun downloadListedFallsBackToTheNameLookupWhenTheListedIdIsGone() = runTest {
+        val bytes = byteArrayOf(8, 9)
+        val (s, history, verify) = storage(
+            "tok",
+            { respondError(HttpStatusCode.NotFound) },
+            { respond(foundFile(id = "F2", version = "r1"), HttpStatusCode.OK) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val dest = downloadDestPath()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", bytes.size.toLong()), dest)
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F2:r1", r.value.rev)
+        assertContentEquals(bytes, bytesAt(dest))
+        assertEquals(listOf("/drive/v3/files/F9", "/drive/v3/files", "/drive/v3/files/F2"), history.map { it.url.encodedPath })
+        verify()
+    }
+
+    @Test
+    fun downloadListedFallsBackToTheNameLookupWhenTheRevHoldsNoId() = runTest {
+        val bytes = byteArrayOf(1)
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(foundFile(id = "F3", version = "r2"), HttpStatusCode.OK) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val dest = downloadDestPath()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "", bytes.size.toLong()), dest)
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F3:r2", r.value.rev)
+        assertEquals(listOf("/drive/v3/files", "/drive/v3/files/F3"), history.map { it.url.encodedPath })
+        verify()
+    }
+
+    @Test
+    fun downloadListedMapsAFailureOtherThanNotFound() = runTest {
+        val (s, history, verify) = storage("tok", { respondError(HttpStatusCode.InternalServerError) })
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+        assertEquals(1, history.size, "no fallback lookup for a server error")
+        verify()
+    }
+
+    private fun driveError(reason: String) =
+        """{"error":{"errors":[{"domain":"usageLimits","reason":"$reason","message":"m"}],"code":403,"message":"m"}}"""
+
+    @Test
+    fun aDriveRateLimit403IsBackedOffFromAndRetriedNotReportedAsAuth() = runTest {
+        val bytes = byteArrayOf(2)
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(driveError("userRateLimitExceeded"), HttpStatusCode.Forbidden) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val start = testScheduler.currentTime
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, history.size)
+        assertTrue(testScheduler.currentTime - start >= 1_000L, "backed off before retrying")
+        verify()
+    }
+
+    @Test
+    fun aFullDriveIsAFullStorageNotAnAuthFailure() = runTest {
+        val (s, history, verify) = storage("tok", { respond(driveError("storageQuotaExceeded"), HttpStatusCode.Forbidden) })
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageFullException>(r.exception)
+        assertEquals(1, history.size, "not retried")
+        verify()
+    }
+
+    @Test
+    fun authenticateBacksOffFromARateLimit403InsteadOfReportingAnAuthFailure() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(driveError("userRateLimitExceeded"), HttpStatusCode.Forbidden) },
+            { respond(notFound, HttpStatusCode.OK) },
+        )
+        assertIs<Result.Ok<Unit>>(s.authenticate())
+        assertEquals(2, history.size)
+        verify()
+    }
+
+    @Test
+    fun aDeleteThatIsRateLimitedIsRunAgainFromItsLookup() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond(driveError("rateLimitExceeded"), HttpStatusCode.Forbidden) },
+            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond("", HttpStatusCode.NoContent) },
+        )
+        assertIs<Result.Ok<Unit>>(s.delete(CLOUD_DB_PATH))
+        assertEquals(listOf("GET", "DELETE", "GET", "DELETE"), history.map { it.method.value })
+        verify()
+    }
+
+    @Test
+    fun aRenameRefusedForAnyOtherReasonIsStillAnAuthFailure() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond(driveError("insufficientPermissions"), HttpStatusCode.Forbidden) },
+        )
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        assertEquals(2, history.size, "not retried")
+        verify()
+    }
+
+    @Test
+    fun aDrive403ForAnyOtherReasonIsStillAnAuthFailure() = runTest {
+        val (s, history, verify) = storage("tok", { respond(driveError("insufficientPermissions"), HttpStatusCode.Forbidden) })
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        assertEquals(1, history.size, "not retried")
         verify()
     }
 
@@ -237,8 +376,8 @@ class GoogleDriveStorageTest {
     @Test
     fun metadataReturnsVersionOrNullWhenAbsent() = runTest {
         val (yes, yesHistory, yesVerify) = storage("tok", { respond(foundFile(), HttpStatusCode.OK) })
-        // The rev, not merely its presence: it is what the unchanged-transfer skip compares against
-        // sync_state.cloud_file_rev to decide whether a download can be skipped.
+        // The rev, not merely its presence: LegacyCloudFile compares it against
+        // sync_state.ks_legacy_stub_rev to tell whether the pre-delta file changed.
         val meta = assertNotNull((yes.metadata(CLOUD_DB_PATH) as Result.Ok<CloudFileMeta?>).value)
         assertEquals("F1:r1", meta.rev)
         assertEquals(1, yesHistory.size)
@@ -726,5 +865,119 @@ class GoogleDriveStorageTest {
         assertEquals(1, history.size)
         assertEquals("GET", history[0].method.value)
         verify()
+    }
+
+    private fun driveEntry(id: String, name: String, version: String, size: Long) =
+        """{"id":"$id","name":"$name","version":"$version","size":"$size","mimeType":"application/octet-stream"}"""
+
+    @Test
+    fun listFollowsEveryPageFiltersByPrefixAndSkipsFolders() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            {
+                respond(
+                    """{"nextPageToken":"p2","files":[""" +
+                        driveEntry("F1", "ks-g1-d-a-1-aaaaaaaaaaaa.db.gz", "3", 10) + "," +
+                        driveEntry("F2", "keryx.db.gz", "4", 20) + "," +
+                        """{"id":"D1","name":"ks-dir","version":"1","mimeType":"application/vnd.google-apps.folder"}""" +
+                        "]}",
+                    HttpStatusCode.OK,
+                )
+            },
+            {
+                respond(
+                    """{"files":[""" +
+                        driveEntry("F3", "ks-g1-d-a-1-aaaaaaaaaaaa.db.gz", "1", 10) + "," +
+                        driveEntry("F4", "ks-g1-d-a-2-bbbbbbbbbbbb.db.gz", "7", 30) +
+                        "]}",
+                    HttpStatusCode.OK,
+                )
+            },
+        )
+        val r = s.list("ks-")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        // A duplicate name is reported as Drive lists it, each with its own `<id>:<version>` rev.
+        assertEquals(
+            listOf(
+                CloudFileEntry("ks-g1-d-a-1-aaaaaaaaaaaa.db.gz", "F1:3", 10),
+                CloudFileEntry("ks-g1-d-a-1-aaaaaaaaaaaa.db.gz", "F3:1", 10),
+                CloudFileEntry("ks-g1-d-a-2-bbbbbbbbbbbb.db.gz", "F4:7", 30),
+            ),
+            r.value,
+        )
+        val first = history[0].url.parameters
+        assertEquals("appDataFolder", first["spaces"])
+        assertEquals("trashed = false", first["q"])
+        assertEquals("1000", first["pageSize"])
+        assertNull(first["pageToken"])
+        assertEquals("p2", history[1].url.parameters["pageToken"])
+        verify()
+    }
+
+    @Test
+    fun listRefusesAPageTokenAlreadyUsed() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond("""{"nextPageToken":"p2","files":[]}""", HttpStatusCode.OK) },
+            { respond("""{"nextPageToken":"p2","files":[]}""", HttpStatusCode.OK) },
+        )
+        val r = s.list("ks-")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+        // The repeated token is refused before it is sent a second time.
+        assertEquals(2, history.size)
+        verify()
+    }
+
+    @Test
+    fun listOfAnEmptyAppFolderIsEmpty() = runTest {
+        val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) })
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(emptyList(), r.value)
+        assertEquals(1, history.size)
+        verify()
+    }
+
+    @Test
+    fun listUnauthorizedIsAuthError() = runTest {
+        val (s, _, verify) = storage("tok", { respondError(HttpStatusCode.Unauthorized) })
+        val r = s.list("ks-")
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        verify()
+    }
+
+    @Test
+    fun listMatchingFileWithoutASizeIsStorageError() = runTest {
+        val (s, _, verify) = storage(
+            "tok",
+            { respond("""{"files":[{"id":"F1","name":"ks-a","version":"1"}]}""", HttpStatusCode.OK) },
+        )
+        val r = s.list("ks-")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+        verify()
+    }
+
+    @Test
+    fun listCancellationPropagates() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val (s, _, _) = storage(
+            "tok",
+            {
+                started.complete(Unit)
+                gate.await()
+                respond(notFound, HttpStatusCode.OK)
+            },
+        )
+        var result: Result<List<CloudFileEntry>>? = null
+        val job = launch { result = s.list("ks-") }
+        runCurrent()
+        started.await()
+        job.cancel()
+        job.join()
+        assertNull(result)
     }
 }

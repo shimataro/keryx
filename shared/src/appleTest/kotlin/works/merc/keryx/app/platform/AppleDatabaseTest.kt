@@ -1,6 +1,9 @@
 package works.merc.keryx.app.platform
 
+import app.cash.sqldelight.db.AfterVersion
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.test.runTest
 import platform.Foundation.NSFileManager
@@ -10,18 +13,20 @@ import works.merc.keryx.app.data.local.DatabaseTooNewException
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.domain.IdGenerator
 import works.merc.keryx.app.domain.MergeSql
+import works.merc.keryx.app.SCHEMA_V2_STATEMENTS
 import works.merc.keryx.app.tempFilePath
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * The Apple database stack against the real system sqlite3: the NativeSqliteDriver setup, FTS5 with
- * the trigram tokenizer, the VACUUM INTO snapshot and the ATTACH-DATABASE merge — the pieces the
+ * the trigram tokenizer and the ATTACH-DATABASE merge — the pieces the
  * JVM tests cover through JDBC. Everything lives in a throwaway directory; nothing here touches
  * [AppDirs.appDataDir].
  */
@@ -62,12 +67,134 @@ class AppleDatabaseTest {
         assertEquals(KeryxDatabase.Schema.version, RawSqliteConnection.userVersionOf(path("fresh.db")))
     }
 
+    /**
+     * A schema-version-2 file opened through the Apple factory is migrated to version 3 by the
+     * system sqlite3, and the `AfterVersion(2)` re-key ([works.merc.keryx.app.domain.KERYX_SCHEMA_CALLBACKS])
+     * runs in that migration: the tag and folder move onto the ids their names derive, the feed's
+     * folder and the tag link follow, and each move is recorded in `ks_id_remap` / `ks_v2_edge`.
+     * The desktop counterpart is `SchemaV3MigrationTest`; this proves the callbacks reach the
+     * native driver too.
+     */
+    @Test
+    fun aVersionTwoFileIsRekeyedOntoTheDerivedIdsWhenOpened() {
+        RawSqliteConnection.open(path("v2.db"), create = true).use { db ->
+            SCHEMA_V2_STATEMENTS.forEach { db.exec(it) }
+            db.exec("PRAGMA user_version = 2")
+            db.exec("INSERT INTO folders (id, name, sort_order, updated_at, created_at) VALUES ('d1', 'D', 0, 10, 1)")
+            db.exec("INSERT INTO tags (id, name, updated_at, created_at) VALUES ('t1', 'T', 10, 1)")
+            db.exec("INSERT INTO feeds (id, url, title, folder_id, updated_at, created_at) VALUES ('f1', 'https://a', 'A', 'd1', 10, 1)")
+            db.exec("INSERT INTO feed_tags (feed_id, tag_id, updated_at) VALUES ('f1', 't1', 10)")
+        }
+
+        open("v2.db").close()
+        drivers.clear()
+
+        val dId = IdGenerator.folderId("D")
+        val tId = IdGenerator.tagId("T")
+        RawSqliteConnection.open(path("v2.db")).use { db ->
+            assertEquals(KeryxDatabase.Schema.version, RawSqliteConnection.userVersionOf(path("v2.db")))
+            assertEquals(listOf(listOf<String?>(dId, "D", "d1")), db.queryRowsStrict("SELECT id, name, v2_id FROM folders"))
+            assertEquals(listOf(listOf<String?>(tId, "T", "t1")), db.queryRowsStrict("SELECT id, name, v2_id FROM tags"))
+            assertEquals(listOf(listOf<String?>("f1", dId)), db.queryRowsStrict("SELECT id, folder_id FROM feeds"))
+            assertEquals(listOf(listOf<String?>("f1", tId)), db.queryRowsStrict("SELECT feed_id, tag_id FROM feed_tags"))
+            assertEquals(
+                setOf(listOf<String?>("folder", "d1", dId), listOf<String?>("tag", "t1", tId)),
+                db.queryRowsStrict("SELECT kind, old_id, new_id FROM ks_id_remap").toSet(),
+            )
+            assertEquals(
+                setOf(listOf<String?>("folder", "d1", dId), listOf<String?>("tag", "t1", tId)),
+                db.queryRowsStrict("SELECT kind, v2_id, id FROM ks_v2_edge").toSet(),
+            )
+        }
+    }
+
+    /**
+     * The v2->v3 migration is atomic on Apple: `2.sqm`, the `AfterVersion(2)` callback and the
+     * `user_version` bump run in one transaction inside [NativeSqliteDriver], so a callback that
+     * throws leaves the file at version 2 with none of `2.sqm`'s tables — the next launch migrates
+     * it again from scratch instead of finding a half-migrated file stamped (or not) as version 3.
+     * The failure must be the injected one, raised after the callback was reached: a `2.sqm`
+     * statement failing earlier would roll back on its own and prove nothing about the transaction.
+     */
+    @Test
+    fun aMigrationWhoseCallbackFailsLeavesTheFileAtVersionTwo() {
+        RawSqliteConnection.open(path("atomic.db"), create = true).use { db ->
+            SCHEMA_V2_STATEMENTS.forEach { db.exec(it) }
+            db.exec("PRAGMA user_version = 2")
+            db.exec("INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('f1', 'https://a', 'A', 10, 1)")
+        }
+
+        var callbackReached = false
+        val failing = arrayOf(
+            AfterVersion(2) {
+                callbackReached = true
+                error(INJECTED_FAILURE)
+            },
+        )
+        var driver: SqlDriver? = null
+        val failure = assertFailsWith<Throwable> {
+            val opened = NativeSqliteDriver(
+                schema = KeryxDatabase.Schema,
+                name = "atomic.db",
+                maxReaderConnections = 1,
+                onConfiguration = { config ->
+                    config.copy(extendedConfig = config.extendedConfig.copy(basePath = dir, foreignKeyConstraints = true))
+                },
+                callbacks = failing,
+            )
+            driver = opened
+            opened.executeQuery(null, "SELECT 1", { QueryResult.Unit }, 0)
+        }
+        runCatching { driver?.close() }
+
+        assertTrue(callbackReached, "the migration must reach AfterVersion(2)")
+        assertTrue(
+            generateSequence(failure) { it.cause }.any { it.message?.contains(INJECTED_FAILURE) == true },
+            "the open must fail with the injected callback failure (possibly wrapped), not $failure",
+        )
+        assertEquals(2, RawSqliteConnection.userVersionOf(path("atomic.db")))
+        RawSqliteConnection.open(path("atomic.db")).use { db ->
+            assertEquals(
+                emptyList(),
+                db.queryRowsStrict("SELECT name FROM sqlite_master WHERE name = 'ks_feed_folder_raw'"),
+            )
+            assertEquals(listOf(listOf<String?>("f1")), db.queryRowsStrict("SELECT id FROM feeds"))
+        }
+    }
+
     @Test
     fun aDatabaseMigratedByANewerBuildIsRefusedUntouched() {
         RawSqliteConnection.open(path("newer.db"), create = true).use { it.exec("PRAGMA user_version = 99") }
 
         assertFailsWith<DatabaseTooNewException> { DatabaseDriverFactory().createDriver(dir, "newer.db") }
         assertEquals(99, RawSqliteConnection.userVersionOf(path("newer.db")))
+    }
+
+    @Test
+    fun textWithAnEmbeddedNulIsReadWholeLikeTheJvmDrivers() {
+        val expected = "abc\u0000def"
+        RawSqliteConnection.open(path("nul.db"), create = true).use { db ->
+            val sql = "SELECT 'abc' || char(0) || 'def' AS v"
+            assertEquals(listOf(listOf<String?>(expected)), db.queryRowsStrict(sql))
+            assertEquals(7, db.queryRowsStrict(sql).single().single()!!.length)
+            assertEquals(listOf(expected), db.queryFirstColumnStrict(sql))
+            assertEquals(listOf(expected), db.queryColumn(sql, "v"))
+        }
+    }
+
+    @Test
+    fun multibyteTextRoundTripsAndNullStaysNull() {
+        val text = "日本語🙂"
+        RawSqliteConnection.open(path("text.db"), create = true).use { db ->
+            val sql = "SELECT '$text' AS v, NULL AS n, '' AS e"
+            assertEquals(listOf(listOf(text, null, "")), db.queryRowsStrict(sql))
+            assertEquals(listOf(text), db.queryFirstColumnStrict(sql))
+            assertEquals(listOf(text), db.queryColumn(sql, "v"))
+            // queryFirstColumnStrict reads NULL as "", and queryColumn skips it.
+            assertEquals(listOf(""), db.queryFirstColumnStrict("SELECT NULL"))
+            assertEquals(emptyList(), db.queryColumn("SELECT NULL AS n", "n"))
+            assertNull(db.queryRowsStrict("SELECT NULL").single().single())
+        }
     }
 
     @Test
@@ -80,23 +207,6 @@ class AppleDatabaseTest {
         val hits = FtsSearch(driver).search("フィードリーダー", ArticleFilter.All)
 
         assertEquals(listOf("a1"), hits.map { it.id })
-    }
-
-    @Test
-    fun theUploadSnapshotLeavesOutTheLocalOnlyTables() = runTest {
-        val driver = open("local.db")
-        FtsManager(driver).ensureIndexed()
-        driver.close()
-        drivers -= driver
-
-        DatabaseSnapshot.exportForUpload(path("local.db"), path("snapshot.db"))
-
-        val tables = RawSqliteConnection.open(path("snapshot.db")).use {
-            it.queryColumn("SELECT name FROM sqlite_master WHERE type = 'table'", "name")
-        }
-        assertTrue("feeds" in tables)
-        assertFalse("articles_fts" in tables)
-        assertFalse("sync_state" in tables)
     }
 
     @Test
@@ -129,8 +239,8 @@ class AppleDatabaseTest {
     }
 
     /**
-     * A schema-version-1 cloud file: the current schema with `1.sqm`'s two columns dropped and
-     * `user_version` set back to 1, holding one feed and one article.
+     * A schema-version-1 cloud file: the current schema with `2.sqm` undone and `1.sqm`'s two
+     * columns dropped, `user_version` set back to 1, holding one feed and one article.
      */
     private fun writeVersion1CloudFile(name: String) {
         val cloud = open(name)
@@ -139,8 +249,18 @@ class AppleDatabaseTest {
         cloud.close()
         drivers -= cloud
         RawSqliteConnection.open(path(name)).use { db ->
+            VERSION_3_TRIGGERS.forEach { db.exec("DROP TRIGGER $it") }
+            VERSION_3_VIEWS.forEach { db.exec("DROP VIEW $it") }
+            VERSION_3_TABLES.forEach { db.exec("DROP TABLE $it") }
+            db.exec("ALTER TABLE feeds ADD COLUMN etag TEXT")
+            db.exec("ALTER TABLE feeds ADD COLUMN last_modified TEXT")
+            db.exec("ALTER TABLE feeds ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0")
+            db.exec("ALTER TABLE feeds ADD COLUMN last_error TEXT")
+            listOf("name_updated_at", "color_updated_at", "sort_order_updated_at").forEach { db.exec("ALTER TABLE tags DROP COLUMN $it") }
+            listOf("name_updated_at", "sort_order_updated_at").forEach { db.exec("ALTER TABLE folders DROP COLUMN $it") }
             db.exec("ALTER TABLE articles DROP COLUMN deleted_at")
             db.exec("ALTER TABLE articles DROP COLUMN deleted_updated_at")
+            db.exec("ALTER TABLE articles DROP COLUMN body_updated_at")
             db.exec("PRAGMA user_version = 1")
         }
         assertEquals(1, RawSqliteConnection.userVersionOf(path(name)))
@@ -162,6 +282,31 @@ class AppleDatabaseTest {
         assertTrue("deleted_updated_at" in cloudColumns)
         RawSqliteConnection.open(path("main.db")).use { db ->
             assertEquals(1, db.queryLong("SELECT count(*) FROM articles WHERE id = 'cloud-article' AND deleted_at IS NULL"))
+        }
+    }
+
+    /**
+     * The migration callbacks run on the Apple path too: a version-1 cloud file's tag arrives
+     * re-keyed onto the id its name derives from (`IdGenerator.tagId`), so it meets a migrated
+     * device's own same-named row under the same id.
+     */
+    @Test
+    fun anOlderCloudFilesTagsArriveRekeyedOntoTheirNameDerivedIds() {
+        open("main.db").close()
+        drivers.clear()
+        writeVersion1CloudFile("cloud-v1-rekey.db")
+        RawSqliteConnection.open(path("cloud-v1-rekey.db")).use { db ->
+            db.exec("INSERT INTO tags (id, name, sort_order, deleted_at, updated_at, created_at) VALUES ('t1', 'Legacy tag', 0, NULL, 1, 1)")
+        }
+
+        DatabaseMerger.merge(path("main.db"), path("cloud-v1-rekey.db"), KeryxDatabase.Schema.version, MergeSql.all)
+
+        RawSqliteConnection.open(path("main.db")).use { db ->
+            assertEquals(
+                1,
+                db.queryLong("SELECT count(*) FROM tags WHERE id = '${IdGenerator.tagId("Legacy tag")}' AND name = 'Legacy tag'"),
+            )
+            assertEquals(0, db.queryLong("SELECT count(*) FROM tags WHERE id = 't1'"))
         }
     }
 
@@ -444,13 +589,11 @@ class AppleDatabaseTest {
             seedCloud = { db ->
                 db.exec("DROP TABLE feeds")
                 db.exec(LAX_FEEDS_TABLE)
-                for (id in listOf("f-dup-1", "f-dup-2")) {
-                    db.exec("INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('$id', 'https://dup.example/feed', '$id', 0, 0)")
-                }
+                db.exec("INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('f-null-title', 'https://lax.example/feed', NULL, 0, 0)")
             },
         )
 
-        // Two cloud feeds share a url, which only the cloud file's laxer feeds table allowed.
+        // A cloud feed has a NULL title, which only the cloud file's laxer feeds table allowed.
         assertFailsWith<works.merc.keryx.app.core.CloudDataIncompatibleException> {
             DatabaseMerger.merge(path("main.db"), path("cloud.db"), KeryxDatabase.Schema.version, MergeSql.all)
         }
@@ -464,6 +607,29 @@ class AppleDatabaseTest {
     }
 
     private companion object {
+        /**
+         * The tables `2.sqm` creates (schema version 3), dropped to roll a file back to version 1. A
+         * table added to `2.sqm` must be added here too, or the rolled-back file still holds it and
+         * the migration's `CREATE TABLE` fails.
+         */
+        val VERSION_3_TABLES = listOf(
+            "feed_fetch_state", "sync_outbox", "sync_capture", "sync_merging", "sync_applied", "sync_cursor", "ks_search_pending",
+            "ks_search_awaiting_body", "ks_feed_folder_raw", "ks_id_remap", "ks_v2_edge", "ks_feed_edge",
+        )
+
+        /** The triggers `2.sqm` creates, dropped before the tables they read and write. */
+        val VERSION_3_TRIGGERS = listOf("feeds", "articles", "tags", "folders", "feed_tags", "global_settings")
+            .flatMap { listOf("ks_capture_${it}_insert", "ks_capture_${it}_update") } + listOf(
+            "ks_capture_feed_folder_raw_update", "ks_feed_folder_raw_init", "ks_feed_folder_resolve_raw_insert",
+            "ks_feed_folder_resolve_raw_update", "ks_feed_folder_resolve_folder",
+            "ks_feed_folder_resolve_folder_insert", "ks_feed_folder_resolve_remap_insert",
+            "ks_feed_folder_resolve_remap_update", "ks_feed_folder_resolve_remap_delete",
+            "ks_fetch_state_validators_url_change",
+        )
+
+        /** The views `2.sqm` creates, dropped before the tables they read. */
+        val VERSION_3_VIEWS = listOf("ks_feed_folder_resolved")
+
         /** Copies every cloud folder without MergeSql's guards, so a shared id hits the PRIMARY KEY. */
         const val UNGUARDED_FOLDER_INSERT =
             "INSERT INTO main.folders (id, name, sort_order, deleted_at, updated_at, created_at) " +
@@ -482,11 +648,10 @@ class AppleDatabaseTest {
         /** Re-assigning the FK column makes SQLite check the (missing) parent of the orphan main holds. */
         const val ORPHAN_TOUCHING_UPDATE = "UPDATE main.articles SET feed_id = feed_id"
 
-        /** The app's feeds table without its UNIQUE(url), so a cloud file can hold a duplicate url. */
+        /** The app's feeds table without its UNIQUE(url) and with a nullable title, so a cloud file can hold rows the app's schema forbids. */
         const val LAX_FEEDS_TABLE =
             "CREATE TABLE feeds (id TEXT NOT NULL PRIMARY KEY, url TEXT NOT NULL, site_url TEXT, " +
-                "title TEXT NOT NULL, description TEXT, favicon_url TEXT, etag TEXT, last_modified TEXT, " +
-                "error_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, custom_title TEXT, folder_id TEXT, " +
+                "title TEXT, description TEXT, favicon_url TEXT, custom_title TEXT, folder_id TEXT, " +
                 "deleted_at INTEGER, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL, " +
                 "sort_order INTEGER NOT NULL DEFAULT 0, folder_updated_at INTEGER, " +
                 "sort_order_updated_at INTEGER, custom_title_updated_at INTEGER, deleted_updated_at INTEGER)"
@@ -499,5 +664,8 @@ class AppleDatabaseTest {
         /** Extended result codes (`SQLITE_CONSTRAINT | n << 8`). */
         const val SQLITE_CONSTRAINT_FOREIGNKEY = 787
         const val SQLITE_CONSTRAINT_PRIMARYKEY = 1555
+
+        /** The message of the failure the migration-atomicity test injects into `AfterVersion(2)`. */
+        const val INJECTED_FAILURE = "injected AfterVersion(2) failure"
     }
 }

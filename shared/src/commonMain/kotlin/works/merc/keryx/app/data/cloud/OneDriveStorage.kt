@@ -14,9 +14,11 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
@@ -62,7 +64,7 @@ class OneDriveStorage(
             return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
         }
         if (!meta.status.isSuccess()) {
-            return@withToken mapError(meta.status.value, meta.bodyAsText())
+            return@withToken mapError(meta)
         }
         val obj = json.parseToJsonElement(meta.bodyAsText()) as? JsonObject
             ?: return@withToken Result.Err(CloudStorageException("Malformed metadata response"))
@@ -80,7 +82,7 @@ class OneDriveStorage(
             content = client.get(location)
         }
         if (!content.status.isSuccess()) {
-            return@withToken mapError(content.status.value, content.bodyAsText())
+            return@withToken mapError(content)
         }
         content.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
         // The eTag came from the item metadata fetched above, which is the read this download is
@@ -196,8 +198,68 @@ class OneDriveStorage(
                 Result.Ok(CloudFileMeta(eTag))
             }
             response.status.value == 404 -> Result.Ok(null)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
+    }
+
+    /**
+     * Lists the app folder's files whose name starts with [prefix] through its `/children`,
+     * following `@odata.nextLink` verbatim until the last page.
+     *
+     * A 404 (the app folder has not been provisioned yet) is an empty listing. A `nextLink` that
+     * does not point back at Microsoft Graph over HTTPS is refused rather than followed, since the
+     * bearer token goes with it, and one already followed is a storage error rather than a loop.
+     *
+     * @param prefix The basename prefix to keep.
+     * @return The matching files, or a mapped storage error.
+     */
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken { token ->
+        val entries = mutableListOf<CloudFileEntry>()
+        var pageUrl: String? = "$appRootUrl/children"
+        var first = true
+        // A link already followed would answer the same page again, and the loop would never end.
+        val requestedUrls = mutableSetOf<String>()
+        while (pageUrl != null) {
+            if (!requestedUrls.add(pageUrl)) {
+                return@withToken Result.Err(CloudStorageException("Repeated nextLink in children response"))
+            }
+            val response = client.get(pageUrl) {
+                bearerAuth(token)
+                // The first page names the fields and page size; a nextLink already carries both.
+                if (first) {
+                    url {
+                        encodedParameters.append("\$select", "name,eTag,size,file,folder")
+                        encodedParameters.append("\$top", LIST_PAGE_SIZE.toString())
+                    }
+                }
+            }
+            if (first && response.status.value == 404) return@withToken Result.Ok(emptyList())
+            if (!response.status.isSuccess()) {
+                return@withToken mapError(response)
+            }
+            first = false
+            val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+                ?: return@withToken Result.Err(CloudStorageException("Malformed children response"))
+            val items = page["value"] as? JsonArray
+                ?: return@withToken Result.Err(CloudStorageException("Missing value in children response"))
+            for (item in items) {
+                val obj = item as? JsonObject ?: continue
+                // A DriveItem is a file only when it carries the `file` facet.
+                if (obj["file"] == null || obj["folder"] != null) continue
+                val name = obj["name"]?.jsonPrimitive?.content ?: continue
+                if (!name.startsWith(prefix)) continue
+                val eTag = obj["eTag"]?.jsonPrimitive?.content
+                    ?: return@withToken Result.Err(CloudStorageException("Missing eTag in children entry"))
+                val size = obj["size"]?.jsonPrimitive?.longOrNull
+                    ?: return@withToken Result.Err(CloudStorageException("Missing size in children entry"))
+                entries += CloudFileEntry(name, eTag, size)
+            }
+            pageUrl = page["@odata.nextLink"]?.jsonPrimitive?.content
+            if (pageUrl != null && !pageUrl.startsWith("$ONEDRIVE_GRAPH_BASE/")) {
+                return@withToken Result.Err(CloudStorageException("Unexpected nextLink host in children response"))
+            }
+        }
+        Result.Ok(entries)
     }
 
     /**
@@ -216,10 +278,15 @@ class OneDriveStorage(
      * @param body The response body containing error details.
      * @return An error result describing the OneDrive failure.
      */
-    private fun mapError(status: Int, body: String): Result.Err = cloudStorageError(PROVIDER_NAME, status, body)
+    private suspend fun mapError(response: HttpResponse): Result.Err = response.cloudError(PROVIDER_NAME)
 
     /** Metadata / delete URL for the app-folder item (append `:/content` for the content stream). */
     private fun itemUrl(path: String): String = "$appRootUrl:/${cloudFileName(path)}"
 
     private val appRootUrl: String get() = "$ONEDRIVE_GRAPH_BASE/me/drive/special/approot"
+
+    private companion object {
+        /** The largest `$top` Graph accepts for `/children`, so a listing takes as few round trips as possible. */
+        const val LIST_PAGE_SIZE = 999
+    }
 }

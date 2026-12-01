@@ -131,7 +131,7 @@
   ビルド・インストールは完結する。2つの鍵が存在する理由は build.ja.md の
   「Google Play への公開」を参照。
 - **実機または起動中の Android エミュレータ**: Android の計装テストスイート2つ
-  ——`androidDeviceTest`（`DatabaseMerger`/`DatabaseSnapshot` の Android 実装を実際の
+  ——`androidDeviceTest`（`DatabaseMerger` の Android 実装を実際の
   バンドル SQLite に対して検証）と `androidApp` 自身のスイート（Compose UI のジェスチャテスト）
   ——のいずれかを実行する場合にのみ必要。両方の詳細は [testing.ja.md](testing.ja.md) を参照。ビルド・
   `./gradlew build`・その他のテストタスクはいずれも実機/エミュレータ無しで動く。Linux で
@@ -337,6 +337,13 @@ release ビルドと debug ビルドを同時に使いたい場合は、端末�
 ものが端末に既にインストールされていることを意味する。debug バリアントは固定の `versionCode` を使う
 ので（[build.ja.md](build.ja.md) の「Android（APK / AAB）」参照）、debug インストールでこのエラーが
 出た場合は、それより高い `versionCode` でビルドされた debug 以外の APK がいま端末に入っている。
+
+### 以前の開発ビルドで作った `keryx.db` は移行されない
+
+このブランチの以前の開発ビルドで作られた `keryx.db`（`2.sqm` が現在の形になる前に、すでに `user_version` 3 に
+達していたもの）は移行されない。v2→v3 のアップグレード（タグ/フォルダーの re-key を含む）は、バージョン 2 を
+またぐときにしか走らないため。ローカルの `keryx.db`（データディレクトリの下。「データディレクトリ」参照）を削除し、
+クラウド同期に接続していた場合は同期データをリセットするか接続を解除して、アプリにデータベースを作り直させる。
 
 ### `UnsupportedClassVersionError`（実行時エラー）
 

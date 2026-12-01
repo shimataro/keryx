@@ -427,7 +427,8 @@ Confirmed by inspection (not by triggering each one) — a transaction reads bef
 opening `db.transaction {}`, so they don't have this shape. (`moveFeed` holds `feedPlacementMutex`
 across that read and its transaction, so it cannot interleave with a subscribe placing a feed in the
 same group, while keeping the read outside the transaction.) Neither does the feed-refresh apply
-transaction (`FeedRepository.kt`, around `applyFetch`), which only writes.
+transaction (`FeedRepository.kt`, around `applyFetch`), which only writes — its first statement is
+a write even for a redirect (the redirect's own reads come after it).
 `TagRepository.createTagAndAttach` and `FolderRepository.createFolderAndMoveFeed` write first (the
 name's `upsertByName`) and read only after it, so their transactions hold the write lock from their
 first statement.
@@ -442,21 +443,23 @@ See `testing.md`'s note on concurrent-write tests for the general pattern.
 ## A sync merge holds the database's write lock for its whole length
 
 **Status**: not fixed — closing it needs a redesign of the merge outside the scope of the change that
-found it (see "What a real fix would need").
+found it (see "What a real fix would need"). Delta sync narrows it: an ordinary sync merges only the few rows
+that changed, so the long hold is now limited to the merges that apply a whole base — a device joining, or
+catching up after more than a week offline.
 
 ### Symptom
 
-While a sync merges the downloaded cloud file, every other write to the local database waits. A write
-that waits longer than `busy_timeout` (`SQLITE_BUSY_TIMEOUT_MS`, 5 s) fails with `SQLITE_BUSY`: a read/star
-change or a feed-list or settings write handed off by the UI is reported as a local-write failure in the
-notification center (`LocalWriteFailureReporter`) and the UI undoes it, and a feed refresh's apply step
-fails for that cycle.
+While a sync merges, every other write to the local database waits. A write that waits longer than
+`busy_timeout` (`SQLITE_BUSY_TIMEOUT_MS`, 5 s) fails with `SQLITE_BUSY`: a read/star change or a feed-list or
+settings write handed off by the UI is reported as a local-write failure in the notification center
+(`LocalWriteFailureReporter`) and the UI undoes it, and a feed refresh's apply step fails for that cycle.
 
 ### Diagnosis
 
 `DatabaseMerger.merge` runs every `MergeSql` statement inside one transaction on its dedicated connection,
 so the write lock is held from the first statement to the commit or rollback, and the time grows with the
-number of rows merged, so with enough articles — which an unlimited cache retention allows — it exceeds
+number of rows merged. A delta holds only the rows changed since, so an ordinary merge is short; a base holds
+every synced row, so with enough articles — which an unlimited cache retention allows — merging it exceeds
 `busy_timeout`. A constraint failure whose verdict needs the deferred re-run (a FOREIGN KEY failure with
 violations already in main, and on Android any constraint failure with violations already in main) holds
 it longer still, since the remaining statements run a second time; other constraint failures do not re-run
@@ -472,30 +475,117 @@ depend on them.
 - **A longer `busy_timeout`** only moves the size at which writes start failing, and makes every write
   that waits on the merge wait longer.
 - **WAL mode** lets readers run alongside the merge, but writers are still serialized behind it.
-- **Splitting the merge into several transactions as it stands** would let a failure or a crash leave a
-  half-applied merge behind while `cloud_file_rev` says nothing about it.
+- **Splitting a base merge into several transactions as it stands** would let a failure or a crash leave a
+  half-applied merge behind while `sync_applied` says nothing about it.
 
 ### What a real fix would need
 
-A merge applied in bounded transactions that each leave the database consistent (foreign-key-safe order)
-and can be re-applied idempotently, with `cloud_file_rev` recorded only after the last one, so the lock is
-released between them and a merge interrupted at any point is simply completed by the next sync. It has to
-keep every guarantee in "Merge (`DatabaseMerger` + `MergeSql`)" and "Merge Failure Classification" in
-[sync-architecture.md](sync-architecture.md) — including the classification's in-transaction checks — and
-the FTS rule that the merge is followed by `indexMissing()`.
+A base merge applied in bounded transactions that each leave the database consistent (foreign-key-safe
+order) and can be re-applied idempotently, with the base recorded in `sync_applied` only after the last one,
+so the lock is released between them and a merge interrupted at any point is simply completed by the next
+sync. It has to keep every guarantee in "Merge (`DatabaseMerger` + `MergeSql`)" and "Merge Failure
+Classification" in [sync-architecture.md](sync-architecture.md) — including the classification's
+in-transaction checks — and the FTS rule that the merge is followed by the `search_text` recomputation and
+`indexMissing()`.
+
+## Home reads the database on the main thread while it is constructed
+
+**Status**: not fixed — moving the first database open and the first reads off the main thread needs the
+whole startup flow redesigned, which is outside the scope of the change that found it (see "What a real fix
+would need"). The re-key map's own load (`IdRemaps`) was moved to the background; the
+reads below remain.
+
+### Symptom
+
+`HomeViewModel`'s construction runs on the main thread (`koinViewModel` during the first composition) and
+reads the database synchronously: the restored selected article (`restoredArticle`, the
+`ArticleRepository.getArticleByIdResolved` of `lastArticleId`) and the filter's target
+(`validateFilterTarget`) — for a feed filter always, since the feed id is resolved from the database whether or not
+the re-key map has loaded, and for a tag/folder filter whose map has already loaded. On Android the driver opens the
+file, and runs its schema migration, lazily on the first query, so a first launch after an update can do that
+work on the main thread, where a long migration shows as a frozen start or an ANR.
+
+### Diagnosis
+
+Found while tracing the re-key map's load (`App.kt` → `koinInject<SettingsRepository>()` →
+`IdRemaps`), which read `ks_id_remap` in its constructor on the same thread. The reads in
+`HomeViewModel` are older than the re-key work. Nothing on the path switches dispatchers before the first
+query. The ViewModel needs the restored filter and article at construction because `filterRestoredOnLaunch`,
+`articleRestoredOnLaunch` and `initialHomePane` are fixed from them, and the article list's first emission
+pins the restored article (see `restoredArticle`).
+
+### What a real fix would need
+
+The first database open, and with it the schema migration, run before the UI is shown (on a background
+dispatcher, behind a splash or the existing startup-failure view), so every later read — these included —
+finds an open, migrated database and is fast. Restoring the filter and the article would then either wait on
+that step or become asynchronous, with `initialHomePane` decided once they have landed; the second is a change
+to what Home shows on its first frame, so it needs the layout's own handling of a not-yet-restored selection.
+
+## `tags.v2_id` / `folders.v2_id` are temporary and must be removed eventually
+
+**Status**: not fixed — a deliberate transitional column. It is needed only while devices that ran schema
+version 2 are upgrading, and removing it needs the steps under "What a real fix would need".
+
+### Why it exists
+
+Before version 3 a tag's or folder's id was a random UUIDv4; the v2→v3 migration re-keyed each row onto the id its
+creation-time name derives from and kept the pre-upgrade id in `v2_id`. Two devices that shared that v2 id still
+recognise each other's row even if one renamed it before the rename reached the other, which would otherwise derive
+a different name-derived id on each device: the pair `(v2_id, id)` is an identity edge (`ks_v2_edge`), and every merge
+moves all rows of one identity onto its canonical id, the smallest row id of the identity — never a pre-upgrade id (see "Identities of tags
+and folders" in [sync-architecture.md](sync-architecture.md)). The column travels in transport files, as do the edge
+tables in full sends and bases, and is NULL on a row created after the migration.
+
+### Why it cannot simply be dropped once every device has upgraded
+
+A device converges on the canonical id only once it has seen every edge of the identity — in practice, once every
+device that shared the v2 row has synced its full send (or a base containing it) and every other device has merged
+it. Until then two devices can still hold the identity under different ids, and the edges (from the column and from
+`ks_v2_edge`) are what lets the next merge move them together. Dropping the column, or the edges, before that would
+let a merge import the other device's row under a second id: both rows share the name (same-named rows are allowed)
+and are numbered by the UI — one logical tag or folder split in two.
+
+### What a real fix would need
+
+`v2_id` may be removed only when the following conditions hold:
+
+- **Every device has converged on the canonical ids.** Every device that ran schema version 2 has joined with a full
+  send (which carries its edges), and every device has merged a state containing all of them — so no two devices hold
+  one identity under different ids, and no cloud file still carries a row at a non-canonical id. This is an
+  operational assumption about which devices still exist and how old the cloud data is, not something one device can
+  verify; a version that drops the column should, for example, first ship a release that keeps the edges for a long
+  enough period, or reset the cloud data once (a new generation, which every device rejoins with a full send from its
+  converged state).
+- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml` (desktop sqlite-jdbc) and `.claude/rules/android-sqlite-bundling.md` (Android) rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device of the oldest supported OS before relying on it.
+
+The removal must be performed by a schema migration after version 3 (i.e., version 4 or later) and must follow this order:
+
+1. **Move any remaining row onto its canonical id before dropping anything**, by the same rule as the merge's identity
+   step (`V2IdentitySql`: smallest row id of each identity in `ks_v2_edge`), moving `feed_tags.tag_id`, unsent
+   `sync_outbox` entries and — through `ks_id_remap` — `local_settings` references, and **ensure `ks_id_remap` maps
+   every non-canonical id of every identity in `ks_v2_edge` onto its canonical id** — including ids only another
+   device used, and pre-upgrade ids. `ks_feed_folder_raw.folder_id` is **not** rewritten: a raw assignment is never
+   changed by canonicalization (it is what ties between assignments are settled on), so an alias stays there, and the
+   remap triggers re-resolve `feeds.folder_id` through `ks_id_remap` — which is why every alias must have its entry
+   before the edges that would otherwise reveal it are dropped.
+2. **Drop `v2_id` from `tags` and `folders`, and drop `ks_v2_edge`.**
+3. **Remove the identity step and the edges from the sync code and transport format:** `V2IdentitySql`, the edge
+   recording in `MergeSql`, `TransportSchema` (`v2_id` and `folder_v2_edges` / `tag_v2_edges`, with a transport
+   migration), `ReduceSql`'s edge fold, `DeltaExportSql`, `MergeSchema`, and the re-key logic itself. `ks_id_remap`
+   stays (stale ids held outside the database still resolve through it).
 
 ## Google Drive: an upload can overwrite another device's upload unnoticed
 
 **Status**: not fixed — external (Google Drive API) limitation: Drive offers no conditional content
-update. While the device that made them keeps syncing, the overwritten changes are merged into the
-cloud again, and those that survive the ordinary merge rules return.
+update. Delta sync confines it to the two files that are ever replaced — the sync pointer and the
+pre-delta `keryx.db.gz` stub; delta and base files are never overwritten. One case can still lose data (see
+"What can be lost").
 
 ### Symptom
 
-Two devices syncing through Google Drive at the same moment can both pass the upload's revision check;
-the later write then replaces the earlier one in the cloud without either device seeing a conflict.
-The earlier device's changes are missing from the cloud file — and from any device that downloads it —
-until that device syncs again.
+Two devices replacing the same file through Google Drive at the same moment can both pass the revision check;
+the later write then replaces the earlier one without either device seeing a conflict.
 
 ### Diagnosis
 
@@ -507,24 +597,20 @@ precondition: neither `files.update` nor its media upload documents an ETag / `I
 re-check whether this still holds, look in the official `files.update` reference (and its media upload)
 for an ETag / `If-Match` precondition or a documented `412`.
 
-The first upload has the same shape. Drive has no atomic create-if-absent, so two devices creating the
-file at once each create one, and `GoogleDriveStorage.resolveCreateRace` keeps the lowest id. Drive's
-file listing is not guaranteed to show a just-created file yet, so a device can see only its own file,
-believe it won, and keep writing there until the listing catches up — the re-check after
-`RACE_RECHECK_DELAY_MS` narrows that window but cannot close it. Once the listing shows both,
-`findFile` resolves every device to the lowest id. The revision a Drive device records holds the file's
-id as well as its `version`, so a device moved off its own file sees a revision it has not merged: its
-next sync downloads and merges the winner's file and uploads the result, so its content reaches the
-cloud. Its own file is left behind unused.
+Drive has no atomic create-if-absent either, and its listing is eventually consistent, so two devices
+creating the same name can both succeed. For delta and base files that is harmless: a name embeds the hash of
+the content, so two files with one name are the same file.
 
-### Why nothing is lost in the usual case
+### What can be lost
 
-The overwritten device keeps its own changes in its local DB and recorded the revision its own write
-produced. Its next sync finds a different revision in the cloud, downloads and merges that file, and
-uploads the merged result — so its changes return to the cloud, under the same merge rules as any other
-sync: a change that ties with the other device's on the same timestamp goes to the cloud side, exactly as it
-would had the two uploads not raced. The overwrite itself loses them from the cloud only if that device
-never syncs again (uninstalled, reset, or disconnected from Drive first).
+- **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
+  losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
+  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+- **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
+  database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
+  it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
+  replacement land in the same window, that one write of the older build is lost. This lasts only as long as
+  builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
 
 ### Ruled out
 
@@ -536,10 +622,234 @@ never syncs again (uninstalled, reset, or disconnected from Drive first).
 
 ### What a real fix would need
 
-A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent),
-and an atomic create-if-absent (or a strongly consistent listing) for the first upload. With them,
-`upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do, and
-`create` would fail outright instead of reconciling afterwards.
+A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent).
+With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
+
+## Delta sync measures a delta's age by the clock of the device that wrote it
+
+**Status**: not fixed — closing it needs a time source the devices share, which the providers do not offer
+in a form every one of them supports (a redesign outside delta sync's scope). With ordinary clocks nothing
+happens; a clock far behind delays another device's convergence, and in one case (a cloned database writing under a
+shared identity) can leave a change unreachable for devices that join later. That case is also reachable with
+correct clocks, through a provider listing that lags for about the grace period.
+
+### Symptom
+
+Two rules of "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md) compare a delta's
+creation time — `ks_meta.created_at`, also in its name, from the writing device's clock — with another device's clock:
+
+- a delta is garbage-collected once it is `KS_DELTA_GRACE_MS` old by the collecting device's clock, and
+- a base's `ks_vector` implies only deltas created at least `KS_DELTA_GRACE_MS` before the base itself, by the base's
+  own creation time — the folding device's clock (so a duplicate of an implied `(device, seq)`, written by a cloned
+  database, is not taken as folded when it was not).
+
+A device whose clock runs far behind writes deltas that look old at once. Its delta can then be collected as
+soon as a base covers it, before a device that last received less than a week ago lists it. That device sees no
+gap when the writer has gone quiet, and merges the change only when its own last receive becomes older than
+`KS_DELTA_GRACE_MS − KS_RECEIVE_STALE_MARGIN_MS` and it fetches the bases — up to six days late.
+
+Two cases can leave a change unreachable:
+
+- **A duplicate written under a clock off by days.** If the slow writer is a cloned copy of another device, a
+  duplicate it writes under the shared identity, of a `(device, seq)` a base already implies, carries a creation time
+  days in the past. It can then fall before that base's cutoff and be implied without having been folded: no device
+  folds it, receivers that know the base skip it, and once it is collected a device joining afterwards does not get
+  it (the devices that merged it while it was listed keep it).
+- **A listing lag lasting about the grace period.** With correct clocks, a duplicate created before a base's cutoff
+  but missing from every listing until that base was built — at least `KS_DELTA_GRACE_MS` later — is implied the same
+  way. Ordinary listing delays are far shorter.
+
+A send resumed after an interruption is not a third case: it is uploaded under its recorded name only within
+`KS_RESUME_MAX_AGE_MS` of its creation, and otherwise resent with a fresh creation time (step 0 of "Sync Flow").
+
+### Diagnosis
+
+The providers' listings carry no reliable server-side creation time across all four providers, so the age has to
+come from inside the file. `KS_RECEIVE_STALE_MARGIN_MS` (one day) absorbs ordinary clock differences and listing
+delay; only a clock off by more than that reaches the cases above. A receive time in this device's future (its
+clock set back since) is treated as stale, so a device's own clock jump never stops it from fetching the bases.
+
+### Ruled out
+
+- **The base's creation time instead of the delta's** — an active account rebuilds its base more often than
+  weekly, and a dominated base is deleted, so no base would ever reach the grace period and no delta would ever
+  be collected.
+- **Listing every folded delta in `ks_covered`** (no vector implication) — closes the clone case, but the list
+  grows with every delta ever written, which is what the vector exists to avoid.
+
+### What a real fix would need
+
+A creation time the server assigns, read from the listing of every provider (Dropbox's `server_modified`, Drive's
+`createdTime`, OneDrive's `createdDateTime`, Nextcloud's `getlastmodified`), carried into `CloudFileEntry` and used
+in place of `ks_meta.created_at` for both rules. That closes the clock case; the listing-lag case would also need
+every provider's listing to show a file within a bounded time of its creation, which Drive and OneDrive do not
+promise.
+
+## Delta sync: a base naming one copy of a `(device, seq)` stops implying the other copies
+
+**Status**: not fixed — no data is lost, and the extra work ends with the next fold. The simple way to close it
+would weaken the last defense against the clock case above.
+
+### Symptom
+
+`BaseCoverage.covers()` does not let a base's `ks_vector` imply a `(device, seq)` whose name the base's `ks_covered`
+lists for another copy. When a new base folds an input base that implies an old copy and also names a young copy of
+the same `(device, seq)` (a cloned database's duplicate, kept by `TransportFiles.finalizeBase` until its grace
+period ends), the new base no longer covers the old copy. While that old copy is still listed, a device joining
+from the new base downloads it, and the next fold takes it as an input. That fold lists both copies by name (two
+copies of one `(device, seq)` are always kept), after which both are covered and collected normally. The input base
+that implied the old copy is likewise no longer dominated by the new base (`BaseCoverage.dominates()` refuses a base
+that names a `(device, seq)` the other's vector implies), so it stays — and every fold downloads it as an input —
+until the young name ages past the grace period and is pruned, or a later fold also names the old copy.
+
+### Diagnosis
+
+With correct clocks the rule is redundant: limiting the vector to deltas created before `vectorCutoff` already
+keeps it from implying a copy it never folded. A duplicate written under a clock running days behind (the first
+case of the entry above) looks old and passes that time limit; when the base names another copy of the same
+`(device, seq)`, this rule is what still keeps the vector from implying it. The same holds with correct clocks for a
+duplicate missing from every listing until after a base's cutoff (the second case of the entry above): when the base
+names another copy of that `(device, seq)`, this rule keeps the vector from implying it.
+
+### Ruled out
+
+- **Dropping the rule** — removes the extra fetch and fold, but widens both holes of the entry above: the
+  "duplicate written under a clock off by days" and the "listing lag lasting about the grace period".
+
+### What a real fix would need
+
+The same as the entry above: creation times the server assigns, read from every provider's listing in place of
+`ks_meta.created_at`. Once the writer's clock no longer decides a delta's age, and every provider's listing shows a
+file within a bounded time of its creation, the rule can be dropped safely.
+
+## Delta sync: a base built under a clock running behind cannot dominate a newer input base
+
+**Status**: not fixed — no data is lost, and it lasts only as long as the clock difference.
+
+### Symptom
+
+`BaseCoverage.dominates()` requires `createdAt >= other.createdAt`. A base folded on a device whose clock runs
+behind therefore cannot dominate an input base created later by another device's clock. Both stay, so garbage
+collection does not delete the input base, and every fold downloads it again as an input — until the slow clock
+passes that base's creation time, or a device with a correct clock builds the next base.
+
+### Diagnosis
+
+`vectorCutoff` is `createdAt − KS_DELTA_GRACE_MS`. A base may replace another only if it implies every delta the
+other implies, which needs a cutoff — so a creation time — at least as late.
+
+### Ruled out
+
+- **Giving a new base the latest creation time among its inputs** — an input base from a clock running ahead would
+  pass its future time on to every later base, whose vectors would then imply deltas that are still young, widening
+  the data-loss cases of the entry above.
+
+### What a real fix would need
+
+The same as the entry above: creation times the server assigns, used for bases too, so device clocks no longer
+enter the domination rule. Alternatively, a cutoff per vector component, which changes the transport format and
+the validation, folding, garbage-collection and domination rules.
+
+## Delta sync: a row's search tokens are not replaced when its text changes
+
+**Status**: partly fixed. The case that left an article unsearchable by its body on one device — the one
+`SyncSimulationTest`'s seed 37 found — is closed by `ks_search_awaiting_body`. The underlying cause remains:
+an indexed row's tokens are never replaced on a hot path, so one narrow case of the same failure is still
+reachable (below). Fixing that needs a change to how `articles_fts` is maintained, outside the scope of the
+pre-delta migration change that exposed it. No synced data is affected.
+
+### Cause
+
+`articles_fts` is an external-content FTS5 table. Removing a row's tokens takes an external-content `'delete'`
+with exactly the values that were indexed, and those are not kept anywhere — a row whose text changed after it
+was indexed (a refresh or a merge changing its body) no longer holds them. `indexMissing()` therefore only adds
+rows that are not indexed yet and never revisits one that is. Normally that only leaves a row with its earlier
+tokens until the daily rebuild ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)) — stale, but
+still found by its earlier text.
+
+It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
+change) can reach a device before the file carrying the article's body, since an eventually consistent listing
+can show a later delta first. The merge then inserts the article with no body, it was indexed at once with its
+title and `''`, and once the body arrived, the article could not be found by its body on that device until the
+daily rebuild — while every other device found it. Seed 37 indexed exactly 12 articles that way, the 12 its
+diverging device was missing; it surfaced only when the pre-delta migration's extra crash points changed the
+simulation's random sequence.
+
+### What is fixed
+
+The merge records an article it inserts without a body in `ks_search_awaiting_body`, in the merge transaction,
+and `indexMissing()` skips it while it still has no body; once a body arrives (a later merge, or this device's
+own refresh) it is indexed like any new row. See "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
+Tested by `SearchIndexAfterMergeTest`, and `SyncSimulationTest` converges again on seed 37.
+
+### What remains
+
+A delta cannot tell a light row from a feed item that genuinely has no body, so an article still waiting is
+indexed by its title at the next daily rebuild (otherwise such an item could never be found by its title). If
+the body arrives only after that rebuild — the file carrying it listed more than about a day after the light
+row — the article is again indexed with `''` and unsearchable by its body until the following rebuild. The same
+root also keeps the accepted staleness of a body changed by a refresh or a merge.
+
+### What a real fix would need
+
+A way to replace an indexed row's tokens when its text changes, on the hot path (`indexMissing()` re-indexing
+the rows whose text it just recomputed, or that a refresh changed), without a full `'rebuild'`. Candidates,
+to be chosen when this is taken up:
+
+- **B1. A contentless FTS5 table with `contentless_delete=1`.** Deletes by rowid without the indexed values and
+  stores no copy of the text. Keryx highlights matches in Kotlin and never reads FTS5 columns back, so nothing
+  is lost. Needs SQLite 3.43 or later: desktop (sqlite-jdbc 3.53) and Android (bundled 3.49) have it; whether
+  the system SQLite of iOS 17 / macOS 14 does was not checked, and if not, this option is out.
+- **B2. Keep the indexed `title` / `search_text` in a device-local table**, so the exact `'delete'` is always
+  possible. Works on every platform, at the cost of storing the plain text of every body twice.
+- **B3. A regular (non-external-content) FTS5 table**, which keeps its own copy and deletes by rowid. About the
+  same size cost as B2, with a larger migration.
+
+Whichever is chosen, the live `articles_fts` must not be dropped during the switch, and `ks_search_awaiting_body`
+becomes unnecessary once a body arriving later simply re-indexes the row.
+
+## Sync: a feed identity collision no device observes leaves two feeds
+
+**Status**: not fixed — no data is lost and every device ends the same; closing it needs evidence of identity
+beyond a shared URL, which is a redesign of feed identity discovery.
+
+### Symptom
+
+One feed shows as two rows in the feed list, each with its own copy of the articles, and the read and star state
+of an article split between the two. Once every device has synced the same changes, every device shows the same two
+rows.
+
+### Diagnosis
+
+A feed keeps the id derived from the URL it was first subscribed at across a permanent redirect, so the same feed
+can be held under two ids. Two ids become one feed only through an identity edge, and an edge comes only from two
+ids holding the same `url` at the same time — a merge (or a fold) that meets both, or a refresh whose same-host
+permanent redirect lands on the other feed's URL ("Identities of feeds and articles" in
+[sync-architecture.md](sync-architecture.md); `FeedIdentitySql`, `ReduceSql.feedUrlEdges`). Whether that happens
+depends on the order the two meet: `a@X`, `a@Y`, `b@X` records no edge, while `a@X`, `b@X`, `a@Y` does.
+
+`feeds.url` is `UNIQUE`, so a device that would come to hold both feeds at one URL observes the collision in that
+merge, and the edge it records reaches every other device. A device that never observes it holds the two feeds at
+different URLs. When no device ever observes it, every device therefore holds the same two rows once every device
+has synced the same changes and none holds a change it has not yet sent: nothing diverges and nothing is lost — the
+feed is only duplicated.
+
+### Ruled out
+
+- **Edges from a URL's history.** A feed's earlier URL may since have been subscribed by an unrelated feed, so
+  linking every id that ever held a URL would merge feeds that are not the same.
+
+### What a real fix would need
+
+Evidence that two feeds are one beyond a URL they happened to share. Candidates, to be chosen when this is taken
+up:
+
+- **A user-initiated merge** of two feeds the user knows to be the same.
+- **Matching article guids** between the two feeds. This needs checking that unrelated feeds (two feeds of one
+  site, a mirror) cannot match.
+
+Whichever is chosen, it must stay an identity edge — a grow-only set whose canonical id depends on the set of edges
+alone — so the result never depends on the order files arrive in.
 
 ## Linux/GNOME: the tray menu briefly shows the previous label when it opens
 
@@ -1172,3 +1482,40 @@ and forth between the sidebar, the article list and the reader on a phone-width 
 article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
+
+## Cloud sync: a reset leaves the previous data in the cloud for good
+
+**Status**: not fixed — deliberately deferred. Removing it needs a design decision (automatic or manual) and a
+change to the sync design, outside the scope of the reset itself.
+
+### Symptom
+
+Every reset (`SyncRepository.resetCloudData()`) starts a new generation and leaves the previous generation's files
+(`ks-<old gen>-*`) in the cloud, together with any `keryx-YYYYMMDD-HHMMSS.db.gz.bak` archive of a pre-delta
+`keryx.db.gz`. Nothing in the app ever deletes them, so each reset adds roughly a full copy of the synced data to
+the user's storage. The only way to remove them is by hand, in the cloud provider's own UI.
+
+### Why they are kept
+
+A reset is the recovery for cloud data the app cannot use, so it deletes nothing: the old files are the only copy
+of what the app could not read, and stay recoverable by hand (see "Resetting (Archiving) Cloud Data" in
+[sync-architecture.md](sync-architecture.md)). Once the pointer names the new generation they are never read again.
+
+### What a real fix would need
+
+Whichever approach is taken, it deletes only names matching the strict file patterns, of a generation other than
+the one the pointer names as read in the same run, and is best effort like step 0's sweep (`CloudStorage.delete`;
+a failed delete is logged and retried later, never failing a sync). "Not named by the pointer" alone is not "old":
+a generation can be one a first device is still creating (base uploaded, pointer not yet created), or one another
+device's concurrent reset has just made current after the pointer was read. Each file's `<createdAt>` gives the age
+to judge by, through a grace period long enough to cover both — subject to the writer's clock (see "Delta sync
+measures a delta's age by the clock of the device that wrote it" above).
+
+- **Automatic:** after a successful sync, delete the files of other generations older than the grace period (e.g.
+  30 days). `.bak` archives are either kept for manual recovery or deleted after the same period by their name's
+  timestamp. The reset confirmation then says when the old data goes.
+- **Manual:** a "Delete old sync data" action in the Cloud Sync settings tab that asks first (it loses data —
+  "Least surprise" in [external-spec.md](external-spec.md) §9), with the same deletion rules and grace period. The
+  reset confirmation then points to it.
+
+Which one to take is decided with the user when this is implemented.

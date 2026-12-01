@@ -5,6 +5,7 @@ Keryx is a local-first, cross-platform RSS reader. By default, all of your data 
 FEATURES
 
 • Multi-device sync via your own cloud storage (Dropbox or OneDrive) — no account with Keryx itself, ever. (Google Drive sync, available in the Google Play and GitHub builds, is not part of the F-Droid build because it needs Google Play services.)
+• Lightweight sync: usually only your changes are sent, so syncing is quick and light on data
 • Local-first: works fully offline, with no sync required
 • Fast local full-text search across article titles and content
 • Organize feeds with tags (cross-cutting labels) and folders (hierarchical grouping)
