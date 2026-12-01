@@ -239,7 +239,7 @@
     <string name="settings_cloud_reset">同期データをリセット</string>
     <string name="settings_cloud_reconnect">連携し直す</string>
     <string name="settings_cloud_reset_confirm_title">クラウドの同期データをリセットしますか？</string>
-    <string name="settings_cloud_reset_confirm_body">クラウド上の同期データを退避用の名前（keryx-日時.db.bak）に変更したうえで、この端末のデータで作り直します。退避できなかった場合は削除されます。退避したデータは自動では消えません。他の端末で未同期の変更がある場合は失われることがあります。</string>
+    <string name="settings_cloud_reset_confirm_body">この端末のデータでクラウドの同期データを作り直します。他の端末は次回の同期で自動的に新しいデータに合流します。それまでのクラウド上のデータは削除されずに残りますが、新しいデータには取り込まれません。そこにしかない内容は、それを持つ端末が同期したときにだけ戻ります。</string>
     <string name="settings_cloud_reset_confirm_action">リセット</string>
     <string name="settings_last_synced">最終同期: %1$s</string>
     <string name="settings_cloud_sync_on_metered">モバイルデータ通信でも自動で同期する</string>
