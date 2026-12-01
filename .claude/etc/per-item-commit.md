@@ -92,7 +92,39 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
 4. Stage **only the files, and only the hunks, belonging to this item** (including anything the
    caller says rides along, such as a doc fix). Verify the staged diff contains nothing beyond
    this item, so an unrelated edit or residue from an earlier item's revert never rides along.
-5. Create **exactly one commit** in the repo's Conventional Commits style. The message is a
-   single-line subject (`<type>(<scope>): <subject>`) with no body; the only addition allowed is
-   the attribution trailer that the harness or the user's instructions require. Never batch several
-   items into one commit, never amend a commit made earlier in the same run, and never push.
+5. Create **exactly one commit** in the repo's Conventional Commits style — on the branch step 2
+   confirmed, and on no other. A plain `git commit` lands on whatever branch the checkout names at
+   that moment, and another process can switch it between step 2 and the commit — to the original
+   version branch, which can hold the expected SHA (a switch between branches at the same commit
+   carries the staged changes along, so nothing fails). Build the commit object from the staged
+   index without moving any ref, then advance the confirmed branch with `git update-ref`'s
+   compare-and-swap, which updates the ref only while it still points at the SHA step 2 confirmed.
+   `<expected-sha>` below is that value — the run's baseline HEAD, or since the run's first commit
+   the SHA of the run's previous commit, the value step 2 compared `git rev-parse HEAD` against;
+   never re-read HEAD at commit time, since reading it again after the check is the gap being
+   closed:
+
+   ```bash
+   tree="$(git write-tree)"
+   git diff "<expected-sha>^{tree}" "$tree"   # must show this item's changes, and nothing else
+   commit="$(git commit-tree "$tree" -p "<expected-sha>" -S -m "<subject>")"
+   git update-ref "refs/heads/<confirmed-branch>" "$commit" "<expected-sha>"
+   ```
+
+   `write-tree` snapshots the index first, so the diff judges exactly the tree the commit will
+   carry — another process's switch to a different commit re-bases the index and would otherwise
+   ride into the commit as its content. If the diff shows anything beyond this item's changes, or
+   nothing at all (the "nothing to commit" a plain `git commit` refuses), or `git update-ref`
+   fails because the confirmed branch no longer points at `<expected-sha>` — advanced, reset or
+   deleted by another process; the message names the value it found — make no commit for this
+   item and **end the run** as step 2 prescribes, leaving the staged changes in place; the
+   commit object stays unreferenced and harmless. When the checks pass, the update lands the
+   commit on the confirmed branch whatever the checkout shows: switched to another branch at the
+   same commit, the commit is not lost, and the next item's branch and HEAD checks then end the
+   run, since the checkout no longer shows that branch. Pass `-S` where the repo signs its
+   commits (`commit.gpgsign`) — plumbing ignores the setting a plain `git commit` honors. The
+   message is a single-line subject (`<type>(<scope>): <subject>`) with no body; the only
+   addition allowed is the attribution trailer that the harness or the user's instructions
+   require (a second `-m` after the subject's, which inserts the blank line). Never batch
+   several items into one commit, never amend a commit made earlier in the same run, and never
+   push.
