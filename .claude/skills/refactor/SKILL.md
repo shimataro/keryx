@@ -380,22 +380,29 @@ last `Committed <sha>`, and carried by the hand-off) for constraint violations
 before finishing — that range, not a plain `git diff`, which shows nothing once every
 batch has committed itself, is the one each specialist reviews.
 Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
-(`.claude/etc/per-item-commit.md` §4 step 2) or on §4 step 5's post-update branch check, review
+(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed compare-and-swap, on §4
+step 5's empty staged diff or staged diff holding unrelated changes, or on §4 step 5's
+post-update branch check, review
 two targets instead, labelled, and give each specialist both: (a) the committed batches as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
 skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-batch. Target (b) exists only after a step 2 mismatch: a post-update branch check leaves the
-stopped batch committed — its commit already landed on the confirmed branch and is (a)'s last
+batch. Target (b) exists only after a step 2 mismatch, a failed compare-and-swap, or a staged
+diff holding unrelated changes (all leave the batch's changes uncommitted); after §4 step 5's
+empty staged diff nothing of the batch is staged, so target (b) has none of the batch's changes
+to review and the closing summary reports that nothing of it was staged (the working tree may
+still hold the batch's edits unstaged, which the `git status --porcelain` reporting shows). A
+post-update branch and HEAD check leaves the stopped batch committed when §4 step 5's
+containment check still finds its commit on the confirmed branch, where it is (a)'s last
 committed batch — but the checkout can still hold the batch's uncommitted changes: another
 process can switch the checkout from the confirmed branch to another branch at the same commit
 before `update-ref` (a switch at the same commit carries the staged changes along), the commit
-still lands on the confirmed branch, and the post-update branch check stops the run with the
-staged batch still in the switched checkout's index. When the run stopped on the post-update
-branch check, check `git status --porcelain` and report in the closing summary what the
-checkout holds, distinguishing the batch already committed on the confirmed branch from any
-uncommitted changes it still shows. Launch these five
+still lands on the confirmed branch, and the post-update branch or HEAD check stops the run
+with the staged batch still in the switched checkout's index. When the run stopped on the
+post-update branch or HEAD check, check `git status --porcelain` and report in the closing
+summary what the checkout holds, distinguishing the batch already committed on the confirmed
+branch from any uncommitted changes it still shows. Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
 cannot affect:
