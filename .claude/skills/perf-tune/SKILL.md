@@ -578,13 +578,15 @@ review the accumulated changes (`git diff "$BASE_SHA" <last committed sha>`,
 using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as this run's
 last `Committed <sha>`, and carried by the hand-off) for invariants broken by the optimization.
 Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
-(`.claude/etc/per-item-commit.md` §4 step 2) or on §4 step 5's post-update branch check, review
+(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed compare-and-swap, or on §4
+step 5's post-update branch check, review
 two targets instead, labelled, and give each specialist both: (a) the committed items as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
 skipped when none committed — and (b) the retained uncommitted item, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-item. Target (b) exists only after a step 2 mismatch: a post-update branch check leaves
+item. Target (b) exists only after a step 2 mismatch or a failed compare-and-swap (both leave
+the item's changes uncommitted): a post-update branch check leaves
 nothing uncommitted — the stopped item's commit already landed on the confirmed branch and
 is (a)'s last committed item. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
@@ -621,9 +623,11 @@ produce here — finish by outputting the closing summary (see `## How to report
 - For any applied Red change: the sync-compatibility impact (`user_version`
   change and what older devices will do).
 - Docs updated — naming both languages of each pair.
-- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2):
-  the expected and the current branch, the expected and the actual HEAD SHA, the item left
-  uncommitted, the items left unprocessed, and which diff ranges Step 8's review covered.
+- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2)
+  or on §4 step 5's failed compare-and-swap: the expected and the current branch, the expected
+  and the actual HEAD SHA (for the failed compare-and-swap, the actual value the update-ref
+  failure message names), the item left uncommitted, the items left unprocessed, and which
+  diff ranges Step 8's review covered.
 - If the run stopped on §4 step 5's post-update branch check: the branch the run commits on and
   the one the checkout named as the mismatch, the stopped item's `Committed <sha>` (its commit
   landed on the confirmed branch), the items left unprocessed, and which diff ranges Step 8's
