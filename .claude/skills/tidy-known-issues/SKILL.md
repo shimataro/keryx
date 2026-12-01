@@ -29,7 +29,9 @@ This is `.claude/rules/docs-translation.md`.
 1. If Plan Mode is active, stop: Step 3 edits and commits. Tell the user to leave Plan Mode and
    re-run.
 2. Run `git status --porcelain`. If it prints anything, warn and stop (`Working tree not clean`) —
-   this clean state is the baseline of `.claude/etc/per-item-commit.md` §1.
+   this clean state is the baseline of `.claude/etc/per-item-commit.md` §1. Also record, at that
+   same point, `git branch --show-current` as the run's branch and `git rev-parse HEAD` as the
+   run's baseline HEAD.
 3. Read the criteria the classification uses:
    - the opening paragraphs of `docs/known-issues.md` — the **admission rule**: an entry needs an
      external root cause, or a fix that needs a redesign outside the scope of the change that found

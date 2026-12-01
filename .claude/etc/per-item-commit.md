@@ -77,7 +77,8 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    pass both this check and the HEAD check and put the next commit on the version branch). Also
    confirm `git rev-parse HEAD` equals the run's expected SHA: before the run's first commit, the
    baseline HEAD §1 records (each caller's hand-off already carries it — `perf-tune`'s and
-   `refactor`'s `BASE_SHA`, `evaluate-review`'s / `evaluate-issue`'s evaluated HEAD); after that,
+   `refactor`'s `BASE_SHA`, `evaluate-review`'s / `evaluate-issue`'s evaluated HEAD — and
+   `tidy-known-issues` records it in its Step 0); after that,
    the SHA of the run's previous commit. If either check fails, make no commit
    for this item and **end the run**: the caller applies no further item, since every later commit
    would fail the same check. Leave this item's changes uncommitted — reverting them would throw
