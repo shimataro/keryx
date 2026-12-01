@@ -9,10 +9,15 @@ effort: medium
 
 > This skill involves **high-accuracy judgments** — deciding that a defect is really gone, or
 > that a recorded constraint no longer holds, from the code alone. Its frontmatter pins
-> `model: opus` at `effort: medium` for the whole run — the investigation, the classification
-> and the per-entry commits are all judgment-heavy. As a belt-and-braces check against a
-> harness too old to honor the frontmatter pin, verify the session model is opus before
-> executing; if it is not, tell the user and ask whether to continue.
+> `model: opus` at `effort: medium` for the turn that starts the skill — the investigation, the
+> classification and the per-entry commits are all judgment-heavy — but the pin does not survive
+> the turn: a later turn that resumes this run (a manual re-check's result, a picked-up plan,
+> any mid-run reply) runs on the session's own model and effort. This text stays in context
+> across those turns, which is what carries the check: verify the session model is opus before
+> executing — as a belt-and-braces check against a harness that ignores the pin — and again
+> whenever a later turn resumes this run, where no pin applies; if it is not, tell the user and
+> ask whether to continue (unless the user has already chosen to continue on this session's
+> non-opus model).
 
 `docs/known-issues.md` records defects deliberately left unfixed. Over time it collects entries that
 were fixed, descriptions that no longer match the code, changelog narrative, and deferred defects
