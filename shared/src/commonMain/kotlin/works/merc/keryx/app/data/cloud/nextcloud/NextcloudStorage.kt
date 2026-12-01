@@ -38,7 +38,7 @@ import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.FileUploadContent
 import works.merc.keryx.app.data.cloud.cloudFileName
-import works.merc.keryx.app.data.cloud.cloudStorageError
+import works.merc.keryx.app.data.cloud.cloudError
 import works.merc.keryx.app.data.cloud.headerRevOrConflictOr
 import works.merc.keryx.app.data.cloud.okOrAbsentOr
 import works.merc.keryx.app.data.cloud.withCloudCredential
@@ -253,8 +253,7 @@ class NextcloudStorage(
             if (!isHttpsUrl(it.serverUrl)) Result.Err(CloudAuthException("$PROVIDER_NAME server is not HTTPS")) else block(it)
         }
 
-    private suspend fun mapError(response: HttpResponse): Result.Err =
-        cloudStorageError(PROVIDER_NAME, response.status.value, response.bodyAsText())
+    private suspend fun mapError(response: HttpResponse): Result.Err = response.cloudError(PROVIDER_NAME)
 
     /**
      * A failed [create] step before the move (the `MKCOL` or the temporary `PUT`): 423 means another

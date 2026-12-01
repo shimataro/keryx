@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
@@ -81,6 +82,36 @@ class OneDriveStorageTest {
         assertEquals("GET", history[1].method.value)
         assertEquals("https://dl.example/blob", history[1].url.toString())
         assertNull(history[1].headers["Authorization"])
+        verify()
+    }
+
+    @Test
+    fun aThrottledDownloadIsRetriedAfterItsRetryAfter() = runTest {
+        val bytes = byteArrayOf(3)
+        val (s, history, verify) = storage(
+            "tok",
+            { respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "2")) },
+            { respond(meta(eTag = "e9"), HttpStatusCode.OK, jsonHeaders) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val start = testScheduler.currentTime
+        val r = s.download(CLOUD_DB_PATH, downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("e9", r.value.rev)
+        assertEquals(3, history.size, "the whole download is run again")
+        assertEquals(2_000L, testScheduler.currentTime - start)
+        verify()
+    }
+
+    @Test
+    fun anUploadIntoAFullDriveIsAFullStorage() = runTest {
+        val (s, _, verify) = storage(
+            "tok",
+            { respond("""{"error":{"code":"quotaLimitReached","message":"m"}}""", HttpStatusCode.InsufficientStorage, jsonHeaders) },
+        )
+        val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)))
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageFullException>(r.exception)
         verify()
     }
 

@@ -149,8 +149,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 ```
 
 Main subclasses. Most take a leading `message: String` (omitted below): `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`,
-`CloudDataIncompatibleException`. A few take no `message` at all and carry a fixed
+`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (and its
+subclass `CloudStorageFullException`, a cloud storage with no space left), `CloudDataIncompatibleException`. A few take no `message` at all and carry a fixed
 message text instead: `FeedDiscoveryException(candidates)` ("Feed links found on page"), `FeedTimeoutException`
 ("Feed request timed out"), `SyncConflictException` ("Sync conflict detected"),
 `SchemaVersionException(localVersion, cloudVersion)`. `UpdateException(stage, message)` is the one exception with
@@ -170,6 +170,24 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
 - **DataSource layer**: Converts Ktor / SQLite exceptions into `KeryxException` subclasses. Never leaks raw exceptions upward.
   - `FeedFetcher`: Distinguishes 304 / 301·308 (permanent redirect, URL update) / 302·303·307 (temporary) / 410 / 404 / 4xx / timeout (retried a fixed number of times). If the response is an HTML page, `FeedDiscovery` looks for candidates and returns `FeedDiscoveryException`. Maximum 5 redirect loop guard.
   - `DropboxStorage`: 401/403 → `CloudAuthException`, 409 (upload) → `SyncConflictException`, 409 `path/not_found` (get_metadata) → does not exist.
+  - **Rate limits, every provider** (`data/cloud/CloudStorage.kt`): a 429, or a 503 that names a `Retry-After`
+    (how OneDrive and Nextcloud throttle), and Google Drive's 403 whose `error.errors[].reason` is
+    `userRateLimitExceeded` / `rateLimitExceeded` — which would otherwise read as an authentication failure and tell
+    the user to reconnect — are a rate limit, not a failure of their own. `withCloudCredential`, which every storage
+    operation runs through, runs the operation again from its start after the `Retry-After` (delay-seconds form) or
+    else 1 s, 2 s, 4 s plus up to 0.5 s of jitter: at most `CLOUD_RATE_LIMIT_MAX_RETRIES` (3) times, and never
+    waiting longer than `CLOUD_RATE_LIMIT_MAX_WAIT_MS` (30 s) at once, so a sync does not hold its mutex for long. A
+    rate-limited request was not carried out, and every operation is safe to run again from its start. Once it gives
+    up, the failure is a plain `CloudStorageException`; the rate-limit marker (`CloudRateLimitedException`) never
+    leaves `data/cloud`, so no new `ErrorKind` exists for it — the storage error's "try again later" is the right
+    next step.
+  - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
+    message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
+    as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
+    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, but a full account must
+    never become a `SyncConflictException`: a send takes a conflict on `create` to mean the same file is already
+    there, and would commit — and drop from the outbox — changes that never reached the cloud. It is not retried
+    within the operation, since waiting frees no space.
   - `DatabaseMerger.merge` classifies a merge failure from SQLite's **error code** (`SQLiteException.resultCode`,
     not message text), never from unchanged behavior alone:
     - → `CloudDataIncompatibleException` only once the cloud is confirmed as the cause: a corrupt file (once
@@ -324,6 +342,7 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
 | `SyncConflictException` | ✅ (internal) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |
@@ -336,7 +355,8 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 
 \*\* Within one `sync()` call, `repeat(SYNC_MAX_RETRY)` re-loops only on `SyncConflictException`; any other error
 (including `CloudStorageException`) returns immediately. "Auto-retry" here means the next scheduled sync attempt,
-not an in-loop retry.
+not an in-loop retry. The one exception is a rate limit, which the storage layer waits out and retries within the
+operation itself (see "Layer-by-Layer Handling"); it becomes a `CloudStorageException` only once that gives up.
 
 \*\*\* Not one entry per failed feed — the feed list already flags each failing feed. The notification center gets a single
 coalesced `NotificationText.RefreshFailed` warning only when a refresh reached none of its feeds (see the next-action

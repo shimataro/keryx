@@ -81,7 +81,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   `ATTACH DATABASE`, as before.
 - **The database is never held in memory.** `CloudStorage` moves files by local path — `download(path, destPath)`
   streams the response body straight to disk, `upload`/`create` stream the file straight onto the wire — so peak
-  memory is a fixed handful of 64 KB buffers. The shared streaming helpers live in `data/cloud/CloudFileTransfer.kt`
+  memory is a fixed handful of 64 KB buffers per transfer in flight (at most `KS_DOWNLOAD_CONCURRENCY` of them
+  at once, see "Receiving"). The shared streaming helpers live in `data/cloud/CloudFileTransfer.kt`
   (on `kotlinx-io`, in `commonMain`).
 
 ## Cloud File Structure
@@ -128,6 +129,17 @@ link (cursor, page token, `nextLink`) that repeats one already followed is a sto
 OneDrive's listings are eventually consistent — a file just written may be missing for a while — which the receiving
 rules tolerate (a gap stops the cursor; it never skips anything). Drive may also list two files of the same name;
 for sync files that only ever means two copies of the same content.
+
+A listed sync file is downloaded through its listing entry (`CloudStorage.downloadListed`), which by default is a plain
+`download` by name. Google Drive addresses files by id and would otherwise resolve the name again with a `files.list`
+query before every download, so it downloads by the id the listed `rev` (`<id>:<version>`) carries — one request per
+file instead of two. When that id is gone (404) or the entry's `rev` holds no id, it falls back to the lookup by name:
+a file of the same name is the same content, since sync file names carry their content's hash.
+
+A rate limit (a 429, a 503 with `Retry-After`, or Google Drive's rate-limit 403) is waited out and the operation run
+again inside the storage layer (see "Layer-by-Layer Handling" in [error-design.md](error-design.md)). During a
+receive's parallel delta downloads, a download that waits keeps its slot of `KS_DOWNLOAD_CONCURRENCY`, so while the
+provider is throttling, no further request starts either.
 
 ### Transport schema (`domain/TransportSchema.kt`)
 
@@ -306,7 +318,12 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      knows — so a joining device whose listing does not show the generation's base yet keeps looking for it.
    - **Gone meanwhile.** A listed file whose download fails while `metadata` finds it absent (garbage-collected, the
      listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it.
-2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged.
+2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
+   validated one at a time; the deltas, at most `KS_DOWNLOAD_CONCURRENCY` (4) at once, since a delta is small and its
+   round trips dominate the time. Once a file fails, no further download starts (those running finish) and the first
+   failure in name order is reported, as a one-by-one download would have stopped at it. A file that ends up in
+   nothing but a valid download is removed, cancellation included, and a valid one is kept only once every download
+   has ended.
 3. **Fold** the files into one temporary transport database with `ReduceSql` (per primary key, per field group,
    last-write-wins — the same rules as the merge, without its local guards), so the merge runs once however many
    files arrived.
@@ -375,7 +392,9 @@ did reach the cloud is re-sent under the same name before the commit (step 0 of 
 `KS_COMPACT_MAX_DELTA_RATIO` (25%) of the largest listed base's size. Bases this device does not know are downloaded
 first — they may cover those deltas already — and the thresholds checked again. Any device may fold; two folding at
 once is safe. Folding is skipped on a metered network or under Data Saver / Low Data Mode, even for a manual sync
-(`NetworkUsagePolicy.compactionAllowed`), and may be cancelled at any point. Nothing waits for a fold: a transient
+(`NetworkUsagePolicy.compactionAllowed`), and may be cancelled at any point — a fold's delta downloads run
+`KS_DOWNLOAD_CONCURRENCY` at a time as in "Receiving", so when the network stops allowing the fold, the downloads
+already running finish (a few small files) and no further one starts. Nothing waits for a fold: a transient
 failure is logged and left to a later sync, while a corrupt or too-new input is reported like any other cloud file.
 
 **How.** Every base that no other base dominates, plus every listed delta none of them covers, is validated and

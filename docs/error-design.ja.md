@@ -138,7 +138,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 ```
 
 主なサブクラス。多くは先頭に `message: String` を取る（以下では省略）: `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`,
+`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`（と、その
+サブクラスで、クラウドストレージの空き容量が足りないことを表す `CloudStorageFullException`）,
 `CloudDataIncompatibleException`。一部は `message` を一切取らず固定メッセージを持つ:
 `FeedDiscoveryException(candidates)`（"Feed links found on page"）、`FeedTimeoutException`
 （"Feed request timed out"）、`SyncConflictException`（"Sync conflict detected"）、
@@ -161,6 +162,22 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     `FeedDiscoveryException` を返す。最大 5 回のリダイレクトループガードあり。
   - `DropboxStorage`: 401/403 → `CloudAuthException`、409（upload）→ `SyncConflictException`、
     409 `path/not_found`（get_metadata）→ 存在しない、を判別。
+  - **流量制限（全プロバイダー共通）**（`data/cloud/CloudStorage.kt`）: 429、`Retry-After` を伴う 503（OneDrive と
+    Nextcloud の流量制限の返し方）、および `error.errors[].reason` が `userRateLimitExceeded` / `rateLimitExceeded` の
+    Google Drive の 403——これを認証エラーとして扱うと、ユーザーに再接続を促してしまう——は、それ自体の失敗ではなく
+    流量制限として扱う。すべてのストレージ操作が通る `withCloudCredential` が、`Retry-After`（秒数の形式）か、
+    なければ 1 秒・2 秒・4 秒に最大 0.5 秒のジッターを足した時間だけ待ってから、操作を最初からやり直す。回数は最大
+    `CLOUD_RATE_LIMIT_MAX_RETRIES`（3）回、1 回の待ちは最大 `CLOUD_RATE_LIMIT_MAX_WAIT_MS`（30 秒）で、同期が mutex
+    を長く握らないようにしている。流量制限を受けたリクエストは実行されておらず、どの操作も最初からやり直して安全で
+    ある。諦めたときの失敗は素の `CloudStorageException` になる。流量制限の印（`CloudRateLimitedException`）は
+    `data/cloud` の外に出ないので、そのための `ErrorKind` はない——ストレージエラーの「後でもう一度お試しください」が
+    そのまま正しい次の行動になる。
+  - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
+    文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
+    して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
+    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返すが、容量不足を `SyncConflictException` にしては
+    ならない: 送信は `create` の conflict を「同じファイルがすでにある」と受け取るので、クラウドに届いていない変更を
+    コミットし、outbox から消してしまう。待っても空きは増えないので、操作の中ではやり直さない。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
     メッセージ文字列ではない）から分類する:
     - → `CloudDataIncompatibleException`：クラウドが原因だと確かめられた場合に限る。破損ファイル（ダウンロードした
@@ -340,6 +357,7 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |
 | `SyncConflictException` | ✅（内部） | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException`（破損/非互換なクラウドDB／制約違反データ） | ❌（リセットまたは手動同期の成功まで**自動**同期そのものが抑制される — `SyncTrigger.AUTOMATIC` ゲート。[sync-architecture.ja.md](sync-architecture.ja.md)「自動同期の抑制」参照） | ✅ |
@@ -352,7 +370,8 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 
 \*\* `sync()` 1回の中で `repeat(SYNC_MAX_RETRY)` が再ループするのは `SyncConflictException` のみで、それ以外の
 エラー（`CloudStorageException` を含む）は即座に return する。ここでの「自動リトライ」はループ内の再試行では
-なく、次回のスケジュール済み同期試行を指す。
+なく、次回のスケジュール済み同期試行を指す。唯一の例外は流量制限で、これはストレージ層が操作の中で待ってやり直す
+（「層ごとの処理」参照）。それでも駄目だった場合に限り `CloudStorageException` になる。
 
 \*\*\* 失敗したフィードごとに 1 件ずつ入るわけではない（失敗中のフィードはフィード一覧で示す）。通知センターに入るのは、
 1 回の更新で対象のどのフィードにも接続できなかったときの `NotificationText.RefreshFailed` の警告 1 件だけで（上記の

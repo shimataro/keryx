@@ -2,8 +2,14 @@ package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.Clock
@@ -12,6 +18,7 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
 import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
 import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.KeryxException
@@ -555,17 +562,21 @@ internal class DeltaSync(
         // again — exactly like a file the listing does not show yet.
         var vanished = false
 
-        suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
-            val coverage = fetch(cloud, name, downloads).valueOrElse { return it } ?: run {
-                vanished = true
-                return Result.Ok(null)
-            }
+        fun foldIn(name: TransportFileName) {
             if (!accumulatorCreated) {
                 TransportFiles.createEmpty(accumulator, TransportMeta(generation, TransportFileKind.BASE, self, 1, clock.nowMillis()))
                 accumulatorCreated = true
             }
             setPhase(SyncPhase.MERGING)
             TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+        }
+
+        suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
+            val coverage = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: run {
+                vanished = true
+                return Result.Ok(null)
+            }
+            foldIn(name)
             return Result.Ok(coverage)
         }
 
@@ -610,8 +621,14 @@ internal class DeltaSync(
             }
             val gapsRemain = gaps(toFetch)
             val fetchedDeltas = mutableListOf<TransportFileName>()
-            for (name in toFetch.sortedBy { it.fileName }) {
-                if (fetchAndFold(name).valueOrElse { return it } != null) fetchedDeltas += name
+            // Downloaded several at a time, folded one by one in name order.
+            for ((name, coverage) in fetchDeltas(cloud, toFetch, listing, downloads).valueOrElse { return it }) {
+                if (coverage == null) {
+                    vanished = true
+                    continue
+                }
+                foldIn(name)
+                fetchedDeltas += name
             }
 
             if (accumulatorCreated) {
@@ -656,23 +673,146 @@ internal class DeltaSync(
      * (`metadata` finds nothing). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt.
      */
-    private suspend fun fetch(cloud: CloudStorage, name: TransportFileName, downloads: Downloads): Result<BaseCoverage?> {
+    private suspend fun fetch(cloud: CloudStorage, name: TransportFileName, listing: Listing, downloads: Downloads): Result<BaseCoverage?> {
         downloads.pathFor(name)?.let { return Result.Ok(TransportFiles.readCoverage(it, name)) }
-        val plain = downloads.newPath()
+        return when (val outcome = downloadAndValidate(cloud, name, listing, downloads.newPath(), setPhase)) {
+            is Fetched.Valid -> {
+                downloads.record(name, outcome.path)
+                Result.Ok(outcome.coverage)
+            }
+            Fetched.Gone -> Result.Ok(null)
+            is Fetched.Failed -> outcome.error
+        }
+    }
+
+    /** What [downloadAndValidate] made of one file. */
+    private sealed interface Fetched {
+        /** Downloaded and valid, at [path]. */
+        class Valid(val path: String, val coverage: BaseCoverage) : Fetched
+
+        /** Listed, but no longer in the cloud. */
+        data object Gone : Fetched
+
+        class Failed(val error: Result.Err) : Fetched
+    }
+
+    /**
+     * [fetch] for several deltas at once: downloads and validates [names] up to
+     * [KS_DOWNLOAD_CONCURRENCY] at a time, records each valid one in [downloads] (reusing those
+     * already there), and returns every name in name order with its coverage — `null` for a file
+     * no longer in the cloud or one never started because [mayStart] said no.
+     *
+     * Once a file fails, no further download starts; those already running finish, and the first
+     * failure in name order is returned — the one a one-by-one fetch would have stopped at. An
+     * exception is rethrown the same way. Files are recorded only once every download has ended, so
+     * nothing touches [downloads] concurrently, and a download that ends in anything but a valid
+     * file removes what it wrote.
+     */
+    private suspend fun fetchDeltas(
+        cloud: CloudStorage,
+        names: Collection<TransportFileName>,
+        listing: Listing,
+        downloads: Downloads,
+        mayStart: suspend () -> Boolean = { true },
+    ): Result<List<Pair<TransportFileName, BaseCoverage?>>> {
+        val sorted = names.sortedBy { it.fileName }
+        // Allocated here, one by one, so the downloads below never touch [downloads].
+        val paths = sorted.filter { downloads.pathFor(it) == null }.associateWith { downloads.newPath() }
+        if (paths.isNotEmpty()) setPhase(SyncPhase.DOWNLOADING)
+        val stop = MutableStateFlow(false)
+        val permits = Semaphore(KS_DOWNLOAD_CONCURRENCY)
+        // Per started download: its outcome, or what it threw. Absent: never started.
+        val outcomes: Map<TransportFileName, kotlin.Result<Fetched>> = try {
+            coroutineScope {
+                paths.map { (name, path) ->
+                    async {
+                        permits.withPermit {
+                            if (stop.value || !mayStart()) return@withPermit null
+                            val outcome = try {
+                                kotlin.Result.success(downloadAndValidate(cloud, name, listing, path, setPhase = {}))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                kotlin.Result.failure(e)
+                            }
+                            if (outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
+                            name to outcome
+                        }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+        } catch (e: Throwable) {
+            // Cancelled (or [mayStart] threw): nothing is recorded yet, so the valid files the
+            // finished downloads left go with the rest.
+            for (path in paths.values) deleteDb(path)
+            throw e
+        }
+        for ((name, outcome) in outcomes) {
+            (outcome.getOrNull() as? Fetched.Valid)?.let { downloads.record(name, it.path) }
+        }
+        val result = sorted.map { name ->
+            val outcome = outcomes[name]
+            when {
+                name !in paths -> name to TransportFiles.readCoverage(checkNotNull(downloads.pathFor(name)), name)
+                outcome == null -> name to null
+                else -> when (val fetched = outcome.getOrThrow()) {
+                    is Fetched.Valid -> name to fetched.coverage
+                    Fetched.Gone -> name to null
+                    is Fetched.Failed -> return fetched.error
+                }
+            }
+        }
+        return Result.Ok(result)
+    }
+
+    /**
+     * Downloads [name] to [plain] and validates it ("Validating Cloud Files"), touching nothing
+     * shared, so several can run at once. A file failing check 3 is downloaded once more; failing
+     * again, it is corrupt. Whatever it wrote is removed unless the outcome is [Fetched.Valid] —
+     * also when it is cancelled or throws.
+     */
+    private suspend fun downloadAndValidate(
+        cloud: CloudStorage,
+        name: TransportFileName,
+        listing: Listing,
+        plain: String,
+        setPhase: (SyncPhase) -> Unit,
+    ): Fetched {
         val gz = "$plain.gz"
+        var outcome: Fetched? = null
+        try {
+            outcome = downloadAndValidateUnchecked(cloud, name, listing, plain, gz, setPhase)
+            return outcome
+        } finally {
+            FileIO.delete(gz)
+            if (outcome !is Fetched.Valid) deleteDb(plain)
+        }
+    }
+
+    private suspend fun downloadAndValidateUnchecked(
+        cloud: CloudStorage,
+        name: TransportFileName,
+        listing: Listing,
+        plain: String,
+        gz: String,
+        setPhase: (SyncPhase) -> Unit,
+    ): Fetched {
         var problem = ""
         repeat(2) { attempt ->
             setPhase(SyncPhase.DOWNLOADING)
-            val downloaded = cloud.download("/${name.fileName}", gz)
+            // A listed file is downloaded through its listing entry, which lets a provider skip a
+            // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
+            val entry = listing.deltas[name] ?: listing.bases[name]
+            val downloaded = if (entry != null) cloud.downloadListed(entry, gz) else cloud.download("/${name.fileName}", gz)
             if (downloaded is Result.Err) {
                 FileIO.delete(gz)
                 val gone = cloud.metadata("/${name.fileName}").let { it is Result.Ok && it.value == null }
                 if (gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
-                    return Result.Ok(null)
+                    return Fetched.Gone
                 }
                 Log.error(TAG, "Sync: download of $name failed: ${downloaded.exception.message}")
-                return downloaded
+                return Fetched.Failed(downloaded)
             }
             setPhase(SyncPhase.MERGING)
             problem = try {
@@ -691,30 +831,24 @@ internal class DeltaSync(
             }
             if (problem.isEmpty()) {
                 return when (val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))) {
-                    TransportValidation.Valid -> {
-                        downloads.record(name, plain)
-                        Result.Ok(TransportFiles.readCoverage(plain, name))
-                    }
+                    TransportValidation.Valid -> Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.Corrupt -> {
-                        deleteDb(plain)
                         Log.warn(TAG, "Cloud file $name is corrupt: ${verdict.reason}")
-                        Result.Err(CloudDataIncompatibleException("Cloud file is corrupt"))
+                        Fetched.Failed(Result.Err(CloudDataIncompatibleException("Cloud file is corrupt")))
                     }
                     is TransportValidation.Undetermined -> {
-                        deleteDb(plain)
                         Log.warn(TAG, "Cloud file $name could not be validated: ${verdict.reason}")
-                        Result.Err(CloudStorageException("Cloud file could not be validated"))
+                        Fetched.Failed(Result.Err(CloudStorageException("Cloud file could not be validated")))
                     }
-                    is TransportValidation.TooNew -> {
-                        deleteDb(plain)
-                        Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version))
-                    }
+                    is TransportValidation.TooNew -> Fetched.Failed(
+                        Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)),
+                    )
                 }
             }
             deleteDb(plain)
             Log.warn(TAG, "Cloud file $name failed its integrity check (attempt ${attempt + 1}): $problem")
         }
-        return Result.Err(CloudDataIncompatibleException("Cloud file is corrupt: $problem"))
+        return Fetched.Failed(Result.Err(CloudDataIncompatibleException("Cloud file is corrupt: $problem")))
     }
 
     /**
@@ -1029,7 +1163,7 @@ internal class DeltaSync(
                 // The network may stop allowing folding mid-way: stop the whole compaction, as [compact] does.
                 if (!compactionAllowed()) return Result.Ok(Unit)
                 // Gone meanwhile (garbage-collected by another device): nothing to learn from it.
-                cache[name.fileName] = fetch(cloud, name, downloads).valueOrElse { return it } ?: continue
+                cache[name.fileName] = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: continue
             }
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
             if (thresholdMet(listedKnown())) {
@@ -1070,14 +1204,25 @@ internal class DeltaSync(
             val meta = TransportMeta(generation, TransportFileKind.BASE, self, number, clock.nowMillis())
             TransportFiles.createEmpty(accumulator, meta)
             // Each covered delta carries its creation time into ks_covered (TransportFiles.fold).
-            for (name in inputBases.map { it.fileName } + inputDeltas.sortedBy { it.fileName }) {
+            for (name in inputBases.map { it.fileName }) {
                 currentCoroutineContext().ensureActive()
                 // The network may stop allowing a fold midway (a switch to a metered network): stop
                 // before the next download rather than finish a fold the policy no longer allows.
                 if (!compactionAllowed()) return Result.Ok(null)
                 // An input gone meanwhile leaves the base incomplete: build it on a later sync.
-                fetch(cloud, name, downloads).valueOrElse { return it } ?: return Result.Ok(null)
+                fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
                 setPhase(SyncPhase.PREPARING)
+                TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+            }
+            // The deltas are downloaded several at a time; once the network stops allowing the fold,
+            // no further download starts (those already running finish). A delta gone meanwhile or
+            // never started leaves the base incomplete: build it on a later sync.
+            val deltas = fetchDeltas(cloud, inputDeltas, listing, downloads, mayStart = { compactionAllowed() })
+                .valueOrElse { return it }
+            if (deltas.any { (_, coverage) -> coverage == null }) return Result.Ok(null)
+            setPhase(SyncPhase.PREPARING)
+            for ((name, _) in deltas) {
+                currentCoroutineContext().ensureActive()
                 TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
             }
             TransportFiles.finalizeBase(accumulator)

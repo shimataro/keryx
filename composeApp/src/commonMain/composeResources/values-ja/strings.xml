@@ -399,6 +399,7 @@
     <string name="error_feed_parse">フィードの形式を解析できませんでした</string>
     <string name="error_cloud_auth">クラウドストレージの認証に失敗しました</string>
     <string name="error_cloud_storage">同期に失敗しました。後でもう一度お試しください</string>
+    <string name="error_cloud_storage_full">クラウドストレージの空き容量が足りません。空きを作ってから、もう一度同期してください</string>
     <string name="error_sync_conflict">同期の競合が解決できませんでした</string>
     <string name="error_schema_version">クラウドの同期データが非対応のバージョンです。アプリを更新するか、クラウドの同期データを削除してください。</string>
     <string name="error_cloud_data_incompatible">クラウドの同期データが壊れているか、非対応の形式です。リセットするまで自動同期は停止します。同期データをリセットして作り直してください（元のデータは退避されます）。</string>

@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud.nextcloud
 
+import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
@@ -167,6 +168,20 @@ class NextcloudStorageTest {
     }
 
     @Test
+    fun aRateLimitedDownloadIsRetriedAfterItsRetryAfter() = runTest {
+        val bytes = byteArrayOf(4, 5)
+        val (s, history, verify) = storage(
+            credentials,
+            { respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "1")) },
+            { respond(bytes, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, "\"e2\"")) },
+        )
+        val r = s.download(CLOUD_DB_GZ_PATH, downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, history.size)
+        verify()
+    }
+
+    @Test
     fun download404IsStorageError() = runTest {
         val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.NotFound) })
         val r = s.download(CLOUD_DB_GZ_PATH, downloadDestPath())
@@ -207,6 +222,15 @@ class NextcloudStorageTest {
         assertIs<Result.Ok<CloudFileMeta>>(r)
         assertEquals("\"e3\"", r.value.rev)
         assertNull(history.single().header(HttpHeaders.IfMatch))
+        verify()
+    }
+
+    @Test
+    fun anUploadIntoAFullServerIsAFullStorage() = runTest {
+        val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.InsufficientStorage) })
+        val r = s.upload(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(5)))
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageFullException>(r.exception)
         verify()
     }
 

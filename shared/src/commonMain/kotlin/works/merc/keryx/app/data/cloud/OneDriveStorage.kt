@@ -64,7 +64,7 @@ class OneDriveStorage(
             return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
         }
         if (!meta.status.isSuccess()) {
-            return@withToken mapError(meta.status.value, meta.bodyAsText())
+            return@withToken mapError(meta)
         }
         val obj = json.parseToJsonElement(meta.bodyAsText()) as? JsonObject
             ?: return@withToken Result.Err(CloudStorageException("Malformed metadata response"))
@@ -82,7 +82,7 @@ class OneDriveStorage(
             content = client.get(location)
         }
         if (!content.status.isSuccess()) {
-            return@withToken mapError(content.status.value, content.bodyAsText())
+            return@withToken mapError(content)
         }
         content.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
         // The eTag came from the item metadata fetched above, which is the read this download is
@@ -198,7 +198,7 @@ class OneDriveStorage(
                 Result.Ok(CloudFileMeta(eTag))
             }
             response.status.value == 404 -> Result.Ok(null)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
     }
 
@@ -235,7 +235,7 @@ class OneDriveStorage(
             }
             if (first && response.status.value == 404) return@withToken Result.Ok(emptyList())
             if (!response.status.isSuccess()) {
-                return@withToken mapError(response.status.value, response.bodyAsText())
+                return@withToken mapError(response)
             }
             first = false
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
@@ -278,7 +278,7 @@ class OneDriveStorage(
      * @param body The response body containing error details.
      * @return An error result describing the OneDrive failure.
      */
-    private fun mapError(status: Int, body: String): Result.Err = cloudStorageError(PROVIDER_NAME, status, body)
+    private suspend fun mapError(response: HttpResponse): Result.Err = response.cloudError(PROVIDER_NAME)
 
     /** Metadata / delete URL for the app-folder item (append `:/content` for the content stream). */
     private fun itemUrl(path: String): String = "$appRootUrl:/${cloudFileName(path)}"
