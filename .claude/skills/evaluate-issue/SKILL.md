@@ -624,8 +624,12 @@ conversation.
      <sha>` for the item the post-update branch and HEAD check stopped the run on (its commit
      already landed on the confirmed branch), `Not processed: run stopped` for the ones after
      the stop;
-     when the run stops, draft for each of those items the same reply as for a
-     `Verification failed` item below), implement that item's section of the plan only,
+     when the run stops, draft the reply for each of those items by its outcome: the item the
+     post-update branch and HEAD check stopped the run on gets the committed-item reply below
+     (its commit landed on the confirmed branch, so the change is included), a `Branch
+     mismatch` item the same reply as for a `Verification failed` item below (attempted but
+     not included yet), and a `Not processed: run stopped` item a reply saying no change was
+     attempted for it and it remains planned), implement that item's section of the plan only,
      following `.claude/CLAUDE.md`, then verify per
      `.claude/etc/per-item-commit.md` §2 — re-measuring first when the plan says so
      (`.claude/etc/temporary-instrumentation.md` §4), which the `implementer` agent does: it
