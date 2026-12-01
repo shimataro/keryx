@@ -639,10 +639,13 @@ produce here — finish by outputting the closing summary (see `## How to report
 - Docs updated — naming both languages of each pair.
 - If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
   on §4 step 5's failed compare-and-swap, or on §4 step 5's empty staged diff or staged diff
-  holding unrelated changes: the expected and the current branch, the expected
-  and the actual HEAD SHA (for the failed compare-and-swap, the actual value the update-ref
-  failure message names), the item left uncommitted, the items left unprocessed, and which
-  diff ranges Step 8's review covered. For a staged-diff stop, also report what
+  holding unrelated changes: the expected and the current branch, the expected SHA and the
+  checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the item left
+  uncommitted, the items left unprocessed, and which diff ranges Step 8's review covered. For
+  a failed compare-and-swap, report the reference value the confirmed branch held at the
+  failure — the value the update-ref failure message names — as the confirmed branch's ref
+  value, not as the checkout's HEAD (the checkout may have switched to another branch before
+  the failure). For a staged-diff stop, also report what
   `git status --porcelain` shows in the checkout — for the empty staged diff, that nothing of
   the item was staged (its edits may still be in the working tree, unstaged), and for one
   holding unrelated changes, what the staged diff held beyond the item's changes.
