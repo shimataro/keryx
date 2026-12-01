@@ -235,8 +235,13 @@ deliberate rather than a forgotten check.
 Return a single report containing:
 - The Step 1 baseline result (pass/fail, passing count, baseline test set).
 - The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 4's checks and Step 7's
-  `git diff "$BASE_SHA" HEAD` (or, after a branch-mismatch stop, `git diff "$BASE_SHA"
-  <last committed sha>`), and the `BASE_BRANCH` captured with it, for Step 4's checks.
+  `git diff "$BASE_SHA" <last committed sha>` — where `<last committed sha>` is the last
+  `Committed <sha>` this run recorded; skipped when the run recorded no commit. The range
+  ends at the recorded commit because a branch or HEAD mismatch stop can leave `HEAD` on
+  a commit that is not this run's last one (another process's commit, or `BASE_SHA` after
+  a `git reset --keep`). This diff works even if a reset made the commit unreachable from
+  `HEAD`: the object still exists as long as the SHA is recorded. Also capture the
+  `BASE_BRANCH` with it, for Step 4's checks.
 - The prioritized batch list. For each batch: category, files, why it is
   behavior-preserving, and any risk/invariant it touches.
 - A plan file written to `~/.claude/plans/refactor-{timestamp}.md` with:
@@ -369,20 +374,19 @@ of every doc.
 
 **Executed in the main conversation** after Step 4–6 finish.
 
-Optionally review the accumulated changes (`git diff "$BASE_SHA" HEAD`, using the
-`BASE_SHA` captured in Step 1 and carried by the hand-off) for constraint violations
+Optionally review the accumulated changes (`git diff "$BASE_SHA" <last committed sha>`,
+using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as this run's
+last `Committed <sha>`, and carried by the hand-off) for constraint violations
 before finishing — that range, not a plain `git diff`, which shows nothing once every
-batch has committed itself, is the one each specialist reviews. That holds for a run
-that completed. When the run stopped on a branch or HEAD mismatch
+batch has committed itself, is the one each specialist reviews.
+Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
 (`.claude/etc/per-item-commit.md` §4 step 2), review two
 targets instead, labelled, and give each specialist both: (a) the committed batches as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
 skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-batch. Only a branch-mismatch stop can leave HEAD on another branch; a HEAD-mismatch stop
-leaves it on the run's branch, so there the single range `git diff "$BASE_SHA" HEAD`
-suffices for the committed batches (a). Launch these five
+batch. Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
 cannot affect:
