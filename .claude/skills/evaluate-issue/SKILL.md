@@ -82,8 +82,10 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Declined by user` | A spec-changing item, or an Invalid item the evidence confirmed, that the user chose not to adopt (8.2) |
 | Item | `Committed <sha>` | Fixed, verified and committed (9.2) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.2) |
-| Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA (§4 step 2), or §4 step 5's compare-and-swap failed or its staged diff was empty or held unrelated changes, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2 or step 5; 9.2) |
-| Item | `Not processed: run stopped` | A Fix & commit item left unapplied after the run stopped on a `Branch mismatch` (§4 step 2), on §4 step 5's failed compare-and-swap, empty staged diff, or staged diff holding unrelated changes, or on the post-update branch and HEAD check (9.2) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA (§4 step 2), or §4 step 5's compare-and-swap failed, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2 or step 5; 9.2) |
+| Item | `Staged diff empty` | §4 step 5's staged diff held nothing at all, so nothing of this item was staged; the run stopped with nothing of it committed (`.claude/etc/per-item-commit.md` §4 step 5; 9.2) |
+| Item | `Staged diff has unrelated changes` | §4 step 5's staged diff held changes beyond this item's, so the run stopped with this item's changes left uncommitted among them (`.claude/etc/per-item-commit.md` §4 step 5; 9.2) |
+| Item | `Not processed: run stopped` | A Fix & commit item left unapplied after the run stopped on a `Branch mismatch` (a §4 step 2 mismatch or a failed compare-and-swap), `Staged diff empty`, `Staged diff has unrelated changes`, or on the post-update branch and HEAD check (9.2) |
 | Item / URL | `Plan rejected` | The user rejected the plan (9.2) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 9.2's first check, at its re-check right after gathering evidence, or at its re-check right before the first edit |
 | URL | `Invalid URL` | Step 2 |
@@ -620,15 +622,18 @@ conversation.
      staged diff, a staged diff holding unrelated changes, or the post-update branch and HEAD
      check — which ends the run per `.claude/etc/per-item-commit.md` §4: `Branch mismatch` for
      the item whose changes the stop left uncommitted (a step 2 mismatch, or step 5's failed
-     compare-and-swap, empty staged diff, or staged diff holding unrelated changes), `Committed
-     <sha>` for the item the post-update branch and HEAD check stopped the run on (its commit
-     already landed on the confirmed branch), `Not processed: run stopped` for the ones after
-     the stop;
+     compare-and-swap), `Staged diff empty` for step 5's empty staged diff, `Staged diff has
+     unrelated changes` for a staged diff holding unrelated changes, `Committed <sha>` for the
+     item the post-update branch and HEAD check stopped the run on (its commit already landed
+     on the confirmed branch), `Not processed: run stopped` for the ones after the stop;
      when the run stops, draft the reply for each of those items by its outcome: the item the
      post-update branch and HEAD check stopped the run on gets the committed-item reply below
      (its commit landed on the confirmed branch, so the change is included), a `Branch
-     mismatch` item the same reply as for a `Verification failed` item below (attempted but
-     not included yet), and a `Not processed: run stopped` item a reply saying no change was
+     mismatch`, `Staged diff empty` or `Staged diff has unrelated changes` item the same reply
+     as for a `Verification failed` item below (attempted but not included yet), stating the
+     actual stop reason — for `Staged diff empty` that nothing of the item's changes was
+     staged, for `Staged diff has unrelated changes` that edits beyond the item got into the
+     staged tree — and a `Not processed: run stopped` item a reply saying no change was
      attempted for it and it remains planned), implement that item's section of the plan only,
      following `.claude/CLAUDE.md`, then verify per
      `.claude/etc/per-item-commit.md` §2 — re-measuring first when the plan says so
