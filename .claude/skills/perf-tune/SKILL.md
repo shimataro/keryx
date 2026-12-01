@@ -380,7 +380,10 @@ of the change, without the `TEMP-INSTRUMENTATION` marker, keeps it through Step
 **When the measurements are done** and every probe is removed, repeat Step 1's
 re-check against `BASE_SHA` and `BASE_BRANCH`: a clean `git status --porcelain`,
 the same branch, the same HEAD. If any differs, the measurements do not rest on
-`BASE_SHA` — stop and report the baseline as not established.
+`BASE_SHA` — stop and report the baseline as not established. These figures are
+the proposal and ranking evidence for Steps 3–4, taken at `BASE_SHA`; Step 5
+re-baselines each item immediately before its change, because earlier items'
+commits can shift what the same measurement observes.
 
 ### Step 3 — Inventory, tier, and gate the candidates (fork)
 
@@ -473,23 +476,29 @@ user to re-run `/perf-tune`.
 
 Delegate each item's application to the **`implementer` agent** — its own frontmatter pins
 `model: opus`, which this skill's frontmatter cannot do for the main conversation. One dispatch
-per item covers steps 1–2 below up to the snapshot confirmation: the change, its re-measurement,
-the judgment of whether the improvement is real, and removing the measurement code. The agent
-returns the before/after figures, its verdict, and the path of the change-only §4 snapshot it took.
+per item covers steps 1–3 below up to the snapshot confirmation: the fresh before-measurement,
+the change, its re-measurement, the judgment of whether the improvement is real, and removing
+the measurement code. The agent returns the before/after figures, its verdict, and the path of
+the change-only §4 snapshot it took.
 The main conversation does not interpret the measurement itself; it keeps the snapshot
 confirmation and the verification, revert and commit decisions below.
 
 For each approved item:
 
-1. Make one cohesive change (`implementer`).
-2. Re-measure with that axis's method and judge whether the improvement is real
-   (`implementer`), then remove the measurement code again (never a test the
-   item keeps — see Step 2) per `.claude/etc/temporary-instrumentation.md`
+1. Measure the item's axis with that axis's Step 2 method on the tree as it
+   stands after any earlier items' commits — probes inserted and removed as in
+   Step 2; this fresh figure is the before the item is judged against
+   (`implementer`).
+2. Make one cohesive change (`implementer`).
+3. Re-measure with that axis's method and judge whether the improvement is real
+   against the fresh before-measurement from step 1 rather than the Step 2
+   figure (`implementer`), then remove the measurement code again (never a test
+   the item keeps — see Step 2) per `.claude/etc/temporary-instrumentation.md`
    §3–§4 **whatever the outcome** — including when the improvement is not
    confirmed or the run fails. The main conversation then confirms a fresh §4
    snapshot matches the change-only one taken before re-inserting it, before
    doing anything else.
-3. Re-run the tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
+4. Re-run the tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
 
    ```bash
    ./gradlew :shared:desktopTest :composeApp:desktopTest
@@ -498,15 +507,15 @@ For each approved item:
    The full suite must be green **and the Step 1 baseline set must survive in
    full** — a matching count is not sufficient, since a deleted test can hide
    behind a new one.
-4. If the improvement cannot be measured, the improvement is not confirmed (the
-   `implementer` verdict from step 2), or the suite goes red, revert the item per
+5. If the improvement cannot be measured, the improvement is not confirmed (the
+   `implementer` verdict from step 3), or the suite goes red, revert the item per
    `.claude/etc/per-item-commit.md` §3 and record the reason for the "How to report"
    closing summary.
-5. If this item changed something a doc *names* (per Step 7's criteria below),
+6. If this item changed something a doc *names* (per Step 7's criteria below),
    fix the stale doc reference now, **inside this same change**, so it rides
    along in this item's commit rather than a separate later one.
-6. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
-   branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 5
+7. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
+   branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 6
    riding along, e.g. `perf(data): batch getByFeedAndGuid lookups`.
 
 Watch `SchemaTest` / `SyncMergerTest` / `SyncRepositoryTest` especially — a
