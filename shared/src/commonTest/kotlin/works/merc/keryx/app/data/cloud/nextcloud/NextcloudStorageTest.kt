@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -177,6 +178,20 @@ class NextcloudStorageTest {
         )
         val r = s.download(CLOUD_DB_GZ_PATH, downloadDestPath())
         assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, history.size)
+        verify()
+    }
+
+    @Test
+    fun aMetadataRequestIsRetriedAfterATransient504() = runTest {
+        val (s, history, verify) = storage(
+            credentials,
+            { respondError(HttpStatusCode.GatewayTimeout) },
+            { respond("", HttpStatusCode.NotFound) },
+        )
+        val r = s.metadata(CLOUD_DB_GZ_PATH)
+        assertIs<Result.Ok<CloudFileMeta?>>(r)
+        assertNull(r.value, "the file is absent")
         assertEquals(2, history.size)
         verify()
     }

@@ -139,7 +139,8 @@ a file of the same name is the same content, since sync file names carry their c
 A rate limit (a 429, a 503 with `Retry-After`, or Google Drive's rate-limit 403) is waited out and the operation run
 again inside the storage layer (see "Layer-by-Layer Handling" in [error-design.md](error-design.md)). During a
 receive's parallel delta downloads, a download that waits keeps its slot of `KS_DOWNLOAD_CONCURRENCY`, so while the
-provider is throttling, no further request starts either.
+provider is throttling, no further request starts either. A *read* that fails transiently (a dropped connection, a
+timeout, a 5xx) is retried the same way, twice; a write is not, and is left to the next sync.
 
 ### Transport schema (`domain/TransportSchema.kt`)
 

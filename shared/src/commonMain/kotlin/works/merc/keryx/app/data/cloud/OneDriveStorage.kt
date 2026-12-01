@@ -53,12 +53,12 @@ class OneDriveStorage(
      *
      * @return A successful result when access is authorized or the app folder has not been provisioned; otherwise, a mapped storage error.
      */
-    override suspend fun authenticate(): Result<Unit> = withToken { token ->
+    override suspend fun authenticate(): Result<Unit> = withToken(retryTransient = true) { token ->
         // A 404 means the token is valid but the app folder has not been provisioned yet — still connected.
         client.get(appRootUrl) { bearerAuth(token) }.okOrAbsentOr(PROVIDER_NAME)
     }
 
-    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken { token ->
+    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
         val meta = client.get(itemUrl(path)) { bearerAuth(token) }
         if (meta.status.value == 404) {
             return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
@@ -187,7 +187,7 @@ class OneDriveStorage(
      * @param path The path of the item within the app folder.
      * @return The item's metadata, `null` if it is not found, or an error result for other failures.
      */
-    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken { token ->
+    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken(retryTransient = true) { token ->
         val response = client.get(itemUrl(path)) { bearerAuth(token) }
         when {
             response.status.isSuccess() -> {
@@ -213,7 +213,7 @@ class OneDriveStorage(
      * @param prefix The basename prefix to keep.
      * @return The matching files, or a mapped storage error.
      */
-    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken { token ->
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken(retryTransient = true) { token ->
         val entries = mutableListOf<CloudFileEntry>()
         var pageUrl: String? = "$appRootUrl/children"
         var first = true
@@ -268,8 +268,9 @@ class OneDriveStorage(
      * @param block The operation to execute with the access token.
      * @return The result produced by the operation.
      */
-    private suspend fun <T> withToken(block: suspend (String) -> Result<T>): Result<T> =
-        withCloudToken(accessTokenProvider, PROVIDER_NAME, block)
+    /** [withCloudToken] for this provider; [retryTransient] marks a read (see [withCloudCredential]). */
+    private suspend fun <T> withToken(retryTransient: Boolean = false, block: suspend (String) -> Result<T>): Result<T> =
+        withCloudToken(accessTokenProvider, PROVIDER_NAME, retryTransient, block)
 
     /**
      * Converts a OneDrive response error into a storage error result.

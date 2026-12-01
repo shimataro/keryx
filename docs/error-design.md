@@ -181,6 +181,15 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     up, the failure is a plain `CloudStorageException`; the rate-limit marker (`CloudRateLimitedException`) never
     leaves `data/cloud`, so no new `ErrorKind` exists for it — the storage error's "try again later" is the right
     next step.
+  - **Transient read failures, every provider**: a dropped connection or timeout (an `IOException` — Ktor's and the
+    Apple engine's request errors alike), a 408, 500, 502, 504, or a 503 without `Retry-After`. `withCloudCredential`
+    runs a **read** (`download`, `downloadListed`, `metadata`, `list`, `authenticate`) again after 1 s, then 2 s (plus up to
+    0.5 s of jitter), at most `CLOUD_TRANSIENT_MAX_RETRIES` (2) times — few, so an offline device reports the failure
+    within seconds. A **write** is never retried this way: one that timed out or got a 5xx may already have been carried
+    out, and running it again could mistake the device's own write for another device's (a revision-checked pointer
+    write would see its own new revision). Its retry is the next sync's, as before. When a read gives up, or for a write,
+    the failure is a plain `CloudStorageException`; the transient marker (`CloudTransientException`) never leaves
+    `data/cloud`. Rate-limit and transient retries are counted separately.
   - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
     message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
     as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
@@ -355,8 +364,9 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 
 \*\* Within one `sync()` call, `repeat(SYNC_MAX_RETRY)` re-loops only on `SyncConflictException`; any other error
 (including `CloudStorageException`) returns immediately. "Auto-retry" here means the next scheduled sync attempt,
-not an in-loop retry. The one exception is a rate limit, which the storage layer waits out and retries within the
-operation itself (see "Layer-by-Layer Handling"); it becomes a `CloudStorageException` only once that gives up.
+not an in-loop retry. The exceptions are a rate limit and a transient failure of a read (a dropped connection, a
+timeout, a 5xx), which the storage layer waits out and retries within the operation itself (see "Layer-by-Layer
+Handling"); either becomes a `CloudStorageException` only once that gives up.
 
 \*\*\* Not one entry per failed feed — the feed list already flags each failing feed. The notification center gets a single
 coalesced `NotificationText.RefreshFailed` warning only when a refresh reached none of its feeds (see the next-action

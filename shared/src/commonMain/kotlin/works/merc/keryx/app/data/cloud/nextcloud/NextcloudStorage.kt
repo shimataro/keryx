@@ -92,12 +92,12 @@ class NextcloudStorage(
 ) : CloudStorage {
 
     /** Checks the credentials with a Depth-0 PROPFIND on the user's root folder. */
-    override suspend fun authenticate(): Result<Unit> = withCredentials { credentials ->
+    override suspend fun authenticate(): Result<Unit> = withCredentials(retryTransient = true) { credentials ->
         val response = client.request(userRootUrl(credentials)) { propfind(credentials) }
         if (response.status.value == 207) Result.Ok(Unit) else mapError(response)
     }
 
-    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withCredentials { credentials ->
+    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withCredentials(retryTransient = true) { credentials ->
         // `prepareGet` + `execute` streams the body: a plain `get` would read the whole file into
         // memory before `writeBodyToFile` copies it to disk.
         client.prepareGet(fileUrl(credentials, path)) { authorize(credentials) }.execute { response ->
@@ -199,7 +199,7 @@ class NextcloudStorage(
     }
 
     /** Reads [path]'s ETag with a Depth-0 PROPFIND; `null` when the file (or `/Keryx`) does not exist. */
-    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withCredentials { credentials ->
+    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withCredentials(retryTransient = true) { credentials ->
         val response = client.request(fileUrl(credentials, path)) { propfind(credentials) }
         when (response.status.value) {
             207 -> {
@@ -218,7 +218,7 @@ class NextcloudStorage(
      * sub-folder are skipped; a missing `/Keryx` (404) is an empty listing, and a failed status the
      * multistatus reports for `/Keryx` or a matching file is a storage error (see [propfindListing]).
      */
-    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withCredentials { credentials ->
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withCredentials(retryTransient = true) { credentials ->
         val response = client.request(folderUrl(credentials) + "/") {
             method = PROPFIND
             authorize(credentials)
@@ -246,8 +246,16 @@ class NextcloudStorage(
         }
     }
 
-    private suspend fun <T> withCredentials(block: suspend (AppPasswordCredentials) -> Result<T>): Result<T> =
-        withCloudCredential(credentialProvider = { credentialsProvider() as? AppPasswordCredentials }, providerName = PROVIDER_NAME) {
+    /** [withCloudCredential] with this server's credentials; [retryTransient] marks a read. */
+    private suspend fun <T> withCredentials(
+        retryTransient: Boolean = false,
+        block: suspend (AppPasswordCredentials) -> Result<T>,
+    ): Result<T> =
+        withCloudCredential(
+            credentialProvider = { credentialsProvider() as? AppPasswordCredentials },
+            providerName = PROVIDER_NAME,
+            retryTransient = retryTransient,
+        ) {
             // A second line of defense behind the connect flow's own check: never send the app
             // password anywhere but HTTPS.
             if (!isHttpsUrl(it.serverUrl)) Result.Err(CloudAuthException("$PROVIDER_NAME server is not HTTPS")) else block(it)

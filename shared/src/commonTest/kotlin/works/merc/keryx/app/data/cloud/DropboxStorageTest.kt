@@ -92,6 +92,27 @@ class DropboxStorageTest {
     }
 
     @Test
+    fun aDownloadIsRetriedAfterATransient502() = runTest {
+        var calls = 0
+        val s = storage {
+            calls++
+            if (calls == 1) respondError(HttpStatusCode.BadGateway)
+            else respond(byteArrayOf(1), HttpStatusCode.OK, headersOf("dropbox-api-result", """{"rev":"r1"}"""))
+        }
+        assertIs<Result.Ok<CloudFileMeta>>(s.download(CLOUD_DB_PATH, downloadDestPath()))
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun aWriteIsNotRetriedAfterATransient502() = runTest {
+        var calls = 0
+        val s = storage { calls++; respondError(HttpStatusCode.BadGateway) }
+        val r = s.create("/ks-file.db.gz", uploadSourceOf(byteArrayOf(1)))
+        assertIs<Result.Err>(r)
+        assertEquals(1, calls, "a write that got a 502 may already have been carried out")
+    }
+
+    @Test
     fun uploadConflictMapsToSyncConflict() = runTest {
         val s = storage { respondError(HttpStatusCode.Conflict) }
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "r1")
