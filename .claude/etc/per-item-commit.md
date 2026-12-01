@@ -88,12 +88,17 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    name from those changes, which do not exist yet at the start of the run; `git switch -c` carries
    them onto the new branch. Do not run it before the first item has been applied and verified.
    This step is compatible with step 2's HEAD check: creating a branch does not move HEAD, so the
-   expected SHA holds across it.
+   expected SHA holds across it. It also replaces step 2's branch confirmation for this item's
+   commit: the branch this item commits on (step 5's `<confirmed-branch>`) is the feature branch
+   just created, not the run's original branch step 2 confirmed, and the feature branch still
+   points at the expected SHA, so step 5's compare-and-swap old value is unchanged. From the next
+   item on, step 2's rule names this branch alone.
 4. Stage **only the files, and only the hunks, belonging to this item** (including anything the
    caller says rides along, such as a doc fix). Verify the staged diff contains nothing beyond
    this item, so an unrelated edit or residue from an earlier item's revert never rides along.
-5. Create **exactly one commit** in the repo's Conventional Commits style — on the branch step 2
-   confirmed, and on no other. A plain `git commit` lands on whatever branch the checkout names at
+5. Create **exactly one commit** in the repo's Conventional Commits style — on the branch this
+   item commits on (step 2's confirmation, or the feature branch step 3 created where step 3 ran)
+   — and on no other. A plain `git commit` lands on whatever branch the checkout names at
    that moment, and another process can switch it between step 2 and the commit — to the original
    version branch, which can hold the expected SHA (a switch between branches at the same commit
    carries the staged changes along, so nothing fails). Build the commit object from the staged
