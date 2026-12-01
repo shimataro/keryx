@@ -134,12 +134,20 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    between the commit and this check: another process can commit on the confirmed branch in that
    window, which the branch name alone does not reveal (a commit there between step 2 and the
    commit is already caught by the failed compare-and-swap). If either check fails — another
-   process switched the checkout between step 2 and this check, or committed on the confirmed
-   branch between the commit and this check — end the run as step 2 prescribes (this item's
+   process switched the checkout between step 2 and this check, committed on the confirmed
+   branch between the commit and this check, or reset or deleted the confirmed branch between
+   the commit and this check so it no longer contains the commit — end the run as step 2
+   prescribes (this item's
    changes are committed, not left uncommitted: for a branch mismatch, record the branch the run
    commits on and the one the checkout names; for a HEAD mismatch, the expected commit and the
    actual HEAD; either way, the items left unprocessed), before the next item is applied and
-   verified on a checkout — or a HEAD — the run can no longer commit from. Pass `-S` where the
+   verified on a checkout — or a HEAD — the run can no longer commit from. When either
+   post-update check stops the run, confirm the commit is still contained in the confirmed
+   branch before the report says it landed there: run
+   `git merge-base --is-ancestor <commit> refs/heads/<confirmed-branch>` — an error (a deleted
+   branch produces one) counts as not contained. Only when the commit is still contained may
+   the report say it landed on the confirmed branch; when it is not, report the commit's SHA
+   and the branch's state as two separate facts and do not say it is included. Pass `-S` where the
    repo signs its
    commits (`commit.gpgsign`) — plumbing ignores the setting a plain `git commit` honors. The
    message is a single-line subject (`<type>(<scope>): <subject>`) with no body; the only

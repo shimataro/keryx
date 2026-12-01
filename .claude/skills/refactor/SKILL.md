@@ -429,9 +429,11 @@ message to produce here — finish by outputting the closing summary (see
   uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered.
 - If the run stopped on §4 step 5's post-update branch check: the branch the run commits on and
   the one the checkout named as the mismatch, the stopped batch's `Committed <sha>` (its commit
-  landed on the confirmed branch), the batches left unprocessed, which diff ranges Step 7's
+  landed on the confirmed branch only if §4 step 5's containment check still finds it there;
+  when it does not, report the commit's SHA and the branch's state as two separate facts and do
+  not say the branch includes it), the batches left unprocessed, which diff ranges Step 7's
   review covered, and what `git status --porcelain` shows in the checkout — any uncommitted
-  residue of the committed batch on the branch it names, reported as such.
+  residue of the committed batch in the checkout, reported as such.
 - A **"Performance opportunities (report-only, not applied)"** list — each item:
   location + the suspected speed/memory win + why it was left out
   (behavior-affecting / needs a benchmark / on a protected hot path). This is the

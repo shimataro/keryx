@@ -67,6 +67,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA (§4 step 2), or §4 step 5's compare-and-swap failed, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2 or step 5; 8.6) |
 | Item | `Staged diff empty` | §4 step 5's staged diff held nothing at all, so nothing of this item was staged; the run stopped with nothing of it committed (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
 | Item | `Staged diff has unrelated changes` | §4 step 5's staged diff held changes beyond this item's, so the run stopped with this item's changes left uncommitted among them (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
+| Item | `Commit not on branch <sha>` | Its commit was created and verified, but the confirmed branch no longer contains it at the post-update check — another process reset or deleted the branch after `update-ref` succeeded (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
 | Item | `Not processed: run stopped` | A Fix & commit item left unapplied after the run stopped on a `Branch mismatch` (a §4 step 2 mismatch or a failed compare-and-swap), `Staged diff empty`, `Staged diff has unrelated changes`, or on the post-update branch and HEAD check (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
@@ -443,8 +444,14 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
   (Step 7); confirmed, the item becomes Fix & commit and follows the points below — an item Step 7
   recorded Invalid only once the user adopts it, and declined (`No action needed`) it gets its
   reply, why no change is being made, at that decision;
-- `Committed <sha>` — at the end of the URL's run, after its last Fix & commit item or when a
-  branch or HEAD mismatch stops the run: what was changed;
+- `Committed <sha>` — at the end of the URL's run, after its last Fix & commit item, when a
+  branch or HEAD mismatch stops the run, or when the post-update branch and HEAD check stops it
+  and its commit is still contained in the confirmed branch (§4 step 5's containment check):
+  what was changed;
+- `Commit not on branch <sha>` — when the run stops: the commit was created but the confirmed
+  branch no longer contains it (another process reset or deleted the branch after `update-ref`
+  succeeded) — write the commit's SHA and the branch's state as two separate facts, and do not
+  say the change is included;
 - `Verification failed: <reason>` — at the failure: the change was attempted but is not included
   yet and remains under consideration;
 - `Branch mismatch` / `Not processed: run stopped` — when the run stops: the same as for
@@ -676,13 +683,16 @@ conversation.
      Whichever of these checks ends this URL, draft no reply (8.2).
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
      except a stop at commit — §4 step 2's checks, or §4 step 5's failed compare-and-swap, an
-     empty staged diff, a staged diff holding unrelated changes, or the post-update branch
-     check — which ends the run per `.claude/etc/per-item-commit.md` §4: `Branch mismatch` for
-     the item whose changes the stop left uncommitted (a step 2 mismatch, or step 5's failed
+     empty staged diff, a staged diff holding unrelated changes, or the post-update branch and
+     HEAD check — which ends the run per `.claude/etc/per-item-commit.md` §4: `Branch mismatch`
+     for the item whose changes the stop left uncommitted (a step 2 mismatch, or step 5's failed
      compare-and-swap), `Staged diff empty` for step 5's empty staged diff, `Staged diff has
      unrelated changes` for a staged diff holding unrelated changes, `Committed <sha>` for the
-     item the post-update branch check stopped the run on (its commit already landed on the
-     confirmed branch), `Not processed: run stopped` for the ones after the stop;
+     item the post-update branch and HEAD check stopped the run on when its commit is still
+     contained in the confirmed branch (§4 step 5's containment check), `Commit not on branch
+     <sha>` when that check found the confirmed branch no longer contains it — another process
+     reset or deleted the branch after `update-ref` succeeded —, `Not processed: run stopped`
+     for the ones after the stop;
      when the run stops, draft each of those items' reply (8.2)):
      implement that item's section of the approved plan, verify per
      `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so, which the
