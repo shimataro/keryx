@@ -586,11 +586,13 @@ two targets instead, labelled, and give each specialist both: (a) the committed 
 skipped when none committed — and (b) the retained uncommitted item, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-item. Target (b) exists only after a step 2 mismatch, a failed compare-and-swap, or a staged
-diff holding unrelated changes (all leave the item's changes uncommitted); after §4 step 5's
-empty staged diff nothing of the item is staged, so target (b) has none of the item's changes
-to review and the closing summary reports that nothing of it was staged (the working tree may
-still hold the item's edits unstaged, which the `git status --porcelain` reporting shows). A
+item. Target (b) exists after a step 2 mismatch, a failed compare-and-swap, or a staged diff
+holding unrelated changes (all leave the item's changes uncommitted) — and after §4 step 5's
+empty staged diff too: the item is staged for nothing there, and `git diff HEAD` shows the
+item's edits only when the working tree still holds them unstaged, so review what target (b)'s
+definition sources (`git diff HEAD` and the untracked (`??`) item files) show then, and when
+they show nothing (no unstaged edits and no untracked item file), nothing of the item remains
+to review and the closing summary still reports that nothing of it was staged. A
 post-update branch and HEAD check leaves the stopped item committed when §4 step 5's
 containment check still finds its commit on the confirmed branch, where it is (a)'s last
 committed item — but

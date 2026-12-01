@@ -388,11 +388,13 @@ two targets instead, labelled, and give each specialist both: (a) the committed 
 skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-batch. Target (b) exists only after a step 2 mismatch, a failed compare-and-swap, or a staged
-diff holding unrelated changes (all leave the batch's changes uncommitted); after §4 step 5's
-empty staged diff nothing of the batch is staged, so target (b) has none of the batch's changes
-to review and the closing summary reports that nothing of it was staged (the working tree may
-still hold the batch's edits unstaged, which the `git status --porcelain` reporting shows). A
+batch. Target (b) exists after a step 2 mismatch, a failed compare-and-swap, or a staged diff
+holding unrelated changes (all leave the batch's changes uncommitted) — and after §4 step 5's
+empty staged diff too: the batch is staged for nothing there, and `git diff HEAD` shows the
+batch's edits only when the working tree still holds them unstaged, so review what target (b)'s
+definition sources (`git diff HEAD` and the untracked (`??`) batch files) show then, and when
+they show nothing (no unstaged edits and no untracked batch file), nothing of the batch remains
+to review and the closing summary still reports that nothing of it was staged. A
 post-update branch and HEAD check leaves the stopped batch committed when §4 step 5's
 containment check still finds its commit on the confirmed branch, where it is (a)'s last
 committed batch — but the checkout can still hold the batch's uncommitted changes: another
@@ -431,9 +433,18 @@ message to produce here — finish by outputting the closing summary (see
   test set is intact (e.g. "all baseline tests pass, 0 failures, N added").
 - Any doc files updated for consistency (Step 6) — which file and what drifted.
 - Anything deferred or skipped, with the reason.
-- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2):
-  the expected and the current branch, the expected and the actual HEAD SHA, the batch left
-  uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered.
+- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
+  on §4 step 5's failed compare-and-swap, or on §4 step 5's empty staged diff or staged diff
+  holding unrelated changes: the expected and the current branch, the expected SHA and the
+  checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the batch left
+  uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered. For
+  a failed compare-and-swap, report the reference value the confirmed branch held at the
+  failure — the value the update-ref failure message names — as the confirmed branch's ref
+  value, not as the checkout's HEAD (the checkout may have switched to another branch before
+  the failure). For a staged-diff stop, also report what `git status --porcelain` shows in the
+  checkout — for the empty staged diff, that nothing of the batch was staged (its edits may
+  still be in the working tree, unstaged), and for one holding unrelated changes, what the
+  staged diff held beyond the batch's changes.
 - If the run stopped on §4 step 5's post-update branch and HEAD check: the branch the run
   commits on and the one the checkout named as the mismatch, the stopped batch's
   `Committed <sha>` (its commit landed on the confirmed branch only if §4 step 5's containment
