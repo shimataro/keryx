@@ -382,7 +382,7 @@ batch has committed itself, is the one each specialist reviews.
 Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
 (`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed compare-and-swap, on §4
 step 5's empty staged diff or staged diff holding unrelated changes, or on §4 step 5's
-post-update branch check, review
+post-update branch and HEAD check, review
 two targets instead, labelled, and give each specialist both: (a) the committed batches as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
 skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
@@ -434,13 +434,21 @@ message to produce here — finish by outputting the closing summary (see
 - If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2):
   the expected and the current branch, the expected and the actual HEAD SHA, the batch left
   uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered.
-- If the run stopped on §4 step 5's post-update branch check: the branch the run commits on and
-  the one the checkout named as the mismatch, the stopped batch's `Committed <sha>` (its commit
-  landed on the confirmed branch only if §4 step 5's containment check still finds it there;
-  when it does not, report the commit's SHA and the branch's state as two separate facts and do
-  not say the branch includes it), the batches left unprocessed, which diff ranges Step 7's
-  review covered, and what `git status --porcelain` shows in the checkout — any uncommitted
-  residue of the committed batch in the checkout, reported as such.
+- If the run stopped on §4 step 5's post-update branch and HEAD check: the branch the run
+  commits on and the one the checkout named as the mismatch, the stopped batch's
+  `Committed <sha>` (its commit landed on the confirmed branch only if §4 step 5's containment
+  check still finds it there; when it does not, report the commit's SHA and the branch's state
+  as two separate facts and do not say the branch includes it), the batches left unprocessed,
+  which diff ranges Step 7's review covered, and what `git status --porcelain` shows in the
+  checkout — any uncommitted residue of the committed batch in the checkout, reported as such.
+- If the run stopped on §4 step 5's post-update branch and HEAD check because `git rev-parse
+  HEAD` no longer equals the commit just created: the expected commit (the stopped batch's
+  `Committed <sha>`; its commit landed on the confirmed branch only if §4 step 5's containment
+  check still finds it there — when it does not, report the commit's SHA and the branch's
+  state as two separate facts and do not say the branch includes it) and the actual HEAD, the
+  batches left unprocessed, which diff ranges Step 7's review covered, and what
+  `git status --porcelain` shows in the checkout — any uncommitted residue of the committed
+  batch in the checkout, reported as such.
 - A **"Performance opportunities (report-only, not applied)"** list — each item:
   location + the suspected speed/memory win + why it was left out
   (behavior-affecting / needs a benchmark / on a protected hot path). This is the
