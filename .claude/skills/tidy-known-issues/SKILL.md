@@ -1,14 +1,18 @@
 ---
 name: tidy-known-issues
 description: Tidy `docs/known-issues.md` and every translation of it (`docs/known-issues.*.md`) by cross-checking each entry against the current source — classify entries as removable (resolved / obsolete), incorrect (no longer matches the code), redundant (verbose or historical narrative), or now fixable (deferred work, or a constraint the architecture has since lifted). After one approval of the findings, the removable / incorrect / redundant entries are fixed and committed one entry at a time; the fixable ones get an implementation plan, refined with refine-plan and presented for approval, without implementing it. Invoke explicitly with /tidy-known-issues, or when asked to "tidy / clean up / refresh known-issues".
+model: opus
+effort: medium
 ---
 
 # Tidy Known Issues
 
 > This skill involves **high-accuracy judgments** — deciding that a defect is really gone, or
-> that a recorded constraint no longer holds, from the code alone. **Run it in an opus session.**
-> Skills inherit the caller session's model and cannot pin one in frontmatter, so verify the
-> session model is opus before executing; if it is not, tell the user and ask whether to continue.
+> that a recorded constraint no longer holds, from the code alone. Its frontmatter pins
+> `model: opus` at `effort: medium` for the whole run — the investigation, the classification
+> and the per-entry commits are all judgment-heavy. As a belt-and-braces check against a
+> harness too old to honor the frontmatter pin, verify the session model is opus before
+> executing; if it is not, tell the user and ask whether to continue.
 
 `docs/known-issues.md` records defects deliberately left unfixed. Over time it collects entries that
 were fixed, descriptions that no longer match the code, changelog narrative, and deferred defects
@@ -105,7 +109,7 @@ Step 4's planning. If the user rejects it, change nothing and go to Step 5.
 
 ## Step 3 — Apply Removable / Incorrect / Redundant, one entry per commit
 
-For each approved entry, in table order (one item's failure never stops the rest):
+For each approved entry, in table order (one item's failure never stops the rest, except a stop at commit — §4 step 2's checks, or §4 step 5's failed compare-and-swap, an empty staged diff, a staged diff holding unrelated changes, or the post-update branch and HEAD check — which ends the run per `.claude/etc/per-item-commit.md` §4):
 
 1. Edit `docs/known-issues.md` and every listed translation identically:
    - **Removable** — delete the whole entry. In the same item, move its reason into the design doc
