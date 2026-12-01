@@ -586,9 +586,16 @@ skipped when none committed — and (b) the retained uncommitted item, from `git
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
 item. Target (b) exists only after a step 2 mismatch or a failed compare-and-swap (both leave
-the item's changes uncommitted): a post-update branch check leaves
-nothing uncommitted — the stopped item's commit already landed on the confirmed branch and
-is (a)'s last committed item. Launch
+the item's changes uncommitted): a post-update branch check leaves the stopped item committed
+— its commit already landed on the confirmed branch and is (a)'s last committed item — but
+the checkout can still hold the item's uncommitted changes: another process can switch the
+checkout from the confirmed branch to another branch at the same commit before `update-ref`
+(a switch at the same commit carries the staged changes along), the commit still lands on the
+confirmed branch, and the post-update branch check stops the run with the staged item still
+in the switched checkout's index. When the run stopped on the post-update branch check, check
+`git status --porcelain` and report in the closing summary what the checkout holds,
+distinguishing the item already committed on the confirmed branch from any uncommitted
+changes it still shows. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
 parallel — `review-concurrency` matters here specifically because performance work
@@ -630,8 +637,9 @@ produce here — finish by outputting the closing summary (see `## How to report
   diff ranges Step 8's review covered.
 - If the run stopped on §4 step 5's post-update branch check: the branch the run commits on and
   the one the checkout named as the mismatch, the stopped item's `Committed <sha>` (its commit
-  landed on the confirmed branch), the items left unprocessed, and which diff ranges Step 8's
-  review covered.
+  landed on the confirmed branch), the items left unprocessed, which diff ranges Step 8's
+  review covered, and what `git status --porcelain` shows in the checkout — any uncommitted
+  residue of the committed item on the branch it names, reported as such.
 - Anything deferred, with the reason (integrity risk / no measurable win /
   schema-compatibility cost not worth it / not worth overturning an existing
   deliberate trade).
