@@ -386,9 +386,16 @@ two targets instead, labelled, and give each specialist both: (a) the committed 
 skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-batch. Target (b) exists only after a step 2 mismatch: a post-update branch check leaves
-nothing uncommitted — the stopped batch's commit already landed on the confirmed branch and
-is (a)'s last committed batch. Launch these five
+batch. Target (b) exists only after a step 2 mismatch: a post-update branch check leaves the
+stopped batch committed — its commit already landed on the confirmed branch and is (a)'s last
+committed batch — but the checkout can still hold the batch's uncommitted changes: another
+process can switch the checkout from the confirmed branch to another branch at the same commit
+before `update-ref` (a switch at the same commit carries the staged changes along), the commit
+still lands on the confirmed branch, and the post-update branch check stops the run with the
+staged batch still in the switched checkout's index. When the run stopped on the post-update
+branch check, check `git status --porcelain` and report in the closing summary what the
+checkout holds, distinguishing the batch already committed on the confirmed branch from any
+uncommitted changes it still shows. Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
 cannot affect:
@@ -422,8 +429,9 @@ message to produce here — finish by outputting the closing summary (see
   uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered.
 - If the run stopped on §4 step 5's post-update branch check: the branch the run commits on and
   the one the checkout named as the mismatch, the stopped batch's `Committed <sha>` (its commit
-  landed on the confirmed branch), the batches left unprocessed, and which diff ranges Step 7's
-  review covered.
+  landed on the confirmed branch), the batches left unprocessed, which diff ranges Step 7's
+  review covered, and what `git status --porcelain` shows in the checkout — any uncommitted
+  residue of the committed batch on the branch it names, reported as such.
 - A **"Performance opportunities (report-only, not applied)"** list — each item:
   location + the suspected speed/memory win + why it was left out
   (behavior-affecting / needs a benchmark / on a protected hot path). This is the
