@@ -62,7 +62,8 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    so nothing of it reaches the next item.
 4. Make **no commit** for it. Record the reason for the caller's closing summary and move on to
    the next item — one item's failure never stops the rest (the one exception is a branch or HEAD
-   mismatch, §4 step 2, which ends the run).
+   mismatch — §4 step 2's checks, or §4 step 5's failed compare-and-swap or post-update branch
+   check — which ends the run).
 
 ## 4. Commit
 
@@ -125,8 +126,16 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    item and **end the run** as step 2 prescribes, leaving the staged changes in place; the
    commit object stays unreferenced and harmless. When the checks pass, the update lands the
    commit on the confirmed branch whatever the checkout shows: switched to another branch at the
-   same commit, the commit is not lost, and the next item's branch and HEAD checks then end the
-   run, since the checkout no longer shows that branch. Pass `-S` where the repo signs its
+   same commit, the commit is not lost. But the run must not continue on a checkout it can no
+   longer commit from: right after `git update-ref` succeeds, confirm `git branch --show-current`
+   still names the branch this item commits on — step 2's confirmation, or the feature branch
+   step 3 created where step 3 ran (a detached HEAD names nothing and fails the check). If it
+   does not — another process switched the checkout between step 2 and the commit, or between
+   the commit and this check — end the run as step 2 prescribes (this item's changes are
+   committed, not left uncommitted: record the branch the run commits on and the one the
+   checkout names as the mismatch, and the items left unprocessed), before the next item is
+   applied and verified on a checkout the run can no longer commit from. Pass `-S` where the
+   repo signs its
    commits (`commit.gpgsign`) — plumbing ignores the setting a plain `git commit` honors. The
    message is a single-line subject (`<type>(<scope>): <subject>`) with no body; the only
    addition allowed is the attribution trailer that the harness or the user's instructions

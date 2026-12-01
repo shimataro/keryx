@@ -65,7 +65,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), an Invalid item the evidence confirmed that the user chose not to adopt (8.5), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
-| Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
+| Item | `Not processed: run stopped` | A Fix & commit item left unapplied after the run stopped on a `Branch mismatch` (§4 step 2) or on §4 step 5's failed compare-and-swap or post-update branch check (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
@@ -669,10 +669,13 @@ conversation.
 
      Whichever of these checks ends this URL, draft no reply (8.2).
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
-     except a branch or HEAD mismatch at commit, which ends the run per
-     `.claude/etc/per-item-commit.md` §4 step 2 — `Branch mismatch` for that item,
-     `Not processed: run stopped` for the ones after it; when the run stops, draft each of those
-     items' reply (8.2)):
+     except a branch or HEAD mismatch at commit — §4 step 2's checks, or §4 step 5's failed
+     compare-and-swap or post-update branch check — which ends the run per
+     `.claude/etc/per-item-commit.md` §4: `Branch mismatch` for the item whose changes the stop
+     left uncommitted (a step 2 mismatch, or step 5's failed compare-and-swap), `Committed
+     <sha>` for the item the post-update branch check stopped the run on (its commit already
+     landed on the confirmed branch), `Not processed: run stopped` for the ones after the stop;
+     when the run stops, draft each of those items' reply (8.2)):
      implement that item's section of the approved plan, verify per
      `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so, which the
      `implementer` agent does: it measures, judges whether the improvement is real, removes the

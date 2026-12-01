@@ -83,7 +83,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Committed <sha>` | Fixed, verified and committed (9.2) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.2) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.2) |
-| Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (9.2) |
+| Item | `Not processed: run stopped` | A Fix & commit item left unapplied after the run stopped on a `Branch mismatch` (§4 step 2) or on §4 step 5's failed compare-and-swap or post-update branch check (9.2) |
 | Item / URL | `Plan rejected` | The user rejected the plan (9.2) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 9.2's first check, at its re-check right after gathering evidence, or at its re-check right before the first edit |
 | URL | `Invalid URL` | Step 2 |
@@ -616,9 +616,13 @@ conversation.
      for a commit, a reset or a branch switch. On failure, the same stop applies — commit
      nothing, draft no reply (8.3), end this URL (`Needs checkout alignment`) and re-run.
    - For each Fix & commit item in order (one item's failure never stops the rest, except a
-     branch or HEAD mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
-     step 2 — `Branch mismatch` for that item, `Not processed: run stopped` for the ones after
-     it; when the run stops, draft for each of those items the same reply as for a
+     branch or HEAD mismatch at commit — §4 step 2's checks, or §4 step 5's failed
+     compare-and-swap or post-update branch check — which ends the run per
+     `.claude/etc/per-item-commit.md` §4: `Branch mismatch` for the item whose changes the stop
+     left uncommitted (a step 2 mismatch, or step 5's failed compare-and-swap), `Committed
+     <sha>` for the item the post-update branch check stopped the run on (its commit already
+     landed on the confirmed branch), `Not processed: run stopped` for the ones after the stop;
+     when the run stops, draft for each of those items the same reply as for a
      `Verification failed` item below), implement that item's section of the plan only,
      following `.claude/CLAUDE.md`, then verify per
      `.claude/etc/per-item-commit.md` §2 — re-measuring first when the plan says so
