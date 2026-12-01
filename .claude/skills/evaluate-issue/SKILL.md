@@ -448,16 +448,23 @@ If no item is Fix & commit, awaiting the 7.3 decision, or awaiting evidence, out
 The fork phase performs only the planning write; approval and execution are left to the main
 conversation.
 
-1. **Write the plan file** — write `~/.claude/plans/evaluate-issue-{owner}_{repo}_{number}.md`
-   for a bare issue URL, or
-   `~/.claude/plans/evaluate-issue-{owner}_{repo}_{number}-{comment_id}.md` for a URL with a
-   focus comment, with `{owner}` and `{repo}` lowercased — 3.1 matches them case-insensitively,
-   so two casings of one repository name are the same plan. The names differ for two focus
-   comments on one issue and for one issue number in two repositories (a fork and its upstream
-   remote, both accepted by 3.1), so neither overwrites the other's plan. The `_` separators
-   are unambiguous: an owner name cannot contain `_`, so the first `_` ends it, and
-   `{number}` and `{comment_id}` are digits only, so the last `_` starts the number — whereas a
-   `-` separator would let `a-b/c` and `a/b-c` collide. It holds:
+1. **Write the plan file** — write
+   `~/.claude/plans/evaluate-issue-{owner}_{repo}_{number}-{run_id}.md` for a bare issue URL, or
+   `~/.claude/plans/evaluate-issue-{owner}_{repo}_{number}-{comment_id}-{run_id}.md` for a URL
+   with a focus comment, with `{owner}` and `{repo}` lowercased — 3.1 matches them
+   case-insensitively, so two casings of one repository name are the same plan. `{run_id}` is a
+   random token the fork generates when it writes the file; if the path already exists, it
+   regenerates the token rather than overwriting — a bare timestamp would not close the
+   collision, since two runs can write within the same millisecond. The fork passes the
+   resulting full path through the hand-off block, so the main conversation and its refine step
+   (9.2's `refine-plan` step) use that passed path instead of re-deriving the name from the URL.
+   The names differ for two focus comments on one issue and for one issue number in two
+   repositories (a fork and its upstream remote, both accepted by 3.1); the run id makes them
+   differ for two sessions evaluating the same issue as well — in the same checkout or not — so
+   neither overwrites the other's plan. The `_` separators are unambiguous: an owner name cannot
+   contain `_`, so the first `_` ends it, and `{number}` and `{comment_id}` are digits only, so
+   the last `_` starts the number — whereas a `-` separator would let `a-b/c` and `a/b-c`
+   collide. It holds:
    - **Context** — what the issue asks for and why it is being done.
    - **One section per Fix & commit item, per item awaiting the 7.3 decision and per item
      awaiting evidence**, in item order:
@@ -588,7 +595,8 @@ conversation.
      section remains, output `No implementation plan is needed.` and go to Step 10.
    - First, outside plan mode, refine the plan through the Agent tool with `model: "opus"` and
      `effort: "medium"`: a general-purpose agent told to invoke the `refine-plan` skill on the
-     plan file path. Refining is judgment-bearing, so the pin must cover it, and a skill's own
+     plan file path the hand-off block carries. Refining is judgment-bearing, so the pin must
+     cover it, and a skill's own
      `model:` does not apply when Claude invokes it. When the agent returns a blocking question,
      ask the user with `AskUserQuestion` and pass the answer back to the same agent with
      `SendMessage`; repeat until it reports convergence. Then call `EnterPlanMode` and

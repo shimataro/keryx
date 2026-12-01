@@ -513,8 +513,14 @@ Before planning anything:
 The fork phase performs only the planning write; approval and execution are left to the main
 conversation.
 
-1. Write the plan to `~/.claude/plans/evaluate-review-{id}.md` (`{id}` = the URL's trailing
-   numeric ID) with:
+1. Write the plan to `~/.claude/plans/evaluate-review-{id}-{run_id}.md` (`{id}` = the URL's
+   trailing numeric ID; `{run_id}` is a random token the fork generates when it writes the file;
+   if the path already exists, it regenerates the token rather than overwriting — a bare
+   timestamp would not close the collision, since two runs can write within the same
+   millisecond), so two sessions evaluating the same review comment never share a file. The fork
+   passes the resulting full path through the hand-off block below, so the main conversation and
+   the hand-off's `refine-plan` step use that passed path instead of re-deriving the name from
+   the ID. The plan holds:
    - **Context** — what the review pointed out and why it matters.
    - **One section per Fix & commit item**, in item order, each with:
      - **Files to modify** — exact file paths (a review-body item may span several files)
@@ -638,7 +644,8 @@ conversation.
      remains, end this URL (`No implementation plan needed`).
    - First, outside plan mode, refine the plan through the Agent tool with `model: "opus"` and
      `effort: "medium"`: a general-purpose agent told to invoke the `refine-plan` skill with the
-     plan file path as its argument. Refining is judgment-bearing, so the pin must cover it, and
+     hand-off-carried plan file path as its argument. Refining is judgment-bearing, so the pin
+     must cover it, and
      a skill's own `model:` does not apply when Claude invokes it. When the agent returns a
      blocking question, ask the user with `AskUserQuestion` and pass the answer back to the same
      agent with `SendMessage`; repeat until it reports convergence. Then call `EnterPlanMode` and
