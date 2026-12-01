@@ -61,9 +61,10 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    any untracked file it created — and confirm `git status --porcelain` is back to the baseline,
    so nothing of it reaches the next item.
 4. Make **no commit** for it. Record the reason for the caller's closing summary and move on to
-   the next item — one item's failure never stops the rest (the one exception is a branch or HEAD
-   mismatch — §4 step 2's checks, or §4 step 5's failed compare-and-swap or post-update branch
-   and HEAD check — which ends the run).
+   the next item — one item's failure never stops the rest (the one exception is a stop at
+   commit — §4 step 2's checks, or §4 step 5's failed commit-tree, failed compare-and-swap, an
+   empty staged diff, a staged diff holding unrelated changes, or the post-update branch and
+   HEAD check — which ends the run).
 
 ## 4. Commit
 
@@ -114,19 +115,25 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    ```bash
    tree="$(git write-tree)"
    git diff "<expected-sha>^{tree}" "$tree"   # must show this item's changes, and nothing else
-   commit="$(git commit-tree "$tree" -p "<expected-sha>" -S -m "<subject>")"
+   sign_args=()
+   [ "$(git config --bool commit.gpgsign 2>/dev/null || echo false)" = "true" ] && sign_args=(-S)
+   commit="$(git commit-tree "$tree" -p "<expected-sha>" ${sign_args[@]+"${sign_args[@]}"} -m "<subject>")" \
+     || { echo "commit-tree failed — end the run as step 2 prescribes, leaving the staged changes in place" >&2; exit 1; }
    git update-ref "refs/heads/<confirmed-branch>" "$commit" "<expected-sha>"
    ```
 
    `write-tree` snapshots the index first, so the diff judges exactly the tree the commit will
    carry — another process's switch to a different commit re-bases the index and would otherwise
    ride into the commit as its content. If the diff shows anything beyond this item's changes, or
-   nothing at all (the "nothing to commit" a plain `git commit` refuses), or `git update-ref`
-   fails because the confirmed branch no longer points at `<expected-sha>` — advanced, reset or
-   deleted by another process; the message names the value it found — make no commit for this
-   item and **end the run** as step 2 prescribes, leaving the staged changes in place; the
-   commit object stays unreferenced and harmless. When the checks pass, the update lands the
-   commit on the confirmed branch whatever the checkout shows: switched to another branch at the
+   nothing at all (the "nothing to commit" a plain `git commit` refuses), or `git commit-tree`
+   itself fails — signing with no usable signing key is the common case (`-S` was passed because
+   `commit.gpgsign` enables signing, but signing fails) — or `git update-ref` fails because the
+   confirmed branch no longer points at `<expected-sha>` — advanced, reset or deleted by another
+   process; the message names the value it found — make no commit for this item and **end the
+   run** as step 2 prescribes, leaving the staged changes in place; a commit object that was
+   created (the update-ref case) stays unreferenced and harmless. When the checks pass, the
+   update lands the commit on the confirmed branch whatever the checkout shows: switched to
+   another branch at the
    same commit, the commit is not lost. But the run must not continue on a checkout it can no
    longer commit from: right after `git update-ref` succeeds, confirm `git branch --show-current`
    still names the branch this item commits on — step 2's confirmation, or the feature branch
@@ -148,9 +155,11 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    `git merge-base --is-ancestor <commit> refs/heads/<confirmed-branch>` — an error (a deleted
    branch produces one) counts as not contained. Only when the commit is still contained may
    the report say it landed on the confirmed branch; when it is not, report the commit's SHA
-   and the branch's state as two separate facts and do not say it is included. Pass `-S` where the
-   repo signs its
-   commits (`commit.gpgsign`) — plumbing ignores the setting a plain `git commit` honors. The
+   and the branch's state as two separate facts and do not say it is included. The block passes
+   `-S` only when `commit.gpgsign` enables signing — `commit-tree` is plumbing and ignores the
+   signing config a plain `git commit` honors, so the block reads the setting itself; `-S` with
+   no signing key available fails the commit, which is the failure the list above ends the run
+   on. The
    message is a single-line subject (`<type>(<scope>): <subject>`) with no body; the only
    addition allowed is the attribution trailer that the harness or the user's instructions
    require (a second `-m` after the subject's, which inserts the blank line). Never batch
