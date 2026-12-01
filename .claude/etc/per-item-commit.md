@@ -69,11 +69,15 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
 1. Review `git status --porcelain` / `git diff`, then run the marker check from
    `.claude/etc/temporary-instrumentation.md` §3 and confirm it prints nothing **before staging
    anything**.
-2. Confirm the current branch is the run's branch (§1) or the feature branch created in step 3 of
-   this run. Also confirm `git rev-parse HEAD` equals the run's expected SHA: before the run's
-   first commit, the baseline HEAD §1 records (each caller's hand-off already carries it —
-   `perf-tune`'s and `refactor`'s `BASE_SHA`, `evaluate-review`'s / `evaluate-issue`'s evaluated
-   HEAD); after that, the SHA of the run's previous commit. If either check fails, make no commit
+2. Confirm the branch this run commits on: the run's branch (§1) until the feature-branch step
+   creates a branch, and that created feature branch alone from then on — once it exists, the run's
+   original branch is rejected even when its HEAD matches the expected SHA (another process can
+   advance the original version branch to the run's commit and check it out, which would otherwise
+   pass both this check and the HEAD check and put the next commit on the version branch). Also
+   confirm `git rev-parse HEAD` equals the run's expected SHA: before the run's first commit, the
+   baseline HEAD §1 records (each caller's hand-off already carries it — `perf-tune`'s and
+   `refactor`'s `BASE_SHA`, `evaluate-review`'s / `evaluate-issue`'s evaluated HEAD); after that,
+   the SHA of the run's previous commit. If either check fails, make no commit
    for this item and **end the run**: the caller applies no further item, since every later commit
    would fail the same check. Leave this item's changes uncommitted — reverting them would throw
    away verified, approved work — and record the mismatch (for the branch, the expected and the
