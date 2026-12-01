@@ -63,7 +63,7 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
 4. Make **no commit** for it. Record the reason for the caller's closing summary and move on to
    the next item — one item's failure never stops the rest (the one exception is a branch or HEAD
    mismatch — §4 step 2's checks, or §4 step 5's failed compare-and-swap or post-update branch
-   check — which ends the run).
+   and HEAD check — which ends the run).
 
 ## 4. Commit
 
@@ -129,12 +129,17 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    same commit, the commit is not lost. But the run must not continue on a checkout it can no
    longer commit from: right after `git update-ref` succeeds, confirm `git branch --show-current`
    still names the branch this item commits on — step 2's confirmation, or the feature branch
-   step 3 created where step 3 ran (a detached HEAD names nothing and fails the check). If it
-   does not — another process switched the checkout between step 2 and the commit, or between
-   the commit and this check — end the run as step 2 prescribes (this item's changes are
-   committed, not left uncommitted: record the branch the run commits on and the one the
-   checkout names as the mismatch, and the items left unprocessed), before the next item is
-   applied and verified on a checkout the run can no longer commit from. Pass `-S` where the
+   step 3 created where step 3 ran (a detached HEAD names nothing and fails the check) — and
+   confirm `git rev-parse HEAD` still equals the commit just created. The HEAD check's window is
+   between the commit and this check: another process can commit on the confirmed branch in that
+   window, which the branch name alone does not reveal (a commit there between step 2 and the
+   commit is already caught by the failed compare-and-swap). If either check fails — another
+   process switched the checkout between step 2 and this check, or committed on the confirmed
+   branch between the commit and this check — end the run as step 2 prescribes (this item's
+   changes are committed, not left uncommitted: for a branch mismatch, record the branch the run
+   commits on and the one the checkout names; for a HEAD mismatch, the expected commit and the
+   actual HEAD; either way, the items left unprocessed), before the next item is applied and
+   verified on a checkout — or a HEAD — the run can no longer commit from. Pass `-S` where the
    repo signs its
    commits (`commit.gpgsign`) — plumbing ignores the setting a plain `git commit` honors. The
    message is a single-line subject (`<type>(<scope>): <subject>`) with no body; the only
