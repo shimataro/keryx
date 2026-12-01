@@ -885,6 +885,7 @@ private fun testArticle(
     created_at = 0L,
     deleted_at = null,
     deleted_updated_at = null,
+    body_updated_at = null,
 )
 
 private fun testFeed(id: String, faviconUrl: String? = null): Feeds = Feeds(
@@ -894,10 +895,6 @@ private fun testFeed(id: String, faviconUrl: String? = null): Feeds = Feeds(
     title = "Feed $id",
     description = null,
     favicon_url = faviconUrl,
-    etag = null,
-    last_modified = null,
-    error_count = 0L,
-    last_error = null,
     custom_title = null,
     folder_id = null,
     deleted_at = null,

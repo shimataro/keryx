@@ -2,64 +2,516 @@
 
 [日本語](sync-architecture.ja.md)
 
-Target: cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud). Implementation is in `domain/SyncRepository.kt`,
-`domain/MergeSql.kt`, `domain/MergeFailureClassifier.kt`, `domain/MergeSchema.kt`, `domain/SnapshotSql.kt`,
-`platform/DatabaseMerger`, `platform/DatabaseSnapshot`.
+Target: cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud). Implementation is in `domain/SyncRepository.kt`
+(scheduling, gates, user-facing state), `domain/DeltaSync.kt` (the flow below), `domain/SyncPointer.kt`,
+`domain/TransportCoverage.kt` (what a base covers, the base cache, the recorded send), `domain/LegacyCloudFile.kt` (the
+pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
+`domain/ReduceSql.kt`, `domain/TransportSchema.kt`, `domain/MergeFailureClassifier.kt`, `domain/MergeSchema.kt`,
+`domain/DeltaExportSql.kt`, `domain/TagFolderIdRekey.kt` (the v2→v3 tag/folder id re-key), `platform/DatabaseMerger`, `platform/DeltaExporter`, `platform/TransportFiles`.
 
 ## Design Philosophy
 
-- The sync file is `keryx.db` (SQLite), **gzip-compressed** before upload. However, the live DB is not read directly; a consistent snapshot is created via `VACUUM INTO`, and **`articles_fts` is DROPped on the copy side** before upload (the live index is never DROPped → concurrent searches do not hit `no such table`. See `articles_fts` section in [db-schema.md](db-schema.md)).
-- Conflict resolution is merge (ATTACH DATABASE) on the app side before upload.
-- FTS5 index is not included in the cloud (dropped on the copy side). New articles from merge are **incrementally indexed** after merge.
-- **The database is never held in memory.** `CloudStorage` moves it by local file path — `download(path, destPath)` streams the response body straight to disk, `upload(path, sourcePath)`/`create` stream the file straight onto the wire — so peak memory is a fixed handful of 64 KB buffers rather than a multiple of the database's size. Both ends of the transfer are files anyway: the merge attaches the downloaded DB as a file, and the upload snapshot is produced as one by `VACUUM INTO`. The shared streaming helpers live in `data/cloud/CloudFileTransfer.kt` and are built on `kotlinx-io`, so they stay in `commonMain` with no platform-specific code. The digest that decides whether to upload (below) and the SQLite-header check (`core/SqliteFile.kt`'s path-based `looksLikeSqliteFile`) both read from the file too — the header check reads only its first 16 bytes.
+- **Delta sync.** Each device appends only the changes it made itself to the cloud, as small immutable delta files;
+  every other device merges them. Once enough deltas have accumulated, any device folds them into a full snapshot
+  (a *base*). Nothing is ever re-uploaded just because it exists: a sync where nothing changed transfers no payload.
+- **State-based, not operation-based.** A delta carries the *current state* of each changed row, with its
+  per-field last-write-wins stamps — never "star article X" as an operation. The merge is per-field-group
+  last-write-wins, so it is **idempotent** (applying a file twice changes nothing), **commutative** (the order files
+  arrive in does not matter) and **associative** (merging files one by one or after folding them together gives the
+  same result). Duplicate files, files arriving out of order, and re-applying a file after a crash are therefore all
+  harmless — the rest of this document relies on that.
+  This holds where one thing is held under different ids or references, too:
+  - A feed's folder assignment is stored raw, and `feeds.folder_id` is a cache resolved from it and the folders'
+    final state, so a feed assigned to a folder across the folder's deletion and revival ends the same everywhere
+    (see "Merge").
+  - Tag and folder ids are name-derived (`IdGenerator.tagId` / `folderId`, re-keyed once by the v2→v3 migration), so
+    the same name created on two devices carries the same id and the merge matches tags and folders by id alone. A row
+    re-keyed by that migration also keeps its pre-upgrade id in `v2_id`; rows renamed differently on two devices
+    before they upgraded are linked by that shared id as one identity, and every merge moves both sides onto the
+    identity's canonical id — the smallest row id of the identity, never a pre-upgrade id — so the id a device keeps
+    never depends on the order files arrived in. Version 3 is unreleased, but a development environment that already
+    ran it with the interim random ids is not re-keyed — the callback fires only when crossing version 2 — and needs
+    its cloud sync data reset once.
+  - Feeds that held one URL under different ids are one feed ("Identities of feeds and articles" under "Merge").
+    Whether a device observes such a collision can depend on the order files arrive in — on one device a feed may
+    move off a URL before the other takes it, on another not — so which device discovers an identity, and when, can
+    differ. But every collision observed is recorded as an identity edge and sent to every other device (from inside
+    a merge too), edges are only ever unioned, and the canonical id depends on the set of edges alone, so once the
+    same edges have arrived every device ends in the same state. Nothing is lost: the articles, read and star state
+    and tag links of both feeds end on the canonical feed. The merged feed takes each field from the newer version,
+    so it can come out in the other feed's folder (or, by a newer unsubscribe, unsubscribed). A collision no device
+    ever observes — both feeds always seen holding the URL at different times — is missed everywhere: every device keeps
+    the two feeds apart in the same way, and nothing is lost (see "Sync: a feed identity collision no device observes
+    leaves two feeds" in [known-issues.md](known-issues.md)).
+- **No data is lost by a sync.** A merge, fold or garbage collection never removes a row, a field value, an article
+  body or a link (tag attachment, folder assignment) unless its field group's own rule supersedes it — last-write-wins,
+  or an article body's precedence of `content` (a version with `content` beats one with only a `summary`, and `summary`
+  is dropped once there is `content`) — or an explicit fold rule (`RowFold`: the earliest `created_at`, an article's
+  latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
+  deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. Identity merges (feeds, articles, tags, folders) move
+  children onto the surviving id instead of dropping them.
+- **Every device ends with the same data and the same display.** Once the same files have been merged — including
+  the deltas that carry the identity edges merges discovered (see the feeds bullet above) — and no device holds a local
+  change it has not yet sent, every device holds the same synced rows, and everything a user sees that derives from them — names, the sort order of feeds, folders and tags,
+  folder assignment, the numbering of same-named rows — is identical. No row exists on only some devices and no name
+  differs between devices. Device-local data (fetch state, the search index, `local_settings.json`) never feeds a synced
+  value or what is displayed from synced data; the feed list's fetch-problem indicator, search results and view
+  preferences such as the article list's sort direction are per-device, outside this guarantee. An identity collision
+  no device ever observes does not break this either: every device keeps both feeds (see the feeds bullet above).
+- **Clock differences between devices.** A last-write-wins stamp is the writing device's own clock, but a local
+  write stamps `MAX(now, previous + 1)` (see [db-schema.md](db-schema.md)), so a device that has received another's
+  value always stamps its next change above it: a change made after seeing a value wins over it however far that
+  device's clock runs behind. Two changes to the same field made without seeing each other are ordered by their
+  stamps, not by real time — and on an equal stamp (both clocks behind the stamp they already held, say) by their
+  values, as every last-write-wins tie is (`SyncLww`) — so one made later in real time on a slower clock can lose; every device settles on the same side,
+  and this is a last-write-wins outcome, not a loss. Ordering such changes by real time would need a clock every
+  device shares, which the providers do not offer. A device's clock also decides when its deltas are garbage-collected;
+  see "Delta sync measures a delta's age by the clock of the device that wrote it" in
+  [known-issues.md](known-issues.md).
+- **Only local changes are sent.** A change that arrived through a merge is never re-sent, so changes do not echo
+  back and forth between devices. The one exception is a feed identity edge a merge discovers (a URL collision
+  between main and the file): it is recorded for sending even inside the merge, since another device may never
+  observe it itself (see "Identities of feeds and articles"). An edge is added only once per device, so it does not
+  echo either.
+- **No change is ever unreachable.** Every change is, at every moment, in at least one delta file or base in the
+  cloud. Files are deleted only under the garbage-collection rules that keep this true (see "Bases and Garbage
+  Collection").
+- **The transport files are SQLite** (gzip-compressed), in a dedicated *transport schema* — the synced tables and
+  columns only, with no UNIQUE or foreign-key constraints, plus a few metadata tables. The merge attaches them with
+  `ATTACH DATABASE`, as before.
+- **The database is never held in memory.** `CloudStorage` moves files by local path — `download(path, destPath)`
+  streams the response body straight to disk, `upload`/`create` stream the file straight onto the wire — so peak
+  memory is a fixed handful of 64 KB buffers per transfer in flight (at most `KS_DOWNLOAD_CONCURRENCY` of them
+  at once, see "Receiving"). The shared streaming helpers live in `data/cloud/CloudFileTransfer.kt`
+  (on `kotlinx-io`, in `commonMain`).
 
 ## Cloud File Structure
 
+Names are flat: Google Drive, OneDrive and Nextcloud address files by basename only, so the kind of each file is
+encoded in its name rather than in a folder.
+
 ```bash
-/keryx.db.gz                           ← Sync SQLite, gzip-compressed (without articles_fts / sync_state / the
-                                          idx_articles_* indexes) — primary
-/keryx.db                              ← Legacy, uncompressed — read-only fallback, never written; see below
-/keryx-YYYYMMDD-HHMMSS.db.gz.bak       ← archive left behind by a cloud-data reset (never pruned)
+/keryx-sync.json                                     ← pointer: {"format":3,"generation":"<genId>"}; updated with a revision check
+/ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz     ← base: every synced row folded together (immutable)
+/ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
+/keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
+/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive of the pre-delta file (never pruned)
 ```
 
-Conflict prevention is done via a revision check on upload — Dropbox: `rev`, a real server-side compare-and-set (409 on mismatch); Google Drive: the file's id and `version` field (`<id>:<version>` — `version` counts per file, so the id tells a different file with the same count apart), compared client-side before writing — Drive offers no conditional content update, so an overwrite landing between the check and the write is not detected; the overwritten device merges its changes into the cloud file again on its next sync, under the same rules as any other merge — so a change that loses a tie to the other device's (the tie rule in "Merge (`DatabaseMerger` + `MergeSql`)") stays lost, exactly as it would had the two uploads not raced (see "Google Drive: an upload can overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md)); OneDrive: the DriveItem `eTag`, sent via `If-Match` (412 on mismatch); Nextcloud: the WebDAV `ETag`, sent verbatim via `If-Match` (412 on mismatch, 423 while another write holds the file's lock — see "Nextcloud (Login Flow v2)"). No lock file is used. On Nextcloud these files live in the `/Keryx/` folder of the user's own files rather than an app folder.
+- `<gen>` is the current **generation**, named by the pointer. A cloud-data reset starts a new generation; files of
+  older generations are left in place as an archive and never read again.
+- `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
+  joins a generation.
+- `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
+  `ks_meta.created_at`. It puts a delta's age in its name, so whether a base's vector may imply that delta is decided
+  from the listing alone (see "Transport schema").
+- `<hash12>` is the first 12 hex digits of the SHA-256 of the *uncompressed* file. Two files with the same name
+  therefore always have the same content, which is what lets every write be a plain `create` whose atomicity does
+  not matter (Google Drive's is not atomic): a second `create` of the same name is the same file, and two different
+  files never share a name. Every download is checked against it.
+- Names are matched against a strict pattern before use; anything that does not match is someone else's file and is
+  ignored (a user may keep files of their own in Nextcloud's `/Keryx` folder). Only names that passed the pattern
+  are ever embedded in SQL.
+
+Conflicts can arise only on the two files that are ever replaced — the pointer and the `keryx.db.gz` stub — and
+both are written with the provider's revision check (Dropbox: `rev`, a real server-side compare-and-set; Google
+Drive: `<id>:<version>`, compared client-side, so not atomic — see "Google Drive: an upload can overwrite another
+device's upload unnoticed" in [known-issues.md](known-issues.md); OneDrive: `eTag` via `If-Match`; Nextcloud:
+`ETag` via `If-Match`, 412/423 → conflict). No lock file is used. On Nextcloud these files live in the `/Keryx/`
+folder of the user's own files rather than an app folder.
+
+### Listing (`CloudStorage.list`)
+
+`list(prefix)` returns every file whose name starts with `prefix` (name, revision, size), following every page:
+Dropbox `list_folder` / `list_folder/continue`, Google Drive `files.list` in `appDataFolder` with `nextPageToken`,
+OneDrive the app folder's `/children` with `@odata.nextLink`, Nextcloud a Depth-1 `PROPFIND` on `/Keryx`. A page
+link (cursor, page token, `nextLink`) that repeats one already followed is a storage error rather than a loop. Drive's and
+OneDrive's listings are eventually consistent — a file just written may be missing for a while — which the receiving
+rules tolerate (a gap stops the cursor; it never skips anything). Drive may also list two files of the same name;
+for sync files that only ever means two copies of the same content.
+
+A listed sync file is downloaded through its listing entry (`CloudStorage.downloadListed`), which by default is a plain
+`download` by name. Google Drive addresses files by id and would otherwise resolve the name again with a `files.list`
+query before every download, so it downloads by the id the listed `rev` (`<id>:<version>`) carries — one request per
+file instead of two. When that id is gone (404) or the entry's `rev` holds no id, it falls back to the lookup by name:
+a file of the same name is the same content, since sync file names carry their content's hash.
+
+A rate limit (a 429, a 503 with `Retry-After`, or Google Drive's rate-limit 403) is waited out and the operation run
+again inside the storage layer (see "Layer-by-Layer Handling" in [error-design.md](error-design.md)). During a
+receive's parallel delta downloads, a download that waits keeps its slot of `KS_DOWNLOAD_CONCURRENCY`, so while the
+provider is throttling, no further request starts either.
+
+### Transport schema (`domain/TransportSchema.kt`)
+
+A delta or base holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,
+`global_settings`) with their synced columns only — `feeds`' fetch state (now `feed_fetch_state`, device-local) and
+`articles.search_text` (recomputed by the receiver) are not in it — and without UNIQUE or foreign-key constraints:
+a base folds rows from several devices, and a tag or folder name can legitimately be held by two different ids once
+a rename crosses a same-named creation (the name-derived id of a row is the one its original name derived).
+A tag's or folder's `v2_id` — the id it carried before the v2→v3 re-key, NULL for a row created afterwards — travels
+with it, so a receiver learns the identity edge linking a row renamed differently on two devices before they upgraded
+(see "Identities of tags and folders" under "Merge").
+Each file carries `PRAGMA user_version` and:
+
+- `folder_v2_edges(v2_id, id)` / `tag_v2_edges(v2_id, id)` (version 2) — identity edges: a pre-upgrade id and a row
+  id the row carrying it was re-keyed to, the sender's `ks_v2_edge` (see "Local Bookkeeping") split by kind. Rows
+  connected by edges are one identity. Filled in full by a full send (and so by a base uploaded from one) — less the
+  edges its except file already carries; an ordinary delta carries the edges recorded in the outbox up to its
+  high-water mark (an edge a pre-delta merge added, see "Local Bookkeeping") and the folder edges a feed's folder
+  reference needs (an alias with no row in the file, see "Sending"); a fold unions them, adding the
+  `(v2_id, id)` of every input tag or folder row that carries a `v2_id` (a row keeps only one `v2_id` per id, so a
+  link would otherwise be lost when two files carry the same id with different `v2_id`s). No reference check
+  applies to the edges themselves: an edge means something without its rows. The 1→2 transport migration creates them empty;
+- `feed_edges(a, b)` (version 3) — feed identity edges: two feed ids that held the same `url` at some point,
+  normalized `a < b`, the sender's `ks_feed_edge` (see "Local Bookkeeping"). Feeds connected by edges are one feed
+  (see "Identities of feeds and articles" under "Merge"). Filled in full by a full send (less the edges its except file
+  already carries); an ordinary delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
+  unions them and adds every URL collision it sees between its inputs (`ReduceSql.feedUrlEdges`, recorded before a
+  feed's `url` can change in the fold). No reference check applies to them either. The 2→3 transport migration
+  creates it empty;
+
+- `ks_meta(key, value)` — `format`, `generation`, `device` (the writing device), `created_at`, `kind` (`delta`/`base`)
+  and `number` (the delta's `seq` or the base's `n`); generation, device, kind, number and creation time must match
+  the file name;
+- `ks_vector(device, seq)` (bases only) — per device, the highest `seq` such that every delta `1..seq` is covered;
+- `ks_covered(name, created_at)` (bases only) — the delta files this base folded that its vector does **not** imply,
+  each with the delta's own creation time (its `ks_meta.created_at`; NULL when unknown).
+
+A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
+vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
+creation times in the two names; `BaseCoverage.vectorCutoff`), and only while `ks_covered` names no delta of the
+same `(device, seq)`. Both rules keep a file the base never folded from being implied when two different files share
+one `(device, seq)` — written by a cloned database, or by a send uploaded long after it was built. A copy created
+after the base's cutoff is never implied, so it is received, folded and kept like any delta no base covers; and of
+copies the base did fold, it lists every one, so a copy it never saw is not implied either. The vector still counts
+for the `(device, seq)` itself — the receiving cursor and the gap search go by sequence, not by file. `ks_covered`
+therefore stays small — the deltas of the last `KS_DELTA_GRACE_MS`, deltas past a gap, and clone
+copies — rather than growing with every delta ever folded (see "Bases and Garbage Collection" for when the vector may
+extend).
+
+`TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
+`KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
+
+## Local Bookkeeping (schema version 3)
+
+| Object | Purpose |
+| --- | --- |
+| `sync_outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl, pk, pk2, heavy)` | Every local change to a synced row, in order, every identity edge a merge run with capture on adds to `ks_v2_edge` (`tbl` `folder_v2_edges` / `tag_v2_edges`, `pk` the pre-upgrade id, `pk2` the row id), and every feed identity edge added to `ks_feed_edge` while capture is on, a merge's included (`tbl` `feed_edges`, `pk` `a`, `pk2` `b`) |
+| `sync_capture(id = 1, enabled, full_pending)` | Whether changes are recorded (only while connected), and whether a full send is due |
+| `sync_merging(flag)` | Present only inside a merge transaction (inserted first, deleted just before `COMMIT`), so no other connection ever sees it |
+| `sync_applied(name)` | Cloud files already merged (including this device's own) |
+| `sync_cursor(device, seq)` | Per device, the highest `seq` up to which every delta has been merged |
+| `ks_search_pending(rowid)` | Articles whose `search_text` must be recomputed (see "FTS5 Handling") |
+| `ks_search_awaiting_body(id)` | Articles a merge inserted without a body (a light row), kept out of the search index until one arrives (see "FTS5 Handling") |
+| `ks_feed_folder_raw(feed_id, folder_updated_at, folder_id)` | Per feed, its raw folder assignment — the folder id and stamp as the winning version wrote them, whether or not that folder is alive here. The source of truth for a feed's folder: every local move writes it, the merge records the winner into it, and a send carries it; `feeds.folder_id` / `folder_updated_at` are a cache resolved from it (see "Merge"). Every feed has exactly one row, created with the feed. Its `folder_id` is kept exactly as written — never mapped or replaced afterwards — so it can name an alias of a folder identity this device holds no row for (resolved through `ks_id_remap`); only a pre-delta file's orphan reference is recorded as NULL. This device's data, kept across joining and disconnect |
+| `ks_feed_folder_resolved` (view) | The one definition of a feed's resolved folder: the raw `folder_id` mapped one hop through `ks_id_remap`, while that folder exists and is alive, else NULL, with the raw stamp. Triggers write it into `feeds` whenever a raw row changes, a folder is inserted, deleted or revived, or a folder entry of `ks_id_remap` is added, changed or removed — in every transaction, the merge's included |
+| `ks_id_remap(kind, old_id, new_id)` | Every re-key, by `kind`: `tag` / `folder` — the v2→v3 migration's (`domain/TagFolderIdRekey.kt`) and any a merge makes, which records every alias of an identity it maps onto the canonical id, including aliases only another device's file used (a feed's raw folder assignment can name one, and `ks_feed_folder_resolved` resolves it through this table) —, and `feed` / `article` — a merge's or a refresh's redirect merge's move of a feed, and of each article of the folded feeds, onto its canonical id (see "Identities of feeds and articles"). Recorded through `domain/IdRemapSql.kt`, which folds chains within a kind so an old id maps in one hop to the id its row has now. Ids held outside the database follow it: `domain/IdRemaps.kt` loads the tag, folder and feed moves (not the article ones) in the background after startup and republishes them after every merge's commit, and from that value `SettingsRepository` rewrites the same ids in `local_settings.json` and `HomeViewModel` its selection and expansion; an article id held across a move is resolved one at a time from this table instead. Every write taking a tag, folder, feed or article id resolves it through the table in the same statement. Kept indefinitely, so re-applying it is a no-op. The merges' identity steps read its moves as identity edges too, which normally duplicate edges already in `ks_v2_edge` / `ks_feed_edge` (see "Identities of tags and folders" and "Identities of feeds and articles" under "Merge") |
+| `ks_v2_edge(kind, v2_id, id)` | The identity edges of tags and folders (`kind` `tag` / `folder`): a pre-upgrade id and a row id the row carrying it was re-keyed to; rows connected by edges are one identity. A grow-only set: the v2→v3 re-key records the edge of every row carrying a `v2_id`, and every merge adds the cloud file's edge tables (transport files only) and the `(v2_id, id)` of its and main's rows that carry a `v2_id`; never deleted. Full sends carry it, and an edge added while capture is on and no `sync_merging` row exists — only the pre-delta merge's — is also recorded in `sync_outbox` by a trigger and rides in the next ordinary delta (see "Transport schema"); the re-key (capture off) and a transport merge (`sync_merging`) record nothing. Unlike `sync_applied` it is not cleared on joining or disconnecting: an edge is a fact about two ids, not about the connection |
+| `ks_feed_edge(a, b)` | The identity edges of feeds: two feed ids that held the same `url` at some point, normalized `a < b`; feeds connected by edges are one feed. A grow-only set: every merge adds the URL collisions it observes (between main and the file, and inside the file) and, for a transport file, its `feed_edges`; a refresh whose same-host permanent redirect lands on another feed's URL adds that pair. Never deleted. A trigger records every edge added while capture is on in `sync_outbox` — inside a merge too, the one exception to "a merge never records what it writes" — so the next ordinary delta carries it, and full sends carry the whole table (see "Transport schema"). Not cleared on joining or disconnecting, like `ks_v2_edge` |
+| `feed_fetch_state(feed_id, etag, last_modified, error_count, last_error)` | A feed's fetch state on this device — never synced |
+
+**Triggers** on the six synced tables append to `sync_outbox` (`AFTER INSERT` / `AFTER UPDATE`), guarded by
+`WHEN (SELECT enabled FROM sync_capture) = 1 AND NOT EXISTS (SELECT 1 FROM sync_merging)` — so a merge never
+records what it writes (the feed identity edge trigger on `ks_feed_edge` alone has no `sync_merging` guard, see
+"Identities of feeds and articles"). An `UPDATE` is recorded only when a synced column actually changed (`OLD.x IS NOT NEW.x OR
+…`), so a refresh that rewrites an unchanged row records nothing. For articles:
+
+- a change to `content`, `summary`, `title`, `url`, `author`, `published_at`, `thumbnail_url` or the body's stamp
+  `body_updated_at` (or an insert) is recorded with `heavy = 1` — the delta carries the article's body;
+- a change to the read, star or deletion columns alone is recorded with `heavy = 0` — the delta carries a *light*
+  row, with `content` and `summary` left NULL;
+- `cached_at` is recorded only when its day (`cached_at / 86400000`) changes — a refresh bumps it on every article
+  still in the feed, and sending that every 30 minutes would dwarf every other change (see "Sync Target Article
+  Range" for what this means for cache cleanup);
+- a change to `updated_at` or `search_text` alone is not recorded.
+
+For feeds, `folder_id` / `folder_updated_at` are left out of the feeds trigger: they are resolved from
+`ks_feed_folder_raw`, and a send carries the raw value, so a trigger on that table records a change of a feed's raw
+assignment as the feed's own entry. A re-resolution alone — a folder deleted or revived, re-resolving the feeds
+assigned to it — changes nothing a send carries for those feeds and records nothing for them (the folder's own
+change is recorded).
+
+No row of a synced table is ever physically deleted by a local change (every delete is a tombstone), so there are no
+`DELETE` triggers. Only the identity steps delete rows — a merge's, and a refresh's redirect merge — removing the old
+row of a tag, folder, feed or article moved onto its canonical id; that is not sent, since every device makes the same
+move from the same edges.
+
+`sync_state` keys: `last_synced_at`, `ks_device_id`, `ks_generation`, `ks_last_seq`, `ks_attempt` (the file being
+sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
+revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
+clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
+time — so it can tell what a base covers without downloading it), `ks_legacy_stub_rev`, `sync_index_pending` (present
+from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
+that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
+above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
+`ks_feed_edge`'s edges into its edge tables, an ordinary delta carries the edges recorded in the outbox, and an ordinary delta whose raw folder assignment names an alias copies the folder edges of that alias's
+connected component (see "Sending").
 
 ## Sync Flow (`SyncRepository.sync()`)
 
-1. `CloudStorage.metadata(CLOUD_DB_GZ_PATH)` fetches the compressed file's revision — or `null` when it does not
-   exist yet remotely, in which case step 1a below runs. This is the only existence/revision check the sync makes;
-   it costs no extra round trip, since every provider's metadata response already carries the revision (Dropbox's
-   `get_metadata` `rev`, Drive's name-lookup `id` and `version`, Graph's item `eTag`, Nextcloud's `PROPFIND` `getetag`).
-   - **1a. Compressed file absent** — `CloudStorage.metadata(CLOUD_DB_PATH)` checks the legacy fallback.
-     - **Both absent (true first sync ever)**: the local DB is exported, compressed, and uploaded via create-only
-       (`createFresh`), and the sync ends. If `createFresh` finds the file already exists after all (a concurrent
-       creator, a stale "absent" reading), it returns `SyncConflictException` and the outer retry loop re-runs the
-       whole sync, which now takes the gz-present branch above instead of clobbering the other device's upload. See
-       "Compressed Upload / Legacy Fallback" below.
-     - **Legacy present, compressed absent (one-time migration)**: the legacy file is downloaded and merged (step 3 below, uncompressed), then the local DB is exported, compressed, and *created* (not rev-guarded — there is no compressed revision yet) at `CLOUD_DB_GZ_PATH`, and the sync ends. The legacy file itself is left untouched.
-2. Stream `keryx.db.gz` from the cloud into a temp file, then decompress it (capped at `MAX_SYNC_DB_SIZE_BYTES`,
-   1 GiB) — **skipped when the revision equals `sync_state.cloud_file_rev`**, i.e. this device has already merged
-   exactly this file. Re-downloading it would only re-merge bytes that are by definition already in the local DB.
-   (Step 1a's legacy download is not gzip-compressed and skips decompression.)
-   - The decompressed file is checked against SQLite's 16-byte file header (`core/SqliteFile.kt`'s path-based `looksLikeSqliteFile`, which reads only those bytes) before the merger opens it — symmetric with the same check on the upload side (step 5). A payload that fails it (truncated download, an HTML error page, a 0-byte or otherwise non-SQLite file) is rejected immediately as `CloudDataIncompatibleException`, rather than reaching `DatabaseMerger` and failing deep inside the merge statements with an ambiguous `no such table: cloud.folders`. A `.gz` payload that isn't valid gzip at all (decompression itself throws) is rejected the same way, before ever reaching this check.
-3. **`DatabaseMerger.merge()` to merge** (see below). Immediately after, `ftsManager.indexMissing()` incrementally indexes new articles from merge (without wiping the live index), then `driver.notifyListeners(...)` (all tables touched by merge) is called. Because merge writes via `DatabaseMerger`'s dedicated raw JDBC connection without firing SQLDelight query notifications, `watchAll` flows (and re-search with updated index) must be re-triggered to reflect sync content in the UI without restart.
-4. Record `sync_state.cloud_file_rev`.
-5. `DatabaseSnapshot.exportForUpload()` creates a `VACUUM INTO` snapshot, **drops `articles_fts`, `sync_state`, and the four `idx_articles_*` indexes on the copy side, then runs a trailing `VACUUM`** (live DB is unchanged; see `domain/SnapshotSql.kt`'s `cleanupStatements`), then gzip-compresses it (`platform/Gzip`). Stream the compressed file to `CLOUD_DB_GZ_PATH` specifying `rev` — **skipped when the snapshot's SHA-256 equals `sync_state.last_uploaded_snapshot_digest` and step 2 merged nothing**, i.e. the cloud already holds exactly these bytes (this skip still records `last_synced_at`, same as an actual upload). The digest is always computed on the *uncompressed* snapshot (see "Compressed Upload / Legacy Fallback" below for why).
-   - If `rev` mismatch (409 → `SyncConflictException`), retry from re-download. `SYNC_MAX_RETRY = 3` bounds the
-     total number of attempts (2 retries after the first).
-6. On success, record `last_synced_at`, the uploaded snapshot's (uncompressed) digest, and **the revision the upload itself produced** (`CloudStorage.upload`/`create` return it). It must come from the write's own response, never a follow-up `metadata()` call: a second request could observe another device's newer write, and storing that revision would make the next sync skip a download whose contents were never merged.
+Everything below runs under `SyncRepository`'s `mutex`.
 
-Debouncing: Because every sync re-uploads the whole database, how often a local change triggers one is what decides the transfer volume. `SyncScheduler` therefore has two windows, both measured from the last change (a burst collapses into one sync):
+0. **Resume an interrupted send** (once step 1 has named the generation). If `ks_attempt` is set, the file it names
+   was written locally (and perhaps uploaded) but never committed. If it was created at most `KS_RESUME_MAX_AGE_MS`
+   (12 hours) ago by the creation time in its name, its saved file is decompressed and checked against the hash in its
+   name; if it matches, it is uploaded again under the same name and committed (step 4 of "Sending").
+   If the send is older than that (or dated in this device's future), the file is missing, its hash does not match, or
+   the record itself cannot be read, the device takes a **new sync identity** (new `ks_device_id`, `ks_last_seq = 0`): the outbox entries the attempt covered were never deleted,
+   so they are sent again under the new identity, and the old identity's file — whether or not it reached the cloud —
+   can only ever be applied harmlessly. A disk-corrupted file is never uploaded, and neither is an old one: uploaded
+   late under its old creation time, it would look old enough to garbage-collect at once, before a device that syncs
+   occasionally had listed it, and could be implied by a vector without having been folded. Resent under the new
+   identity, the same changes carry a fresh creation time. (The limit is below `KS_RECEIVE_STALE_MARGIN_MS`.) If the generation has changed since,
+   the attempt is simply dropped (the rejoin's full send covers it). With no attempt recorded, every saved file in the
+   data directory (`pending-<n>.db.gz`) is left over — by a crash between a commit and its deletion, or between clearing
+   a record and deleting its file — and is swept away; so are they whenever a new identity is taken, on joining and on
+   disconnecting. The sweep is best effort: a file that cannot be deleted is logged and left for the next sweep, and
+   never stops the step around it (only a recorded send is ever uploaded).
+1. **Read the pointer.** `metadata(keryx-sync.json)`; the file is downloaded only when its revision differs from
+   `ks_pointer_rev`.
+   - Neither the pointer nor a full `keryx.db.gz` exists (no file, or the stub) → this is the first device ("Joining") — unless this device has
+     already sent into its own generation (`ks_last_seq ≥ 1`: a first device interrupted before creating the
+     pointer), which then creates the pointer for that generation.
+   - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
+   - Its generation differs from `ks_generation` → rejoin ("Joining") — another device reset the cloud data.
+   - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
+   - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
+   - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
+     wrote a full database there, which is absorbed ("Migration").
+2. **List** `ks-<gen>-*` (`CloudStorage.list`, every page). A file carrying this device's own `<dev>` that it did not
+   write — a `seq ≤ ks_last_seq` whose name is not in `sync_applied`, or a `seq > ks_last_seq` that is not the
+   `ks_attempt` name — means the database was cloned (restored from a backup, or copied to another machine) and both
+   copies are writing as the same device: this device rejoins under a new identity. A delta of its own that a known
+   base covers is not counted (it may have been garbage-collected and still be listed for a while). After receiving,
+   a known base covering a delta of this device's identity above `ks_last_seq` means the same — a copy restored from a
+   backup older than the grace period sees the original's newer deltas only through the bases — and the device rejoins
+   before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
+   apply both.
+3. **Receive** (see "Receiving").
+4. **Send** (see "Sending").
+5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
+6. Record `last_synced_at`.
+
+A sync with nothing to do costs three requests (two `metadata` calls and one listing page) and no payload. The
+`keryx.db.gz` watch goes away with the rest of the
+pre-delta compatibility at v1.0.0. `SYNC_MAX_RETRY` now bounds
+only the retries of a revision-checked write (the pointer, the stub); delta and base names never collide.
+
+### Receiving
+
+1. **What to fetch.** Every listed delta whose name is not in `sync_applied`. Then, per device D, look for a `seq`
+   above `sync_cursor[D]` that is neither applied nor listed — a delta that was already garbage-collected. If a base
+   covers it, that base is fetched too, and the listed deltas it covers count as applied. What a base covers is read
+   from `ks_bases`; a listed base this device has never looked at is downloaded to find out. If no base covers it, the
+   gap is taken as the provider's listing not having caught up yet (Drive's and OneDrive's listings are eventually
+   consistent): the cursor stops below it, every other file is still merged (the merge is commutative), and the next
+   sync looks again. A known base that covers something this device lacks is fetched as well. A delta a base names
+   explicitly (`ks_covered`) counts as merged only when its own name is in `sync_applied`: the cursor proves only that
+   some file of each `(device, seq)` was merged, and a clone's duplicate of a `seq` below the cursor is a different
+   file, whose changes may be nowhere else.
+   - **Joining, or away too long.** When joining — and whenever `ks_received_at` is older than `KS_DELTA_GRACE_MS`
+     minus `KS_RECEIVE_STALE_MARGIN_MS` (one day, for listing delay and clock differences) — every listed base this
+     device does not know is fetched. A delta is garbage-collected only once it is that old (see below), so a device
+     that received within that time has seen every delta that can have gone; one that has not may have missed deltas
+     that left no gap behind (the last deltas of an identity that went quiet), which only the bases still hold.
+     `ks_received_at` is recorded only by a receive that left no gap, missed no file, and saw at least one base it
+     knows — so a joining device whose listing does not show the generation's base yet keeps looking for it.
+   - **Gone meanwhile.** A listed file whose download fails while `metadata` finds it absent (garbage-collected, the
+     listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it.
+2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
+   validated one at a time; the deltas, at most `KS_DOWNLOAD_CONCURRENCY` (4) at once, since a delta is small and its
+   round trips dominate the time. Once a file fails, no further download starts (those running finish) and the first
+   failure in name order is reported, as a one-by-one download would have stopped at it. A file that ends up in
+   nothing but a valid download is removed, cancellation included, and a valid one is kept only once every download
+   has ended.
+3. **Fold** the files into one temporary transport database with `ReduceSql` (per primary key, per field group,
+   last-write-wins — the same rules as the merge, without its local guards), so the merge runs once however many
+   files arrived.
+4. **Merge** with `DatabaseMerger.mergeTransport` in a single transaction (see "Merge"): `INSERT INTO sync_merging` first,
+   then `MergeSql.transport`, then the `sync_applied`/`sync_cursor` updates for every file merged and the
+   `ks_search_pending` registrations and `sync_index_pending`, then `DELETE FROM sync_merging`. The names `sync_applied` records include every
+   name a merged base lists explicitly, whether listed or not (garbage-collected meanwhile). Merging and recording what was merged
+   therefore commit together or not at all — a crash in between re-merges the same files next time, which the
+   merge's idempotence makes harmless.
+5. Right after the commit: `driver.notifyListeners(...)` for every synced table and `feed_fetch_state` (which the
+   feed identity step moves onto a canonical feed) — the merge wrote through its own
+   connection, so SQLDelight's flows must be re-triggered for the UI to reflect it, whatever happens next. Then
+   `ftsManager.indexMissing()`, which first recomputes `search_text` for `ks_search_pending` ("FTS5 Handling"),
+   `articles`' listeners once more (a search showing then finds the merged rows indexed), and `sync_index_pending` is
+   deleted. If indexing fails, the sync fails with a transient error and the key stays: the next sync — even one with
+   nothing to merge — runs `indexMissing()` again, notifies, and deletes the key.
+6. Names no longer listed are dropped from `sync_applied`; if one ever reappears, applying it again is harmless.
+   A name a known listed base lists explicitly stays — step 1 would otherwise take it as missing and fetch that base
+   again on every sync. This device's own deltas stay until a known base covers them, so a listing that does not show
+   a just-sent delta yet never makes it look like a clone's (step 2).
+
+### Sending
+
+1. **Build the delta** with `platform/DeltaExporter` (`commonMain`; the SQL is `domain/DeltaExportSql`, run over
+   `TransportConnections`' per-platform connection), which opens its own connection on a new, empty transport file
+   and `ATTACH`es the source database to it:
+   - **Ordinary delta** — inside one read transaction: `S = MAX(sync_outbox.seq)`, then the **current** row for
+     every key with an outbox entry `≤ S`, plus every row those rows reference (a feed's folder, an article's feed,
+     a `feed_tags` row's tag and feed), so the receiving merge never finds a referenced row missing. An article
+     with no `heavy` entry is written as a light row. A feed's `folder_id` / `folder_updated_at` are written from its
+     raw assignment (`ks_feed_folder_raw`) exactly as stored, not the resolved `feeds.folder_id`, since receivers rank
+     raw against raw; the folder it names is carried even when it is soft-deleted here. A raw value can name an id
+     this device holds no row for — an alias of a folder identity that a merge moved onto its canonical id, or one
+     only another device's file used (see "Merge") — and then the file also carries that id's identity: every folder
+     edge of its connected component in `ks_v2_edge`, and the folder rows this device holds in that component, so
+     the receiver can resolve it (check 9 accepts that). Besides these, an ordinary delta carries the identity edges recorded in the outbox up to `S` (`INSERT OR IGNORE`
+     into `folder_v2_edges` / `tag_v2_edges` / `feed_edges`), so an edge only a pre-delta merge brought, and a feed
+     edge this device discovered — in a merge or a refresh's redirect —, reaches the devices that receive just deltas;
+     an outbox holding only edges still yields a delta.
+     Because `S` and the rows come from one snapshot, any write
+     after it carries a `seq > S` and goes into the next delta.
+   - **Full send** (when joining) — from a `VACUUM INTO` copy, as the pre-delta upload did, so the live database's
+     read lock is held only for the copy; `S` is read from the copy too. Rows identical to the base just merged
+     (`EXCEPT`) are left out — a fresh device with an empty database sends almost nothing — and, after the
+     filtering, the rows the kept rows reference are added back (the feed of every kept article, the folder of
+     every kept feed — with an alias's identity edges and rows as above —, the tag and feed of every kept `feed_tags`
+     row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` and `ks_feed_edge` the merged
+     base does not carry is written to the edge tables, and counts as a row: a full send left with only edges is
+     still uploaded.
+2. **Record before uploading**: the file is named by the hash of the exporter's own output (never opened for writing
+   again — on Android that would add `android_metadata` and change its bytes), written compressed to the app's data
+   directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full)` is recorded. A file with no
+   rows at all — a full send whose every row the cloud already holds — is not uploaded: the outbox entries it covered
+   are deleted and `full_pending` cleared at once.
+3. **Upload** with `create(name)`. An "already exists" answer means the same file is there (same name, same
+   content), which counts as success.
+4. **Commit**, in one transaction: `DELETE FROM sync_outbox WHERE seq ≤ S`, `ks_last_seq = n`, add the name to
+   `sync_applied`, clear `full_pending` if this was the full send, clear `ks_attempt`. Then delete the saved file.
+
+Wherever this is interrupted, nothing is lost or doubled: unsent changes are still in the outbox, and a file that
+did reach the cloud is re-sent under the same name before the commit (step 0 of the flow).
+
+### Bases and Garbage Collection
+
+**When.** After sending, once the listed deltas no known base covers reach `KS_COMPACT_MIN_DELTAS` (100) files or
+`KS_COMPACT_MAX_DELTA_RATIO` (25%) of the largest listed base's size. Bases this device does not know are downloaded
+first — they may cover those deltas already — and the thresholds checked again. Any device may fold; two folding at
+once is safe. Folding is skipped on a metered network or under Data Saver / Low Data Mode, even for a manual sync
+(`NetworkUsagePolicy.compactionAllowed`), and may be cancelled at any point — a fold's delta downloads run
+`KS_DOWNLOAD_CONCURRENCY` at a time as in "Receiving", so when the network stops allowing the fold, the downloads
+already running finish (a few small files) and no further one starts. Nothing waits for a fold: a transient
+failure is logged and left to a later sync, while a corrupt or too-new input is reported like any other cloud file.
+
+**How.** Every base that no other base dominates, plus every listed delta none of them covers, is validated and
+folded with `ReduceSql` into a new base. A base is **never built from the local database**: the local merge skips
+rows its guards reject (a feed whose URL main holds under another id, an article whose feed main lacks, say), and a
+base built from it would silently drop them for every other
+device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>`, `n` one above this device's highest listed
+base. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
+gap — **counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
+(`ks_covered.created_at` against the base's `ks_meta.created_at` — the same cutoff a reader applies when it decides
+what the vector implies); `ks_covered` then drops a folded delta's name only when the extended vector implies it and
+the delta is known (`ks_covered.created_at`) to have been created by that cutoff — never a copy of a `(device, seq)` it
+folded more than one of — and keeps every other name (`TransportFiles.finalizeBase`). A younger name stays even where
+an input base's vector already reaches its `(device, seq)` (a clone's late duplicate, say): the new base's vector does
+not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
+`(device, seq)` created after the base's cutoff is not implied (see "Transport schema"), so to be implied without having
+been folded, a duplicate would have had to be created before that cutoff and stay invisible to every listing for the
+whole grace period — see "Delta sync measures a delta's age by the clock of the device that wrote it" in
+[known-issues.md](known-issues.md). The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
+extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; if any input fails validation, no base is built.
+
+**Garbage collection** keeps "no change is ever unreachable" true:
+
+- A delta may be deleted only once a base covering it exists (confirmed with `metadata` just before) and the delta
+  itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago — its `ks_covered.created_at`, or for a delta the
+  vector implies, the creation time in its name (`BaseCoverage.coveredBefore`) — so a device that syncs within a week catches
+  up from deltas alone, without downloading a base. (The delta's own age, not the base's: bases are rebuilt more often
+  than weekly on an active account, and a rule on the base's age would never let a delta go.)
+- A base may be deleted only while another base strictly dominates it (confirmed with `metadata` just before): created
+  no earlier (so the other's vector implies everything this one's does), a vector at least as high in every component,
+  every delta it names explicitly covered by the other too — a clone copy it lists must be listed by the other, not
+  merely implied —, no `(device, seq)` named by the other that this one's vector implies unless this one names it too
+  (naming a seq stops a base's vector implying any other copy of it, so the copy this one implies there would lose its
+  cover), and then more coverage, or for equal coverage a later creation time, or for an equal time too a greater
+  name. So two devices can never delete each other's bases.
+
+**Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
+thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
+
+### Joining, Reset, Disconnect
+
+- **Joining** (connecting, switching provider, a generation change, a detected clone): issue a new `ks_device_id`
+  and clear the cursors, `sync_applied`, the outbox and `ks_attempt` — in the same transaction, set
+  `sync_capture = (enabled 1, full_pending 1)`, so every write from then on is recorded. Then receive everything and
+  make the full send. The result is what the pre-delta "merge, then upload the whole database" produced.
+- **The first device** joins a new generation, uploads its full send as the first base, and only then creates the
+  pointer (`create`) — so whenever a pointer is visible, its base exists. That base, `b-<dev>-1`, covers the device's
+  own delta `1` through its vector (`ks_vector = {dev: 1}`) without a delta file of that number ever existing, so every
+  base is still the fold of the deltas it covers. A device that loses a concurrent pointer creation sees a different
+  generation on its next sync and rejoins; the base it sent is never pointed at.
+- **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
+  full state as its base (as the first device does), then replace the pointer with a revision check. A revision mismatch (another device reset
+  first) aborts and re-reads the pointer. The old generation's files are left in place as an archive. Every other
+  device sees the new generation and rejoins, sending its own full state — so data only another device held comes
+  back, as it did when other devices merged the re-created file before. Once the pointer is replaced, a pre-delta
+  `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data").
+- **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
+  recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
+  and every saved pending file (the best-effort sweep of step 0) are cleared. `ks_search_pending` and `ks_search_awaiting_body` stay — they belong to the local search index.
+  `ks_feed_folder_raw` stays too, on a disconnect as on joining: it is this device's data — each feed's folder
+  assignment, which `feeds.folder_id` is resolved from and the next full send carries — not a record of the files
+  merged, so a new generation's files are ranked against the same value this device sends.
+  The teardown runs to completion even if its caller is cancelled (`CloudConnectionService.tearDown`, under
+  `NonCancellable`), and a new authorization clears the same state again before its credentials are saved
+  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. A
+  teardown cancelled or cut short by the process ending after the tokens were deleted would otherwise leave
+  `ks_generation` and `ks_last_seq ≥ 1` behind, and the first sync against the next provider's empty folder would
+  take the "no pointer, own generation already sent into" branch — create a pointer to the old generation without
+  ever sending a full base — so this device's data would never reach the new provider.
+
+### Validating Cloud Files
+
+Every downloaded delta, base or pre-delta database passes these checks, in order, before any of it is merged —
+including the inputs of a fold. One failure, and nothing from that sync is merged. Checks run read-only on the
+temporary file.
+
+| # | Check | On failure |
+| --- | --- | --- |
+| 1 | Name matches the pattern | Not ours — ignored |
+| 2 | Download completes | Transient; retried next sync |
+| 3 | gzip decompresses (capped at `MAX_SYNC_DB_SIZE_BYTES`), the SQLite header, the hash in the name (a pre-delta database has no hash in its name) | Any of these failing → downloaded once more in the same sync; failing again → corrupt |
+| 4 | `user_version` | Newer than this build → `SchemaVersionException` (at `keryx.db.gz`, an empty file of `user_version` 1000 is the stub, recognized before this check; any other newer version, 1000 with tables included, is this failure) |
+| 5 | Expected tables and columns for that version (`TransportSchema`; `MergeSchema` for a pre-delta database). A transport file's expected tables must have exactly the expected columns: a writer that adds a column bumps the transport version, so an extra column at the same version is a broken file, which a fold would otherwise drop without a word. A pre-delta database, a full local database with device-local columns of its own (`search_text`, say), is checked for missing columns only. Tables the expectation does not name are allowed | Missing (or, in a transport file, extra) → corrupt. No expectation registered for the version → undetermined, treated as transient (never answered with a reset) |
+| 6 | An older version is migrated up (`TransportSchema` migrations; `KeryxDatabase.Schema.migrate` for a pre-delta database) | An SQLite error while migrating → corrupt |
+| 7 | Types and value ranges, by a query generated from the expected schema: ids are non-empty text, stamps are integer or NULL, booleans are 0 or 1, NOT NULL columns hold no NULL | Any violating row → corrupt |
+| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a base's `ks_vector`/`ks_covered` types | Corrupt |
+| 9 | References are closed: every feed's folder, every article's feed, every `feed_tags` row's tag and feed is in the same file. In a transport file, a feed's folder may instead reach a folder row of the file through the file's folder edges (`folder_v2_edges`, either direction, transitively) — an alias of a folder identity, carried with its identity (see "Sending"). The identity edge tables (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`) are not checked for references: an edge means something without its rows | Corrupt |
+
+"Corrupt" is `CloudDataIncompatibleException`, handled as before: automatic syncing is suspended, and the
+notification center offers a reset (a new generation). A reset recovers even the corrupt file's content as long as
+the device that wrote it still exists, since every device re-sends its full state. A corrupt file is never skipped:
+skipping it would lose its changes without a word.
+
+Check 7 exists because SQLite does not enforce column types. A text value in a stamp column compares greater than
+every number, so it would win every last-write-wins comparison from then on — and once in the local database, the
+generated SQLDelight code's `getLong` would throw when reading it, crashing the app. It applies to pre-delta
+databases too, which the pre-delta merge never checked.
+
+Validation and merge failures are classified inside `DatabaseMerger`/`SyncRepository` and returned as `Result.Err`
+(`CloudDataIncompatibleException`, `SchemaVersionException`, or a transient `CloudStorageException`); only
+`CancellationException` propagates. What validation cannot catch is a well-formed file whose content is logically
+wrong — a bug in the writing device; the hash only proves the file is what was uploaded.
+
+### Debouncing
+
+How often a local change triggers a sync decides how many delta files are written, so `SyncScheduler` keeps two
+windows, both measured from the last change (a burst collapses into one sync):
 
 - **Structural changes** (subscribe/unsubscribe, rename, folders, tags, global settings, a single-feed refresh) call `scheduleSync()` and sync after `SYNC_DEBOUNCE_MS` (5 seconds).
 - **Reading-state changes** (read/unread, star, mark-all-read) arrive one by one while reading, so they call `scheduleDeferredSync()` and wait for `DEFERRED_SYNC_DEBOUNCE_MS` (5 minutes) of quiet instead. A structural change arriving meanwhile shortens the wait to the 5-second window, and carries the reading-state changes with it.
-- `SyncRepository.flushPendingSync()` syncs at once if anything is still pending, and is called when the app leaves the foreground: Android's `MainActivity.onStop` (not on a configuration change), the iOS scene entering the background (inside a background task), and the desktop window being hidden to the tray — Compose desktop and the native macOS app alike. Quitting the desktop app does not wait on the network for it; the next launch's startup sync uploads what is pending. It first waits out a sync already in flight (which cleared the pending flag when it started), so the caller's background grace period covers that upload too. Before that, it waits — for at most `LOCAL_WRITES_FLUSH_WAIT_MS` (10 seconds) — for local writes still queued off the caller's thread (a read/unread or star change, a global-setting change, a feed-list action such as unsubscribing or moving a feed), counted in `PendingLocalWrites`: such a write schedules its sync only once it runs, so a change made just before leaving would otherwise find nothing pending yet.
-- On Android and iOS the flush goes through `flushOnLeavingForeground()`, which skips an exit the app caused itself: `BrowserOpener` marks its launch (`ExternalAppLaunch`) and the next exit consumes the mark, so reading an article in the browser does not upload the database once per article. The mark is cleared whenever the app is back in front. The changes stay pending for the long window, the next sync, or the next real exit.
-- Any sync that runs first — a refresh cycle's, a manual one — picks the pending changes up too: an "unsynced changes" flag is cleared as a sync starts (its snapshot includes them) and restored on every exit but success — an error result, an exception or a cancellation (iOS cancels the refresh cycle's sync on backgrounding) — and a debounce window that expires with the flag already cleared does nothing.
+- `SyncRepository.flushPendingSync()` syncs at once if anything is still pending, and is called when the app leaves the foreground: Android's `MainActivity.onStop` (not on a configuration change), the iOS scene entering the background (inside a background task), and the desktop window being hidden to the tray — Compose desktop and the native macOS app alike. Quitting the desktop app does not wait on the network for it; the next launch's startup sync sends what is pending. It first waits out a sync already in flight (which cleared the pending flag when it started), so the caller's background grace period covers that upload too. Before that, it waits — for at most `LOCAL_WRITES_FLUSH_WAIT_MS` (10 seconds) — for local writes still queued off the caller's thread (a read/unread or star change, a global-setting change, a feed-list action such as unsubscribing or moving a feed), counted in `PendingLocalWrites`: such a write schedules its sync only once it runs, so a change made just before leaving would otherwise find nothing pending yet.
+- On Android and iOS the flush goes through `flushOnLeavingForeground()`, which skips an exit the app caused itself: `BrowserOpener` marks its launch (`ExternalAppLaunch`) and the next exit consumes the mark, so reading an article in the browser does not write one delta per article. The mark is cleared whenever the app is back in front. The changes stay pending for the long window, the next sync, or the next real exit.
+- Any sync that runs first — a refresh cycle's, a manual one — picks the pending changes up too: an "unsynced changes" flag is cleared as a sync starts (its delta includes them) and restored on every exit but success — an error result, an exception or a cancellation (iOS cancels the refresh cycle's sync on backgrounding) — and a debounce window that expires with the flag already cleared does nothing.
 - The refresh itself (`FeedRepository.refreshFeeds`, only ever run inside a `RefreshCycleRunner` cycle) schedules no sync. A refresh-then-sync cycle syncs right after it; the startup sync-then-refresh cycle has nothing after its refresh, so it schedules one short-window sync (`scheduleSync()`) for what the refresh wrote.
 - A read/unread or star call that changes nothing (re-opening an already-read article) writes nothing and schedules nothing: the single-row updates are guarded on the state changing, so `read_at` / `starred_at` are stamped only by a real change. Last-write-wins therefore never lets merely re-opening an article beat another device's later "mark unread" — the unread state stays.
 
-Deferring a change never loses it, even when the sync that would have sent it fails or is cancelled: the next sync of any kind finds it in the snapshot (see "Skipping Unchanged Transfers" below). Only how soon other devices see it changes.
+Deferring a change never loses it, even when the sync that would have sent it fails or is cancelled: the next sync of any kind finds it in the outbox (see "Sending" above). Only how soon other devices see it changes.
 
 ### Sync Progress Feedback
 
@@ -70,64 +522,18 @@ snapshot, a plain boolean). Every transition happens inside the same `mutex` `sy
 already hold, so a sync queued behind another never observes a stale phase left by the one ahead of it, and the
 `finally` inside that lock always resets to `IDLE` on the way out — success, a classified `Result.Err`, or an uncaught exception alike.
 
-The phases map onto the steps above: `CHECKING` for each retry loop's `metadata()` round trip (step 1),
-`DOWNLOADING` for the `download()` call in step 2, `MERGING` for the decompress-and-`DatabaseMerger.merge()`
-portion of step 3, `INDEXING` for `ftsManager.indexMissing()` (also step 3), `PREPARING` for building the
-upload snapshot (step 5's `VACUUM INTO` + digest + gzip), and `UPLOADING` for the `create`/`upload` call itself
-(also step 5). `resetCloudData()` adds one phase of its own, `ARCHIVING`, for `archiveCloudDb()`'s rename (or
-delete-fallback), before it too reaches `PREPARING`/`UPLOADING` via `createFresh()`.
+The phases map onto the steps above: `CHECKING` for the pointer/stub `metadata()` calls and the listing (steps 1–2),
+`DOWNLOADING` for fetching cloud files (receiving, and a fold's inputs), `MERGING` for validation, folding and
+`DatabaseMerger.merge()`, `INDEXING` for the `search_text` recomputation and `ftsManager.indexMissing()`,
+`PREPARING` for building a delta or base (`DeltaExporter`, `ReduceSql`, compression), and `UPLOADING` for the
+`create` calls and the pointer/stub replacement. `resetCloudData()` goes through `PREPARING`/`UPLOADING` for its new
+generation's base; `ARCHIVING` is used while the pre-delta file is archived and the stub put in its place.
 
 An `AUTOMATIC` sync skipped by `autoSyncSuspended` never enters `trackSync` at all (see "Automatic-Sync
 Suspension" below), so `syncPhase` stays `IDLE` for its entire (instant) duration — consistent with that skip
 not spinning the sync spinner either. There is no byte-level progress (no phase reports a fraction downloaded
 or uploaded) — `CloudStorage`'s `download`/`upload`/`create` take no progress callback, so a phase is the
 finest granularity available without changing that interface across all three providers.
-
-### Compressed Upload / Legacy Fallback
-
-`CLOUD_DB_GZ_PATH` (`/keryx.db.gz`) is the only path this app ever writes to. `CLOUD_DB_PATH` (`/keryx.db`, the format every version before this feature wrote) is **read-only** and consulted only when the compressed file does not exist remotely yet (step 1a above) — a cloud this device has not synced to since compression was added, or one no device has written to since. Once `CLOUD_DB_GZ_PATH` exists, the legacy file is never read again, and it is never deleted, renamed, or overwritten by this app — see "Resetting (Archiving) Cloud Data" below for why a reset does not touch it either.
-
-Real-DB measurement (a 3,671-article, 21.4 MB snapshot, gzip level default via `java.util.zip.GZIPOutputStream`): **3.47 MB uploaded, an 84% reduction**, compressed in ~0.3s. `platform/Gzip` streams both directions file-to-file (matching the discipline in the "database is never held in memory" bullet above), so this does not reintroduce a whole-payload allocation.
-
-The upload-skip digest (step 5) is deliberately computed on the **uncompressed** snapshot, never the compressed bytes. `GZIPOutputStream` embeds a timestamp in its header, so compressing byte-identical input twice does not produce byte-identical output — hashing the compressed file would make the skip check fail to fire even when nothing changed. Hashing the content that is actually invariant (the plain snapshot) is what makes the skip check work (see "Skipping Unchanged Transfers" below); compression sits downstream of that decision, not inside it.
-
-**This fallback is deliberately temporary**, scoped to the 0.x period (before v1.0.0), and planned for removal at
-v1.0.0 — `CLOUD_DB_PATH`, the legacy-fallback branch in `syncLocked()`, and the corresponding tests are all deleted
-in that release, not deprecated in place, once every device is expected to have upgraded past a `.gz`-unaware build.
-
-Until then, it carries one accepted, narrow risk:
-
-- **A one-way silent divergence** can occur between a `.gz`-aware device and one still running a pre-compression
-  build against the *same* cloud connection. The old build keeps reading and writing only `CLOUD_DB_PATH`; once a
-  `.gz`-aware device migrates a shared cloud, the old build's subsequent writes to the now-frozen legacy file are
-  never seen by any `.gz`-aware device — and neither side's sync ever fails or reports it (both report success).
-- **This is accepted, not engineered around**, because it only matters for a user deliberately running two different
-  app vintages against the same connected account at once — an unusual, transitional-only scenario — and the whole
-  fallback mechanism it depends on is retired at v1.0.0 anyway.
-- It is **not** a risk between two devices both past this release, and **not** a risk for a single-device user at
-  any point.
-
-### Skipping Unchanged Transfers
-
-The background loop syncs on a timer, so the overwhelmingly common case is that neither side changed since last time. Both halves of the cycle are therefore conditional, and a sync in that state costs **one metadata request and zero payload bytes**:
-
-- **Download** is skipped on an unchanged revision (step 2). Because step 6 records the revision the upload produced, a device that is the only writer recognises its own uploads and never downloads them back.
-- **Upload** is skipped when the freshly built snapshot hashes to the same digest as the last uploaded one *and* no merge happened this cycle (step 5). A merge is always followed by an upload even if nothing else changed locally, because last-write-wins can leave the local DB holding rows the cloud lacks.
-
-Comparing the snapshot's own content is what makes skipping safe: a local edit cannot hash to the previous digest, so no change is ever silently dropped — which is also why deferring a reading-state change (see "Debouncing" above) only delays it. The opposite misjudgement — treating identical data as changed — merely uploads, exactly as before. Dropping `sync_state` from the snapshot (step 5) is what makes the digest stable: `last_synced_at` is rewritten on every successful sync, so leaving it in would change the bytes every cycle and the check could never fire. That table is device-local by design (see [db-schema.md](db-schema.md)) and appears in neither `MergeSql` nor `DatabaseMerger`'s expected schema, so no receiving device ever reads it out of the uploaded file.
-
-The digest is stored in `sync_state`, which is itself excluded from the upload — so it is per-device state, and a device that has never uploaded simply finds no digest and uploads.
-
-Both markers describe **one provider's file**, so `clearSyncFailureState()` clears them alongside the failure state when a connection is disconnected or switched (`SettingsViewModel.disconnect()`/`switchTo()`). Each provider's revision is an opaque string in its own format, so a stale one would in practice never match the next provider's — but a match would skip a download that was never merged, and that is not a risk worth leaving to chance. Reconnecting to the same provider re-establishes both on the first sync.
-
-The clear runs **under the same mutex `sync()` holds**. This is why `updateAutoSyncGate()` / `emitErrorNotification()`
-are also called inside that lock rather than after it: all four fields the clear touches (the revision, the digest,
-`lastSyncError`, `autoSyncSuspended`) are written by a sync too. Without the shared lock, a sync already in flight
-could finish *after* the disconnect and restore the markers describing the provider that was just torn down —
-reintroducing exactly the skipped-download-never-merged case the clear exists to prevent. The cost is that
-disconnecting waits out an in-flight sync (bounded by the HTTP timeouts) —
-`SettingsViewModel.disconnecting` covers this whole wait, so the cloud-sync tab shows "disconnecting…" for it
-rather than looking stuck — which is the correct ordering anyway.
 
 ### Automatic-Sync Suspension
 
@@ -152,8 +558,9 @@ Nothing about the reset/notification UI is affected by the gate: the notificatio
 
 ### Network Gate (Metered Networks and Data Saver)
 
-A second `AUTOMATIC`-only gate sits beside the one above. An automatic sync uploads a snapshot of the
-whole database, so on a phone it would spend mobile data on every few mark-as-read taps. The OS
+A second `AUTOMATIC`-only gate sits beside the one above. Deltas are small, but a sync can still move large files —
+a join's full send, a base to catch up from, a fold — so automatic syncing on a phone still waits for an
+unmetered network by default, as it did when every sync uploaded the whole database. The OS
 reports two signals through `platform/NetworkConditionMonitor` (an interface obtained from the
 `platformNetworkConditionMonitor()` expect, as a `core/NetworkCondition(metered, dataSaver)` flow):
 whether the current network is **metered** (Android: the default network lacks
@@ -190,9 +597,8 @@ was deferred while it ran (a generation counter tells), since that deferral cove
 upload. Automatic syncing becoming suspended (`autoSyncSuspended`) and `clearSyncFailureState()`
 (disconnect / switch) drop it too; a deferral racing a disconnect never raises the flag.
 
-Like `autoSyncSuspended`, the deferral is **in-memory**: there is no queue of pending changes to
-remember, because the next sync that is allowed uploads the whole database and so carries every change
-made in the meantime. The waiter only covers the time the process stays alive; Android additionally
+Like `autoSyncSuspended`, the deferral is **in-memory**: the pending changes themselves are already
+persisted in `sync_outbox`, so the next sync that is allowed sends every change made in the meantime. The waiter only covers the time the process stays alive; Android additionally
 hands the deferred sync to a `WorkManager` job that waits for a network the sync is allowed on (an unmetered one, unless the user opted in to syncing on a metered one), so it also happens
 after the app is closed (see "Deferred sync" in [background-update.md](background-update.md)). On iOS a
 deferral left by a closed app is picked up by the next background refresh or foreground sync that the
@@ -204,54 +610,284 @@ stops it.
 
 ## Merge (`DatabaseMerger` + `MergeSql`)
 
-Downloaded DB is attached as `cloud` and merged table-by-table via timestamp comparison.
+The folded transport file (or a validated pre-delta database) is attached as `cloud` and merged table by table.
+A transport file goes through `DatabaseMerger.mergeTransport`: `KeryxDatabase.Schema.migrate` is never run on it, its
+`user_version` is checked against `TransportSchema.VERSION` (an older one is migrated by `TransportFiles.prepareForMerge`),
+and the ambiguous `SQLITE_ERROR` case of the classification below is checked against the transport schema
+(`TransportFiles.schemaMatches`) instead of `MergeSchema`. `merge` keeps the pre-delta mode for the migration.
 
 > [!IMPORTANT]
-> SQLDelight's JVM `JdbcSqliteDriver` opens a new connection per statement for file DBs. Therefore, executing `ATTACH` through the driver makes it invisible to subsequent merge statements (`no such table: cloud.*`). The merge is done on a **single dedicated JDBC connection** in `platform/DatabaseMerger`: attach → version check → merge (transaction) → detach.
+> SQLDelight's JVM `JdbcSqliteDriver` opens a new connection per statement for file DBs. Therefore, executing `ATTACH` through the driver makes it invisible to subsequent merge statements (`no such table: cloud.*`). The merge is done on a **single dedicated connection** in `platform/DatabaseMerger`: attach → version check → merge (transaction) → detach.
+
+**Conditions every merge rule must meet**, so that the guarantees in "Design Philosophy" (no data lost, the same data and
+display on every device) hold for any statement added or changed:
+
+- Every synced column belongs to exactly one field group with one stamp (or an explicit OR rule); a column in no group
+  changes only through an explicit fold rule (`RowFold`: the earliest `created_at`, an article's latest `cached_at` /
+  `updated_at`, the greatest non-NULL `v2_id`), and one with neither diverges between devices. The identity merge
+  moves a row's id, and the references it rewrites (`feed_tags.feed_id` / `tag_id`, `articles.feed_id`), onto the
+  canonical id; that is not a fold rule, so every other column that has no fold rule — a `UNIQUE` one such as
+  `feeds.url`, or a reference that is a value such as a feed's folder assignment — still needs its field group.
+- The tie rule is a total order on values (`SyncLww`), so arrival order never decides the result.
+- A statement that drops, folds or re-keys rows moves their children (articles, `feed_tags`, fetch state, raw folder
+  assignment) first.
+- Folding (`ReduceSql`) and garbage collection obey the same rules, so a fold equals the files it replaces.
+- A derived cache (`feeds.folder_id`) is computed from synced state alone, and a displayed name or its numbering
+  derives from synced data only.
 
 Merge SQL (`MergeSql`) key points:
 
-- **Explicitly specify columns** (avoid `SELECT *` which can cause column count mismatch on schema differences).
-- **A tie goes to the cloud, in every statement.** When both sides carry the same timestamp, the cloud side's
-  value is adopted (`>=` on the cloud side). The cloud holds a single file at any moment, so every device adopting
-  its value on a tie converges — whichever provider is used, and even with an older app version on another device.
-  Letting the local side win would leave two devices that stamped different values in the same millisecond each
-  keeping, and re-uploading, their own value forever. A tie with identical values rewrites the same values, which
-  is harmless. A device's own write always stamps above what its row already holds (see "Design Philosophy" in
-  [db-schema.md](db-schema.md)), including a stamp a merge just brought in, so a tie only ever arises between
-  writes made independently on two devices — never between a merged value and a later local edit.
-- feeds / tags / folders / global_settings: last-write-wins (including logical deletion). However, the `ON CONFLICT` in the feeds statement **does not handle user-edited fields (`folder_id` / `sort_order` / `custom_title` / `deleted_at`) at all** (delegated to dedicated statements below). This prevents these fields from being overwritten just because the content is newer.
-  The `ON CONFLICT` only handles content fields (url/title/description/etag etc. + `updated_at`).
-  feeds are matched **`id`** so feed ids must be deterministically generated from `url` as **UUIDv5** at subscription time (`IdGenerator.feedId`), ensuring the same feed has the same id on all devices — otherwise the URL collision guard below would skip independently-subscribed duplicates and they'd never converge (and article ids derived from `feed_id` would also diverge). See `feeds` section in [db-schema.md](db-schema.md) for details.
-- articles: Read (`read_at`) / star (`starred_at`) are last-write-wins, `content` is OR merge (`COALESCE(c.content,
-  l.content)`); `summary` is *not* independently OR-merged — once either side has a non-NULL `content`, `summary` is
-  dropped to NULL rather than carried over, since it's dead weight once `content` covers the same text (see
-  `ArticleRepository.prepareParsed`) and a merged row that ends up with `content` must not resurrect a stale
-  `summary` left over on either side; `cached_at` takes the newer of the two when both sides have a value, else
-  whichever side has one. `search_text` is not
-  recomputed — the merge selects whichever side's already-stored `search_text` matches the winning `content`/`summary`
-  (a `CASE` on which side's `content` is non-NULL). Deletion is last-write-wins on `deleted_at` / `deleted_updated_at`
-  (field-specific, like read/star), so a cache-cleanup soft-delete propagates instead of being resurrected from the
-  cloud; a star newer than the deletion revives the article (`deleted_at` → NULL). `upsert` (feed refresh) never
-  writes `deleted_at`, so a refresh cannot revive a deleted article.
-  Articles are matched **`id`** so article IDs must be deterministically generated from `(feed_id, guid)` as
-  **UUIDv5** (`IdGenerator.articleId`), ensuring the same article has the same ID on all devices — otherwise the
-  guid collision guard below would skip independently-fetched duplicates and read-state would never propagate. See
-  `articles` section in [db-schema.md](db-schema.md) for details.
-- feed_tags: last-write-wins. Only imported if the referenced feed exists in main (FK protection). The tag is
-  resolved more leniently than the feed: if the cloud's `tag_id` also exists **and is alive** in main
-  (`mt.deleted_at IS NULL`), it's used as-is; otherwise the tag is looked up **by name** against `main.tags` via a
-  join through `cloud.tags` (so two devices that created the same tag name independently, with different ids, still
-  converge on one tag) — a row whose tag resolves to neither is skipped.
-- **feeds user-edited fields are merged independently via dedicated statements using field-specific timestamps** (same design as `read_at` / `starred_at` for articles, separated from row-level `updated_at` = content refresh update):
-  `mergeFeedFolderId` (`folder_id` / `folder_updated_at`), `mergeFeedSortOrder` (`sort_order` / `sort_order_updated_at`), `mergeFeedCustomTitle` (`custom_title` / `custom_title_updated_at`), `mergeFeedDeletedAt` (`deleted_at` / `deleted_updated_at`). All use NULL-aware comparison (`c.<ts> IS NOT NULL AND (main is NULL or cloud is the same age or newer)`), satisfying: propagation not blocked by refresh, local preserved if newer, a tie going to the cloud (see above). `folder_id` is resolved by the dedicated statement, in four branches: NULL outright if the cloud's own referenced
-folder isn't alive in `cloud.folders` (`deleted_at IS NULL`); else the cloud's `folder_id` as-is if that folder is
-alive in `main`; else a same-name lookup joining `main.folders`/`cloud.folders` (both sides' `deleted_at IS NULL`);
-else NULL. It is not included in feeds INSERT. `sort_order` / `custom_title` / `deleted_at` remain in feeds INSERT for initial value propagation (only excluded from `ON CONFLICT`).
-- `NOT EXISTS` / `EXISTS` guards skip colliding rows (same URL, different ID, etc.) so UNIQUE / FK violations do not fail the entire transaction.
-- `MergeSql.all` application order:
-  `updateFoldersByName, insertFolders, feeds, mergeFeedFolderId, mergeFeedSortOrder, mergeFeedCustomTitle, mergeFeedDeletedAt, updateTagsByName, insertTags, articles, feedTags, globalSettings`.
-  `folders` is before `feeds` (for `feeds.folder_id` FK), and the four `mergeFeed*` are after `feeds` (and `insertFolders`) (so main has both feed rows and folder rows before resolution).
+- **Explicitly specify columns**, and only columns present both in the transport schema and in a pre-delta database
+  migrated to the current schema, so one statement set (`MergeSql.all`) serves deltas, bases and the migration. A
+  transport file's merge (`MergeSql.transport`) runs three more statements first, which add its edge tables
+  (`folder_v2_edges`, `tag_v2_edges`) to `main.ks_v2_edge` and its `feed_edges` to `main.ks_feed_edge`; a pre-delta
+  database has no edge tables, and its rows' `v2_id` — set by the migration's re-key — carry the same tag/folder
+  edges, while its feed URL collisions are observed by the feed identity step like any file's.
+- **Identity edges are recorded in every merge**: before anything else, the `(v2_id, id)` of every cloud tag or folder
+  row that carries a `v2_id`, and of main's own rows (again at the very end, for a `v2_id` the merge brought in) — all
+  `INSERT OR IGNORE` into `ks_v2_edge`. The identity step below reads them.
+- **A tie is decided by value, in every statement.** When both sides carry the same stamp, the group whose
+  normalized values compare greater wins. Precisely (`SyncLww`), each version of a field group gets the rank row
+  value `(stamp IS NOT NULL, COALESCE(stamp, 0), c1 IS NOT NULL, COALESCE(c1, 0), c2 IS NOT NULL, COALESCE(c2, 0),
+  …)`, where `c1, c2, …` are every column of the group — its stamp column, then its values — and the two ranks are
+  compared with SQLite's row-value `>` (BINARY collation). A version replaces the other only when its rank is
+  strictly greater. So a stamped version beats an unstamped one (NULL means "no such event"), the greater stamp wins,
+  and at an equal stamp the values decide in column order: NULL lowest, then SQLite's own ordering (integers
+  numerically and below text, text byte by byte). Every element is non-NULL, so the comparison is never NULL, and
+  identical versions never replace each other. Every group has exactly one stamp; an article's
+  body group puts two elements in front of all of these (below). The pre-delta rule ("a tie goes to the cloud") converged only because the
+  cloud held a single file; with deltas, devices merge files in different orders, and a side-based rule would let
+  that order decide. A device's own write always stamps above what its row already holds (see "Design Philosophy"
+  in [db-schema.md](db-schema.md)), so a tie only arises between writes made independently on two devices — in the
+  same millisecond, or at different times when both clocks run behind the stamp they already held (each then stamps
+  `previous + 1`).
+- **Duplicates inside `cloud` are folded onto one id.** A folded file can hold two rows of one feed (the same
+  `url` under different ids) or of one article (the same `(feed_id, guid)` under different ids) from different
+  devices. The feed identity step records the first as an edge and reads the cloud side folded onto canonical ids —
+  one row per canonical feed id and per canonical article id, by the ordinary per-group rules — so every statement
+  after it matches rows by id alone and never has to pick one of two rows. (Tag and folder names are no
+  longer unique keys: their ids derive from the creation-time name, so independently-created same-named rows converge
+  to the same id, but renames can leave different ids sharing the same current name. The UI numbers such rows.)
+- **Rows absent from `cloud` mean nothing.** A delta holds only some rows; the statements whose outcome depends on a
+  referenced row (`feedTags`' tag resolution, the pre-delta merge's "a folder main can resolve nowhere → NULL") get
+  the same answer as before because every delta carries the rows its rows reference, or for a folder alias the
+  identity edges leading to one (checked by validation step 9). A feed's resolved folder never reads `cloud` at all:
+  it depends only on main's final raw assignment, identity map and folder state.
+- feeds / tags / folders / global_settings: last-write-wins (including logical deletion). The `ON CONFLICT` in the
+  feeds statement handles only content fields (url/title/description/… + `updated_at`); the user-edited fields are
+  merged by dedicated statements using their own stamps: `mergeFeedFolder` (`folder_id` / `folder_updated_at`),
+  `mergeFeedSortOrder`, `mergeFeedCustomTitle`, `mergeFeedDeletedAt`.
+  **A feed's folder assignment is stored raw.** `ks_feed_folder_raw` holds each feed's raw assignment — the folder id
+  and stamp as the winning version wrote them, whether or not that folder is alive here — and is the source of
+  truth: every local move writes it (`feeds.updateFolder` / `updateFolderAndSortOrder`, including the moves out of
+  a deleted folder), every file carries it as stored (see "Sending"), and `mergeFeedFolder` ranks the incoming raw
+  version against the stored raw one by `SyncLww.FEED_FOLDER` and records the winner — raw against raw, exactly as
+  `ReduceSql`'s fold ranks them, so every merge order and every fold picks the same winner. **A raw value is never
+  rewritten**: not mapped onto a canonical id when the merge moves a folder identity ("Identities of tags and
+  folders" below), not replaced by NULL when it names a folder this device holds no row for. A tie between two
+  assignments with the same stamp is settled by their folder id values, so if a value could change after it was
+  written — by a re-key here, or by being mapped in a merge but not in a fold — one device or one fold could compare
+  different values than another and keep a different winner. The one exception is a pre-delta file (never folded):
+  a reference there to a folder with neither a row in main nor an entry in `ks_id_remap` — an older build's orphan —
+  is recorded as NULL, since no later send could carry anything for it. `feeds.folder_id` / `folder_updated_at` are
+  a cache derived from the raw row by the view `ks_feed_folder_resolved` — the raw folder id mapped one hop through
+  `ks_id_remap` (so an alias names its identity's canonical folder), while that folder exists and is alive, else
+  NULL, with the raw stamp — which schema triggers write into `feeds` whenever a raw row changes, a folder is
+  inserted, deleted or revived, or a folder entry of `ks_id_remap` is added, changed or removed, in the same
+  statement, whoever writes: the merge (its `folders` statements, the identity step and `mergeFeedFolder`), a local
+  move, a folder's deletion or its reactivation by name. The resolved value therefore depends only on the final raw
+  assignment, the identity map and the folder state — a folder deleted by one file and revived by a later one puts
+  its feeds back, in any order — and never names a folder that does not exist, so it cannot violate the foreign key.
+  A feed's fetch state (`feed_fetch_state`) is device-local and never merged.
+  feeds are matched by **`id`**, which is deterministically generated as **UUIDv5** from the `url` a feed was first
+  subscribed at (`IdGenerator.feedId`), so the same feed subscribed on two devices has the same id; a feed whose URL
+  a permanent redirect changed keeps its id, and the feed identity step below brings it together with a feed
+  subscribed anew at its URL.
+- **tags / folders: per-field last-write-wins**, like feeds: name (`name_updated_at`), color (`color_updated_at`,
+  tags), sort order (`sort_order_updated_at`) each by its own stamp; `updated_at` stamps creation, deletion and
+  reactivation. Two devices changing different fields of the same tag both keep their change. Rows are matched by
+  **id only** — a tag's or folder's id is derived from its creation-time name (`IdGenerator.tagId` /
+  `IdGenerator.folderId`; the v2→v3 migration re-keyed the existing rows once), so the same name created
+  independently on two devices converges into one row through the ordinary per-field merge. A row whose id main
+  does not hold is inserted as-is: a name main holds under another id (two renames that landed on one name) is
+  allowed through, so same-named rows coexist and the UI numbers them. One intended consequence of the
+  name-derived id, matching feeds' "the same URL is the same feed": a tag renamed on one device and the same name
+  created afresh on another before the first sync are ONE row after the merge, and the name is decided by
+  `name_updated_at` — so the creator of the name may see it change to the rename ("Work" renamed to "Job" on one
+  device, "Work" created on another: one tag named "Job" everywhere).
+- **Identities of tags and folders (every merge).** A tag or folder re-keyed by the v2→v3 migration keeps its
+  pre-upgrade id in `v2_id`; a row created afterwards has NULL. Two devices that shared a v2 id derive different
+  name-derived ids if they renamed that row differently before upgrading, and an id-only match would keep both.
+  `V2IdentitySql` therefore runs first in every merge — delta, base and pre-delta — once the edges above are
+  recorded, for folders and then tags:
+  1. **The identity.** The edges of `ks_v2_edge` (plus the moves of `ks_id_remap`, which normally duplicate them)
+     form an undirected graph; the ids it connects — two row ids sharing a `v2_id`, transitively — are one identity.
+     A row id is one node whatever row carries it, so rows sharing an id are trivially the same identity.
+  2. **The canonical id** is the smallest (byte-wise) row id of the identity: of the ids the edges name as row ids
+     and the ids of the rows on either side; a pre-upgrade id is never one. It depends only on the set of edges
+     this device has seen — not on the order files arrived in, how they were folded, or what one file happens to
+     contain. Edges are never deleted, so the canonical id only ever moves to a smaller id, and every device ends
+     on the same one once it has seen the same edges; full sends and bases carry every edge and a delta carries the ones recorded since, so every device
+     eventually does.
+  3. **The cloud side** is read, not rewritten: its rows are mapped onto their canonical ids and folded into one row
+     per id by the ordinary per-group last-write-wins (`created_at` the earliest, `v2_id` the greatest), into a temp
+     table the per-field merge reads; `feedTags` maps the cloud's tag references through the same map, and links to
+     aliases of one tag fold into one link per `(feed_id, tag_id)` by the ordinary last-write-wins. A feed's folder
+     reference is the exception: it is a raw assignment, compared and stored as the file wrote it (above). Leaving
+     the attached file untouched keeps a pre-delta file's own foreign keys and triggers out of play.
+  4. **The main side is re-keyed.** Each main row whose id has another canonical id is merged into the canonical
+     row (created from it when main lacks one) by the same per-group rules; its tag links move (`feed_tags`: a link
+     colliding with one the canonical tag already has folds into it by last-write-wins), and so do the unsent
+     `sync_outbox` entries naming it (`pk` for `tags` / `folders`, `pk2` for `feed_tags`). Then every id of the
+     identity map whose canonical id is another one — main's own, and the aliases only the cloud file used — is
+     recorded in `ks_id_remap` (`domain/IdRemapSql.kt`, chains folded; an unchanged entry is not rewritten). For
+     folders, that table's triggers re-resolve every feed whose raw assignment names a moving id onto the canonical
+     folder, while the raw assignment itself stays as it was. Then the old rows are deleted. Once the merge has committed — never inside it —
+     `DeltaSync` republishes `ks_id_remap` (`IdRemaps.publishFromDb`), for a receive's merge and the
+     pre-delta migration's alike, so the selection, the feed list's expansion and `local_settings.json` follow the
+     move; a failure to publish is logged and does not fail the sync, since the database is the source of truth
+     (every write resolves a stale id itself, and the next merge or launch publishes again). A delta or base merge
+     records none of this in the outbox (`sync_merging`), and none needs sending: every device reaches the same
+     canonical id from the same edges.
+
+  The order is foreign-key safe with foreign keys enforced: a canonical row exists before a child points at it,
+  every child has moved before its old parent is deleted, and a moved child changes only its referencing column (an
+  orphan link main already held is moved without tripping its feed's check), so nothing in the step can fail on
+  main's own state. A second run changes nothing. **An intended behavior change** from the earlier design (which
+  kept a cloud row at its own id when the target id was held by an unrelated row): rows connected by the same id or
+  the same `v2_id` are always merged into one row — consistent with the name-derived id's rule that the same name is
+  the same tag. In particular, two distinct pre-upgrade rows whose names crossed — one device renamed "Work" to
+  "Job" and "Job" to "Work" before upgrading, another did not — share name-derived ids across the two devices, so
+  their edges join them into one identity and they become one tag or folder holding both rows' feeds. This is
+  accepted as intended: such links can only come from migrating v2-era data (a device's own upgrade, or absorbing a
+  pre-delta file an older build wrote), never from anything a version-3 device does.
+- **Identities of feeds and articles (every merge).** A feed's id is derived from the URL it was first subscribed at
+  and kept across a permanent redirect, so a feed subscribed anew at a moved feed's URL — on another device, or here
+  before the redirect was seen — holds the same URL under another id. `FeedIdentitySql` runs right after the
+  tag/folder step in every merge — delta, base and pre-delta — so tag ids are already canonical when feeds' links move:
+  1. **Edges.** Two feed ids that held the same `url` form an edge `(a, b)`, `a < b`, in `ks_feed_edge`, a grow-only
+     set that is never cleared. The merge adds every URL collision it can see — between main's feeds and the file's,
+     and inside the file — and a transport file's own `feed_edges` (`INSERT OR IGNORE`, so a known edge adds
+     nothing). `ks_id_remap`'s feed moves are read as edges too. Edges come only from two ids holding one URL at the
+     same time, never from a URL's history: a feed's earlier URL may since have been subscribed by an unrelated feed.
+  2. **The canonical feed id** is the smallest (byte-wise) id of the connected component. It depends only on the set
+     of edges, which only grows, so it only moves to a smaller id, and every device reaches the same one once the same
+     edges have arrived. Whether a collision is observed at all can depend on the order files arrive in, so **an edge
+     this device found is recorded for sending even inside a merge** (`ks_capture_feed_edge_insert` has no
+     `sync_merging` guard — the one exception to "only local changes are sent"); full sends, bases and deltas carry
+     the edges, so once observed anywhere an edge reaches every device.
+  3. **Article identity** needs no edges: an article's key is `(canonical feed id of its feed, guid)`, and its
+     canonical id is the smallest id among main's and the file's rows with that key. An id main holds keeps main's key,
+     even when the file carries it under a feed this device does not yet know to be the same one: the file's row is
+     then merged into main's row of that id (its read, star, deletion and body groups by their own stamps, never its
+     `feed_id` / `guid`), so nothing it carries waits for the edge — the file is recorded as applied and is not merged
+     again, and the edge's later arrival only moves the row onto its identity's id.
+  4. **The cloud side** is read, not rewritten: `cloud.feeds` mapped onto canonical ids and folded into one row per id
+     by the per-group last-write-wins (content, sort order, custom title, subscription state and the raw folder
+     assignment, kept as the file wrote it; `created_at` the earliest), and the touched `cloud.articles` likewise
+     folded by canonical id exactly as `ReduceSql` folds them (`RowFold`); articles the identity does not touch are
+     read straight from the file, so a merge whose file holds no collision copies no body.
+  5. **Main is re-keyed**, in an order that cannot fail on main's own state with foreign keys enforced: (a) the feeds —
+     each moving row's `url` is parked on a value no subscription can have, the canonical row is created from the
+     moving rows or folded into by the same per-group rules, and the moving rows' raw folder assignments fold into the
+     canonical feed's raw row by `SyncLww.FEED_FOLDER`, from which the triggers resolve `feeds.folder_id`; (b) the
+     articles — of several main rows of one key, the one with the **largest rowid** survives, the others are folded
+     into it and deleted, every remaining row whose id is not its key's canonical id takes it in place (the rowid
+     stays), and the articles of moving feeds take the canonical feed id; (c) `feed_tags` move to the canonical feed,
+     a link colliding with one it already has folding into it by last-write-wins, and `feed_fetch_state` (device-local)
+     keeps the canonical feed's row if it has one, else the smallest moving id's — without its validators, which belong to the url they were fetched from and are dropped by any change of a feed's `url` (see "feed_fetch_state" in [db-schema.md](db-schema.md)); (d) the unsent `sync_outbox` entries
+     naming a moving feed or article id are rewritten; (e) every feed and article id whose canonical id is another one
+     — main's, and aliases only the file used or only an edge names — is recorded in `ks_id_remap` as kind `feed` /
+     `article` (chains folded); (f) the old feed rows are deleted, every child having moved off them.
+     `ks_search_pending` and `ks_search_awaiting_body` follow (see "FTS5 Handling").
+
+  Running the step twice changes nothing. A delta or base merge records none of the re-key in the outbox
+  (`sync_merging`), and none needs sending: every device reaches the same canonical ids from the same edges. The
+  pre-delta merge runs with capture on, so what it writes is sent like any other row it changes. **Subscription state
+  stays plain last-write-wins**: a feed folded with a tombstone carrying a newer `deleted_updated_at` comes out
+  unsubscribed, exactly as when two devices hold one URL under the same id; the identity step only puts rows of one
+  feed on one id and invents no rule of its own. Once the merge has committed, `DeltaSync` republishes `ks_id_remap`
+  (`IdRemaps.publishFromDb`) as for tags and folders, and the merge's listener notification includes
+  `feed_fetch_state`.
+
+  **A refresh's permanent redirect** runs the main-only half of the step (`FeedIdentitySql.mergeLocally`, inside
+  `FeedRepository.applyFetch`'s transaction) when the redirect target is another feed's URL **on the same host** —
+  compared case-insensitively, scheme and port ignored. Its first statement is a write (`feeds.recordRedirectEdge`,
+  which records the edge only when another feed holds the target), so the reads after it run under the write lock.
+  The two feeds are then merged onto the canonical id with `sync_merging` set, so the re-key records nothing while the
+  new edge is still recorded for sending — which brings every other device to the same merge. A merged feed that came
+  out deleted while the user still had either feed is revived as a stamped re-subscribe (`feeds.reviveAfterMerge`),
+  so a redirect never unsubscribes a feed silently (two tombstones stay deleted); the fetched articles land in the
+  canonical feed, and the new-article count is recounted against it. After the commit the re-keys are published
+  (a failure is logged, not thrown) and the lists are told in a `finally`. A redirect to **another host** is no proof
+  the two feeds are one: the URL is left alone (`feeds.updateUrl` writes nothing while another feed holds the target),
+  no URL change is announced, and the refresh succeeds rather than failing `UNIQUE(url)` on every cycle.
+- articles, four groups:
+  - **Body** — `content`, `summary`, `title`, `url`, `author`, `published_at`, `thumbnail_url` (and `feed_id` /
+    `guid`, which the local merge never rewrites on an existing row), stamped by `body_updated_at`. A version with
+    `content` outranks one without, and one with any body (`content` or `summary`) outranks one with none, before the
+    stamp is compared; then `body_updated_at`, then the values. So `content` is effectively OR-merged, a summary
+    never replaces content, a light row (NULL `content`/`summary`) never erases a body, and the title, URL, author
+    and the rest always come from the same version as the body. `summary` is dropped to NULL once the article has
+    `content`. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
+    leaves it), never on a read, star or deletion — so a device that merely opened an article cannot make its older
+    body beat another device's newer one.
+  - **Read** — `is_read` by `read_at`.
+  - **Star** — `is_starred` by `starred_at`.
+  - **Deletion** — `deleted_at` by `deleted_updated_at` (a cache cleanup, or the undelete an unstar of a deleted
+    article stamps).
+
+  The star and the deletion are **independent**: no rule in the merge or the fold crosses the two groups, so a row
+  can come out both starred and deleted — a star from one device, a cache cleanup from another, or the star of one
+  row and the cleanup of another row that a feed or article identity merged into it. **Whether an article is shown is
+  decided when it is read: an article is visible while it is not deleted or is starred**
+  (`(deleted_at IS NULL OR is_starred = 1)`, the predicate every article list, count, search and mark-all-read uses —
+  `articles.sq`, `data/local/ArticleVisibility.kt`). So a star is never lost to a cleanup made anywhere, in any order.
+  Locally a star touches only its own group; an unstar of an article already deleted here also stamps an undelete, so
+  the article stays on screen until the next cache cleanup deletes it again. An unstar of an article not deleted
+  leaves the deletion group alone, so an older deletion from another device that arrives afterwards still wins it and
+  the unstarred article is hidden, as in version 2. Version 2 already wrote rows both starred and deleted
+  (a star older than another device's cleanup) and hid them; `2.sqm` records each one's star as removed at its
+  deletion — for the local database and for a pre-delta cloud file the merge migrates with it alike — so they stay
+  hidden after the upgrade. Why: with no rule across the groups, each is a plain last-write-wins of its own, so the
+  merge and the fold stay idempotent, commutative and associative; and since visibility is decided when an article is
+  read, a cache cleanup never erases a star.
+
+  `cached_at` and `updated_at` take the newer value (`updated_at` is the row's generic stamp, no group's key), and
+  `created_at` the earlier. `search_text` is not merged: an article whose body the merge
+  filled in or changed is registered in `ks_search_pending`, a newly inserted article starts with `''`, and one inserted
+  without a body is recorded in `ks_search_awaiting_body` (see
+  "FTS5 Handling"). Articles are matched by **`id`** (UUIDv5 of `(feed_id, guid)`, `IdGenerator.articleId`), after the
+  feed identity step has put every article of one key on one id.
+- feed_tags: last-write-wins. A link is imported only if its feed and its tag exist in main (both by id — a tag's
+  id is name-derived, so the same tag carries the same id on every device); a link whose tag main entirely lacks is
+  an orphan and is skipped. A link to a tag main holds only as a tombstone is imported like any other: it rides its
+  own `updated_at`.
+- `NOT EXISTS` / `EXISTS` guards skip rows colliding with main (a feed's URL or an article's `(feed_id, guid)` under
+  a different id — which the feed identity step leaves none of, so these are defensive — or a referenced row main
+  lacks) so UNIQUE / FK violations do not fail the whole transaction — except that an article main already holds by
+  id is always merged into that row, whatever key the file carries it under (see "Identities of feeds and articles"). Tag and
+  folder rows carry no extra guard: a name main holds under another id is allowed through, and same-named rows
+  coexist.
+- `MergeSql.all` order: the cloud rows' and main's rows' identity edges, the tag/folder identity step
+  (`V2IdentitySql`), the feed/article identity step (`FeedIdentitySql`), folders (per-field statements by id, then
+  the insert), feeds, the folder merge and the other three `mergeFeed*`, tags (per field, insert), articles,
+  feed_tags, global_settings, and main's own rows' identity edges (`MergeSql.transport` puts the edge tables' three
+  statements in front: `folder_v2_edges` and `tag_v2_edges` into `ks_v2_edge`, `feed_edges` into `ks_feed_edge`). Folders precede feeds (for
+  `feeds.folder_id`), and the `mergeFeed*` statements follow both.
+- The bookkeeping tables (`sync_outbox`, `ks_search_pending`, `ks_feed_folder_raw`, `sync_merging`, …) carry no
+  constraints beyond their primary keys, and the triggers on them and on `feeds` / `folders` only append to the
+  outbox, create a feed's raw row, or write a resolved folder that exists, so the classification below still holds
+  that main can only already violate FOREIGN KEY constraints.
+
+`ReduceSql` folds transport files into one with the same per-field rules and tie-break, keyed by primary key only —
+no local guards, which belong to each device's own merge. The edge tables fold by union (`INSERT OR IGNORE`), plus
+the `(v2_id, id)` of each input's tag and folder rows that carry a `v2_id`, and, for `feed_edges`, every URL collision
+between an input's feeds and the accumulator's or within an input — recorded before the feeds upsert can change a
+`url`, since the fold still matches feeds by primary key and keeps one `url` per id — so a base built by folding keeps
+every edge a merge of its inputs one by one would see. The fold rules the merge's identity steps share (the earliest
+`created_at`, the article and feed-row groups, the summary normalization, the greatest `v2_id`) live in one place,
+`domain/RowFold.kt`, so a folded base and the merge of its inputs cannot disagree.
 
 ### Merge Failure Classification
 
@@ -266,11 +902,11 @@ Before attaching, the Apple `migrateCloudIfOlder` brings an older cloud file up 
 | SQLite primary result code | Classification |
 | --- | --- |
 | `SQLITE_NOTADB`, `SQLITE_CORRUPT`, `SQLITE_FORMAT`, `SQLITE_EMPTY` | **Permanent only once the cloud file is shown to be broken.** After the rollback, the downloaded cloud file — a temp file nothing else writes — is opened without creating it and checked with `PRAGMA quick_check`: problems reported, or opening/checking it fails with `SQLITE_NOTADB`/`SQLITE_CORRUPT` → `CloudDataIncompatibleException`; `ok` → the corruption is in the *local* DB, so rethrown unchanged; anything else (undetermined) → rethrown unchanged. A corrupt local DB is therefore never answered with a cloud-data reset. |
-| `SQLITE_CONSTRAINT` (covers every extended `SQLITE_CONSTRAINT_*` variant — `_UNIQUE`, `_NOTNULL`, `_FOREIGNKEY`, etc. — since an extended code's low byte is always its primary code) | **Permanent only once *main* is ruled out** → `CloudDataIncompatibleException`. `MergeSql`'s `NOT EXISTS`/`EXISTS` guards already rule out every collision with *main*'s own rows (see above), and UNIQUE / NOT NULL are always enforced on main, so what remains is the cloud DB's own row set violating a constraint — a duplicate `url` inside the cloud DB, a NULL where the cloud's own (laxer) schema allowed one, etc. — or a **foreign-key violation already present in main** (data from before foreign keys were enforced, or a migration), which the merge's `PRAGMA foreign_keys=ON` would expose if a statement modified that row. Today's `MergeSql` only ever writes a foreign-key column with a value guarded to exist in main, or NULL (`mergeFeedFolderId`), and never deletes a parent, so this guards statements added later. A failure the driver reports, by its extended result code, as a UNIQUE, PRIMARY KEY or NOT NULL violation cannot come from main's existing state — those are enforced on every write — so it is classified at once, without the check or the re-run below, which could only reach the same verdict while holding the merge's write lock longer. Desktop and Apple read that code; Android's requery exposes none, so Android always takes the full path. (main can only already violate FOREIGN KEY constraints; adding CHECK constraints or triggers to the schema must revisit this.) Everything below runs on the merge's connection **inside the failed merge's still-open transaction**, so no other writer can change main in between (a re-subscribe supplying an orphaned article's missing parent, say). (1) `PRAGMA main.foreign_key_check` gives V0, what main already held — earlier statements ran under immediate FK checking, so they added nothing. An empty V0 rules main out → `CloudDataIncompatibleException`. (2) Otherwise it sets `PRAGMA defer_foreign_keys=ON` and re-runs the failed statement and every one after it (`MergeFailureClassifier.remainingStatements`) in the same transaction, so only a non-FK constraint fails immediately. Continuing from the failed statement reaches the same state as starting over — the statements before it already passed immediate FK checking, and a constraint failure undoes the failed statement's own changes — and it is the only option on Android, where requery turns any statement starting with `ROLLBACK` into a rollback of its whole transaction, so a `ROLLBACK TO` savepoint cannot be issued (the reasoning is in `MergeFailureClassifier.mainRuledOut`'s KDoc). A constraint failure in the re-run → a non-FK constraint from the cloud rows → `CloudDataIncompatibleException`. A clean re-run whose `foreign_key_check` (V1) holds a row V0 did not → the cloud rows brought in a new FK violation → `CloudDataIncompatibleException`. A clean re-run with nothing new in V1 → the failure came from a pre-existing local violation → rethrown unchanged. Anything else — another failure, a transaction SQLite had already ended, a check that fails — → rethrown unchanged. Either way the whole transaction is then rolled back; nothing is committed. A local orphan therefore never hides a constraint violation that comes from the cloud. A constraint failure from `migrateCloudIfOlder`, which touches only the cloud file, has main ruled out by construction and is classified. |
+| `SQLITE_CONSTRAINT` (covers every extended `SQLITE_CONSTRAINT_*` variant — `_UNIQUE`, `_NOTNULL`, `_FOREIGNKEY`, etc. — since an extended code's low byte is always its primary code) | **Permanent only once *main* is ruled out** → `CloudDataIncompatibleException`. `MergeSql`'s `NOT EXISTS`/`EXISTS` guards already rule out every collision with *main*'s own rows (see above), and UNIQUE / NOT NULL are always enforced on main, so what remains is the cloud DB's own row set violating a constraint — a duplicate `url` inside the cloud DB, a NULL where the cloud's own (laxer) schema allowed one, etc. — or a **foreign-key violation already present in main** (data from before foreign keys were enforced, or a migration), which the merge's `PRAGMA foreign_keys=ON` would expose if a statement modified that row. Today a merge only ever writes a foreign-key column with a value guarded to exist in main, or NULL (the resolution triggers' `feeds.folder_id`, from `ks_feed_folder_resolved`), and deletes a parent only in the identity steps (a tag, folder or feed row moved onto its canonical id), after every child has moved off it, so this guards statements added later. A failure the driver reports, by its extended result code, as a UNIQUE, PRIMARY KEY or NOT NULL violation cannot come from main's existing state — those are enforced on every write — so it is classified at once, without the check or the re-run below, which could only reach the same verdict while holding the merge's write lock longer. Desktop and Apple read that code; Android's requery exposes none, so Android always takes the full path. (main can only already violate FOREIGN KEY constraints; adding CHECK constraints or triggers to the schema must revisit this. The existing triggers were checked against it: they append to the outbox, create a feed's raw folder row, or write a resolved folder that exists, none of which can fail on main's state.) Everything below runs on the merge's connection **inside the failed merge's still-open transaction**, so no other writer can change main in between (a re-subscribe supplying an orphaned article's missing parent, say). (1) `PRAGMA main.foreign_key_check` gives V0, what main already held — earlier statements ran under immediate FK checking, so they added nothing. An empty V0 rules main out → `CloudDataIncompatibleException`. (2) Otherwise it sets `PRAGMA defer_foreign_keys=ON` and re-runs the failed statement and every one after it (`MergeFailureClassifier.remainingStatements`) in the same transaction, so only a non-FK constraint fails immediately. Continuing from the failed statement reaches the same state as starting over — the statements before it already passed immediate FK checking, and a constraint failure undoes the failed statement's own changes — and it is the only option on Android, where requery turns any statement starting with `ROLLBACK` into a rollback of its whole transaction, so a `ROLLBACK TO` savepoint cannot be issued (the reasoning is in `MergeFailureClassifier.mainRuledOut`'s KDoc). A constraint failure in the re-run → a non-FK constraint from the cloud rows → `CloudDataIncompatibleException`. A clean re-run whose `foreign_key_check` (V1) holds a row V0 did not → the cloud rows brought in a new FK violation → `CloudDataIncompatibleException`. A clean re-run with nothing new in V1 → the failure came from a pre-existing local violation → rethrown unchanged. Anything else — another failure, a transaction SQLite had already ended, a check that fails — → rethrown unchanged. Either way the whole transaction is then rolled back; nothing is committed. A local orphan therefore never hides a constraint violation that comes from the cloud. A constraint failure from `migrateCloudIfOlder`, which touches only the cloud file, has main ruled out by construction and is classified. |
 | `SQLITE_ERROR` (`no such table`, `no such column`) | **Ambiguous** — this is what a foreign/legacy cloud schema looks like, but also what a broken *local* schema (an unrelated app bug) looks like. Resolved by calling `validateSchema` against the downloaded cloud file: `false` → `CloudDataIncompatibleException`; `true` or `null` (undetermined) → rethrown unchanged, since neither confidently pins the failure on the cloud. |
 | Anything else (`SQLITE_CANTOPEN`, `SQLITE_IOERR`, `SQLITE_FULL`, `SQLITE_BUSY`, `SQLITE_LOCKED`, `SQLITE_READONLY`, no `SQLiteException` found, …) | **Transient / app-side** — rethrown unchanged. |
 
-Because classification lives entirely inside `DatabaseMerger.merge` (which only wraps `mergeUnclassified`, not anything the caller does afterward), it structurally cannot see `SyncRepository.mergeCloud`'s post-commit steps — `ftsManager.indexMissing()` and `driver.notifyListeners(...)`, both of which run *after* the merge has already committed. A failure there (e.g. a dropped local `articles_fts` table, itself `SQLITE_ERROR`) reaches `SyncRepository`'s own catch-all unclassified and is reported as `CloudStorageException`, never `CloudDataIncompatibleException` — the merge already succeeded, so offering a destructive cloud-data reset for it would be wrong.
+Because classification lives entirely inside `DatabaseMerger.merge` (which only wraps `mergeUnclassified`, not anything the caller does afterward), it structurally cannot see `DeltaSync.mergeFolded`'s post-commit steps — `ftsManager.indexMissing()` and `driver.notifyListeners(...)`, both of which run *after* the merge has already committed. A failure there (e.g. a dropped local `articles_fts` table, itself `SQLITE_ERROR`) reaches `SyncRepository`'s own catch-all unclassified and is reported as `CloudStorageException`, never `CloudDataIncompatibleException` — the merge already succeeded, so offering a destructive cloud-data reset for it would be wrong.
 
 How each `actual` knows the merge transaction is still open differs, since the obvious flags only record what was asked for, not a rollback SQLite performed by itself: desktop registers a rollback listener (`sqlite3_rollback_hook`, via sqlite-jdbc's `SQLiteCommitListener`) on the merge transaction, Apple asks `sqlite3_get_autocommit`, and Android opens a `SAVEPOINT` with the transaction and treats a successful `RELEASE` as proof that it is still inside it — once before the re-run (followed by a fresh `SAVEPOINT`, so nothing re-runs if the transaction has ended) and once after. A re-run starts only once the transaction is proven open, so no statement can ever run outside it and commit into main. The verdict is carried to the classification step for that exact failure only (`MainRuledOutVerdict`), and a failure of the check itself is attached as suppressed, never replacing the original.
 
@@ -278,60 +914,94 @@ How each `actual` knows the merge transaction is still open differs, since the o
 
 ## Schema Version
 
-Managed via `PRAGMA user_version`. At merge time, `cloud.user_version` is checked; if the cloud is newer than local, `SchemaVersionException` is thrown to prompt the user to update the app (merge aborts).
-Current `user_version` is 2 (`1.sqm` adds `articles.deleted_at` / `deleted_updated_at`).
+Two versions are in play:
 
-> [!NOTE]
-> **Local-direction migration for older cloud schema**: `DatabaseMerger.merge` checks the downloaded cloud DB's
-> `user_version` before merging, and for a cloud version in `1 until localSchemaVersion`, runs
-> `KeryxDatabase.Schema.migrate` on the temp file to bring it up to the local schema before merging (e.g. a
-> version-1 cloud DB gets `1.sqm` applied so the article merge can reference `deleted_at`). This prevents merge
-> statements referencing newer columns from failing with `no such column` against an old cloud DB. A cloud
-> `user_version` of `0` (pre-dating any `.sqm` migration) is **not** covered by this uplift.
+- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 3). Version 3 (`2.sqm`) adds the sync
+  bookkeeping tables and triggers, moves `feeds`' fetch state into `feed_fetch_state`, rebuilds `tags` / `folders`
+  (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
+  swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
+  `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`.
+- **The transport schema** (`user_version` of each delta/base). A file older than this build is migrated up with
+  `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
+  without advancing any cursor, so nothing is skipped once the app is updated.
 
-`DatabaseMerger.validateSchema(dbPath, schemaVersion)` returns a **nullable** `Boolean`:
+Adding a `.sqm` must update, together, the transport schema (DDL, expectations, migration), `MergeSchema`, and the
+column lists the capture triggers compare; a test fails when they disagree. Unknown columns are never ignored: an
+older device re-sending a row without them would overwrite the newer columns with NULL. Likewise, a transport file carrying a column its version does not define is rejected as corrupt (check 5 of
+"Validating Cloud Files"), never merged or folded with the column dropped.
 
-- `true`/`false` for a registered schema version's tables/columns.
-- `null` when `schemaVersion` has no entry in `domain/MergeSchema.EXPECTED_SCHEMAS` (`commonMain` —
-  the expectation table is plain data shared by every platform; only the `PRAGMA table_info`
-  reflection that checks a file against it lives in each `actual`), or `null` when opening the
-  database or inspecting its tables fails (e.g. a corrupt or unreadable file) — a failed inspection
-  says nothing about whether the schema itself is valid, so it must not be conflated with a
-  completed inspection that finds it invalid (`false`).
-
-**Why `null` is treated as `true`.** This is deliberately fail-safe in the direction that matters: a
-version bump (`KeryxDatabase.Schema.version`) whose expected-schema entry was forgotten degrades
-`validateSchema` from `true` to `null` rather than `false`, and every caller treats `null` the same
-as `true` — an undetermined verdict must never be used to offer a destructive cloud-data reset for
-what is really just a missing registration.
-
-**The test that actually guards this.** `SyncMergerTest.validateSchemaReturnsTrueForValidKeryxDb`
-pins the current schema version to `true`, so a forgotten registration fails that test immediately
-rather than silently degrading behavior in the field; `schemaVersion` is a plain `Long`, so this
-cannot be enforced by the compiler (no sealed/enum exhaustiveness check applies), making that test
-the actual guard.
+`DatabaseMerger.validateSchema` / the transport validation return a **nullable** verdict: `null` when no expectation
+is registered for a version or the inspection itself fails. `null` is never treated as "incompatible" — it must not
+offer a destructive reset for what is really a forgotten registration — and is reported as a transient failure.
+`SyncMergerTest.validateSchemaReturnsTrueForValidKeryxDb` and its transport counterpart pin the current versions.
 
 ## FTS5 Handling
 
-**Never DROP `articles_fts` on the live DB.** Excluding the index from upload is done by `VACUUM INTO` snapshot (`DatabaseSnapshot.exportForUpload`) **dropping it on the copy side**. `VACUUM INTO` preserves `user_version`, so the receiving `DatabaseMerger`'s schema version check works correctly.
+**Never DROP `articles_fts` on the live DB.** The index never leaves the device: transport files are built from the
+synced tables only, and the full send's `VACUUM INTO` copy is only read from.
 
 Index maintenance is two-tier:
 
 - **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild (acceptable; they still match old tokens so searches do not regress to zero results).
+- **`search_text` after a merge.** `search_text` is not synced. The merge registers every article whose body it
+  filled in or changed in `ks_search_pending` (in the merge transaction), and a newly inserted article starts with
+  `search_text = ''`. `indexMissing()` itself recomputes `search_text` first — under its writer mutex, before it
+  indexes anything — so every caller (after a merge, a feed refresh, a subscription or an import, and at startup)
+  catches up. It goes through `ks_search_pending` once, in rowid order, in batches: a batch is read outside any
+  transaction, converted with `HtmlText.toPlainText`, then written in one transaction whose statements are all
+  writes, each row's update conditional on its `content` and `summary` still being what was read, and the row
+  removed from `ks_search_pending` only when that update matched. A body another writer changed in between stays
+  pending for the next call, so text computed from an older body is never stored. A row whose conversion throws gets
+  `''` (and a log entry) rather than blocking the rest; a body column too long to read in one cursor row (Android's
+  `CursorWindow`) is read in chunks. The pending table is committed state, so an interrupted pass resumes at the next
+  `indexMissing()`. `indexMissing()` skips rows still in `ks_search_pending`, so a new article is indexed with its
+  computed text, never with `''`. An
+  article that was already indexed keeps its old tokens until the daily rebuild — the same accepted staleness as a
+  body changed by a refresh.
+- **An article merged without its body.** A light row (a read, star or deletion change) can reach a device before
+  the file that carries the article's body — an eventually consistent listing lets a later delta be listed first —
+  and the merge then inserts the article with no `content` or `summary`. Indexed at once, it would hold only `''`
+  and, since an indexed row is never revisited, stay unsearchable by its body after the body arrived, rather than
+  merely stale. The merge therefore records such an article in `ks_search_awaiting_body` (in the merge transaction,
+  before the articles statement, matched by id), and `indexMissing()` skips it while it still has no body. Once it
+  has one — from a later merge (which registers it in `ks_search_pending` as any body change) or from this device's
+  own refresh — `indexMissing()` drops its record and indexes it like any new row. A light row and a feed item that
+  genuinely has no body look the same in a delta, so an article that never gets one is indexed by its title at the
+  next daily rebuild, which clears the table. A body that arrives only after that rebuild leaves the row with its
+  earlier tokens again — see "Delta sync: a row's search tokens are not replaced when its text changes" in
+  [known-issues.md](known-issues.md).
+- **Articles a feed merge re-keys.** The feed identity step ("Identities of feeds and articles") keeps the index
+  valid without touching it. An article that takes its canonical id keeps its rowid (the id is updated in place), and
+  `articles_fts` keys on the rowid, so its index entry stays its own. Of several rows of one article, the one with the
+  largest rowid survives and the others are deleted, so a deleted rowid is never the table's largest and is never
+  handed out again: the deleted rows' leftover index entries are never matched to another article (the search joins
+  `articles` by rowid) and the daily rebuild drops them. A survivor whose body the fold changed is registered in
+  `ks_search_pending`, the deleted rows' rowids leave it, and `ks_search_awaiting_body` follows the moved ids.
 - **Healing full rebuild (`rebuildIndex()` = `'rebuild'`)**:
   Executed only in the daily idle pass (`domain/StartupMaintenanceTasks.kt`'s `maybeRebuildFtsIndex`, shared by
   desktop and Android, gated by `local_settings.lastFtsRebuiltAt` 24h gate + `ActivityCenter` idle — no sync, no feed
   refresh, and no refresh-then-sync cycle (`refreshCycleRunning`, which also covers the gap between a cycle's refresh
   and its sync) in flight). Rebuilds stale
-  existing rows (body text updated since incremental indexing). `'rebuild'` is a single atomic statement (readers
-  see only before or after) + `busy_timeout` wait, so running searches do not regress to zero results either.
+  existing rows (body text updated since incremental indexing). `'rebuild'` indexes every article's current
+  `search_text`, so `rebuildIndex()` first recomputes the rows in `ks_search_pending`, as `indexMissing()` does —
+  otherwise an article left pending with `''` would be indexed with it, and `indexMissing()` would then recompute it
+  but skip it as already indexed. A row still pending after that (its body changed meanwhile) is taken back out of the
+  index (an external-content `'delete'`) in the same transaction as `'rebuild'`, where its values are exactly what
+  `'rebuild'` just indexed, and the next `indexMissing()` recomputes and indexes it. `ks_search_awaiting_body` is
+  cleared in the same transaction, since `'rebuild'` has just indexed those articles too. The transaction is atomic and
+  starts with a write (readers see only before or after), and searches wait on `busy_timeout`, so running searches
+  do not regress to zero results either — as long as the rebuild releases its write lock within `busy_timeout`. The
+  database runs in rollback-journal mode, so a search that waits longer fails with `SQLITE_BUSY`, and
+  `ArticleRepository.search` then returns no results (its documented best-effort fallback, see
+  [error-design.md](error-design.md)).
 
 The two index writers are **mutually exclusive**: `FtsManager` serializes `indexMissing()` and
 `rebuildIndex()` behind an internal mutex (both are therefore `suspend`). The daily pass's idle gate is a
 lock-free `ActivityCenter` check, so a refresh starting just after it passes would otherwise overlap the
 rebuild — always wasted work (a rebuild subsumes an incremental insert), and on a corpus whose rebuild
 outlasts `busy_timeout`, a raw `SQLiteException` no caller catches. Searches are deliberately **not**
-serialized: they still rely on `'rebuild'` being a single atomic statement plus the `busy_timeout` wait.
+serialized: they still rely on the rebuild being one atomic transaction plus the `busy_timeout` wait, which holds
+only while the rebuild finishes within `busy_timeout` (see above).
 
 On desktop startup, `FtsManager.ensureIndexed()` (initial creation + unindexed row incremental insert) is called
 from a `runBlocking` in `main.kt` — the window must not open on an absent index. The writer mutex is
@@ -595,11 +1265,15 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   browser, since it can take up to the full 20 minutes. The User-Agent names the device to the server
   (`Keryx (Android)`, …), which becomes the app password's name in the account's "Devices & sessions".
 - **Storage (`NextcloudStorage`).** The sync files live in `/Keryx/` under the user's own files
-  (`{server}/remote.php/dav/files/{userId}/Keryx/keryx.db.gz`, …); every request carries the app
+  (`{server}/remote.php/dav/files/{userId}/Keryx/keryx-sync.json`, …); every request carries the app
   password as HTTP Basic credentials and is refused unless the stored server URL is HTTPS. Redirects
   are not followed. `metadata` is a Depth-0 `PROPFIND` for `getetag` (matched by local name, whatever
   the namespace prefix; 404 → absent), `download` a `GET` whose `ETag` is the revision, `upload` a
-  `PUT` with the expected revision passed through verbatim as `If-Match`.
+  `PUT` with the expected revision passed through verbatim as `If-Match`, and `list` a Depth-1 `PROPFIND` for
+  `getetag` and `getcontentlength`. The listing reads each resource's own status in the multistatus: a failed status
+  for `/Keryx` itself or for a file matching the prefix is a storage error (rather than an empty listing), a failed
+  status for any other member is ignored (it is one of the user's own files), and properties are taken only from a
+  successful `propstat`.
 - **Revisions.** The revision is the file's ETag, which Nextcloud compares byte for byte, quotes
   included. An `If-Match` that does not match (or names a file that is not there) answers 412 — with no expected
   revision the `PUT` sends no `If-Match` at all and writes unconditionally — and a concurrent overwrite holding the
@@ -615,11 +1289,10 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   upload to the move itself. A 423 from the `MKCOL` or the temporary upload (another write holding a
   lock on `/Keryx` or that path) is a conflict too, left to the sync's retry rather than reported as a
   storage error. The temporary file is deleted again whenever the move does not happen. One
-  whose delete also fails stays in `/Keryx`: `CloudStorage` has no listing API to find it by later,
-  which is accepted.
+  whose delete also fails stays in `/Keryx`; its name never matches the sync file pattern, so the listing
+  ignores it. It is not cleaned up later, which is accepted.
 - **Rename.** `MOVE` with `Overwrite: F` and a full-URL `Destination`: a missing source (404) counts as
-  done, and an occupied destination (412) is a storage error, so `archiveCloudDb` falls back to its
-  delete.
+  done, and an occupied destination (412) is a storage error.
 - **Revocation.** The app password does not expire, so the provider's lifecycle is `Static`;
   disconnecting calls `DELETE /ocs/v2.php/core/apppassword` (with `OCS-APIREQUEST: true`), and the
   local credentials are cleared whether or not that succeeds.
@@ -737,13 +1410,107 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
 
 ## Sync Target Article Range
 
-Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`) rather than physically removing them. The tombstones are uploaded and propagate via the merge (last-write-wins on `deleted_updated_at`), so a device that missed the deletion converges instead of re-adding the article. The rows are not physically reclaimed yet (physical GC of old tombstones is future work), so soft-deleted articles still ride along in the uploaded snapshot until then.
+Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`)
+rather than physically removing them. The tombstones travel as light rows and propagate via the merge
+(the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
+article. Tombstones are not physically reclaimed yet (future work).
+
+Cleanup decides by `cached_at`, the last time an article was seen in its feed. The merge still keeps the newest
+value, but a delta carries a `cached_at` change only when its day changes. A device that does not refresh a feed
+itself may therefore see another device's `cached_at` up to about a day late, and so clean up an unstarred article at
+the edge of the retention period up to a day earlier than before — and that deletion propagates. Starred articles
+and the latest 10 per feed are kept regardless, and convergence is unaffected.
+
+## Migration from the Pre-Delta Format
+
+The pre-delta format is a single full database at `/keryx.db.gz` (and, before compression, `/keryx.db`). A device
+running this version that finds no pointer but a `keryx.db.gz`:
+
+1. Merges `keryx.db.gz` as before (validated, migrated to the current schema, `MergeSql`) and remembers its
+   revision. The merge runs with capture as it stands (no `sync_merging`): on a device that has not joined yet nothing
+   is recorded, and the full send of step 2 carries the rows; on a device that already sent into its own generation
+   (an earlier attempt interrupted before creating the pointer) the rows it changes enter the outbox and follow as a
+   delta.
+2. Joins: its full send becomes the first base, and it creates the pointer. If a pointer already exists (another
+   device migrated first), this is an ordinary join.
+3. Uploads the downloaded file as `keryx-YYYYMMDD-HHMMSS.db.gz.bak` (`create`; a name already taken in that second —
+   possibly by different bytes — moves to `keryx-YYYYMMDD-HHMMSS-1.db.gz.bak`, `-2`, …; any other
+   failure ends the sync before step 4, and the next one tries again) — a one-time manual way back.
+4. Replaces `keryx.db.gz`, **with a revision check against step 1's revision**, by an empty SQLite file whose
+   `user_version` is 1000. It is not renamed away first: between checking it and renaming it, an older build could
+   write data that would then be archived without ever being merged.
+   - Revision mismatch → download and validate it. A stub (another device got there first) → record its revision;
+     done. A full database (an older build wrote) → merge it **with capture on** (no `sync_merging`), so every row
+     it actually changes enters the outbox and reaches every device as a delta; then retry step 4.
+   - Success → record the revision as `ks_legacy_stub_rev`.
+5. An older build that reads the stub raises `SchemaVersionException` ("update the app") before writing anything:
+   it fails visibly instead of silently diverging. (Its `DatabaseMerger.merge` reads the downloaded file's
+   `user_version` before it opens the local database — `migrateCloudIfOlder` on every platform.)
+
+The stub is recognized by content, not by name or size: `user_version` 1000 and no tables. A file of any other newer
+version — 1000 with tables in it included — is a `SchemaVersionException` like any too-new cloud file. A stub found
+with no pointer (the pointer removed by hand, say) means there is no pre-delta data: its revision is recorded and the
+device starts as the first one.
+
+**Interruptions.** Every step is decided again from the cloud, so a crash anywhere converges on a later sync: before
+the pointer exists, the next sync finds no pointer and a full `keryx.db.gz` and starts over (the merge is idempotent; a
+send already recorded is resumed and its pointer created, step 0 and step 1 of "Sync Flow"); once the pointer exists,
+the legacy watch finds a full `keryx.db.gz` whose revision is not `ks_legacy_stub_rev` and finishes steps 3–4; after
+the stub's upload but before its revision is recorded, the watch downloads the stub and records it. The archive of
+step 3 is made by whichever runs it — the migration or the legacy watch — **while this device has no stub revision
+recorded**: until then the full database is the original pre-delta data (an interrupted migration's, or one another
+device left half done). A full database found after a stub was known is an older build's later write; it is merged
+but not archived. A stub replacement that loses its revision check `SYNC_MAX_RETRY` times in a row (the file kept
+changing) is a transient failure; the next sync continues.
+
+**An unusable `keryx.db.gz`.** A `keryx.db.gz` that fails validation (corrupt, or a full database that cannot be
+merged) fails the migration and the legacy watch alike with `CloudDataIncompatibleException`, on every sync. The
+notification center's reset is the way out: it archives the file and puts the stub in its place (see "Resetting
+(Archiving) Cloud Data").
+
+**An older build writing after the migration.** On Dropbox, OneDrive and Nextcloud its revision-checked upload
+fails, and on retry it reads the stub. On Google Drive the revision check is not atomic, so it can overwrite the
+stub; the legacy watch (step 1 of "Sync Flow") notices the changed revision and absorbs it exactly as in step 4,
+then puts the stub back. If an older build's overwrite and the stub's replacement land at the same moment on Drive,
+that one write of the older build can be lost — the same cause as "Google Drive: an upload can overwrite another
+device's upload unnoticed" in [known-issues.md](known-issues.md).
+
+A pre-delta database holds columns the current schema no longer syncs: migrating it to schema 3 moves its fetch
+state into `feed_fetch_state` inside the temporary file only (never into the local database), rebuilds its `tags` /
+`folders` the same way `2.sqm` does (per-field stamps initialized from `updated_at`, `UNIQUE(name)` dropped, the
+pre-upgrade id kept in `v2_id`, the children evacuated and restored) and re-keys them onto their name-derived ids
+(`IdGenerator.tagId` / `folderId`, the same `AfterVersion(2)` callback the local migration runs). Its rows therefore
+meet an already-migrated device under the same ids when their current names match, and a row renamed on one device
+before the cloud file is migrated — which derives a different id — is linked to it by the shared `v2_id` and moved
+onto the identity's canonical id in the merge, so it does not become a separate identity. It initializes `articles.body_updated_at` from `updated_at`, and its
+articles' `search_text` is recomputed as for any merge.
+
+Builds older than compression (reading only `/keryx.db`) are unaffected by the stub and keep the one-way divergence
+documented for them: this version neither reads nor writes `/keryx.db`. The legacy watch and this migration are
+removed at v1.0.0.
 
 ## Resetting (Archiving) Cloud Data
 
-`SyncRepository.resetCloudData()` is the recovery path for a cloud DB the app cannot use. It does **not** delete the cloud file outright: `archiveCloudDb()` first renames it to a timestamped path via `CloudStorage.rename()` (`core/CloudBackupPath.kt`'s `cloudBackupPath(clock.nowMillis())`, e.g. `/keryx-20260811-103000.db.gz.bak`, formatted in UTC so the name is deterministic for a fixed instant regardless of device time zone), then `createFresh()` re-uploads a snapshot of the local DB as the new `/keryx.db.gz`. The archive is never automatically pruned — `CloudStorage` has no listing API, and removing that mechanism entirely would defeat the point of keeping a way back to a mistaken reset or a merge bug that only *looked* like corruption.
+`SyncRepository.resetCloudData()` is the recovery path for cloud data the app cannot use. It deletes nothing: the
+device joins a **new generation**, uploads its local full state as that generation's base, and replaces the pointer
+with a revision check (a mismatch — another device reset first — aborts and re-reads the pointer). The previous
+generation's files stay in place, unread, as the archive. Every other device sees the new generation on its next
+sync and rejoins with its own full send, so data that only another device held comes back.
 
-- **Only `CLOUD_DB_GZ_PATH` is ever touched by a reset.** The legacy `CLOUD_DB_PATH` fallback is deliberately left alone even if present, so it keeps working as a rollback path. This also means a reset self-heals even a merge failure whose real cause was corruption in the legacy file during a migration attempt (see "Compressed Upload / Legacy Fallback" above): the fresh, valid `.gz` created here immediately becomes what every subsequent sync reads, and the corrupt legacy file is simply never looked at again.
-- **`rename` semantics** (`CloudStorage.rename`, implemented per-provider — Dropbox `files/move_v2` with `autorename=false`, Google Drive a metadata `PATCH` on the file id resolved by name lookup, Microsoft Graph a metadata `PATCH` on the app-folder item, Nextcloud a WebDAV `MOVE` with `Overwrite: F`): idempotent when the source is already absent (`Result.Ok`, so a reset on an already-clean cloud folder still proceeds to `createFresh`), and fails rather than overwriting when the destination already exists.
-- **Delete fallback**: if the rename itself fails for a storage reason (e.g. an occupied archive name), `archiveCloudDb()` falls back to `cloud.delete(CLOUD_DB_GZ_PATH)` so a reset can never become permanently blocked. A `CloudAuthException` is the one exception *not* retried as a delete — the same missing credentials would fail identically.
-- **Backup path naming**: deliberately not derived from `CLOUD_DB_GZ_PATH` (`CLOUD_DB_BACKUP_PREFIX`/`CLOUD_DB_BACKUP_SUFFIX` in `core/Constants.kt`), so the archive's basename never matches Google Drive's `name = 'keryx.db.gz'` lookup or OneDrive's basename addressing — otherwise `CloudStorage.metadata(CLOUD_DB_GZ_PATH)` would see the archive too.
+Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
+use (corrupt, a full database failing validation, one that cannot be read) stops failing every sync:
+
+1. Absent → nothing to do. Its revision equals `ks_legacy_stub_rev` → nothing to do.
+2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
+   failure — the file is never replaced without having been archived.
+3. The stub → record its revision as `ks_legacy_stub_rev`; done.
+4. Anything else → upload its raw, still-compressed bytes as `keryx-YYYYMMDD-HHMMSS.db.gz.bak` (`create`; a name
+   already taken moves to the next `-N` suffix, any other failure fails the reset), then replace `keryx.db.gz` by the stub **with a revision
+   check against the revision just downloaded**. Success → record the stub's revision. A mismatch (the file changed
+   in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
+
+Nothing in it is merged: a reset replaces the cloud data by this device's state, and the archive keeps the file
+recoverable by hand. Existing `.bak` archives and a valid stub are left alone. Each step is decided again from the
+cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
+next reset finishes the job (archiving again under its own name); after the upload but before its revision is
+recorded, the next sync's legacy watch downloads the stub and records it.

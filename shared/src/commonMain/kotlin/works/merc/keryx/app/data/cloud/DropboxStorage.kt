@@ -11,14 +11,23 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SyncConflictException
 
 private const val PROVIDER_NAME = "Dropbox"
+
+/** The error tag Dropbox answers a write with when the account has no space left. */
+private const val INSUFFICIENT_SPACE = "insufficient_space"
 
 /**
  * [CloudStorage] backed by the Dropbox v2 REST API. [accessTokenProvider]
@@ -58,7 +67,7 @@ class DropboxStorage(
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
         }
         if (!response.status.isSuccess()) {
-            return@withToken mapError(response.status.value, response.bodyAsText())
+            return@withToken mapError(response)
         }
         val resultHeader = response.headers["dropbox-api-result"]
             ?: return@withToken Result.Err(CloudStorageException("Missing Dropbox-API-Result header"))
@@ -133,10 +142,31 @@ class DropboxStorage(
      * Maps a `files/upload` response to the `rev` it produced (read from the FileMetadata the
      * write answers with), a sync conflict, or a storage error.
      *
+     * Dropbox answers a full account with the same 409 as a lost write guard (`path/insufficient_space`
+     * rather than `path/conflict`). That one is [CloudStorageFullException], never a conflict: a send
+     * takes a conflict on `create` to mean the file is already there, and would drop changes that
+     * never reached the cloud.
+     *
      * @param conflictStatus The HTTP status Dropbox uses to report a lost rev guard.
      */
-    private suspend fun HttpResponse.metaOrConflictOr(conflictStatus: Int): Result<CloudFileMeta> =
-        writtenMetaOrConflictOr(json, PROVIDER_NAME, "rev", conflictStatus)
+    private suspend fun HttpResponse.metaOrConflictOr(conflictStatus: Int): Result<CloudFileMeta> {
+        if (status.value == conflictStatus) {
+            val body = bodyAsText()
+            if (isInsufficientSpace(body)) {
+                return Result.Err(CloudStorageFullException("$PROVIDER_NAME has no space left (HTTP ${status.value})"))
+            }
+            return Result.Err(SyncConflictException())
+        }
+        return writtenMetaOrConflictOr(json, PROVIDER_NAME, "rev", conflictStatus)
+    }
+
+    /** Whether a Dropbox error [body] says the account is out of space (`insufficient_space`). */
+    private fun isInsufficientSpace(body: String): Boolean {
+        val obj = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return false
+        val reasonTag = ((obj["error"] as? JsonObject)?.get("reason") as? JsonObject)?.get(".tag")?.jsonPrimitive?.content
+        val summary = obj["error_summary"]?.jsonPrimitive?.content.orEmpty()
+        return reasonTag == INSUFFICIENT_SPACE || INSUFFICIENT_SPACE in summary
+    }
 
     /**
      * Fetches a file's revision without its contents.
@@ -156,7 +186,7 @@ class DropboxStorage(
                 Result.Ok(CloudFileMeta(rev))
             }
             response.status.value == 409 -> response.okIfConflictBodyContains("path/not_found", absent = null)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
     }
 
@@ -173,7 +203,7 @@ class DropboxStorage(
             // delete_v2 reports an already-absent path as 409 with a "not_found" error summary.
             // Treat that as success so delete is idempotent.
             response.status.value == 409 -> response.okIfConflictBodyContains("not_found", absent = Unit)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
     }
 
@@ -203,8 +233,57 @@ class DropboxStorage(
             // the tagged path (rather than a bare "not_found") keeps a "to/conflict" or
             // "to/malformed_path" error from being swallowed as success.
             response.status.value == 409 -> response.okIfConflictBodyContains("from_lookup/not_found", absent = Unit)
-            else -> mapError(response.status.value, response.bodyAsText())
+            else -> mapError(response)
         }
+    }
+
+    /**
+     * Lists the app folder's files whose name starts with [prefix] through `files/list_folder`,
+     * then `files/list_folder/continue` for as long as Dropbox reports `has_more`; a cursor already
+     * used is a storage error rather than a loop.
+     *
+     * Sync paths are flat (`/keryx.db.gz`), so the app folder's root (`""`) holds every one of them.
+     * A 409 `path/not_found` (nothing ever written to the app folder) is an empty listing.
+     *
+     * @param prefix The basename prefix to keep.
+     * @return The matching files, or a mapped storage error.
+     */
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken { token ->
+        val entries = mutableListOf<CloudFileEntry>()
+        var response = postJson(token, "$apiBase/2/files/list_folder", buildJsonObject { put("path", "") })
+        // A cursor already used would answer the same page again, and the loop would never end.
+        val seenCursors = mutableSetOf<String>()
+        while (true) {
+            if (!response.status.isSuccess()) {
+                if (response.status.value == 409) {
+                    return@withToken response.okIfConflictBodyContains("path/not_found", absent = emptyList())
+                }
+                return@withToken mapError(response)
+            }
+            val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+                ?: return@withToken Result.Err(CloudStorageException("Malformed list_folder response"))
+            val items = page["entries"] as? JsonArray
+                ?: return@withToken Result.Err(CloudStorageException("Missing entries in list_folder response"))
+            for (item in items) {
+                val obj = item as? JsonObject ?: continue
+                if (obj[".tag"]?.jsonPrimitive?.content != "file") continue
+                val name = obj["name"]?.jsonPrimitive?.content ?: continue
+                if (!name.startsWith(prefix)) continue
+                val rev = obj["rev"]?.jsonPrimitive?.content
+                    ?: return@withToken Result.Err(CloudStorageException("Missing rev in list_folder entry"))
+                val size = obj["size"]?.jsonPrimitive?.longOrNull
+                    ?: return@withToken Result.Err(CloudStorageException("Missing size in list_folder entry"))
+                entries += CloudFileEntry(name, rev, size)
+            }
+            if (page["has_more"]?.jsonPrimitive?.booleanOrNull != true) break
+            val cursor = page["cursor"]?.jsonPrimitive?.content
+                ?: return@withToken Result.Err(CloudStorageException("Missing cursor in list_folder response"))
+            if (!seenCursors.add(cursor)) {
+                return@withToken Result.Err(CloudStorageException("Repeated cursor in list_folder response"))
+            }
+            response = postJson(token, "$apiBase/2/files/list_folder/continue", buildJsonObject { put("cursor", cursor) })
+        }
+        Result.Ok(entries)
     }
 
     /** POSTs [body] as JSON to the RPC endpoint [url], authorized with [token]. */
@@ -241,4 +320,7 @@ class DropboxStorage(
      * @return An error result representing the Dropbox failure.
      */
     private fun mapError(status: Int, body: String): Result.Err = cloudStorageError(PROVIDER_NAME, status, body)
+
+    /** [mapError] for a whole [response], whose `Retry-After` it reads as well (see [cloudStorageError]). */
+    private suspend fun mapError(response: HttpResponse): Result.Err = response.cloudError(PROVIDER_NAME)
 }

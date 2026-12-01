@@ -17,7 +17,7 @@ const val SETTINGS_TAB_UPDATES = "updates"
 
 /**
  * SQLite `busy_timeout`, applied everywhere the DB is opened (main driver, `DatabaseMerger`'s ATTACH
- * connection, `DatabaseSnapshot`'s `VACUUM INTO`). Lets a reader/writer wait out — rather than error
+ * connection, `DeltaExporter`'s export connection and its `VACUUM INTO`). Lets a reader/writer wait out — rather than error
  * on `SQLITE_BUSY` against — the brief write lock held by an incremental FTS insert, a full index
  * rebuild, or a sync merge on another connection.
  */
@@ -50,27 +50,30 @@ const val MILLIS_PER_MINUTE = 60_000L
 const val MILLIS_PER_SECOND = 1_000L
 
 /**
- * Legacy (pre-compression) cloud file path/name for the synced DB. No longer written — every
- * upload/create goes to [CLOUD_DB_GZ_PATH] — but still read as a one-time fallback when the
- * compressed file does not exist yet remotely (a cloud this device has not synced to since
- * compression was added). See "Compressed Upload / Legacy Fallback" in sync-architecture.md.
- *
- * This fallback is a deliberately temporary bridge for the 0.x pre-release period. It is planned
- * for removal once the app reaches its v1.0.0 release, at which point every device still running
- * an older, [CLOUD_DB_GZ_PATH]-unaware build is expected to have upgraded; see the same doc
- * section for the removal note.
+ * The pre-compression cloud file of the pre-delta format. This version neither reads nor writes it:
+ * builds that old keep the one-way divergence documented for them in "Migration from the
+ * Pre-Delta Format" (sync-architecture.md). Kept for the provider tests that address a plain path.
  */
 const val CLOUD_DB_PATH = "/keryx.db"
 
 /**
- * Primary cloud file path/name for the synced DB. Always gzip-compressed (`platform/Gzip`) — the
- * only path this app ever writes to. [CLOUD_DB_PATH] is read-only fallback for a cloud that has
- * not been written to since compression was added.
+ * The pre-delta format's single full database (gzip-compressed). Read only to migrate from it and
+ * by the legacy watch; after the migration it holds a stub whose `user_version` is
+ * [LEGACY_STUB_USER_VERSION], replaced only with a revision check — see "Migration from the
+ * Pre-Delta Format" in sync-architecture.md.
  */
 const val CLOUD_DB_GZ_PATH = "/keryx.db.gz"
 
 /**
- * Prefix/suffix of the archive a cloud-data reset creates, e.g.
+ * The `user_version` of the stub that replaces [CLOUD_DB_GZ_PATH] after the migration: an empty
+ * SQLite file an older build rejects with `SchemaVersionException` before writing anything. A file
+ * at that path with this version and no tables is a stub; any other newer version is a database
+ * this build cannot read.
+ */
+const val LEGACY_STUB_USER_VERSION = 1000L
+
+/**
+ * Prefix/suffix of the archive the pre-delta migration makes of [CLOUD_DB_GZ_PATH], e.g.
  * `/keryx-20260811-103000.db.gz.bak` (see `cloudBackupPath`). Deliberately *not* derived from
  * [CLOUD_DB_GZ_PATH]: the archive name must not match Google Drive's `name = 'keryx.db.gz'`
  * lookup or OneDrive's basename addressing, or `CloudStorage.metadata(CLOUD_DB_GZ_PATH)` would end
@@ -91,6 +94,70 @@ const val CLOUD_DB_BACKUP_SUFFIX = ".db.gz.bak"
 const val MAX_SYNC_DB_SIZE_BYTES = 1024L * 1024 * 1024 // 1 GiB
 
 const val SYNC_MAX_RETRY = 3
+
+/** The pointer file naming the current generation (see "Cloud File Structure" in sync-architecture.md). */
+const val SYNC_POINTER_PATH = "/keryx-sync.json"
+
+/** The pointer `format` this build writes and reads; a newer one is a `SchemaVersionException`. */
+const val SYNC_POINTER_FORMAT = 3L
+
+/** Largest pointer file read (it holds two short fields); a larger one is malformed. */
+const val SYNC_POINTER_MAX_BYTES = 64L * 1024
+
+/** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
+const val KS_COMPACT_MIN_DELTAS = 100
+
+/** Fold once the uncovered deltas reach this fraction of the largest base's size. */
+const val KS_COMPACT_MAX_DELTA_RATIO = 0.25
+
+/** How many times a cloud operation is run again after the provider rate-limited it. */
+const val CLOUD_RATE_LIMIT_MAX_RETRIES = 3
+
+/**
+ * The longest a rate-limited cloud operation waits before running again. A longer `Retry-After` is
+ * not waited out: the operation fails as a storage error and the next sync tries again, rather than
+ * holding the sync's mutex for that long.
+ */
+const val CLOUD_RATE_LIMIT_MAX_WAIT_MS = 30_000L
+
+/**
+ * The first wait after a rate limit that names no `Retry-After`; each later one doubles, plus up to
+ * [CLOUD_RATE_LIMIT_JITTER_MS] of jitter so parallel downloads do not retry in lockstep.
+ */
+const val CLOUD_RATE_LIMIT_BACKOFF_MS = 1_000L
+
+/** The largest random jitter added to a [CLOUD_RATE_LIMIT_BACKOFF_MS]-based wait. */
+const val CLOUD_RATE_LIMIT_JITTER_MS = 500L
+
+/**
+ * How many delta files a receive or a fold downloads and validates at once ("Receiving"). Each
+ * download is one or two short requests, so their round trips dominate; overlapping them hides most
+ * of that. Below OkHttp's default of five requests per host on Android, and far within every
+ * provider's rate limits. Bases are still downloaded one at a time.
+ */
+const val KS_DOWNLOAD_CONCURRENCY = 4
+
+/**
+ * How long a delta stays after it was created once a base covers it; also how old a delta must be
+ * before a base's `ks_vector` (rather than its `ks_covered`) may imply it — measured from the base's
+ * own creation time, so a duplicate of an implied `(device, seq)` written after that is never implied.
+ */
+const val KS_DELTA_GRACE_MS = 7 * 24 * 60 * 60 * 1000L
+
+/**
+ * A device whose last receive is older than [KS_DELTA_GRACE_MS] minus this margin fetches the bases
+ * of its generation, since a delta it never saw may have been garbage-collected meanwhile. The
+ * margin covers listing delay and clock differences between devices.
+ */
+const val KS_RECEIVE_STALE_MARGIN_MS = 24 * 60 * 60 * 1000L
+
+/**
+ * The oldest an interrupted send may be and still be uploaded under its recorded name (step 0 of
+ * "Sync Flow"). An older one is resent under a new sync identity instead, with a fresh creation time:
+ * uploaded late under its old time, it could look old enough to garbage-collect before a device that
+ * syncs occasionally ever listed it. Smaller than [KS_RECEIVE_STALE_MARGIN_MS].
+ */
+const val KS_RESUME_MAX_AGE_MS = 12 * 60 * 60 * 1000L
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 
@@ -169,7 +236,7 @@ const val CACHE_RETENTION_DAYS_DEFAULT = 30
 
 // --- Feed health ---
 /**
- * Internal marker written to `feeds.last_error` when a feed responds 410 Gone. A fixed sentinel (not
+ * Internal marker written to `feed_fetch_state.last_error` when a feed responds 410 Gone. A fixed sentinel (not
  * a user-facing message and not a raw exception text) so the UI can recognize the state and render
  * its own localized wording. 410 deliberately does not bump `error_count` (it is permanent, not a
  * retry candidate), so this column is the only signal a feed is gone.
@@ -203,14 +270,41 @@ const val ARTICLE_CONTENT_CACHE_LIMIT = 8
 
 // --- sync_state keys ---
 const val SYNC_STATE_LAST_SYNCED_AT = "last_synced_at"
-const val SYNC_STATE_CLOUD_FILE_REV = "cloud_file_rev"
+
+/** This device's sync identity in the current generation (a lowercase UUID). */
+const val SYNC_STATE_KS_DEVICE_ID = "ks_device_id"
+
+/** The generation this device has joined (a lowercase UUID, named by the pointer). */
+const val SYNC_STATE_KS_GENERATION = "ks_generation"
+
+/** The number of the last delta this device committed under [SYNC_STATE_KS_DEVICE_ID]. */
+const val SYNC_STATE_KS_LAST_SEQ = "ks_last_seq"
+
+/** The file being sent but not yet committed: `<n>|<name>|<S or empty>|<1 if a full send else 0>`. */
+const val SYNC_STATE_KS_ATTEMPT = "ks_attempt"
+
+/** The pointer revision whose generation equals [SYNC_STATE_KS_GENERATION]. */
+const val SYNC_STATE_KS_POINTER_REV = "ks_pointer_rev"
+
+/** When this device last completed a receive (Unix millis, its own clock). */
+const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
+
+/** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
+const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**
- * Hex SHA-256 of the snapshot most recently uploaded to the cloud. A freshly built snapshot with
- * the same digest carries no change this device has not already published, so the upload is
- * skipped. Device-local (`sync_state` is excluded from the uploaded snapshot).
+ * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
+ * index has caught up with it (`FtsManager.indexMissing()`), so an indexing failure after the commit is
+ * retried by the next sync even when it has nothing to merge. No `ks_` prefix: the work belongs to the
+ * local search index and survives a disconnect.
  */
-const val SYNC_STATE_LAST_UPLOADED_DIGEST = "last_uploaded_snapshot_digest"
+const val SYNC_STATE_INDEX_PENDING = "sync_index_pending"
+
+/**
+ * The revision of the stub at [CLOUD_DB_GZ_PATH] this device placed or last saw; any other revision
+ * there means an older build wrote a full database, which the legacy watch absorbs.
+ */
+const val SYNC_STATE_KS_LEGACY_STUB_REV = "ks_legacy_stub_rev"
 
 // --- Window / pane sizing (desktop) ---
 const val WINDOW_DEFAULT_WIDTH = 1280

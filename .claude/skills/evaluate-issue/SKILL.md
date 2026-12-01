@@ -468,8 +468,9 @@ conversation.
      doc covers X", "no test for Y"), its Premise files also list every directory searched,
      repo-relative with a trailing `/` (`./` for a repo-wide search) — a file added later cannot
      be listed by its own path. Tests follow CLAUDE.md constraint #7 and
-     `docs/testing.md`; a doc change updates both the English and the `.ja.md` file, and a string
-     change both `values/` and `values-ja/` `strings.xml`. For an item whose evidence came from
+     `docs/testing.md`; a doc change updates the English file and every translation of it
+     (`.claude/rules/docs-translation.md`), and a string change both `values/` and `values-ja/`
+     `strings.xml`. For an item whose evidence came from
      temporary instrumentation and whose effect is measurable, add "re-measure per 9.2".
      Sections for 7.3-decision items are marked pending that decision: adopted, they proceed like
      a Fix & commit item; declined, their section is dropped. Sections for awaiting-evidence items

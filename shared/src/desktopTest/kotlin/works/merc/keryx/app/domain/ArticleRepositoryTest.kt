@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
@@ -14,6 +15,8 @@ import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertTag
+import works.merc.keryx.app.rekeyFolderForTest
+import works.merc.keryx.app.rekeyTagForTest
 import works.merc.keryx.app.stampArticleDeleted
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -722,6 +725,79 @@ class ArticleRepositoryTest {
     }
 
     /**
+     * `updateReadStatusByIds` binds its id list twice, so the repository chunks at 450 ids. Every id
+     * must still be marked across the chunk boundary (450 fits one chunk, 451 needs two, 900+ needs
+     * three).
+     */
+    @Test
+    fun markArticlesAsReadMarksEveryIdAtEachChunkSizeBoundary() {
+        for (count in listOf(449, 450, 451, 900, 901, 1351)) {
+            val (driver, db) = inMemoryDb()
+            try {
+                db.insertFeed("f1")
+                val ids = (1..count).map { "a$it" }
+                db.transaction { ids.forEach { db.insertArticle(it, "f1") } }
+                db.insertArticle("untouched", "f1")
+                val repo = newRepo(db, driver)
+
+                repo.markArticlesAsRead(ids)
+
+                val unread = db.articlesQueries.getById("untouched").executeAsOne().is_read
+                assertEquals(0L, unread)
+                assertEquals(0, ids.count { db.articlesQueries.getById(it).executeAsOne().is_read != 1L }, "all $count ids marked read")
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    /**
+     * The statement-level bound the chunking exists for: no single `updateReadStatusByIds` statement
+     * binds more parameters than SQLite's default limit (999) — the desktop test driver would accept
+     * more, so the row states alone cannot tell a chunked write from an unchunked one — and the ids
+     * are split into the documented chunks of 450 (each id is bound twice).
+     */
+    @Test
+    fun markArticlesAsReadBindsNoMoreThanTheParameterLimitInAnySingleStatement() {
+        for (count in listOf(449, 450, 451, 900, 901, 1351)) {
+            val (rawDriver, _) = inMemoryDb()
+            val driver = ParameterCountingDriver(rawDriver)
+            val db = KeryxDatabase(driver)
+            try {
+                db.insertFeed("f1")
+                val ids = (1..count).map { "a$it" }
+                db.transaction { ids.forEach { db.insertArticle(it, "f1") } }
+                driver.statements.clear()
+
+                newRepo(db, driver).markArticlesAsRead(ids)
+
+                val updates = driver.statements.filter { (sql, _) -> "UPDATE articles" in sql && "IN (" in sql }
+                assertEquals((count + 449) / 450, updates.size, "one statement per 450 ids, count=$count")
+                assertTrue(updates.all { (_, parameters) -> parameters <= 999 }, "parameters per statement: ${updates.map { it.second }}")
+                assertEquals(0, ids.count { db.articlesQueries.getById(it).executeAsOne().is_read != 1L }, "all $count ids marked read")
+            } finally {
+                rawDriver.close()
+            }
+        }
+    }
+
+    /** Passes every statement through, recording each `execute`'s SQL and bound-parameter count. */
+    private class ParameterCountingDriver(private val delegate: app.cash.sqldelight.db.SqlDriver) :
+        app.cash.sqldelight.db.SqlDriver by delegate {
+        val statements = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
+
+        override fun execute(
+            identifier: Int?,
+            sql: String,
+            parameters: Int,
+            binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
+        ): app.cash.sqldelight.db.QueryResult<Long> {
+            statements += sql to parameters
+            return delegate.execute(identifier, sql, parameters, binders)
+        }
+    }
+
+    /**
      * The ids can come from optimistic in-memory pins that outrun the DB, so the write itself must
      * leave a tombstoned or already-read row alone rather than stamp a read event the user never
      * made (its read_at/updated_at would ride the next sync).
@@ -1130,6 +1206,130 @@ class ArticleRepositoryTest {
 
             db.insertArticle("a2", "f1")
             assertEquals(2L, repo.watchArticleChanges().first())
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * The by-tag / by-folder list queries depend on `ks_id_remap` but not on `tags` / `folders`:
+     * renaming a folder or tag cannot change the articles listed, so it must not re-emit the list.
+     */
+    @Test
+    fun renamingAFolderOrTagDoesNotReEmitItsArticleList() = runTest {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFolder("d1", "Work")
+            db.insertTag("t1", "News")
+            db.insertFeed("f1", folderId = "d1")
+            db.insertFeedTag("f1", "t1")
+            db.insertArticle("a1", "f1")
+            val repo = newRepo(db, driver)
+            val folderEmissions = mutableListOf<List<String>>()
+            val tagEmissions = mutableListOf<List<String>>()
+            val jobs = listOf(
+                launch(Dispatchers.Unconfined) { repo.watchArticles(ArticleFilter.Folder("d1")).collect { folderEmissions += it.map { r -> r.id } } },
+                launch(Dispatchers.Unconfined) { repo.watchArticles(ArticleFilter.Tag("t1")).collect { tagEmissions += it.map { r -> r.id } } },
+            )
+            assertEquals(1, folderEmissions.size)
+            assertEquals(1, tagEmissions.size)
+
+            db.foldersQueries.updateName(name = "Renamed", now = 5L, id = "d1")
+            db.tagsQueries.updateName(name = "Renamed", now = 5L, id = "t1")
+
+            assertEquals(1, folderEmissions.size, "a rename re-emitted the folder's list")
+            assertEquals(1, tagEmissions.size, "a rename re-emitted the tag's list")
+            jobs.forEach { it.cancel() }
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * After a re-key, the query asked with the old id lists the same articles, re-runs when the re-key's
+     * notification arrives, and keeps following later changes.
+     */
+    @Test
+    fun afterAReKeyTheOldIdStillListsTheSameArticles() = runTest {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFolder("d-old", "Work")
+            db.insertTag("t-old", "News")
+            db.insertFeed("f1", folderId = "d-old")
+            db.insertFeedTag("f1", "t-old")
+            db.insertArticle("a1", "f1")
+            val repo = newRepo(db, driver)
+            val folderEmissions = mutableListOf<List<String>>()
+            val tagEmissions = mutableListOf<List<String>>()
+            val jobs = listOf(
+                launch(Dispatchers.Unconfined) { repo.watchArticles(ArticleFilter.Folder("d-old")).collect { folderEmissions += it.map { r -> r.id } } },
+                launch(Dispatchers.Unconfined) { repo.watchArticles(ArticleFilter.Tag("t-old")).collect { tagEmissions += it.map { r -> r.id } } },
+            )
+
+            val folderEmissionsBefore = folderEmissions.size
+            val tagEmissionsBefore = tagEmissions.size
+
+            driver.rekeyFolderForTest("d-old", "d-new")
+            driver.rekeyTagForTest("t-old", "t-new")
+            // A merge writes through its own connection and then notifies these tables.
+            driver.notifyListeners("folders", "feeds", "tags", "feed_tags", "articles", "global_settings")
+
+            assertTrue(folderEmissions.size > folderEmissionsBefore, "the old folder id's query re-ran")
+            assertTrue(tagEmissions.size > tagEmissionsBefore, "the old tag id's query re-ran")
+            assertEquals(listOf("a1"), folderEmissions.last())
+            assertEquals(listOf("a1"), tagEmissions.last())
+            assertEquals(listOf("a1"), repo.watchArticles(ArticleFilter.Folder("d-new")).first().map { it.id })
+            assertEquals(listOf("a1"), repo.watchArticles(ArticleFilter.Tag("t-new")).first().map { it.id })
+
+            // The original subscriptions keep following the re-keyed rows: a new article of the feed
+            // reaches both, in the list's own order (newest first).
+            db.insertArticle("a2", "f1", publishedAt = 2L)
+
+            assertEquals(listOf("a2", "a1"), folderEmissions.last())
+            assertEquals(listOf("a2", "a1"), tagEmissions.last())
+            assertEquals(folderEmissions.last(), repo.watchArticles(ArticleFilter.Folder("d-new")).first().map { it.id })
+            assertEquals(tagEmissions.last(), repo.watchArticles(ArticleFilter.Tag("t-new")).first().map { it.id })
+            jobs.forEach { it.cancel() }
+        } finally {
+            driver.close()
+        }
+    }
+
+    // ---- Article ids a feed merge moved (ks_id_remap, kind 'article') ----
+
+    /**
+     * Two feeds holding the same article (one guid) are merged: the article moves onto the smaller id of
+     * its (feed, guid) key. An id held from before resolves to the row it became, one id at a time, and
+     * the batch reads tell a moved id from a live or unknown one in both directions.
+     */
+    @Test
+    fun anArticleIdAFeedMergeMovedResolvesToTheRowItBecame() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("fa", url = "https://ex.com/a")
+            db.insertFeed("fb", url = "https://ex.com/b")
+            for ((id, feed) in listOf("a-1" to "fa", "b-1" to "fb", "b-2" to "fb")) {
+                db.articlesQueries.insert(
+                    id = id, feed_id = feed, guid = if (id == "b-2") "other" else "same", url = "https://article/$id",
+                    title = "Title $id", summary = null, content = null, author = null, published_at = null,
+                    thumbnail_url = null, is_read = 0L, read_at = null, is_starred = 0L, starred_at = null,
+                    cached_at = 0L, search_text = "", updated_at = 0L, created_at = 0L,
+                )
+            }
+            db.transaction { FeedIdentitySql.mergeLocally(driver, "fb", "fa") }
+            val repo = newRepo(db, driver)
+
+            assertNull(repo.getArticleById("b-1"), "precondition: b-1 was folded into a-1")
+            assertEquals("a-1", repo.resolveArticleId("b-1"))
+            assertEquals("a-1", repo.getArticleByIdResolved("b-1")?.id)
+            assertEquals("b-2", repo.resolveArticleId("b-2"), "a live id resolves to itself")
+            assertEquals("missing", repo.resolveArticleId("missing"))
+            assertNull(repo.getArticleByIdResolved("missing"))
+
+            assertEquals(mapOf("b-1" to "a-1"), repo.movedArticleIds(listOf("b-1", "b-2", "a-1", "missing")))
+            assertEquals(mapOf("b-1" to "a-1"), repo.articleRekeysOnto(listOf("a-1", "b-2")))
+            assertEquals(emptyMap(), repo.movedArticleIds(emptyList()))
+            assertEquals(emptyMap(), repo.articleRekeysOnto(emptyList()))
         } finally {
             driver.close()
         }

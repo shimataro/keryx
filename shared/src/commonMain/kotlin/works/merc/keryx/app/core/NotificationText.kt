@@ -79,6 +79,7 @@ enum class ErrorKind {
     CLOUD_AUTH,
     CLOUD_DATA_INCOMPATIBLE,
     CLOUD_STORAGE,
+    CLOUD_STORAGE_FULL,
     SYNC_CONFLICT,
     SCHEMA_VERSION,
     UPDATE,
@@ -97,6 +98,7 @@ val KeryxException.errorKind: ErrorKind
         is FeedNotFoundException -> if (isGone) ErrorKind.FEED_GONE else ErrorKind.FEED_NOT_FOUND
         is CloudAuthException -> ErrorKind.CLOUD_AUTH
         is CloudDataIncompatibleException -> ErrorKind.CLOUD_DATA_INCOMPATIBLE
+        is CloudStorageFullException -> ErrorKind.CLOUD_STORAGE_FULL
         is CloudStorageException -> ErrorKind.CLOUD_STORAGE
         is SyncConflictException -> ErrorKind.SYNC_CONFLICT
         is SchemaVersionException -> ErrorKind.SCHEMA_VERSION
@@ -122,4 +124,5 @@ private val SYNC_ERROR_KINDS = setOf(
     ErrorKind.CLOUD_DATA_INCOMPATIBLE,
     ErrorKind.SYNC_CONFLICT,
     ErrorKind.CLOUD_STORAGE,
+    ErrorKind.CLOUD_STORAGE_FULL,
 )

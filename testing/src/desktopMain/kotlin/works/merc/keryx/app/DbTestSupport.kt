@@ -41,7 +41,8 @@ class CountingSqlDriver(private val delegate: SqlDriver) : SqlDriver {
      * How many single-row `getById` fetches ran — the shape an N+1 shows up as. Matched on the
      * trailing clause, not the projection: SQLDelight expands `SELECT *` into explicit columns, so
      * a `startsWith("SELECT * ...")` sentinel would silently never match. `WHERE id = ?` separates
-     * it from `getListRowsByIds` and `aliveFlagsIn`, which both use `WHERE id IN`.
+     * it from `getListRowsByIds` and `aliveFlagsIn`, which both use `WHERE id IN`. `getByIdResolved`
+     * (the same fetch, resolving an id a feed merge moved) counts too.
      */
     var articleGetByIdExecutions = 0
         private set
@@ -64,7 +65,9 @@ class CountingSqlDriver(private val delegate: SqlDriver) : SqlDriver {
         binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
     ): app.cash.sqldelight.db.QueryResult<R> {
         if (sql.contains("is_starred") && sql.contains("published_at DESC")) listQueryExecutions++
-        if (sql.endsWith("FROM articles WHERE id = ?")) articleGetByIdExecutions++
+        if (sql.endsWith("FROM articles WHERE id = ?") || sql.contains("FROM articles\nWHERE id = COALESCE((SELECT id FROM articles WHERE id = ?)")) {
+            articleGetByIdExecutions++
+        }
         return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
     }
 
@@ -175,17 +178,40 @@ fun KeryxDatabase.insertFeed(
 ) {
     feedsQueries.upsert(
         id = id, url = url, site_url = null, title = "Feed $id", description = null,
-        favicon_url = null, etag = null, last_modified = null, error_count = 0, last_error = null,
-        custom_title = null, deleted_at = deletedAt, updated_at = now, created_at = now,
+        favicon_url = null, custom_title = null, deleted_at = deletedAt, updated_at = now, created_at = now,
         sort_order = sortOrder,
     )
     if (folderId != null) {
-        feedsQueries.updateFolder(folderId, now, now, id)
+        feedsQueries.updateFolder(folderId = folderId, updatedAt = now, folderUpdatedAt = now, id = id)
     }
     // A deleted fixture carries its subscription-state timestamp (deleted_updated_at), matching
     // what unsubscribeFeed does, so merge tests resolve deleted_at by that field.
     if (deletedAt != null) {
         feedsQueries.softDelete(deletedAt, now, deletedAt, id)
+    }
+}
+
+/**
+ * Writes [feedId]'s device-local fetch state (`feed_fetch_state`) directly, replacing any row it
+ * has. The feed must already exist (the table's FK).
+ */
+fun SqlDriver.setFeedFetchState(
+    feedId: String,
+    etag: String? = null,
+    lastModified: String? = null,
+    errorCount: Long = 0,
+    lastError: String? = null,
+) {
+    execute(
+        null,
+        "INSERT OR REPLACE INTO feed_fetch_state (feed_id, etag, last_modified, error_count, last_error) VALUES (?, ?, ?, ?, ?)",
+        5,
+    ) {
+        bindString(0, feedId)
+        bindString(1, etag)
+        bindString(2, lastModified)
+        bindLong(3, errorCount)
+        bindString(4, lastError)
     }
 }
 
@@ -203,6 +229,17 @@ fun KeryxDatabase.insertTag(id: String, name: String, now: Long = 0L, deletedAt:
         id = id, name = name, color = color, sort_order = sortOrder,
         deleted_at = deletedAt, updated_at = now, created_at = now,
     )
+}
+
+/**
+ * Stores [etag] / [lastModified] as the validators of the feed [feedId] (a stale id resolves), as
+ * if they had been fetched from [url] — the url the feed holds now when it is not given. Writes nothing
+ * for a feed that does not exist, or that holds another url than [url]. Pass [url] from inside a
+ * transaction that must not read before its first write (SQLite's deferred BEGIN).
+ */
+fun KeryxDatabase.putValidators(feedId: String, etag: String?, lastModified: String?, url: String? = null) {
+    val fetchedFrom = url ?: feedsQueries.getByIdResolved(feedId).executeAsOneOrNull()?.url ?: return
+    feed_fetch_stateQueries.upsertValidators(etag = etag, last_modified = lastModified, feed_id = feedId, url = fetchedFrom)
 }
 
 /** Attaches (or updates) a feed-tag link. */
@@ -236,9 +273,9 @@ fun SqlDriver.stampArticleDeleted(id: String, deletedAt: Long?, deletedUpdatedAt
 /**
  * Plays another writer — a sync merge, or a create running elsewhere — that inserts a row named
  * [name] into [table] (`folders` or `tags`) under [otherId] right after the first lookup by name on
- * that table this driver runs. The insert carries `MergeSql`'s own guard (nothing is inserted while a
- * row of that name exists), so it only lands when the lookup came before the caller's own write:
- * exactly the window a create that looks the name up and then writes would race.
+ * that table this driver runs. The insert carries its own guard (nothing is inserted while a row of
+ * that name exists), so it only lands when the lookup came before the caller's own write: exactly the
+ * window a create that looks the name up and then writes would race.
  */
 class SameNameInsertingDriver(
     private val delegate: SqlDriver,
@@ -274,4 +311,96 @@ class SameNameInsertingDriver(
         }
         return result
     }
+}
+
+/**
+ * Re-keys the tag [oldId] onto [newId] the way a sync merge does when it moves a row onto another id
+ * of the same identity: the row is copied under [newId], its `feed_tags` links move with it, the move
+ * is recorded in `ks_id_remap` ([IdRemapSql.record], chains folded), and the old row is deleted —
+ * one transaction, foreign keys satisfied throughout. For tests of what holds a tag id across such a
+ * re-key; [newId] must not exist yet. [beforeNotify] runs after the commit and before the observing
+ * queries are re-run — where a merge publishes the re-key.
+ */
+fun SqlDriver.rekeyTagForTest(oldId: String, newId: String, beforeNotify: () -> Unit = {}) = rekeyForTest(
+    table = "tags",
+    kind = "tag",
+    columns = "name, color, sort_order, deleted_at, updated_at, created_at, name_updated_at, color_updated_at, sort_order_updated_at, v2_id",
+    moveChildren = listOf("UPDATE feed_tags SET tag_id = ? WHERE tag_id = ?"),
+    oldId = oldId,
+    newId = newId,
+    beforeNotify = beforeNotify,
+)
+
+/**
+ * As [rekeyTagForTest], for the folder [oldId]. As in a merge, its feeds' raw assignments
+ * (`ks_feed_folder_raw.folder_id`) are left on [oldId]: the remap is recorded before the old row is
+ * deleted, and the remap triggers resolve `feeds.folder_id` onto [newId] — so nothing references the
+ * old row by the time it goes.
+ */
+fun SqlDriver.rekeyFolderForTest(oldId: String, newId: String, beforeNotify: () -> Unit = {}) = rekeyForTest(
+    table = "folders",
+    kind = "folder",
+    columns = "name, sort_order, deleted_at, updated_at, created_at, name_updated_at, sort_order_updated_at, v2_id",
+    moveChildren = emptyList(),
+    oldId = oldId,
+    newId = newId,
+    beforeNotify = beforeNotify,
+)
+
+/**
+ * Folds the feed [oldId] into the existing feed [newId] the way a feed merge leaves them (for tests
+ * outside `:shared`, which cannot reach `FeedIdentitySql`): [oldId]'s articles, tag links and folder
+ * record move to [newId] (its fetch state is dropped), the move is recorded in `ks_id_remap`
+ * ([IdRemapSql.record], kind `feed`), and the old row is deleted — one transaction. The articles keep
+ * their ids, so the fixture must not give both feeds an article of the same guid. [beforeNotify] runs
+ * after the commit and before the observing queries are re-run — where a merge publishes the re-key.
+ */
+fun SqlDriver.mergeFeedForTest(oldId: String, newId: String, beforeNotify: () -> Unit = {}) {
+    object : app.cash.sqldelight.TransacterImpl(this) {}.transaction {
+        fun run(sql: String) = execute(null, sql, 2) {
+            bindString(0, newId)
+            bindString(1, oldId)
+        }
+        run("UPDATE articles SET feed_id = ? WHERE feed_id = ?")
+        run("INSERT OR IGNORE INTO feed_tags (feed_id, tag_id, deleted_at, updated_at) SELECT ?, tag_id, deleted_at, updated_at FROM feed_tags WHERE feed_id = ?")
+        execute(null, "DELETE FROM feed_tags WHERE feed_id = ?", 1) { bindString(0, oldId) }
+        execute(null, "DELETE FROM feed_fetch_state WHERE feed_id = ?", 1) { bindString(0, oldId) }
+        execute(null, "DELETE FROM ks_feed_folder_raw WHERE feed_id = ?", 1) { bindString(0, oldId) }
+        works.merc.keryx.app.domain.IdRemapSql.record(this@mergeFeedForTest, "feed", oldId, newId)
+        execute(null, "DELETE FROM feeds WHERE id = ?", 1) { bindString(0, oldId) }
+    }
+    beforeNotify()
+    notifyListeners("feeds", "articles", "feed_tags", "feed_fetch_state")
+}
+
+private fun SqlDriver.rekeyForTest(
+    table: String,
+    kind: String,
+    columns: String,
+    moveChildren: List<String>,
+    oldId: String,
+    newId: String,
+    beforeNotify: () -> Unit,
+) {
+    object : app.cash.sqldelight.TransacterImpl(this) {}.transaction {
+        execute(null, "INSERT INTO $table (id, $columns) SELECT ?, $columns FROM $table WHERE id = ?", 2) {
+            bindString(0, newId)
+            bindString(1, oldId)
+        }
+        for (sql in moveChildren) {
+            execute(null, sql, 2) {
+                bindString(0, newId)
+                bindString(1, oldId)
+            }
+        }
+        // Recorded before the delete, as the merge's `recordMoves` precedes its delete: a folder's
+        // remap triggers move the resolved `feeds.folder_id` off the old row first.
+        works.merc.keryx.app.domain.IdRemapSql.record(this@rekeyForTest, kind, oldId, newId)
+        execute(null, "DELETE FROM $table WHERE id = ?", 1) { bindString(0, oldId) }
+    }
+    // The raw statements bypass SQLDelight's query notifications; re-run the observing queries as a
+    // merge's commit would — after [beforeNotify], as a merge publishes the re-keys (`DeltaSync`)
+    // before it notifies, so a test can play that order.
+    beforeNotify()
+    notifyListeners(table, "feed_tags", "feeds", "articles")
 }

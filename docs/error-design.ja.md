@@ -51,6 +51,38 @@
   同期マージの最中で書き込みロックが握られていそうなときに走るので、
   `busy_timeout` を待ち切ることがある。失敗したときは「生きていない」とみなし、選択のフォールバックを
   保留したままにして、次に届く一覧の値で決める。伝播させると、Android と Apple ではアプリが終了する。
+  一覧に表示されなくなったタグ/フォルダー/フィードは、公開済みの振り直しマップが古い可能性があるうちは消えたものと
+  みなさない（マージはコミット後にしかマップを公開せず、その間に別の書き込みが一覧を振り直し後の行で
+  再実行しうる）。まず `ks_id_remap` を読み直し（`HomeViewModel.catchUpIdRemapFromDb`）、それでも説明が
+  つかない不在だけをフォールバックする。その不在は、読み直しのきっかけになった一覧の値で判断し、その間に届いた
+  より新しい値では判断しない（新しい値は、読み直しが拾えなかった後続の振り直しを映していることがある）。
+  そうした新しい値には、改めて読み直しを行う。読み直しの失敗も同様に「未決」とし、次の一覧の値で再び判断する。
+  Compose と SwiftUI のインライン名前変更も、行が消えたときに編集を終える前に同じ読み直しを行い、通知の
+  「フィードを表示」（両 UI 共通の `HomeViewModel.showFeedDetail`）もフィードを選ぶ前に行う。どの一覧・ピン・選択からも
+  見つからなくなった記事は、フィードのマージが別の id へ移したのではないかをデータベースに尋ねる前に捨てない
+  （`ArticleRepository.movedArticleIds`。見つからなかったと判断したチェックと同じ書き込みキューの後ろで読む）。
+  移っていた記事は新しい id へ付け替える（`HomeViewModel.remapHeldArticleIds`）。記事の振り直しは全体としては公開しないためである。
+- マージが行ったタグ/フォルダー/フィード id の振り直しを公開するための、`ks_id_remap` の読み取り
+  （`DeltaSync.publishIdRemapsAfterCommit` → `IdRemaps.publishFromDb`。リフレッシュのリダイレクトによるマージのあとは
+  `FeedRepository.publishIdRemapsAfterMerge`。こちらは一覧への通知を `finally` で行うので、公開が失敗・キャンセルされても
+  一覧は更新される）。マージのコミット直後に走るので、
+  別の書き込みロックの背後で `busy_timeout` を待ち切ることがあり、結果が使われる先もデータベースの外で保持される
+  id（選択・展開状態・`local_settings.json`）だけである。失敗したときはログに残して先へ進む。タグ/フォルダー/フィード/記事の id を
+  受け取る書き込みはすべて、古い id を同じ文の中で自分で解決するし、次のマージの公開か次の起動の読み取りで保持側も
+  追いつく。伝播させると、コミット済みのマージが失敗した同期になってしまう（ローカルの不具合なのにリセットを促す
+  ことにもなる）。
+  同じ読み取りは起動時にもバックグラウンドで 1 度走る（`IdRemaps` の初回読み込み。公開と同じロックを取る）。
+  UI スレッドが通るコンストラクターの中で走らせてはならないためである。そこでの失敗はログに残し、マップは空のまま
+  `loaded` の gate だけは開くので、永遠に待つものは出ない。移動済みの id で保存されていたタグ/フォルダーの選択は、
+  項目が無くなった場合と同じように「すべてのフィード」へ戻り（フィードの選択は代わりにデータベースから解決するので、影響しない）、次の公開か次の起動で保持側が追いつく。伝播させると、
+  保持側が無くても困らない読み取りのために Android と Apple ではアプリが終了してしまう。
+- `local_settings.json` の保存（`SettingsRepository.saveLoggingFailure`。`saveLocalSettings` / `mutateLocalSettings`
+  の裏で動くバックグラウンドの書き込み側と、id の振り直しの書き換えの書き込み）。これはデータベースではなくファイルで、
+  待っているものもない。UI と `getLocalSettings` が読むメモリ上の値はすでに更新済みなのでアプリはそのまま正しく動くし、
+  次の保存が最新の値をもう一度書く。失敗はログに残して書き込み側は続行する——例外を外へ出すと書き込みのループが
+  終わり、以後どの保存もディスクに届かなくなる。失敗の代償は、次の保存が上書きしなかった変更が、どの保存も成功しないまま
+  プロセスが終わったときに失われることだけである。耐久性が要るのでセットアップ完了とシャットダウンフックが呼ぶ
+  `SettingsRepository.flush` はベストエフォートではなく、失敗は呼び出し元に届く。
 
 これ以外の DB アクセスは従来どおり例外を伝播させる。新しい best-effort のアクセスは、理由とともにこの一覧に追加する。
 （ユーザーが始めた操作——OPML の import や export——が失敗した場合は、この例外に当たらない。握りつぶさず、その操作の
@@ -80,7 +112,7 @@
 
 - **既読・スター**: 記事のピン・選択・既読/スターの intent を、書き込みキューの後ろで読み直した DB の値に戻す。対象は、
   最新の既読（またはスター）の書き込みがまだ失敗したものである記事だけ。ピンは外さずに値を入れ替えるので、行が一覧から
-  消えることはない。tombstone になった記事はピンを外す。[app-architecture.ja.md](app-architecture.ja.md) の
+  消えることはない。表示されなくなった記事（削除済みで、スターなし）はピンを外す。[app-architecture.ja.md](app-architecture.ja.md) の
   「楽観的な既読/スターピン留め」を参照。
 - **フィード一覧**: フォルダやタグの削除と、フィードの購読解除が画面を変える（選択を「すべて」に戻し、それに伴って
   開いている記事を閉じ、フォルダやタグの折りたたみ・展開の状態を消す）のは、書き込みが成功し、フィード一覧から項目が
@@ -106,7 +138,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 ```
 
 主なサブクラス。多くは先頭に `message: String` を取る（以下では省略）: `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`,
+`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`（と、その
+サブクラスで、クラウドストレージの空き容量が足りないことを表す `CloudStorageFullException`）,
 `CloudDataIncompatibleException`。一部は `message` を一切取らず固定メッセージを持つ:
 `FeedDiscoveryException(candidates)`（"Feed links found on page"）、`FeedTimeoutException`
 （"Feed request timed out"）、`SyncConflictException`（"Sync conflict detected"）、
@@ -129,6 +162,22 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     `FeedDiscoveryException` を返す。最大 5 回のリダイレクトループガードあり。
   - `DropboxStorage`: 401/403 → `CloudAuthException`、409（upload）→ `SyncConflictException`、
     409 `path/not_found`（get_metadata）→ 存在しない、を判別。
+  - **流量制限（全プロバイダー共通）**（`data/cloud/CloudStorage.kt`）: 429、`Retry-After` を伴う 503（OneDrive と
+    Nextcloud の流量制限の返し方）、および `error.errors[].reason` が `userRateLimitExceeded` / `rateLimitExceeded` の
+    Google Drive の 403——これを認証エラーとして扱うと、ユーザーに再接続を促してしまう——は、それ自体の失敗ではなく
+    流量制限として扱う。すべてのストレージ操作が通る `withCloudCredential` が、`Retry-After`（秒数の形式）か、
+    なければ 1 秒・2 秒・4 秒に最大 0.5 秒のジッターを足した時間だけ待ってから、操作を最初からやり直す。回数は最大
+    `CLOUD_RATE_LIMIT_MAX_RETRIES`（3）回、1 回の待ちは最大 `CLOUD_RATE_LIMIT_MAX_WAIT_MS`（30 秒）で、同期が mutex
+    を長く握らないようにしている。流量制限を受けたリクエストは実行されておらず、どの操作も最初からやり直して安全で
+    ある。諦めたときの失敗は素の `CloudStorageException` になる。流量制限の印（`CloudRateLimitedException`）は
+    `data/cloud` の外に出ないので、そのための `ErrorKind` はない——ストレージエラーの「後でもう一度お試しください」が
+    そのまま正しい次の行動になる。
+  - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
+    文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
+    して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
+    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返すが、容量不足を `SyncConflictException` にしては
+    ならない: 送信は `create` の conflict を「同じファイルがすでにある」と受け取るので、クラウドに届いていない変更を
+    コミットし、outbox から消してしまう。待っても空きは増えないので、操作の中ではやり直さない。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
     メッセージ文字列ではない）から分類する:
     - → `CloudDataIncompatibleException`：クラウドが原因だと確かめられた場合に限る。破損ファイル（ダウンロードした
@@ -308,6 +357,7 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |
 | `SyncConflictException` | ✅（内部） | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException`（破損/非互換なクラウドDB／制約違反データ） | ❌（リセットまたは手動同期の成功まで**自動**同期そのものが抑制される — `SyncTrigger.AUTOMATIC` ゲート。[sync-architecture.ja.md](sync-architecture.ja.md)「自動同期の抑制」参照） | ✅ |
@@ -320,7 +370,8 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 
 \*\* `sync()` 1回の中で `repeat(SYNC_MAX_RETRY)` が再ループするのは `SyncConflictException` のみで、それ以外の
 エラー（`CloudStorageException` を含む）は即座に return する。ここでの「自動リトライ」はループ内の再試行では
-なく、次回のスケジュール済み同期試行を指す。
+なく、次回のスケジュール済み同期試行を指す。唯一の例外は流量制限で、これはストレージ層が操作の中で待ってやり直す
+（「層ごとの処理」参照）。それでも駄目だった場合に限り `CloudStorageException` になる。
 
 \*\*\* 失敗したフィードごとに 1 件ずつ入るわけではない（失敗中のフィードはフィード一覧で示す）。通知センターに入るのは、
 1 回の更新で対象のどのフィードにも接続できなかったときの `NotificationText.RefreshFailed` の警告 1 件だけで（上記の
