@@ -454,8 +454,9 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
   say the change is included;
 - `Verification failed: <reason>` — at the failure: the change was attempted but is not included
   yet and remains under consideration;
-- `Branch mismatch` / `Not processed: run stopped` — when the run stops: the same as for
-  `Verification failed`;
+- `Branch mismatch` — when the run stops: the same as for `Verification failed`;
+- `Not processed: run stopped` — when the run stops: no change was attempted for it and it
+  remains planned;
 - `Staged diff empty` / `Staged diff has unrelated changes` — when the run stops: the same as
   for `Verification failed`, stating the actual stop reason — for `Staged diff empty` that
   nothing of the item's changes was staged, for `Staged diff has unrelated changes` that edits
