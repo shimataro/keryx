@@ -64,7 +64,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Committed <sha>` | Fixed, verified and committed (8.6) |
 | Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), an Invalid item the evidence confirmed that the user chose not to adopt (8.5), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
-| Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 8.6) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
@@ -442,7 +442,7 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
   recorded Invalid only once the user adopts it, and declined (`No action needed`) it gets its
   reply, why no change is being made, at that decision;
 - `Committed <sha>` — at the end of the URL's run, after its last Fix & commit item or when a
-  branch mismatch stops the run: what was changed;
+  branch or HEAD mismatch stops the run: what was changed;
 - `Verification failed: <reason>` — at the failure: the change was attempted but is not included
   yet and remains under consideration;
 - `Branch mismatch` / `Not processed: run stopped` — when the run stops: the same as for
@@ -669,7 +669,7 @@ conversation.
 
      Whichever of these checks ends this URL, draft no reply (8.2).
    - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
-     except a branch mismatch at commit, which ends the run per
+     except a branch or HEAD mismatch at commit, which ends the run per
      `.claude/etc/per-item-commit.md` §4 step 2 — `Branch mismatch` for that item,
      `Not processed: run stopped` for the ones after it; when the run stops, draft each of those
      items' reply (8.2)):
@@ -681,8 +681,8 @@ conversation.
      per `.claude/etc/per-item-commit.md` §4. On failure, revert per
      `.claude/etc/per-item-commit.md` §3, record `Verification failed: <reason>`, and draft the
      item's reply (8.2).
-   - When the run ends — after the last Fix & commit item, or when a branch mismatch stops it —
-     draft the reply (8.2) for each item committed in this run.
+   - When the run ends — after the last Fix & commit item, or when a branch or HEAD mismatch stops
+     it — draft the reply (8.2) for each item committed in this run.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
      agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
      though the main conversation's model is not pinned by this skill.

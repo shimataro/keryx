@@ -562,14 +562,16 @@ instead is **interaction effects across the accumulated diff**: something that o
 becomes a problem once several independently-fine items are combined. Optionally
 review the accumulated changes (`git diff "$BASE_SHA" HEAD`, using the `BASE_SHA`
 captured in Step 1 and carried by the hand-off) for invariants broken by the optimization.
-That range holds for a run that completed. When the run stopped on a branch mismatch
-(`.claude/etc/per-item-commit.md` §4 step 2), HEAD may be on another branch, so review two
+That range holds for a run that completed. When the run stopped on a branch or HEAD mismatch
+(`.claude/etc/per-item-commit.md` §4 step 2), review two
 targets instead, labelled, and give each specialist both: (a) the committed items as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
 skipped when none committed — and (b) the retained uncommitted item, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-item. Launch
+item. Only a branch-mismatch stop can leave HEAD on another branch; a HEAD-mismatch stop
+leaves it on the run's branch, so there the single range `git diff "$BASE_SHA" HEAD`
+suffices for the committed items (a). Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
 parallel — `review-concurrency` matters here specifically because performance work
@@ -604,7 +606,8 @@ produce here — finish by outputting the closing summary (see `## How to report
 - For any applied Red change: the sync-compatibility impact (`user_version`
   change and what older devices will do).
 - Docs updated — naming both languages of each pair.
-- If the run stopped on a branch mismatch: the expected and the current branch, the item left
+- If the run stopped on a branch or HEAD mismatch: the expected and the current branch, the
+  expected and the actual HEAD SHA, the item left
   uncommitted, the items left unprocessed (`.claude/etc/per-item-commit.md` §4 step 2), and
   which diff ranges Step 8's review covered.
 - Anything deferred, with the reason (integrity risk / no measurable win /

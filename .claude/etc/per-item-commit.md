@@ -15,8 +15,8 @@ verified, reverted and committed.
 - The tree must have no uncommitted changes when the first item starts — `git status --porcelain`
   prints nothing, untracked files included; that clean state is the **baseline** §3 returns to.
   The caller says where it checked.
-- The caller records the branch current when it takes the clean baseline as the **run's branch**;
-  §4 checks it before every commit.
+- The caller records the branch current when it takes the clean baseline as the **run's branch**,
+  and the HEAD current then as the **run's baseline HEAD**; §4 checks both before every commit.
 
 ## 2. Verify
 
@@ -61,7 +61,7 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    any untracked file it created — and confirm `git status --porcelain` is back to the baseline,
    so nothing of it reaches the next item.
 4. Make **no commit** for it. Record the reason for the caller's closing summary and move on to
-   the next item — one item's failure never stops the rest (the one exception is a branch
+   the next item — one item's failure never stops the rest (the one exception is a branch or HEAD
    mismatch, §4 step 2, which ends the run).
 
 ## 4. Commit
@@ -70,15 +70,21 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    `.claude/etc/temporary-instrumentation.md` §3 and confirm it prints nothing **before staging
    anything**.
 2. Confirm the current branch is the run's branch (§1) or the feature branch created in step 3 of
-   this run. If neither, make no commit for this item and **end the run**: the caller applies no
-   further item, since every later commit would fail the same check. Leave this item's changes
-   uncommitted — reverting them would throw away verified, approved work — and record the mismatch
-   (the expected and the current branch) and the items left unprocessed for the caller's closing
-   summary; what to do with the uncommitted changes is the user's decision.
+   this run. Also confirm `git rev-parse HEAD` equals the run's expected SHA: before the run's
+   first commit, the baseline HEAD §1 records (each caller's hand-off already carries it —
+   `perf-tune`'s and `refactor`'s `BASE_SHA`, `evaluate-review`'s / `evaluate-issue`'s evaluated
+   HEAD); after that, the SHA of the run's previous commit. If either check fails, make no commit
+   for this item and **end the run**: the caller applies no further item, since every later commit
+   would fail the same check. Leave this item's changes uncommitted — reverting them would throw
+   away verified, approved work — and record the mismatch (for the branch, the expected and the
+   current branch; for HEAD, the expected and the actual SHA) and the items left unprocessed for
+   the caller's closing summary; what to do with the uncommitted changes is the user's decision.
 3. If this is the run's first commit and the current branch is a version branch (`v*`), run
    `/feature-branch` now, with this item's changes still uncommitted. The skill infers the branch
    name from those changes, which do not exist yet at the start of the run; `git switch -c` carries
    them onto the new branch. Do not run it before the first item has been applied and verified.
+   This step is compatible with step 2's HEAD check: creating a branch does not move HEAD, so the
+   expected SHA holds across it.
 4. Stage **only the files, and only the hunks, belonging to this item** (including anything the
    caller says rides along, such as a doc fix). Verify the staged diff contains nothing beyond
    this item, so an unrelated edit or residue from an earlier item's revert never rides along.

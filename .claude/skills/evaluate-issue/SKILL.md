@@ -82,7 +82,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item | `Declined by user` | A spec-changing item, or an Invalid item the evidence confirmed, that the user chose not to adopt (8.2) |
 | Item | `Committed <sha>` | Fixed, verified and committed (9.2) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (9.2) |
-| Item | `Branch mismatch` | At its commit the current branch was not the run's branch, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.2) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2; 9.2) |
 | Item | `Not processed: run stopped` | A Fix & commit item after a `Branch mismatch`, left unapplied (9.2) |
 | Item / URL | `Plan rejected` | The user rejected the plan (9.2) |
 | Item / URL | `Working tree not clean` | Uncommitted changes at 9.2's first check, at its re-check right after gathering evidence, or at its re-check right before the first edit |
@@ -506,9 +506,12 @@ conversation.
      the verdicts rest on a tree that is gone: commit nothing, draft no reply (8.3), end this URL
      (`Needs checkout alignment`), and re-run `/evaluate-issue` for this URL alone — with
      `--run-feature-branch <branch>` when an earlier URL of this run created a feature branch
-     (see Usage). Each item's commit checks the same branch at
+     (see Usage). Each item's commit checks the same branch, and HEAD, at
      `.claude/etc/per-item-commit.md` §4 step 2: the branch Step 3.3 printed is the run's branch,
-     and that earlier feature branch counts as the one created in §4 step 3 of this run.
+     that earlier feature branch counts as the one created in §4 step 3 of this run, and the
+     run's baseline HEAD (§1) is the one current when this URL's clean baseline was taken —
+     bounded by the checkout-identity check above to the evaluated HEAD plus this run's earlier
+     commits.
    - If an earlier URL of this run has already committed fixes, run
      `git diff --name-only --no-renames <evaluated HEAD> HEAD` (`--no-renames` so a renamed file
      lists its old path too; `<evaluated HEAD>` is the one Step 3.3 printed). A listed path
@@ -613,7 +616,7 @@ conversation.
      for a commit, a reset or a branch switch. On failure, the same stop applies — commit
      nothing, draft no reply (8.3), end this URL (`Needs checkout alignment`) and re-run.
    - For each Fix & commit item in order (one item's failure never stops the rest, except a
-     branch mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
+     branch or HEAD mismatch at commit, which ends the run per `.claude/etc/per-item-commit.md` §4
      step 2 — `Branch mismatch` for that item, `Not processed: run stopped` for the ones after
      it; when the run stops, draft for each of those items the same reply as for a
      `Verification failed` item below), implement that item's section of the plan only,
