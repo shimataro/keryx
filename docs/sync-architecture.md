@@ -58,6 +58,16 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   value or what is displayed from synced data; the feed list's fetch-problem indicator, search results and view
   preferences such as the article list's sort direction are per-device, outside this guarantee. An identity collision
   no device ever observes does not break this either: every device keeps both feeds (see the feeds bullet above).
+- **Clock differences between devices.** A last-write-wins stamp is the writing device's own clock, but a local
+  write stamps `MAX(now, previous + 1)` (see [db-schema.md](db-schema.md)), so a device that has received another's
+  value always stamps its next change above it: a change made after seeing a value wins over it however far that
+  device's clock runs behind. Two changes to the same field made without seeing each other are ordered by their
+  stamps, not by real time — and on an equal stamp (both clocks behind the stamp they already held, say) by their
+  values, as every last-write-wins tie is (`SyncLww`) — so one made later in real time on a slower clock can lose; every device settles on the same side,
+  and this is a last-write-wins outcome, not a loss. Ordering such changes by real time would need a clock every
+  device shares, which the providers do not offer. A device's clock also decides when its deltas are garbage-collected;
+  see "Delta sync measures a delta's age by the clock of the device that wrote it" in
+  [known-issues.md](known-issues.md).
 - **Only local changes are sent.** A change that arrived through a merge is never re-sent, so changes do not echo
   back and forth between devices. The one exception is a feed identity edge a merge discovers (a URL collision
   between main and the file): it is recorded for sending even inside the merge, since another device may never
@@ -629,8 +639,9 @@ Merge SQL (`MergeSql`) key points:
   body group puts two elements in front of all of these (below). The pre-delta rule ("a tie goes to the cloud") converged only because the
   cloud held a single file; with deltas, devices merge files in different orders, and a side-based rule would let
   that order decide. A device's own write always stamps above what its row already holds (see "Design Philosophy"
-  in [db-schema.md](db-schema.md)), so a tie only arises between writes made independently on two devices in the
-  same millisecond.
+  in [db-schema.md](db-schema.md)), so a tie only arises between writes made independently on two devices — in the
+  same millisecond, or at different times when both clocks run behind the stamp they already held (each then stamps
+  `previous + 1`).
 - **Duplicates inside `cloud` are folded onto one id.** A folded file can hold two rows of one feed (the same
   `url` under different ids) or of one article (the same `(feed_id, guid)` under different ids) from different
   devices. The feed identity step records the first as an edge and reads the cloud side folded onto canonical ids —

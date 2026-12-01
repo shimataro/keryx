@@ -53,10 +53,30 @@ class SyncSimulationTest {
 
     private class Interrupt : RuntimeException("simulated crash")
 
-    private class Sim(seed: Int) {
+    private class Sim(seed: Int, skewed: Boolean = false) {
         val random = Random(seed)
         var now = 1_700_000_000_000L
         val clock = Clock { now }
+
+        /**
+         * Each device's clock offset from [now]. All zero unless [skewed]; then device 0 is clearly ahead
+         * (+6h..+12h), device 1 clearly behind (-12h..-6h) and device 2 anywhere in +-12h, all from a
+         * stream of their own so the main operation stream is unchanged. The offsets stay within +-12h,
+         * so any two clocks differ by less than `KS_RECEIVE_STALE_MARGIN_MS` (one day), which is what
+         * "Delta sync measures a delta's age by the clock of the device that wrote it" in
+         * `known-issues.md` says delta sync tolerates; a larger skew is that documented limitation, not a
+         * defect this test should trip on.
+         */
+        val offsets: List<Long> = if (skewed) {
+            val r = Random(seed * 31 + 13)
+            val h = 60 * 60 * 1000L
+            listOf(r.nextLong(6 * h, 12 * h), -r.nextLong(6 * h, 12 * h), r.nextLong(-12 * h, 12 * h))
+        } else {
+            listOf(0L, 0L, 0L)
+        }
+
+        /** The clock of device [index]: the shared time plus its offset (the shared [clock] when unskewed). */
+        fun clockFor(index: Int): Clock = if (offsets[index] == 0L) clock else Clock { now + offsets[index] }
         val ids = idSource(Random(seed * 31 + 7))
         val cloud = FakeCloudStorage()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -101,6 +121,9 @@ class SyncSimulationTest {
         /** field group key -> (stamp, value): the newest write anyone made. */
         val oracle = mutableMapOf<String, Pair<Long, String>>()
 
+        /** The write behind each [oracle] entry, with the columns the merge ranks a stamp tie by. */
+        val oracleGroups = mutableMapOf<String, Group>()
+
         fun tick(max: Long = 5_000) {
             now += 1 + random.nextLong(max)
         }
@@ -117,17 +140,18 @@ class SyncSimulationTest {
         }
     }
 
-    private class Device(val sim: Sim, label: String) : AutoCloseable {
-        val sync = SyncDevice(label, sim.cloud, sim.clock, sim.scope, sim.ids)
+    private class Device(val sim: Sim, label: String, index: Int = 0) : AutoCloseable {
+        val clock = sim.clockFor(index)
+        val sync = SyncDevice(label, sim.cloud, clock, sim.scope, sim.ids)
         val db get() = sync.db
-        val articles = ArticleRepository(db, FtsSearch(sync.driver), SyncScheduler {}, sim.clock, Dispatchers.Unconfined)
+        val articles = ArticleRepository(db, FtsSearch(sync.driver), SyncScheduler {}, clock, Dispatchers.Unconfined)
         val feeds = FeedRepository(
             db, FeedFetcher(sim.client), FaviconResolver(sim.failingClient), articles, sync.fts, SyncScheduler {},
-            NotificationCenter(), sim.clock, Dispatchers.Unconfined, faviconMisses = InMemoryFaviconMissStore(),
+            NotificationCenter(), clock, Dispatchers.Unconfined, faviconMisses = InMemoryFaviconMissStore(),
             driver = sync.driver,
         )
-        val folders = FolderRepository(db, feeds, SyncScheduler {}, sim.clock, Dispatchers.Unconfined, newId = sim.ids)
-        val tags = TagRepository(db, SyncScheduler {}, sim.clock, Dispatchers.Unconfined, newId = sim.ids)
+        val folders = FolderRepository(db, feeds, SyncScheduler {}, clock, Dispatchers.Unconfined, newId = sim.ids)
+        val tags = TagRepository(db, SyncScheduler {}, clock, Dispatchers.Unconfined, newId = sim.ids)
 
         override fun close() = sync.close()
     }
@@ -143,6 +167,16 @@ class SyncSimulationTest {
      * non-atomic revision check), which the legacy watch absorbs — under the same interruptions,
      * including at every migration and legacy-watch step.
      */
+    /**
+     * The same, with every device on a clock of its own, offset from the shared time by up to half a
+     * day (see [Sim.offsets]), so stamps from different devices interleave out of real-time order and
+     * cross-device ties become possible. The oracle breaks a stamp tie exactly as the merge does.
+     */
+    @Test
+    fun devicesConvergeUnderRandomOperationsWithSkewedClocks() {
+        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skewed = true)
+    }
+
     @Test
     fun devicesConvergeFromAPreDeltaCloudWithAnOlderBuildStillWriting() {
         runSimulation(53, operations = 300, legacyStart = true)
@@ -577,9 +611,9 @@ class SyncSimulationTest {
         return file
     }
 
-    private fun runSimulation(seed: Int, operations: Int, legacyStart: Boolean = false) = runBlocking {
-        val sim = Sim(seed)
-        val devices = (0 until 3).map { Device(sim, "d$it-s$seed") }
+    private fun runSimulation(seed: Int, operations: Int, legacyStart: Boolean = false, skewed: Boolean = false) = runBlocking {
+        val sim = Sim(seed, skewed)
+        val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it) }
         try {
             var oldBuildWrites = 0
             if (legacyStart) {
@@ -765,19 +799,23 @@ class SyncSimulationTest {
             in 50..69 -> liveArticles.randomOrNull(r)?.let { if (r.nextBoolean()) device.articles.markAsRead(it) else device.articles.markAsUnread(it) }
             in 70..86 -> liveArticles.randomOrNull(r)?.let { device.articles.setStarred(it, r.nextBoolean()) }
             in 87..92 -> device.articles.deleteExpiredArticles(1)
-            else -> db.global_settingsQueries.upsert("read_timeout_seconds", (10 + r.nextInt(50)).toString(), sim.now)
+            else -> db.global_settingsQueries.upsert("read_timeout_seconds", (10 + r.nextInt(50)).toString(), device.clock.nowMillis())
         }
     }
 
     /**
-     * Folds the field groups a local write just changed into the oracle (the newest stamp wins). Only
+     * Folds the field groups a local write just changed into the oracle (the version the merge ranks
+     * highest wins: the greater stamp, a tie decided by the values, see [Group.outranks]). Only
      * local writes feed it, so a value a merge brought in is checked against it rather than trusted.
      */
     private fun record(sim: Sim, changed: List<Group>) {
-        for ((key, stamp, value) in changed) {
-            if (stamp == null) continue
-            val known = sim.oracle[key]
-            if (known == null || stamp > known.first) sim.oracle[key] = stamp to value
+        for (group in changed) {
+            val stamp = group.stamp ?: continue
+            val known = sim.oracleGroups[group.key]
+            if (known == null || group.outranks(known)) {
+                sim.oracle[group.key] = stamp to group.value
+                sim.oracleGroups[group.key] = group
+            }
         }
     }
 
@@ -803,50 +841,111 @@ class SyncSimulationTest {
         assertEquals(0L, mismatches, "seed $seed: ${device.sync.label}: a feed's folder disagrees with its raw assignment")
     }
 
-    private data class Group(val key: String, val stamp: Long?, val value: String)
+    /**
+     * One field group's version. [value] is what the oracle compares at the end. [lead] and [tie] are the
+     * group's columns as [SyncLww.rank] orders them: [lead] before the stamp (an article body's
+     * "has content", "has any body" flags), [tie] after it (the group's value columns in `LwwGroup`
+     * order, as raw `Long` / `String` / null), so a stamp tie is settled the way the merge settles it.
+     */
+    private data class Group(
+        val key: String,
+        val stamp: Long?,
+        val value: String,
+        val lead: List<Any?> = emptyList(),
+        val tie: List<Any?> = emptyList(),
+    ) {
+        /** Whether the merge would replace [other] with this version: strictly greater rank. */
+        fun outranks(other: Group): Boolean {
+            val c = compareRank(lead, other.lead).takeIf { it != 0 }
+                ?: compareRank(listOf(stamp), listOf(other.stamp)).takeIf { it != 0 }
+                ?: compareRank(tie, other.tie)
+            return c > 0
+        }
+
+        private companion object {
+        /** SQLite's order for the merge's rank elements: NULL lowest, then integers numerically, then text byte-wise. */
+        private fun compareRank(a: List<Any?>, b: List<Any?>): Int {
+            for (i in a.indices) {
+                val x = a[i]
+                val y = b[i]
+                val c = when {
+                    x == null && y == null -> 0
+                    x == null -> -1
+                    y == null -> 1
+                    x is Boolean && y is Boolean -> x.compareTo(y)
+                    x is Long && y is Long -> x.compareTo(y)
+                    x is Long -> -1
+                    y is Long -> 1
+                    else -> compareUtf8(x as String, y as String)
+                }
+                if (c != 0) return c
+            }
+            return 0
+        }
+
+        private fun compareUtf8(a: String, b: String): Int {
+            val x = a.encodeToByteArray()
+            val y = b.encodeToByteArray()
+            for (i in 0 until minOf(x.size, y.size)) {
+                val c = (x[i].toInt() and 0xff).compareTo(y[i].toInt() and 0xff)
+                if (c != 0) return c
+            }
+            return x.size.compareTo(y.size)
+        }
+        }
+    }
+
 
     /** Every last-write-wins field group of [device]'s synced rows, by stable identity. */
     private fun groups(device: Device): List<Group> = buildList {
         val driver = device.sync.driver
         fun rows(sql: String): List<List<String?>> = driver.executeQuery(null, sql, { c ->
-            QueryResult.Value(buildList { while (c.next().value) add((0 until COLUMNS).map { i -> runCatching { c.getString(i) }.getOrNull() }) })
+            QueryResult.Value(buildList { while (c.next().value) add((0 until GROUP_COLUMNS).map { i -> runCatching { c.getString(i) }.getOrNull() }) })
         }, 0).value
         for (
             r in rows(
                 "SELECT f.id, f.deleted_updated_at, f.deleted_at IS NULL, f.custom_title_updated_at, f.custom_title, " +
-                    "r.folder_updated_at, r.folder_id FROM feeds f JOIN ks_feed_folder_raw r ON r.feed_id = f.id",
+                    "r.folder_updated_at, r.folder_id, f.deleted_at FROM feeds f JOIN ks_feed_folder_raw r ON r.feed_id = f.id",
             )
         ) {
-            add(Group("feed ${r[0]} deleted", r[1]?.toLong(), r[2]!!))
-            add(Group("feed ${r[0]} title", r[3]?.toLong(), r[4].toString()))
-            add(Group("feed ${r[0]} folder", r[5]?.toLong(), r[6].toString()))
+            add(Group("feed ${r[0]} deleted", r[1]?.toLong(), r[2]!!, tie = listOf(r[7]?.toLong())))
+            add(Group("feed ${r[0]} title", r[3]?.toLong(), r[4].toString(), tie = listOf(r[4])))
+            add(Group("feed ${r[0]} folder", r[5]?.toLong(), r[6].toString(), tie = listOf(r[6])))
         }
-        for (r in rows("SELECT id, updated_at, deleted_at IS NULL, name_updated_at, name FROM folders")) {
-            add(Group("folder ${r[0]} alive", r[1]?.toLong(), r[2]!!))
-            add(Group("folder ${r[0]} name", r[3]?.toLong(), r[4]!!))
+        for (r in rows("SELECT id, updated_at, deleted_at IS NULL, name_updated_at, name, deleted_at FROM folders")) {
+            add(Group("folder ${r[0]} alive", r[1]?.toLong(), r[2]!!, tie = listOf(r[5]?.toLong())))
+            add(Group("folder ${r[0]} name", r[3]?.toLong(), r[4]!!, tie = listOf(r[4])))
         }
-        for (r in rows("SELECT id, updated_at, deleted_at IS NULL, name_updated_at, name, color_updated_at, color FROM tags")) {
-            add(Group("tag ${r[0]} alive", r[1]?.toLong(), r[2]!!))
-            add(Group("tag ${r[0]} name", r[3]?.toLong(), r[4]!!))
-            add(Group("tag ${r[0]} color", r[5]?.toLong(), r[6].toString()))
+        for (r in rows("SELECT id, updated_at, deleted_at IS NULL, name_updated_at, name, color_updated_at, color, deleted_at FROM tags")) {
+            add(Group("tag ${r[0]} alive", r[1]?.toLong(), r[2]!!, tie = listOf(r[7]?.toLong())))
+            add(Group("tag ${r[0]} name", r[3]?.toLong(), r[4]!!, tie = listOf(r[4])))
+            add(Group("tag ${r[0]} color", r[5]?.toLong(), r[6].toString(), tie = listOf(r[6])))
         }
-        for (r in rows("SELECT feed_id, tag_id, updated_at, deleted_at IS NULL FROM feed_tags")) {
-            add(Group("feed_tag ${r[0]}/${r[1]}", r[2]?.toLong(), r[3]!!))
+        for (r in rows("SELECT feed_id, tag_id, updated_at, deleted_at IS NULL, deleted_at FROM feed_tags")) {
+            add(Group("feed_tag ${r[0]}/${r[1]}", r[2]?.toLong(), r[3]!!, tie = listOf(r[4]?.toLong())))
         }
         for (
             r in rows(
                 "SELECT id, read_at, is_read, starred_at, is_starred, deleted_updated_at, deleted_at IS NULL, " +
-                    "body_updated_at, content, summary FROM articles",
+                    "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at FROM articles",
             )
         ) {
             // The star and the deletion are two independent groups (SyncLww.ARTICLE_STAR / ARTICLE_DELETION).
-            add(Group("article ${r[0]} read", r[1]?.toLong(), r[2]!!))
-            add(Group("article ${r[0]} star", r[3]?.toLong(), r[4]!!))
-            add(Group("article ${r[0]} deleted", r[5]?.toLong(), r[6]!!))
-            add(Group("article ${r[0]} body", r[7]?.toLong(), "${r[8]}|${r[9]}"))
+            add(Group("article ${r[0]} read", r[1]?.toLong(), r[2]!!, tie = listOf(r[2]?.toLong())))
+            add(Group("article ${r[0]} star", r[3]?.toLong(), r[4]!!, tie = listOf(r[4]?.toLong())))
+            add(Group("article ${r[0]} deleted", r[5]?.toLong(), r[6]!!, tie = listOf(r[17]?.toLong())))
+            // The body group ranks content, then any body, before the stamp, and a summary as NULL once
+            // there is content (SyncLww.rank with bodyFirst).
+            add(
+                Group(
+                    "article ${r[0]} body", r[7]?.toLong(), "${r[8]}|${r[9]}",
+                    lead = listOf(r[8] != null, r[8] != null || r[9] != null),
+                    tie = listOf(r[8], if (r[8] != null) null else r[9], r[10], r[11], r[12], r[13]?.toLong(), r[14], r[15], r[16]),
+                ),
+            )
         }
         for (r in rows("SELECT key, updated_at, value FROM global_settings")) {
-            add(Group("setting ${r[0]}", r[1]?.toLong(), r[2]!!))
+            add(Group("setting ${r[0]}", r[1]?.toLong(), r[2]!!, tie = listOf(r[2])))
         }
     }
 
@@ -905,6 +1004,9 @@ class SyncSimulationTest {
 
     private companion object {
         const val COLUMNS = 10
+
+        /** The most columns a [groups] query reads. */
+        const val GROUP_COLUMNS = 18
 
         /** RFC 822 weekday names, starting from 2024-01-01 (a Monday). */
         val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
