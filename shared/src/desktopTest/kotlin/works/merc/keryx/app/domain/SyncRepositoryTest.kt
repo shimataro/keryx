@@ -1035,6 +1035,9 @@ class SyncRepositoryTest {
 
     private fun SyncDevice.leftoverDownloads() = tempDir.listFiles().orEmpty().map { it.name }.filter { it.startsWith("ks-in-") }
 
+    /** The files in this device's download cache (`syncCacheDir`'s default, under its temp dir). */
+    private fun SyncDevice.cachedNames(): List<String> = File(tempDir, "ks-cache").list().orEmpty().sorted()
+
     @Test
     fun aJoiningDeviceDownloadsUpToTheConcurrencyLimitOfDeltasAtOnce() = runTest {
         val cloud = FakeCloudStorage()
@@ -1123,6 +1126,213 @@ class SyncRepositoryTest {
         syncing.cancelAndJoin()
 
         assertEquals(emptyList(), b.leftoverDownloads())
+        val base = basesOf(cloud).single().fileName
+        val deltas = deltasOf(cloud).map { it.fileName }.sorted()
+        assertEquals(
+            (listOf(base) + deltas.take(2)).sorted(),
+            b.cachedNames(),
+            "only the downloads that completed are kept for the next sync, and no partial one",
+        )
+
+        // The next sync downloads only what the cancelled one had not finished.
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { downloaded += it }
+        b.syncOk()
+        assertEquals(deltas.drop(2), downloaded.filter { TransportFileName.parse(it) != null }.sorted())
+        assertTrue((0 until 10).all { b.db.hasFeed("x$it") })
+    }
+
+    // ---- The download cache ----
+
+    /** A delta that fails its integrity check, named so it sorts first (`000…`) or last (`fff…`) among the deltas. */
+    private fun putCorruptDelta(cloud: FakeCloudStorage, sortsFirst: Boolean): TransportFileName {
+        val device = if (sortsFirst) "00000000-0000-4000-8000-000000000000" else "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        val name = TransportFileName(generationOf(cloud), TransportFileKind.DELTA, device, 1, now, "0123456789ab")
+        cloud.put(name.fileName, "not gzip".encodeToByteArray())
+        return name
+    }
+
+    private fun transportDownloads(cloud: FakeCloudStorage): MutableList<String> {
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { name -> if (TransportFileName.parse(name) != null) downloaded += name }
+        return downloaded
+    }
+
+    @Test
+    fun aJoinThatFailsOnADeltaDoesNotDownloadTheBaseAgain() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 3)
+        val corrupt = putCorruptDelta(cloud, sortsFirst = true)
+        val b = device("b", cloud)
+        val base = basesOf(cloud).single().fileName
+
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        assertTrue(base in b.cachedNames(), "the verified base is kept")
+        assertTrue(corrupt.fileName !in b.cachedNames(), "a file that failed its check is not kept")
+
+        cloud.files.remove(corrupt.fileName)
+        val downloaded = transportDownloads(cloud)
+        b.syncOk()
+
+        assertTrue(base !in downloaded, "the base is not downloaded again")
+        assertEquals(3, downloaded.count(::isDelta))
+        assertTrue((0 until 3).all { b.db.hasFeed("x$it") })
+    }
+
+    @Test
+    fun aReceiveThatFailsOnItsLastDeltaKeepsTheOthersForTheNextSync() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 5)
+        val corrupt = putCorruptDelta(cloud, sortsFirst = false)
+        val b = device("b", cloud)
+
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        assertEquals(6, b.cachedNames().size, "the base and every delta that passed")
+
+        cloud.files.remove(corrupt.fileName)
+        val downloaded = transportDownloads(cloud)
+        b.syncOk()
+
+        assertEquals(emptyList(), downloaded, "everything comes from the cache")
+        assertTrue((0 until 5).all { b.db.hasFeed("x$it") })
+    }
+
+    @Test
+    fun theCacheIsEmptyAfterASuccessfulSyncIncludingWhatAFoldDownloaded() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        assertEquals(emptyList(), b.cachedNames(), "a join's downloads are merged and dropped")
+
+        val foldsBefore = basesOf(cloud)
+        a.churn("x", 5)
+        assertTrue(basesOf(cloud) != foldsBefore, "a folded, downloading its own deltas")
+        assertEquals(emptyList(), a.cachedNames())
+    }
+
+    @Test
+    fun aBaseDownloadedOnlyToLearnItsCoverageIsNotKept() = runTest {
+        val cloud = FakeCloudStorage()
+        var allowed = false
+        val a = device("a", cloud, compactionAllowed = { allowed })
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        b.churn("x", 5)
+        val basesOfB = basesOf(cloud).filter { it.device == b.deviceId() }.map { it.fileName }
+        assertTrue(basesOfB.isNotEmpty(), "b folded a base a has never looked at")
+        a.syncOk() // receives b's deltas without folding
+
+        allowed = true
+        val downloaded = transportDownloads(cloud)
+        a.churn("y", 5)
+
+        assertTrue(downloaded.any { it in basesOfB }, "a downloaded b's base to learn what it covers")
+        assertEquals(emptyList(), a.cachedNames())
+    }
+
+    @Test
+    fun aKnownBaseThatALaterReceiveStillNeedsStaysCachedAfterAFailedReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        a.churn("x", 5) // a folds a base over its deltas
+        // One of a's deltas is garbage-collected between b's listing and its download: b's receive sees
+        // it gone yet succeeds, and b's own fold builds a base over a's (which covers it), garbage-
+        // collecting a's. b records that base without having merged the vanished delta.
+        val vanished = deltasOf(cloud, a.deviceId()).map { it.fileName }.sorted().first()
+        cloud.downloadHook = { if (it == vanished) cloud.files.remove(it) }
+        b.syncOk()
+        val needed = basesOf(cloud).single().fileName
+        assertTrue(b.state(SYNC_STATE_KS_BASES).orEmpty().contains(needed), "b records the base")
+        assertTrue(vanished !in b.db.sync_bookkeepingQueries.appliedAll().executeAsList(), "but still lacks a delta it covers")
+
+        // The next receive fetches that base, then fails on a corrupt delta.
+        val corrupt = putCorruptDelta(cloud, sortsFirst = false)
+        val downloaded = transportDownloads(cloud)
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        assertTrue(needed in b.cachedNames(), "the base a later receive still needs is kept")
+
+        cloud.files.remove(corrupt.fileName)
+        b.syncOk()
+
+        assertEquals(1, downloaded.count { it == needed }, "the base is downloaded once, not again after the failure")
+        assertEquals(emptyList(), b.cachedNames(), "merged, it is dropped")
+    }
+
+    @Test
+    fun disconnectingEmptiesTheCache() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 3)
+        putCorruptDelta(cloud, sortsFirst = false)
+        val b = device("b", cloud)
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        assertTrue(b.cachedNames().isNotEmpty())
+
+        b.repo.clearSyncFailureState()
+
+        assertEquals(emptyList(), b.cachedNames())
+    }
+
+    @Test
+    fun aDamagedCachedFileIsDownloadedAgain() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 3)
+        val corrupt = putCorruptDelta(cloud, sortsFirst = false)
+        val b = device("b", cloud)
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        val damaged = deltasOf(cloud).map { it.fileName }.first { it != corrupt.fileName }
+        File(File(b.tempDir, "ks-cache"), damaged).writeBytes("damaged".encodeToByteArray())
+
+        cloud.files.remove(corrupt.fileName)
+        val downloaded = transportDownloads(cloud)
+        b.syncOk()
+
+        assertEquals(listOf(damaged), downloaded)
+        assertTrue((0 until 3).all { b.db.hasFeed("x$it") })
+    }
+
+    @Test
+    fun aCachedFileNoLongerListedIsDropped() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        a.churn("x", 3)
+        val corrupt = putCorruptDelta(cloud, sortsFirst = false)
+        val b = device("b", cloud)
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        val collected = deltasOf(cloud).map { it.fileName }.first { it != corrupt.fileName }
+        assertTrue(collected in b.cachedNames())
+
+        cloud.files.remove(corrupt.fileName)
+        cloud.files.remove(collected) // garbage-collected meanwhile
+        b.repo.sync()
+
+        assertTrue(collected !in b.cachedNames(), "dropped once the listing no longer shows it")
     }
 
     @Test
