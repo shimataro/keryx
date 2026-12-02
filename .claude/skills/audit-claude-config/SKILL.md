@@ -121,7 +121,11 @@ cross-checking against the current source code**, then output recommended fixes 
   for every `opus` alias the audit counts as Opus (a subagent's or forked skill's `model: opus`,
   an Agent call's `model: "opus"`, a forced `CLAUDE_CODE_SUBAGENT_MODEL=opus`, an `opus`
   failover entry) but not for a pin by full model ID, except that with `availableModels` set it
-  cannot point an allowed alias at a model outside the list; and
+  cannot point an allowed alias at a model outside the list; `modelOverrides` replaces an
+  Anthropic model ID with the string sent to the provider, for every ID an Opus pin resolves to
+  (the ID behind the `opus` alias, which is `ANTHROPIC_DEFAULT_OPUS_MODEL`'s value or else the
+  built-in Opus ID; a full-ID Opus pin; a forced `CLAUDE_CODE_SUBAGENT_MODEL`; an Opus failover
+  entry), and nothing checks that the mapped value belongs to the key's family; and
   an `availableModels` allowlist blocks any Opus pin whose value it does not permit (not only a
   list that permits no Opus model): an opus-pinned subagent (frontmatter or call parameter
   alike) runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is allowed, else on the main conversation's
@@ -147,18 +151,25 @@ cross-checking against the current source code**, then output recommended fixes 
   allowlist that permits `opus` as evidence of coverage there. A pin by full Opus model ID is
   unaffected. `CLAUDE_CODE_SUBAGENT_MODEL` without the force ranks below
   both the call and the frontmatter, so it does not affect a pinned call. Read the `env` block,
-  `maxEffortLevel`, `modelSettings`, `availableModels` and `fallbackModel` of
+  `maxEffortLevel`, `modelSettings`, `availableModels`, `fallbackModel` and `modelOverrides` of
   `.claude/settings.json` and `.claude/settings.local.json`, and flag a `CLAUDE_CODE_EFFORT_LEVEL`
   below `medium` or set to `auto` / `unset` (no effort is sent, so the pinned `medium` does not
   apply), a forced subagent model that is not an Opus model (the alias `opus` or an Opus model
   ID) or is an Opus model the allowlist blocks, a force without `CLAUDE_CODE_SUBAGENT_MODEL`
   (subagents then run on the main conversation's model), an `ANTHROPIC_DEFAULT_OPUS_MODEL` not
-  identifiable as Opus (an ID containing `claude-opus-`, such as `us.anthropic.claude-opus-4-8`,
-  is identifiable; name a non-Opus model ID as what an `opus` alias pin actually runs on unless
-  the parent conversation is already Opus, and flag a value such as an ARN or a deployment name
-  as not confirmable as Opus, stating that assumption as for a `"default"` failover entry; a
-  value the verdict's `availableModels` does not permit is not flagged, since the redirect does
-  not take effect), a `maxEffortLevel` below `medium`,
+  identifiable as Opus, and an Opus pin, forced subagent model or Opus failover entry whose ID
+  `modelOverrides` maps to a value not identifiable as Opus — whenever `modelOverrides` has an
+  entry for an ID, judge the mapped value instead of the ID (an ID containing `claude-opus-`,
+  such as `us.anthropic.claude-opus-4-8`, is identifiable; name a non-Opus model ID as what the
+  pin actually runs on, unless for an `opus` alias pin the parent conversation is already Opus,
+  and flag a value such as an ARN or a deployment name as not confirmable as Opus, stating that
+  assumption as for a `"default"` failover entry; `availableModels` is checked against the
+  Anthropic model ID, never the mapped value, and an `ANTHROPIC_DEFAULT_OPUS_MODEL` value the
+  verdict's `availableModels` does not permit is not flagged, since the redirect does not take
+  effect); with `ANTHROPIC_DEFAULT_OPUS_MODEL` unset, which built-in ID backs `opus` is decided
+  outside `.claude/` (by the provider and the Claude Code version), so any `modelOverrides`
+  entry mapping an Opus model ID to a value not identifiable as Opus makes an `opus` alias pin
+  "not verified"; a `maxEffortLevel` below `medium`,
   globally or for an Opus model, an effective failover chain containing a non-Opus entry (name
   that entry as the model that would actually run; a `"default"` entry is flagged as not
   confirmable as Opus, since the default model is chosen outside `.claude/`, and the report
@@ -184,10 +195,16 @@ cross-checking against the current source code**, then output recommended fixes 
   `ANTHROPIC_DEFAULT_OPUS_MODEL` follows the same split: the shared verdict uses the value in
   `settings.json`'s `env` with `settings.json`'s `availableModels` alone; the current user's
   uses the value from the higher-precedence file that defines it, with the merged
-  `availableModels`. If step 0 excluded
-  either file, do not read it for this check; report this part — the `availableModels` and
-  `fallbackModel` checks included — as "not verified (excluded by the user)". The same variables
-  and keys set in the user's shell, `--settings`, the `--fallback-model` flag, or user-level or
+  `availableModels`. `modelOverrides` splits the same way: the shared verdict uses
+  `settings.json`'s alone; the current user's uses `settings.local.json`'s mapping for a key
+  it defines, and when both files define `modelOverrides`, judges a key only `settings.json`
+  maps both with and without that mapping, since how the two objects combine is undocumented
+  — covered only when both are, else "not verified"; when only one file defines it, that
+  file's applies. If step 0 excluded
+  either file, do not read it for this check; report this part — the `availableModels`,
+  `fallbackModel` and `modelOverrides` checks included — as "not verified (excluded by the
+  user)". The same variables and keys set in the user's shell, `--settings`, the
+  `--fallback-model` flag, or user-level or
   managed settings lie outside `.claude/` and are not audited; the report states that its coverage
   verdicts assume they are unset, rather than marking every check unverified. A frontmatter value
   the call overrides does not count as coverage. `subagent_type: "fork"` ignores both parameters
