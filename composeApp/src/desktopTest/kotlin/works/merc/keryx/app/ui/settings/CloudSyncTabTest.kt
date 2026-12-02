@@ -171,12 +171,17 @@ class CloudSyncTabTest {
         )
         setContent { MaterialTheme { CloudSyncTabContent(vm) } }
         waitForIdle()
-        // Nothing to govern until a provider is connected.
-        onAllNodesWithText(meteredNeverLabel).assertCountEquals(0)
+        assertTrue(vm.meteredSettingSupported)
+        assertEquals(null, vm.connectedType.value)
+        // A device-local setting: offered before any provider is connected, and still after one is.
+        assertMeteredSettingShown()
 
         connect(vm)
 
-        assertTrue(vm.meteredSettingSupported)
+        assertMeteredSettingShown()
+    }
+
+    private fun ComposeUiTest.assertMeteredSettingShown() {
         onNodeWithText(meteredLabel).assertExists()
         onNodeWithText(meteredNeverLabel).assertExists()
         onNodeWithText(meteredChangesOnlyLabel).assertExists()
@@ -186,7 +191,7 @@ class CloudSyncTabTest {
     }
 
     @Test
-    fun choosingAMeteredSyncModeReachesTheController() = runDesktopComposeUiTest {
+    fun choosingAMeteredSyncModeBeforeConnectingReachesTheController() = runDesktopComposeUiTest {
         val vm = fx.newViewModel(
             cloudType = type,
             connectFlow = CountingConnectFlow(),
@@ -194,7 +199,8 @@ class CloudSyncTabTest {
             networkConditionMonitor = FakeNetworkConditionMonitor(),
         )
         setContent { MaterialTheme { CloudSyncTabContent(vm) } }
-        connect(vm)
+        waitForIdle()
+        assertEquals(null, vm.connectedType.value)
         assertEquals(MeteredSyncMode.DELTAS_ONLY, vm.meteredSyncMode.value)
 
         onNodeWithText(meteredAlwaysLabel).performClick()

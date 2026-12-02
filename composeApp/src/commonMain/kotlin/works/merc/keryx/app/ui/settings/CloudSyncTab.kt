@@ -220,9 +220,10 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
                 )
             }
         }
-        // Only where the platform reports metered networks (Android, iOS), and only once a provider
-        // is connected — without one there is no automatic sync for it to govern.
-        if (vm.meteredSettingSupported && connected != null) {
+        // Only where the platform reports metered networks (Android, iOS). Shown whether or not a
+        // provider is connected: it is a device-local setting that can be chosen before connecting,
+        // and connecting or disconnecting then never moves the "Sync now" button below it.
+        if (vm.meteredSettingSupported) {
             Spacer(Modifier.height(8.dp))
             SettingsCard {
                 val meteredModeLabel = stringResource(Res.string.settings_cloud_sync_metered_mode)

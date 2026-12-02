@@ -153,11 +153,12 @@ struct CloudSyncSettingsTab: View {
         }
     }
 
-    /// Only where the platform reports metered networks (iOS — never macOS), and only once a provider
-    /// is connected: without one there is no automatic sync for it to govern. Matches Compose's own
-    /// `CloudSyncTabContent`.
+    /// Only where the platform reports metered networks (iOS — never macOS). Shown whether or not a
+    /// provider is connected: it is a device-local setting that can be chosen before connecting, and
+    /// connecting or disconnecting then never moves the "Sync now" button below it. Matches Compose's
+    /// own `CloudSyncTabContent`.
     private var showsMeteredSetting: Bool {
-        cloudSync.meteredSettingSupported && cloudSync.connectedType != nil
+        cloudSync.meteredSettingSupported
     }
 
     private var meteredPicker: some View {
