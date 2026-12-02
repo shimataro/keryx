@@ -37,15 +37,15 @@ import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.domain.SyncPhase
 import works.merc.keryx.app.platform.isTouchPrimary
 import works.merc.keryx.app.ui.common.FlatButton
-import works.merc.keryx.app.ui.common.FlatSwitch
 import works.merc.keryx.app.ui.common.FlatTonalButton
 import works.merc.keryx.app.ui.common.IconButtonKind
 import works.merc.keryx.app.ui.common.KeryxConfirmDialog
 import works.merc.keryx.app.ui.common.KeryxIcons
-import works.merc.keryx.app.ui.common.KeryxSettingRow
+import works.merc.keryx.app.ui.common.SegmentedControl
 import works.merc.keryx.app.ui.common.SmallSpinner
 import works.merc.keryx.app.ui.common.TooltipIconButton
 import works.merc.keryx.app.resources.Res
@@ -75,7 +75,11 @@ import works.merc.keryx.app.resources.settings_cloud_switch_confirm_body
 import works.merc.keryx.app.resources.settings_cloud_switch_confirm_title
 import works.merc.keryx.app.resources.settings_cloud_sync_deferred_network
 import works.merc.keryx.app.resources.settings_cloud_sync_hint
-import works.merc.keryx.app.resources.settings_cloud_sync_on_metered
+import works.merc.keryx.app.resources.settings_cloud_sync_metered_always
+import works.merc.keryx.app.resources.settings_cloud_sync_metered_changes_only
+import works.merc.keryx.app.resources.settings_cloud_sync_metered_changes_only_hint
+import works.merc.keryx.app.resources.settings_cloud_sync_metered_mode
+import works.merc.keryx.app.resources.settings_cloud_sync_metered_never
 import works.merc.keryx.app.resources.settings_cloud_sync_on_metered_hint
 import works.merc.keryx.app.resources.settings_dropbox_connect
 import works.merc.keryx.app.resources.settings_dropbox_disconnect
@@ -109,7 +113,7 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
     val syncPhase by vm.syncPhase.collectAsState()
     val disconnecting by vm.disconnecting.collectAsState()
     val canSyncNow by vm.canSyncNow.collectAsState()
-    val syncOnMeteredNetwork by vm.syncOnMeteredNetwork.collectAsState()
+    val meteredSyncMode by vm.meteredSyncMode.collectAsState()
     val syncDeferredForNetwork by vm.syncDeferredForNetwork.collectAsState()
     // Confirmation-dialog triggers for the two disruptive cloud-storage actions (disconnect an
     // established connection, or abort an in-flight OAuth wait). Starting a fresh connect stays
@@ -220,13 +224,31 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
         // is connected — without one there is no automatic sync for it to govern.
         if (vm.meteredSettingSupported && connected != null) {
             Spacer(Modifier.height(8.dp))
-            SettingsCard(settingRowsOnly = true) {
-                KeryxSettingRow(
-                    label = stringResource(Res.string.settings_cloud_sync_on_metered),
-                    supporting = stringResource(Res.string.settings_cloud_sync_on_metered_hint),
-                    onClick = { vm.setSyncOnMeteredNetwork(!syncOnMeteredNetwork) },
-                    trailing = { FlatSwitch(checked = syncOnMeteredNetwork, onCheckedChange = vm::setSyncOnMeteredNetwork) },
-                    toggled = syncOnMeteredNetwork,
+            SettingsCard {
+                val meteredModeLabel = stringResource(Res.string.settings_cloud_sync_metered_mode)
+                Text(meteredModeLabel, style = MaterialTheme.typography.bodyLarge)
+                SegmentedControl(
+                    options = listOf(
+                        MeteredSyncMode.NEVER to stringResource(Res.string.settings_cloud_sync_metered_never),
+                        MeteredSyncMode.DELTAS_ONLY to stringResource(Res.string.settings_cloud_sync_metered_changes_only),
+                        MeteredSyncMode.ALWAYS to stringResource(Res.string.settings_cloud_sync_metered_always),
+                    ),
+                    selected = meteredSyncMode,
+                    onSelect = vm::setMeteredSyncMode,
+                    label = meteredModeLabel,
+                )
+                // Both explanations stay on screen whatever is selected, so changing the choice never
+                // changes the card's height (layout stability).
+                // The network's scope first (what "mobile data" covers), then what "Changes only" does with it.
+                Text(
+                    stringResource(Res.string.settings_cloud_sync_on_metered_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    stringResource(Res.string.settings_cloud_sync_metered_changes_only_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

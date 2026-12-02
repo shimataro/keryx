@@ -34,10 +34,13 @@ private const val LOG_TAG = "DeferredSync"
  * then — `SyncRepository`'s own in-process waiter only covers the time the process stays alive.
  *
  * Each time the flag goes up, a unique one-time [DeferredSyncWorker] is enqueued, constrained to
- * [NetworkType.UNMETERED] unless the user allows syncing on a metered network, in which case
- * [NetworkType.CONNECTED] ([NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork]).
- * [ExistingWorkPolicy.KEEP] leaves one job for a burst of deferrals; the job is replaced only when
- * the opt-in changes while a deferral is pending, so the constraint follows it. When the flag drops in this process (a sync succeeded, or the connection was removed), the
+ * [NetworkType.UNMETERED] unless the user lets automatic sync do everything on a metered network
+ * ([works.merc.keryx.app.core.MeteredSyncMode.ALWAYS]), in which case [NetworkType.CONNECTED]
+ * ([NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork]). Under the default "changes only" a
+ * deferral that is left is one that needs a bulk transfer or was deferred outright, so it waits for
+ * an unmetered network too. [ExistingWorkPolicy.KEEP] leaves one job for a burst of deferrals; the
+ * job is replaced only when the setting changes while a deferral is pending, so the constraint
+ * follows it. When the flag drops in this process (a sync succeeded, or the connection was removed), the
  * job is cancelled; a job left by an earlier process is never cancelled at startup, since its
  * deferred changes have not been synced yet.
  *
@@ -46,34 +49,31 @@ private const val LOG_TAG = "DeferredSync"
 fun startDeferredSyncHandoff(koin: Koin) {
     val workManager = WorkManager.getInstance(AndroidAppContext.application)
     var wasDeferred = false
-    var enqueuedNetworkType: NetworkType? = null
-    val syncOnMetered = koin.get<SettingsRepository>().localSettings.map { it.syncOnMeteredNetwork }
-    combine(koin.get<SyncRepository>().syncDeferredForNetwork, syncOnMetered) { deferred, onMetered ->
-        deferred to onMetered
+    var enqueuedNeedsUnmetered: Boolean? = null
+    val meteredSyncMode = koin.get<SettingsRepository>().localSettings.map { it.effectiveMeteredSyncMode }
+    combine(koin.get<SyncRepository>().syncDeferredForNetwork, meteredSyncMode) { deferred, mode ->
+        deferred to mode
     }
         .distinctUntilChanged()
-        .onEach { (deferred, onMetered) ->
+        .onEach { (deferred, mode) ->
             if (deferred) {
-                val networkType = if (NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(onMetered)) {
-                    NetworkType.UNMETERED
-                } else {
-                    NetworkType.CONNECTED
-                }
+                val needsUnmetered = NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(mode)
+                val networkType = if (needsUnmetered) NetworkType.UNMETERED else NetworkType.CONNECTED
                 val request = OneTimeWorkRequestBuilder<DeferredSyncWorker>()
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(networkType).build())
                     .build()
                 // A job left by an earlier process is kept; only a constraint change this process
                 // knows about replaces the one it enqueued.
-                val policy = if (enqueuedNetworkType != null && enqueuedNetworkType != networkType) {
+                val policy = if (NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered, needsUnmetered)) {
                     ExistingWorkPolicy.REPLACE
                 } else {
                     ExistingWorkPolicy.KEEP
                 }
                 workManager.enqueueUniqueWork(DEFERRED_SYNC_WORK_NAME, policy, request)
-                enqueuedNetworkType = networkType
+                enqueuedNeedsUnmetered = needsUnmetered
             } else if (wasDeferred) {
                 workManager.cancelUniqueWork(DEFERRED_SYNC_WORK_NAME)
-                enqueuedNetworkType = null
+                enqueuedNeedsUnmetered = null
             }
             wasDeferred = deferred
         }
@@ -94,9 +94,9 @@ class DeferredSyncWorker(context: Context, params: WorkerParameters) : Coroutine
             val sync = koin.get<SyncRepository>()
             val syncResult = sync.sync(SyncTrigger.AUTOMATIC)
             when {
-                // The network turned restrictive again before the gate was evaluated: the sync was
-                // deferred (reported as Ok) and this job is the one unique job, so finishing would
-                // leave the deferral with nothing to run it. The retry keeps the job's network constraint.
+                // The network turned restrictive again before the gate was evaluated, or the sync
+                // stopped before a bulk transfer: the sync was deferred (reported as Ok) and this job
+                // is the one unique job, so finishing would leave the deferral with nothing to run it. The retry keeps the job's network constraint.
                 sync.syncDeferredForNetwork.value -> Result.retry()
                 // Same retry rule as FeedRefreshWorker: only a storage failure is worth repeating.
                 syncResult.errorOrNull is CloudStorageException -> Result.retry()

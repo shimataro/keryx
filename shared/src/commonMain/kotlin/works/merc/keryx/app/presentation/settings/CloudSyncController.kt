@@ -22,6 +22,7 @@ import works.merc.keryx.app.core.CloudStorageAvailability
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.domain.ActivityCenter
@@ -158,17 +159,18 @@ class CloudSyncController(
     val syncPhase = _syncPhase.asStateFlow()
 
     /**
-     * Whether to offer the "sync automatically over mobile data" setting
-     * ([LocalSettings.syncOnMeteredNetwork]) — only where the platform reports metered networks
+     * Whether to offer the "automatic sync over mobile data" setting
+     * ([LocalSettings.meteredSyncMode]) — only where the platform reports metered networks
      * (Android, iOS). Both UIs also show it only while a provider is connected.
      */
     val meteredSettingSupported: Boolean = networkConditionMonitor.supported
 
     /**
-     * The current [LocalSettings.syncOnMeteredNetwork] value, for the setting's switch. Written
-     * through `PreferencesController.setSyncOnMeteredNetwork`, the one setter for it.
+     * The [MeteredSyncMode] in effect ([LocalSettings.effectiveMeteredSyncMode]), for the setting's
+     * three-way choice. Written through `PreferencesController.setMeteredSyncMode`, the one setter
+     * for it.
      */
-    val syncOnMeteredNetwork: StateFlow<Boolean> = settingsRepository.localSettings.derived { it.syncOnMeteredNetwork }
+    val meteredSyncMode: StateFlow<MeteredSyncMode> = settingsRepository.localSettings.derived { it.effectiveMeteredSyncMode }
 
     /**
      * True while an automatic sync is waiting for a network that allows it — the connected

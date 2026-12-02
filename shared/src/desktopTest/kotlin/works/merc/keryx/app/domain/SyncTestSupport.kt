@@ -6,9 +6,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestResult
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
+import works.merc.keryx.app.core.MeteredSyncMode
+import works.merc.keryx.app.core.NetworkCondition
+import works.merc.keryx.app.platform.FakeNetworkConditionMonitor
+import kotlinx.coroutines.flow.MutableStateFlow
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SyncConflictException
@@ -26,6 +34,7 @@ import works.merc.keryx.app.platform.TransportOpenMode
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import kotlin.time.Duration.Companion.minutes
 import kotlin.random.Random
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -204,7 +213,7 @@ internal class SyncDevice(
     private val newId: () -> String,
     val notificationCenter: NotificationCenter = NotificationCenter(),
     private val compactionAllowed: () -> Boolean = { true },
-    private val automaticSyncAllowedFlow: () -> Flow<Boolean> = { flowOf(true) },
+    private val automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
     existingDbFile: File? = null,
     private val publishIdRemaps: suspend () -> Unit = {},
 ) : AutoCloseable {
@@ -250,7 +259,7 @@ internal class SyncDevice(
             localDbPath = file.absolutePath,
             tempDir = tempDir.absolutePath,
             dataDir = dataDir.absolutePath,
-            automaticSyncAllowedFlow = automaticSyncAllowedFlow,
+            automaticSyncScopeFlow = automaticSyncScopeFlow,
             compactionAllowedFlow = { flowOf(compactionAllowed()) },
             newId = newId,
             publishIdRemaps = publishIdRemaps,
@@ -386,3 +395,65 @@ internal object PreDeltaFiles {
     /** The cloud's `.bak` archives of the pre-delta file. */
     fun backups(cloud: FakeCloudStorage): List<String> = cloud.names().filter { it.startsWith("keryx-") && it.endsWith(".db.gz.bak") }
 }
+
+/** Thrown by a test hook to stand in for the process dying at that point. */
+internal class SimulatedCrash : RuntimeException("simulated crash")
+
+/** The pre-delta file's name as [FakeCloudStorage] keys it (a basename, no leading slash). */
+internal val CLOUD_DB_GZ_NAME = CLOUD_DB_GZ_PATH.removePrefix("/")
+
+/**
+ * File-database sync scenarios: room for a slow CI runner (creating SQLite files takes close to a
+ * minute on a Windows runner), past `runTest`'s default one-minute timeout, which is meant to catch a hang.
+ */
+internal fun slowTest(body: suspend TestScope.() -> Unit): TestResult = runTest(timeout = 5.minutes, testBody = body)
+
+internal fun KeryxDatabase.hasFeed(id: String) = feedsQueries.getById(id).executeAsOneOrNull()?.let { it.deleted_at == null } == true
+
+/** The generation [cloud]'s pointer names. */
+internal fun generationOf(cloud: FakeCloudStorage): String =
+    (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
+
+/** SQL that inserts a minimal feed row, for planting rows in a transport file. */
+internal fun feedRow(id: String) =
+    "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('$id', 'https://$id', '$id', 1, 1, 0)"
+
+internal val METERED = NetworkCondition(metered = true, dataSaver = false)
+internal val METERED_DATA_SAVER = NetworkCondition(metered = true, dataSaver = true)
+
+/** The network a gated device sees, and its "Automatic sync over mobile data" setting. */
+internal class Net(initial: NetworkCondition = NetworkCondition.UNRESTRICTED, mode: MeteredSyncMode = MeteredSyncMode.DELTAS_ONLY) {
+    val monitor = FakeNetworkConditionMonitor(initial)
+    val mode = MutableStateFlow(mode)
+    val flow: () -> Flow<AutoSyncScope> = { NetworkUsagePolicy.automaticSyncScopeFlow(monitor.condition, this.mode) }
+
+    fun set(condition: NetworkCondition) {
+        monitor.current.value = condition
+    }
+}
+
+/** The time stamped on transport files a test plants (the clock a test syncs by is its own). */
+internal const val PLANTED_FILE_TIME_MS = 1_700_000_000_000L
+
+/** Plants a base of [device] in [generation] whose vector is [vector] and whose rows are [statements]. */
+internal fun FakeCloudStorage.plantBase(
+    generation: String,
+    device: String,
+    vector: Map<String, Long>,
+    vararg statements: String,
+): TransportFileName {
+    val vectorRows = vector.map { (d, seq) -> "INSERT INTO ks_vector (device, seq) VALUES ('$d', $seq)" }
+    val (name, bytes) = SyncFiles.transportFile(
+        TransportMeta(generation, TransportFileKind.BASE, device, 1, PLANTED_FILE_TIME_MS),
+        *(vectorRows + statements).toTypedArray(),
+    )
+    put(name.fileName, bytes)
+    return name
+}
+
+internal fun FakeCloudStorage.plantDelta(generation: String, device: String, seq: Long, vararg statements: String): TransportFileName {
+    val (name, bytes) = SyncFiles.transportFile(TransportMeta(generation, TransportFileKind.DELTA, device, seq, PLANTED_FILE_TIME_MS), *statements)
+    put(name.fileName, bytes)
+    return name
+}
+

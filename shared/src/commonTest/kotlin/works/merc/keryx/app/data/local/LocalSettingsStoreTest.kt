@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.local
 
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import kotlin.random.Random
@@ -79,17 +80,53 @@ class LocalSettingsStoreTest {
     }
 
     @Test
-    fun syncOnMeteredNetworkDefaultsToOffAndRoundTrips() {
-        assertFalse(store.load().syncOnMeteredNetwork)
-        store.save(LocalSettings(syncOnMeteredNetwork = true))
-        assertTrue(store.load().syncOnMeteredNetwork)
+    fun meteredSyncModeDefaultsToDeltasOnlyForANewInstall() {
+        assertEquals(MeteredSyncMode.DELTAS_ONLY, store.load().effectiveMeteredSyncMode)
     }
 
     @Test
-    fun loadingOldSettingsFileWithoutSyncOnMeteredNetworkKeyDefaultsToOff() {
-        FileIO.writeText(FileIO.join(dir, "local_settings.json"), """{"themeMode":"dark"}""")
+    fun meteredSyncModeRoundTripsWithTheLegacyKeyWritten() {
+        for (mode in MeteredSyncMode.entries) {
+            store.save(LocalSettings().withMeteredSyncMode(mode))
+            val text = checkNotNull(FileIO.readText(FileIO.join(dir, "local_settings.json")))
+            assertTrue(text.contains("\"meteredSyncMode\": \"${mode.id}\""), text)
+            assertTrue(text.contains("\"syncOnMeteredNetwork\": ${mode == MeteredSyncMode.ALWAYS}"), text)
+            assertEquals(mode, store.load().effectiveMeteredSyncMode)
+        }
+    }
 
-        assertFalse(store.load().syncOnMeteredNetwork)
+    @Test
+    fun aFileWrittenBeforeTheModeExistedMapsTheLegacySwitch() {
+        val file = FileIO.join(dir, "local_settings.json")
+        FileIO.writeText(file, """{"themeMode":"dark","syncOnMeteredNetwork":true}""")
+        assertEquals(MeteredSyncMode.ALWAYS, store.load().effectiveMeteredSyncMode)
+
+        FileIO.writeText(file, """{"themeMode":"dark","syncOnMeteredNetwork":false}""")
+        assertEquals(MeteredSyncMode.NEVER, store.load().effectiveMeteredSyncMode)
+
+        // An existing file that never had the switch: it was off, which meant no sync over mobile data.
+        FileIO.writeText(file, """{"themeMode":"dark"}""")
+        assertEquals(MeteredSyncMode.NEVER, store.load().effectiveMeteredSyncMode)
+        assertEquals("dark", store.load().themeMode)
+    }
+
+    @Test
+    fun anUnknownModeFallsBackToTheLegacyKeyAndKeepsEveryOtherSetting() {
+        val file = FileIO.join(dir, "local_settings.json")
+        FileIO.writeText(file, """{"themeMode":"dark","refreshIntervalMinutes":60,"meteredSyncMode":"some_future_mode","syncOnMeteredNetwork":true}""")
+        val loaded = store.load()
+        assertEquals("dark", loaded.themeMode)
+        assertEquals(60, loaded.refreshIntervalMinutes)
+        assertEquals(MeteredSyncMode.ALWAYS, loaded.effectiveMeteredSyncMode)
+
+        FileIO.writeText(file, """{"themeMode":"dark","meteredSyncMode":"some_future_mode"}""")
+        assertEquals(MeteredSyncMode.NEVER, store.load().effectiveMeteredSyncMode)
+    }
+
+    @Test
+    fun aKnownModeWinsOverTheLegacyKey() {
+        FileIO.writeText(FileIO.join(dir, "local_settings.json"), """{"meteredSyncMode":"never","syncOnMeteredNetwork":true}""")
+        assertEquals(MeteredSyncMode.NEVER, store.load().effectiveMeteredSyncMode)
     }
 
     @Test

@@ -34,8 +34,6 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 
 /** Thrown by a test hook to stand in for the process dying at that point. */
-private class LegacyCrash : RuntimeException("simulated crash")
-
 /**
  * "Migration from the Pre-Delta Format" and the legacy watch (`docs/sync-architecture.md`) end to end
  * against [FakeCloudStorage]: a cloud that still holds only `keryx.db.gz`, devices racing on the
@@ -49,13 +47,6 @@ class LegacyMigrationTest {
     private var now = 1_700_000_000_000L
     private val clock = Clock { now }
     private val ids = idSource(Random(7))
-
-    /**
-     * [runTest] with room for these file-database tests: a crash-point loop opens and merges many
-     * SQLite files, which takes a few seconds on Linux/macOS but close to a minute on a Windows CI
-     * runner — past `runTest`'s default one-minute timeout, which is meant to catch a hang.
-     */
-    private fun slowTest(body: suspend TestScope.() -> Unit): TestResult = runTest(timeout = 5.minutes, testBody = body)
 
     @AfterTest
     fun tearDown() {
@@ -73,11 +64,6 @@ class LegacyMigrationTest {
     private fun SyncDevice.rows(sql: String): List<List<String?>> = driver.executeQuery(null, sql, { c ->
         QueryResult.Value(buildList { while (c.next().value) add((0 until 3).map { i -> runCatching { c.getString(i) }.getOrNull() }) })
     }, 0).value
-
-    private fun KeryxDatabase.hasFeed(id: String) = feedsQueries.getById(id).executeAsOneOrNull()?.let { it.deleted_at == null } == true
-
-    private fun generationOf(cloud: FakeCloudStorage): String =
-        (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
 
     private fun transportFeeds(cloud: FakeCloudStorage, name: TransportFileName): Set<String> =
         SyncFiles.query(cloud.bytesOf(name.fileName)!!, "SELECT id FROM feeds").map { it[0]!! }.toSet()
@@ -105,7 +91,7 @@ class LegacyMigrationTest {
         assertTrue(backups.isNotEmpty(), "the pre-delta file is archived")
         backups.forEach { assertContentEquals(original, cloud.bytesOf(it), "$it holds the downloaded file unchanged") }
         for (d in devicesSeeingTheStub) {
-            assertEquals(cloud.files.getValue("keryx.db.gz").rev, d.state(SYNC_STATE_KS_LEGACY_STUB_REV), "${d.label} recorded the stub")
+            assertEquals(cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, d.state(SYNC_STATE_KS_LEGACY_STUB_REV), "${d.label} recorded the stub")
         }
     }
 
@@ -138,7 +124,7 @@ class LegacyMigrationTest {
         assertEquals(base.generation, generationOf(cloud))
         // Order: base, pointer, archive, stub.
         assertEquals(
-            listOf(base.fileName, "keryx-sync.json", cloudBackupPath(now).removePrefix("/"), "keryx.db.gz"),
+            listOf(base.fileName, "keryx-sync.json", cloudBackupPath(now).removePrefix("/"), CLOUD_DB_GZ_NAME),
             cloud.written,
         )
         assertMigrated(cloud, original, a)
@@ -228,7 +214,7 @@ class LegacyMigrationTest {
         a.syncOk()
 
         assertEquals("other-device-stub", a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
-        assertEquals("other-device-stub", cloud.files.getValue("keryx.db.gz").rev, "the other device's stub is left in place")
+        assertEquals("other-device-stub", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the other device's stub is left in place")
         assertMigrated(cloud, original, a)
     }
 
@@ -253,7 +239,7 @@ class LegacyMigrationTest {
 
         assertTrue(a.db.hasFeed("old2"))
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
-        assertEquals(cloud.files.getValue("keryx.db.gz").rev, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals(cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertEquals(1, PreDeltaFiles.backups(cloud).size, "the older build's later write is merged, not archived")
         // Merged with capture on: its rows went out in a's next delta, not only into a's database.
         val delta = cloud.transportNames().single { it.kind == TransportFileKind.DELTA }
@@ -340,10 +326,10 @@ class LegacyMigrationTest {
             a.repo.testHook = { p, _ ->
                 if (p == point && !crashed) {
                     crashed = true
-                    throw LegacyCrash()
+                    throw SimulatedCrash()
                 }
             }
-            assertFailsWith<LegacyCrash> { a.repo.sync() }
+            assertFailsWith<SimulatedCrash> { a.repo.sync() }
             assertTrue(crashed, "$point was reached")
             a.restart()
 
@@ -377,11 +363,11 @@ class LegacyMigrationTest {
 
         assertTrue(a.db.hasFeed("late"))
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
-        assertEquals(cloud.files.getValue("keryx.db.gz").rev, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals(cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertEquals(1, PreDeltaFiles.backups(cloud).size)
         b.syncOk()
         assertTrue(b.db.hasFeed("late"), "the absorbed rows reach other devices as a delta")
-        assertEquals(cloud.files.getValue("keryx.db.gz").rev, b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals(cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
     }
 
     @Test
@@ -395,7 +381,7 @@ class LegacyMigrationTest {
         assertEquals("stub-1", a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertNotNull(cloud.bytesOf(SYNC_POINTER_PATH))
         assertTrue(PreDeltaFiles.backups(cloud).isEmpty())
-        assertEquals("stub-1", cloud.files.getValue("keryx.db.gz").rev)
+        assertEquals("stub-1", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev)
     }
 
     // ---- Unusable pre-delta files ----
@@ -412,7 +398,7 @@ class LegacyMigrationTest {
         assertIs<Result.Err>(result)
         assertTrue(expected.isInstance(result.exception), "${result.exception}")
         assertEquals(feedsBefore, a.rows("SELECT id FROM feeds"), "nothing merged")
-        assertEquals(setOf("keryx.db.gz"), cloud.names(), "nothing written")
+        assertEquals(setOf(CLOUD_DB_GZ_NAME), cloud.names(), "nothing written")
         assertEquals(0L, a.capture().enabled)
         assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
     }
@@ -472,7 +458,7 @@ class LegacyMigrationTest {
             "a .bak holds the unusable file's raw bytes",
         )
         for (d in devices) {
-            assertEquals(cloud.files.getValue("keryx.db.gz").rev, d.state(SYNC_STATE_KS_LEGACY_STUB_REV), "${d.label} recorded the stub")
+            assertEquals(cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, d.state(SYNC_STATE_KS_LEGACY_STUB_REV), "${d.label} recorded the stub")
         }
     }
 
@@ -516,17 +502,17 @@ class LegacyMigrationTest {
         val (cloud, original) = legacyCloud()
         val a = device("a", cloud)
         a.syncOk()
-        val stubRev = cloud.files.getValue("keryx.db.gz").rev
+        val stubRev = cloud.files.getValue(CLOUD_DB_GZ_NAME).rev
         now += 60_000
         // A device that has never seen the stub resets: it records it and writes nothing to it.
         val b = device("b", cloud)
-        val stubWritesBefore = cloud.written.count { it == "keryx.db.gz" }
+        val stubWritesBefore = cloud.written.count { it == CLOUD_DB_GZ_NAME }
 
         b.resetOk()
         a.resetOk()
 
-        assertEquals(stubRev, cloud.files.getValue("keryx.db.gz").rev, "the stub is left in place")
-        assertEquals(stubWritesBefore, cloud.written.count { it == "keryx.db.gz" })
+        assertEquals(stubRev, cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the stub is left in place")
+        assertEquals(stubWritesBefore, cloud.written.count { it == CLOUD_DB_GZ_NAME })
         assertEquals(stubRev, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertEquals(stubRev, b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertMigrated(cloud, original, a, b)
@@ -628,7 +614,7 @@ class LegacyMigrationTest {
         val corrupt = byteArrayOf(1, 2, 3)
         val (cloud, a, _) = migratedThenOverwritten(corrupt)
         cloud.downloadHook = { name ->
-            if (name == "keryx.db.gz") cloud.queueDownload(Result.Err(works.merc.keryx.app.core.CloudStorageException("HTTP 503")))
+            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(works.merc.keryx.app.core.CloudStorageException("HTTP 503")))
         }
 
         val result = a.repo.resetCloudData()
@@ -673,10 +659,10 @@ class LegacyMigrationTest {
             a.repo.testHook = { p, _ ->
                 if (p == point && !crashed) {
                     crashed = true
-                    throw LegacyCrash()
+                    throw SimulatedCrash()
                 }
             }
-            assertFailsWith<LegacyCrash> { a.repo.resetCloudData() }
+            assertFailsWith<SimulatedCrash> { a.repo.resetCloudData() }
             assertTrue(crashed, "$point was reached")
             a.restart()
 

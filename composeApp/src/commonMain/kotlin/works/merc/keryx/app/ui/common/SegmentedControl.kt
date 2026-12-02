@@ -9,9 +9,17 @@ import org.jetbrains.compose.resources.DrawableResource
  * row of pill chips — segments size to their label content (`Modifier.weight(1f)` is deliberately
  * not used) so labels never wrap/truncate. The Android `actual` delegates to M3's own
  * `SingleChoiceSegmentedButtonRow` + `SegmentedButton` to match Android's native visual language.
+ *
+ * @param label What the control chooses, when that is shown beside it rather than on it: each
+ *   segment's accessible name becomes "[label], option" ([segmentAccessibleName]), so a screen reader
+ *   says what "Never" refers to. `null` (the default) leaves each segment named by its own text.
  */
 @Composable
-expect fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit)
+expect fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, label: String? = null)
+
+/** The accessible name of a [SegmentedControl] segment: [optionLabel] alone, or "[label], [optionLabel]". */
+internal fun segmentAccessibleName(label: String?, optionLabel: String): String =
+    if (label == null) optionLabel else "$label, $optionLabel"
 
 /**
  * A pop-up button rendered with the same visual language as [SegmentedControl]'s selected segment

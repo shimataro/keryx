@@ -34,16 +34,20 @@ private fun <T> SegmentedButtonRow(
     selected: T,
     onSelect: (T) -> Unit,
     uniformMinHeight: Dp?,
+    label: String?,
 ) {
     SingleChoiceSegmentedButtonRow {
-        options.forEachIndexed { index, (value, label) ->
+        options.forEachIndexed { index, (value, optionLabel) ->
             SegmentedButton(
                 selected = value == selected,
                 onClick = { onSelect(value) },
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                label = { Text(label) },
+                label = { Text(optionLabel) },
                 icon = {},
-                modifier = uniformMinHeight?.let { Modifier.heightIn(min = it) } ?: Modifier,
+                modifier = (uniformMinHeight?.let { Modifier.heightIn(min = it) } ?: Modifier)
+                    .then(
+                        if (label == null) Modifier else Modifier.semantics { contentDescription = segmentAccessibleName(label, optionLabel) },
+                    ),
             )
         }
     }
@@ -91,7 +95,7 @@ private fun <T> SegmentedButtonRow(
  * generally.
  */
 @Composable
-actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, label: String?) {
     SubcomposeLayout { constraints ->
         // SingleChoiceSegmentedButtonRow uses width(IntrinsicSize.Min), so without intervention
         // it shrinks to the narrowest width that satisfies its intrinsic measurement. For long
@@ -104,11 +108,11 @@ actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onS
         }
 
         val natural = subcompose(SegmentedControlPass.Measure) {
-            SegmentedButtonRow(options, selected, onSelect, uniformMinHeight = null)
+            SegmentedButtonRow(options, selected, onSelect, uniformMinHeight = null, label = label)
         }.first().measure(fullWidthConstraints)
 
         val uniform = subcompose(SegmentedControlPass.Place) {
-            SegmentedButtonRow(options, selected, onSelect, uniformMinHeight = natural.height.toDp())
+            SegmentedButtonRow(options, selected, onSelect, uniformMinHeight = natural.height.toDp(), label = label)
         }.first().measure(fullWidthConstraints)
 
         layout(

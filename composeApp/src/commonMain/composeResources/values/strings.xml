@@ -250,8 +250,12 @@
     <string name="settings_cloud_reset_confirm_body">The cloud sync data will be rebuilt from this device’s data. Other devices will join the new data automatically the next time they sync. The previous cloud data is kept, not deleted, but it is not brought into the new data: anything only it holds comes back only when a device that still has it syncs.</string>
     <string name="settings_cloud_reset_confirm_action">Reset</string>
     <string name="settings_last_synced">Last synced: %1$s</string>
-    <string name="settings_cloud_sync_on_metered">Sync automatically over mobile data</string>
-    <string name="settings_cloud_sync_on_metered_hint">Includes metered Wi-Fi and tethering. Automatic sync stays off while Data Saver / Low Data Mode is on.</string>
+    <string name="settings_cloud_sync_metered_mode">Automatic sync over mobile data</string>
+    <string name="settings_cloud_sync_metered_never">Never</string>
+    <string name="settings_cloud_sync_metered_changes_only">Changes only</string>
+    <string name="settings_cloud_sync_metered_always">Always</string>
+    <string name="settings_cloud_sync_metered_changes_only_hint">With “Changes only”, only changes are sent and received. When everything has to be sent or downloaded again — after sync data was reset on another device, or after about a week without syncing — sync waits until you’re on Wi-Fi or another unrestricted network.</string>
+    <string name="settings_cloud_sync_on_metered_hint">“Mobile data” includes metered Wi-Fi and tethering. Automatic sync stays off while Data Saver / Low Data Mode is on.</string>
     <string name="settings_cloud_sync_deferred_network">Sync paused to save data. It will run on an unrestricted network.</string>
     <string name="settings_cloud_syncing">Syncing…</string>
     <string name="settings_cloud_phase_checking">Checking the cloud…</string>

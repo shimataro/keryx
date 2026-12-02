@@ -88,6 +88,38 @@ internal enum class SyncHookPoint {
 }
 
 /**
+ * How a [DeltaSync.sync] that did not fail ended.
+ */
+internal sealed interface SyncOutcome {
+    /** The sync ran to its end, and `last_synced_at` is recorded. */
+    data object Completed : SyncOutcome
+
+    /**
+     * The sync stopped before a bulk transfer — a base download, a full send, the pre-delta
+     * `keryx.db.gz`, or a join that leads to them — because its `bulkTransferAllowed` said no
+     * ("Network Gate" in `docs/sync-architecture.md`). Nothing was left half done: a receive
+     * committed before the stop stays merged (merging is idempotent), and what the stop skipped is
+     * picked up by the next sync allowed to transfer it. `last_synced_at` is not recorded.
+     *
+     * [stage] says how far it got, which decides what a later automatic sync may do meanwhile.
+     */
+    data class DeferredForBulkTransfer(val stage: DeferralStage) : SyncOutcome
+}
+
+/** How far a sync got before [SyncOutcome.DeferredForBulkTransfer] stopped it. */
+internal enum class DeferralStage {
+    /**
+     * Before the receive is done (a base, a join or rejoin, the pre-delta file, a resumed full
+     * send): another device's deltas are not all merged yet, so a sync run again on a network that
+     * still forbids the transfer would only list the cloud again and stop at the same place.
+     */
+    RECEIVE,
+
+    /** The receive finished; only the full send is left, so another sync can still receive deltas. */
+    FULL_SEND,
+}
+
+/**
  * The delta sync flow — "Sync Flow", "Receiving", "Sending", "Bases and Garbage Collection" and
  * "Joining, Reset, Disconnect" in `docs/sync-architecture.md`. [SyncRepository] owns the scheduling,
  * the gates, the mutex and the user-facing state, and calls into this class **only while holding
@@ -202,12 +234,22 @@ internal class DeltaSync(
 
     // ---- Entry points ----
 
-    /** One sync of [cloud] — steps 0–6 of "Sync Flow". */
-    suspend fun sync(cloud: CloudStorage): Result<Unit> {
+    /**
+     * One sync of [cloud] — steps 0–6 of "Sync Flow".
+     *
+     * [bulkTransferAllowed] is asked, each time anew, right before every bulk transfer would start
+     * and before any local state is changed for it — a base download, a full send (and the join that
+     * leads to one), the pre-delta file, the resumption of a full send. Once it says no, the sync
+     * stops there with [SyncOutcome.DeferredForBulkTransfer]: never a partial sync that sends deltas
+     * past a skipped base, since clone detection relies on the bases, and a send from a stale
+     * generation or a clone's identity would go to the wrong place. A transfer already started
+     * finishes. Folding is governed by [compactionAllowed] instead.
+     */
+    suspend fun sync(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean = { true }): Result<SyncOutcome> {
         repeat(SYNC_MAX_RETRY) {
             val handoff = LegacyHandoff()
             try {
-                return syncAttempt(cloud, handoff) ?: return@repeat
+                return syncAttempt(cloud, handoff, bulkTransferAllowed) ?: return@repeat
             } finally {
                 // Left over only when the attempt ended before legacy.finish took the file over.
                 handoff.absorbed?.let(legacy::discard)
@@ -221,7 +263,11 @@ internal class DeltaSync(
      * One attempt of [sync]: its result, or `null` when the pointer changed under it (another device
      * created it first) and the attempt must start over.
      */
-    private suspend fun syncAttempt(cloud: CloudStorage, handoff: LegacyHandoff): Result<Unit>? {
+    private suspend fun syncAttempt(
+        cloud: CloudStorage,
+        handoff: LegacyHandoff,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<SyncOutcome>? {
         setPhase(SyncPhase.CHECKING)
         val generation: String
         var joining = false
@@ -230,12 +276,15 @@ internal class DeltaSync(
                 // No pointer but a pre-delta database ("Migration"): merge it first, so the full
                 // send below — the first base, or an ordinary join's — carries its rows.
                 if (legacy.changed(cloud).valueOrElse { return it }) {
+                    if (!bulkTransferAllowed()) return deferred("the pre-delta file")
                     val found = legacy.absorb(cloud).valueOrElse { return it }
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
                 val own = ownGeneration()
                 if (own != null && SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == own) {
-                    resumeAttempt(cloud, own).valueOrElse { return it }
+                    if (!resumeAttempt(cloud, own, bulkTransferAllowed).valueOrElse { return it }) {
+                        return deferred("resuming a full send")
+                    }
                 }
                 if (own != null && lastSeq() >= 1) {
                     // This device already sent into its generation (as its first device, perhaps
@@ -246,6 +295,8 @@ internal class DeltaSync(
                     }
                     generation = own
                 } else {
+                    // Joining a new generation as its first device means a full send as its base.
+                    if (!bulkTransferAllowed()) return deferred("creating a generation")
                     val fresh = newId()
                     join(fresh, pointerRev = null)
                     sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse { return it }
@@ -261,10 +312,12 @@ internal class DeltaSync(
             is Pointer.Present -> {
                 generation = pointer.generation
                 if (pointer.generation != ownGeneration()) {
+                    // Another device reset the cloud data: rejoining means its bases and a full send.
+                    if (!bulkTransferAllowed()) return deferred("rejoining a new generation")
                     join(pointer.generation, pointer.rev)
                     joining = true
-                } else {
-                    resumeAttempt(cloud, generation).valueOrElse { return it }
+                } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
+                    return deferred("resuming a full send")
                 }
             }
         }
@@ -272,7 +325,9 @@ internal class DeltaSync(
         // The migration's archive and stub, or — every sync — the legacy watch ("Migration").
         val merged = handoff.absorbed
         handoff.absorbed = null
-        legacy.finish(cloud, merged).valueOrElse { return it }
+        if (legacy.finish(cloud, merged, bulkTransferAllowed).valueOrElse { return it } is SyncOutcome.DeferredForBulkTransfer) {
+            return deferred("the pre-delta file")
+        }
 
         val listing = list(cloud, generation).valueOrElse { return it }
         // Only a listed file may be reused: anything else is gone from the cloud, of another
@@ -280,6 +335,7 @@ internal class DeltaSync(
         val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
         pruneCache { it in listed }
         if (!joining && cloneDetectedInListing(listing)) {
+            if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
             Log.warn(TAG, "Sync: another copy of this database writes as this device; rejoining")
             join(generation, state(SYNC_STATE_KS_POINTER_REV))
             joining = true
@@ -287,13 +343,16 @@ internal class DeltaSync(
         val downloads = Downloads(tempDir)
         var exceptPath: String? = null
         try {
-            exceptPath = receive(cloud, listing, joining, downloads).valueOrElse { return it }
+            exceptPath = receivedPath(receive(cloud, listing, joining, downloads, bulkTransferAllowed).valueOrElse { return it }) { return it }
             if (!joining && cloneDetectedInBases(listing)) {
-                Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
                 exceptPath?.let(::deleteDb)
+                exceptPath = null
+                if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
+                Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
                 join(generation, state(SYNC_STATE_KS_POINTER_REV))
-                exceptPath = receive(cloud, listing, joining = true, downloads).valueOrElse { return it }
+                exceptPath = receivedPath(receive(cloud, listing, joining = true, downloads, bulkTransferAllowed).valueOrElse { return it }) { return it }
             }
+            if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             exceptPath?.let(::deleteDb)
             exceptPath = null
@@ -305,7 +364,22 @@ internal class DeltaSync(
             pruneMergedFromCache(listing)
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
-        return Result.Ok(Unit)
+        return Result.Ok(SyncOutcome.Completed)
+    }
+
+    /**
+     * The merged copy a finished [receive] left (see [Received.Done]), or — through [stop], which
+     * ends the attempt — the deferral for a receive that stopped before a base download.
+     */
+    private inline fun receivedPath(received: Received, stop: (Result<SyncOutcome>) -> Nothing): String? = when (received) {
+        Received.Deferred -> stop(deferred("downloading a base"))
+        is Received.Done -> received.path
+    }
+
+    /** Ends a sync attempt before [what], a bulk transfer the network does not allow now. */
+    private fun deferred(what: String, stage: DeferralStage = DeferralStage.RECEIVE): Result<SyncOutcome> {
+        Log.info(TAG, "Sync: stopped before $what; it waits for a network that allows bulk transfers")
+        return Result.Ok(SyncOutcome.DeferredForBulkTransfer(stage))
     }
 
     /**
@@ -332,7 +406,11 @@ internal class DeltaSync(
             }
             is Result.Err -> if (written.exception is SyncConflictException) {
                 Log.warn(TAG, "Reset: another device reset the cloud data first; joining its generation")
-                sync(cloud)
+                // Every transfer is allowed here, so the sync never stops before one.
+                when (val synced = sync(cloud)) {
+                    is Result.Ok -> Result.Ok(Unit)
+                    is Result.Err -> synced
+                }
             } else {
                 written
             }
@@ -457,13 +535,21 @@ internal class DeltaSync(
 
     // ---- Step 0: resuming a send ----
 
-    private suspend fun resumeAttempt(cloud: CloudStorage, generation: String): Result<Unit> {
+    /**
+     * Step 0. Returns `false` — having changed nothing — when the send to resume is a full send and
+     * [bulkTransferAllowed] says no; `true` otherwise.
+     */
+    private suspend fun resumeAttempt(
+        cloud: CloudStorage,
+        generation: String,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<Boolean> {
         val raw = state(SYNC_STATE_KS_ATTEMPT)
         if (raw == null) {
             // No send is being resumed, so every saved send file is left over: from a crash between a
             // commit and deleting its file, or from a record cleared before its file was deleted.
             sweepPendingFiles()
-            return Result.Ok(Unit)
+            return Result.Ok(true)
         }
         val attempt = SendAttempt.decode(raw) ?: run {
             // Unreadable (never expected): what it named may be in the cloud, so its number must not
@@ -474,13 +560,13 @@ internal class DeltaSync(
                 setState(SYNC_STATE_KS_LAST_SEQ, "0")
                 deleteState(SYNC_STATE_KS_ATTEMPT)
             }
-            return Result.Ok(Unit)
+            return Result.Ok(true)
         }
         val pending = pendingPath(attempt.number)
         if (attempt.name.generation != generation || attempt.name.device != state(SYNC_STATE_KS_DEVICE_ID)) {
             Log.warn(TAG, "Sync: dropping a send of another generation or identity")
             takeNewIdentity()
-            return Result.Ok(Unit)
+            return Result.Ok(true)
         }
         val age = clock.nowMillis() - attempt.name.createdAt
         if (age !in 0..KS_RESUME_MAX_AGE_MS) {
@@ -488,15 +574,19 @@ internal class DeltaSync(
             // that syncs occasionally lists it; a send dated in the future proves nothing about its age.
             Log.warn(TAG, "Sync: the recorded send is too old to resume; taking a new sync identity")
             takeNewIdentity()
-            return Result.Ok(Unit)
+            return Result.Ok(true)
         }
         if (!pendingFileMatches(pending, attempt.name.hash12)) {
             Log.warn(TAG, "Sync: the saved send is missing or damaged; taking a new sync identity")
             takeNewIdentity()
-            return Result.Ok(Unit)
+            return Result.Ok(true)
         }
+        if (attempt.full && !bulkTransferAllowed()) return Result.Ok(false)
         setPhase(SyncPhase.UPLOADING)
-        return uploadAndCommit(cloud, attempt, pending)
+        return when (val uploaded = uploadAndCommit(cloud, attempt, pending)) {
+            is Result.Ok -> Result.Ok(true)
+            is Result.Err -> uploaded
+        }
     }
 
     private fun pendingFileMatches(pending: String, hash12: String): Boolean {
@@ -565,12 +655,31 @@ internal class DeltaSync(
 
     // ---- Step 3: receiving ----
 
+    /** What [receive] did. */
+    private sealed interface Received {
+        /** Merged what there was; [path] is the folded file when anything was fetched. */
+        class Done(val path: String?) : Received
+
+        /** Stopped before a base download that the network does not allow; nothing was merged. */
+        data object Deferred : Received
+    }
+
     /**
      * "Receiving": decides what to fetch, validates and folds it into one temporary transport file,
      * and merges that once. Returns the folded file's path when anything was fetched (the caller keeps
      * it as a full send's except-file, then deletes it), or `null`.
+     *
+     * Right before each base it would download, [bulkTransferAllowed] is asked; once it says no, the
+     * receive stops with [Received.Deferred], discarding what it folded so far — the merge runs only
+     * at the end, so nothing is merged or recorded.
      */
-    private suspend fun receive(cloud: CloudStorage, listing: Listing, joining: Boolean, downloads: Downloads): Result<String?> {
+    private suspend fun receive(
+        cloud: CloudStorage,
+        listing: Listing,
+        joining: Boolean,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<Received> {
         val self = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID)) { "No sync identity" }
         val generation = checkNotNull(ownGeneration()) { "No generation" }
         val cache = loadBases().filterKeys { name -> listing.bases.keys.any { it.fileName == name } }.toMutableMap()
@@ -604,6 +713,9 @@ internal class DeltaSync(
             TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
         }
 
+        // A base already downloaded in this sync (before a rejoin) costs no transfer.
+        suspend fun mayFetchBase(name: TransportFileName): Boolean = downloads.pathFor(name) != null || bulkTransferAllowed()
+
         suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
             val coverage = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: run {
                 vanished = true
@@ -620,6 +732,7 @@ internal class DeltaSync(
                 if (known != null) lacks(known) else stale
             }
             for (name in firstBases.sortedBy { it.fileName }) {
+                if (!mayFetchBase(name)) return Result.Ok(Received.Deferred)
                 val coverage = fetchAndFold(name).valueOrElse { return it } ?: continue
                 fetchedBases += coverage
                 cache[coverage.name] = coverage
@@ -646,6 +759,7 @@ internal class DeltaSync(
                 // A delta was garbage-collected: a base this device has not looked at may cover it.
                 val unknown = listing.bases.keys.filter { name -> name.fileName !in cache && fetchedBases.none { it.name == name.fileName } }
                 for (name in unknown.sortedBy { it.fileName }) {
+                    if (!mayFetchBase(name)) return Result.Ok(Received.Deferred)
                     val coverage = fetchAndFold(name).valueOrElse { return it } ?: continue
                     fetchedBases += coverage
                     cache[coverage.name] = coverage
@@ -694,7 +808,7 @@ internal class DeltaSync(
             val sawBase = listing.bases.keys.any { it.fileName in cache }
             if (!gapsRemain && !vanished && sawBase) setState(SYNC_STATE_KS_RECEIVED_AT, clock.nowMillis().toString())
             succeeded = true
-            return Result.Ok(if (accumulatorCreated) accumulator else null)
+            return Result.Ok(Received.Done(if (accumulatorCreated) accumulator else null))
         } finally {
             if (!succeeded && accumulatorCreated) deleteDb(accumulator)
         }
@@ -1062,10 +1176,12 @@ internal class DeltaSync(
 
     // ---- Step 4: sending ----
 
+    /** Whether [send] would make the full send (one is due) rather than an ordinary delta. */
+    private fun sendIsFull(): Boolean = db.sync_bookkeepingQueries.captureState().executeAsOne().full_pending == 1L
+
     /** "Sending": the full send while one is due, otherwise an ordinary delta. Returns what was sent. */
     private suspend fun send(cloud: CloudStorage, generation: String, exceptPath: String?): Result<TransportFileName?> {
-        val capture = db.sync_bookkeepingQueries.captureState().executeAsOne()
-        return if (capture.full_pending == 1L) {
+        return if (sendIsFull()) {
             sendFull(cloud, generation, exceptPath, asBase = false)
         } else {
             sendDelta(cloud, generation)

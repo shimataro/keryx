@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.DrawableResource
 
 @Composable
-actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, label: String?) {
     val outerShape: Shape = MaterialTheme.shapes.small
     Row(
         Modifier
@@ -35,7 +35,7 @@ actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onS
             .selectableGroup()
             .padding(2.dp),
     ) {
-        options.forEach { (value, label) ->
+        options.forEach { (value, optionLabel) ->
             val isSelected = value == selected
             Row(
                 Modifier
@@ -45,10 +45,13 @@ actual fun <T> SegmentedControl(options: List<Pair<T, String>>, selected: T, onS
                         MaterialTheme.shapes.extraSmall,
                     )
                     .selectable(selected = isSelected, onClick = { onSelect(value) }, role = Role.RadioButton)
+                    .then(
+                        if (label == null) Modifier else Modifier.semantics { contentDescription = segmentAccessibleName(label, optionLabel) },
+                    )
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
-                    label,
+                    optionLabel,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,

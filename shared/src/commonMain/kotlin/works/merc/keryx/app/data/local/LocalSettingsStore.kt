@@ -1,7 +1,9 @@
 package works.merc.keryx.app.data.local
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import works.merc.keryx.app.core.LOCAL_SETTINGS_FILE_NAME
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 
@@ -24,7 +26,23 @@ open class LocalSettingsStore(
 
     open fun load(): LocalSettings {
         val text = FileIO.readText(path) ?: return LocalSettings()
-        return runCatching { json.decodeFromString<LocalSettings>(text) }.getOrDefault(LocalSettings())
+        return runCatching { withMeteredSyncModeMigrated(json.decodeFromString<LocalSettings>(text), text) }
+            .getOrDefault(LocalSettings())
+    }
+
+    /**
+     * A file with no `meteredSyncMode` key — written before the three-way setting existed, or by an
+     * older build that rewrote it without the key — takes its mode from the legacy switch
+     * `syncOnMeteredNetwork` ([MeteredSyncMode.resolve]: on is [MeteredSyncMode.ALWAYS], off
+     * [MeteredSyncMode.NEVER], which is what "off" meant), whereas a new install, with no file at all,
+     * gets [MeteredSyncMode.DEFAULT]. The decoded object cannot tell an absent key from the default, so
+     * the JSON is inspected — here, the one place that does. Trade-off: "Changes only" is stored with
+     * the legacy switch off, so downgrading and upgrading again brings it back as "never"
+     * (the safe side).
+     */
+    private fun withMeteredSyncModeMigrated(settings: LocalSettings, text: String): LocalSettings {
+        if (METERED_SYNC_MODE_KEY in json.parseToJsonElement(text).jsonObject) return settings
+        return settings.copy(meteredSyncMode = MeteredSyncMode.resolve(null, settings.syncOnMeteredNetwork).id)
     }
 
     open fun save(settings: LocalSettings) {
@@ -32,4 +50,9 @@ open class LocalSettingsStore(
     }
 
     fun isSetupComplete(): Boolean = FileIO.exists(path)
+
+    private companion object {
+        /** The JSON key of [LocalSettings.meteredSyncMode]. */
+        const val METERED_SYNC_MODE_KEY = "meteredSyncMode"
+    }
 }

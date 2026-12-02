@@ -8,8 +8,8 @@ import SwiftUI
 struct CloudSyncSettingsTab: View {
     let oauthCoordinator: OAuthSessionCoordinator
     let cloudSync: CloudSyncObservable
-    /// Writes the "sync automatically over mobile data" setting (its one setter is
-    /// `PreferencesController.setSyncOnMeteredNetwork`); the switch reads `cloudSync`'s mirror of it.
+    /// Writes the "automatic sync over mobile data" setting (its one setter is
+    /// `PreferencesController.setMeteredSyncMode`); the picker reads `cloudSync`'s mirror of it.
     let preferences: PreferencesObservable
 
     @State private var confirmDisconnect: CloudStorageType?
@@ -49,9 +49,14 @@ struct CloudSyncSettingsTab: View {
 
             if showsMeteredSetting {
                 Section {
-                    meteredToggle
+                    meteredPicker
                 } footer: {
-                    Text(L("settings_cloud_sync_on_metered_hint"))
+                    // Both explanations stay whatever is selected, so the choice never changes
+                    // the section's height. The network's scope comes first, then what "Changes only" does with it.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L("settings_cloud_sync_on_metered_hint"))
+                        Text(L("settings_cloud_sync_metered_changes_only_hint"))
+                    }
                 }
             }
 
@@ -74,8 +79,11 @@ struct CloudSyncSettingsTab: View {
                 .foregroundStyle(.secondary)
 
             if showsMeteredSetting {
-                meteredToggle
+                meteredPicker
                 Text(L("settings_cloud_sync_on_metered_hint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(L("settings_cloud_sync_metered_changes_only_hint"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -152,14 +160,18 @@ struct CloudSyncSettingsTab: View {
         cloudSync.meteredSettingSupported && cloudSync.connectedType != nil
     }
 
-    private var meteredToggle: some View {
-        Toggle(
-            L("settings_cloud_sync_on_metered"),
-            isOn: Binding(
-                get: { cloudSync.syncOnMeteredNetwork },
-                set: { preferences.controller.setSyncOnMeteredNetwork(enabled: $0) }
+    private var meteredPicker: some View {
+        Picker(
+            L("settings_cloud_sync_metered_mode"),
+            selection: Binding(
+                get: { cloudSync.meteredSyncMode },
+                set: { preferences.controller.setMeteredSyncMode(mode: $0) }
             )
-        )
+        ) {
+            Text(L("settings_cloud_sync_metered_never")).tag(MeteredSyncMode.never)
+            Text(L("settings_cloud_sync_metered_changes_only")).tag(MeteredSyncMode.deltasOnly)
+            Text(L("settings_cloud_sync_metered_always")).tag(MeteredSyncMode.always)
+        }
     }
 
     /// The provider's name leading, actions trailing, with the status and error lines stacked

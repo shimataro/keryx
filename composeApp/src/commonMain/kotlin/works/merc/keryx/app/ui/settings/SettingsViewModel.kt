@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.domain.CloudConnectRequest
 import works.merc.keryx.app.domain.UpdateRepository
@@ -56,7 +57,7 @@ class SettingsViewModel(
     fun setRefreshIntervalMinutes(minutes: Int) = preferencesController.setRefreshIntervalMinutes(minutes)
     fun setStartMinimized(enabled: Boolean) = preferencesController.setStartMinimized(enabled)
     fun setUpdateCheckIntervalHours(hours: Int) = preferencesController.setUpdateCheckIntervalHours(hours)
-    fun setSyncOnMeteredNetwork(enabled: Boolean) = preferencesController.setSyncOnMeteredNetwork(enabled)
+    fun setMeteredSyncMode(mode: MeteredSyncMode) = preferencesController.setMeteredSyncMode(mode)
     fun updateReadTimeout(seconds: Int) = preferencesController.updateReadTimeout(seconds)
     fun updateCacheRetention(days: Int?) = preferencesController.updateCacheRetention(days)
 
@@ -77,7 +78,7 @@ class SettingsViewModel(
     val disconnecting = cloudSyncController.disconnecting
     val canSyncNow = cloudSyncController.canSyncNow
     val meteredSettingSupported = cloudSyncController.meteredSettingSupported
-    val syncOnMeteredNetwork = cloudSyncController.syncOnMeteredNetwork
+    val meteredSyncMode = cloudSyncController.meteredSyncMode
     val syncDeferredForNetwork = cloudSyncController.syncDeferredForNetwork
 
     fun syncNow() = cloudSyncController.syncNow()

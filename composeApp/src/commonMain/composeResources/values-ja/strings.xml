@@ -242,8 +242,12 @@
     <string name="settings_cloud_reset_confirm_body">この端末のデータでクラウドの同期データを作り直します。他の端末は次回の同期で自動的に新しいデータに合流します。それまでのクラウド上のデータは削除されずに残りますが、新しいデータには取り込まれません。そこにしかない内容は、それを持つ端末が同期したときにだけ戻ります。</string>
     <string name="settings_cloud_reset_confirm_action">リセット</string>
     <string name="settings_last_synced">最終同期: %1$s</string>
-    <string name="settings_cloud_sync_on_metered">モバイルデータ通信でも自動で同期する</string>
-    <string name="settings_cloud_sync_on_metered_hint">従量制の Wi-Fi・テザリングを含みます。データセーバー / 低データモード中は自動同期しません。</string>
+    <string name="settings_cloud_sync_metered_mode">モバイルデータ通信での自動同期</string>
+    <string name="settings_cloud_sync_metered_never">同期しない</string>
+    <string name="settings_cloud_sync_metered_changes_only">差分のみ同期</string>
+    <string name="settings_cloud_sync_metered_always">常に同期</string>
+    <string name="settings_cloud_sync_metered_changes_only_hint">「差分のみ同期」では、変更があった分だけをやり取りします。全データのやり取りが必要なとき（別の端末で同期データをリセットした後や、1 週間近く同期していなかったときなど）は、Wi-Fi などに接続するまで待ちます。</string>
+    <string name="settings_cloud_sync_on_metered_hint">「モバイルデータ通信」には従量制の Wi-Fi・テザリングも含みます。データセーバー / 低データモード中は自動同期しません。</string>
     <string name="settings_cloud_sync_deferred_network">データ通信量を抑えるため同期を保留中です。制限のない回線に接続すると同期します</string>
     <string name="settings_cloud_syncing">同期中…</string>
     <string name="settings_cloud_phase_checking">クラウドを確認しています…</string>
