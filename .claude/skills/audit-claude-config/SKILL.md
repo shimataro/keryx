@@ -123,10 +123,12 @@ cross-checking against the current source code**, then output recommended fixes 
   failover entry) but not for a pin by full model ID, except that with `availableModels` set it
   cannot point an allowed alias at a model outside the list; `modelOverrides` replaces an
   Anthropic model ID with the string sent to the provider, for every ID an Opus pin resolves to
-  (the ID behind the `opus` alias, which is `ANTHROPIC_DEFAULT_OPUS_MODEL`'s value or else the
-  built-in Opus ID; a full-ID Opus pin; a forced `CLAUDE_CODE_SUBAGENT_MODEL`; an Opus failover
-  entry), and nothing checks that the mapped value belongs to the key's family; and
-  an `availableModels` allowlist blocks any Opus pin whose value it does not permit (not only a
+  (the ID behind the `opus` alias, which is `ANTHROPIC_DEFAULT_OPUS_MODEL`'s value when the
+  redirect takes effect — the verdict's `availableModels` permits that value or there is no
+  allowlist — and otherwise the built-in Opus ID, or the substitute described below when the
+  allowlist blocks that; a full-ID Opus pin; a forced `CLAUDE_CODE_SUBAGENT_MODEL`; an Opus
+  failover entry), and nothing checks that the mapped value belongs to the key's family; and an
+  `availableModels` allowlist blocks any Opus pin whose value it does not permit (not only a
   list that permits no Opus model): an opus-pinned subagent (frontmatter or call parameter
   alike) runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is allowed, else on the main conversation's
   model (the calling subagent's, when nested), and a forked skill's `model: opus`, which runs in
@@ -166,9 +168,11 @@ cross-checking against the current source code**, then output recommended fixes 
   assumption as for a `"default"` failover entry; `availableModels` is checked against the
   Anthropic model ID, never the mapped value, and an `ANTHROPIC_DEFAULT_OPUS_MODEL` value the
   verdict's `availableModels` does not permit is not flagged, since the redirect does not take
-  effect); with `ANTHROPIC_DEFAULT_OPUS_MODEL` unset, which built-in ID backs `opus` is decided
-  outside `.claude/` (by the provider and the Claude Code version), so any `modelOverrides`
-  entry mapping an Opus model ID to a value not identifiable as Opus makes an `opus` alias pin
+  effect); with `ANTHROPIC_DEFAULT_OPUS_MODEL` unset, or set to a value the verdict's
+  `availableModels` does not permit, which built-in ID backs `opus` (or, when the allowlist
+  blocks it, which allowed Opus version replaces it) is decided outside `.claude/` (by the
+  provider and the Claude Code version), so any `modelOverrides` entry mapping an Opus model ID
+  to a value not identifiable as Opus makes an `opus` alias pin
   "not verified"; a `maxEffortLevel` below `medium`,
   globally or for an Opus model, an effective failover chain containing a non-Opus entry (name
   that entry as the model that would actually run; a `"default"` entry is flagged as not
