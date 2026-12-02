@@ -112,8 +112,9 @@ cross-checking against the current source code**, then output recommended fixes 
   `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` ignores the call's `model` and the frontmatter's `model:`
   and runs `CLAUDE_CODE_SUBAGENT_MODEL` (the main conversation's model when that is unset);
   `maxEffortLevel`, globally or per model as `modelSettings.<model>.maxEffortLevel`, caps effort
-  only — a higher effort runs at the cap; and an `availableModels` allowlist that permits no Opus
-  model blocks every `opus` pin: an opus-pinned subagent (frontmatter or call parameter alike)
+  only — a higher effort runs at the cap; and an `availableModels` allowlist blocks any Opus pin
+  whose value it does not permit (not only a list that permits no Opus model): an opus-pinned
+  subagent (frontmatter or call parameter alike)
   runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is allowed, else on the main conversation's model
   (the calling subagent's, when nested), and a forked skill's `model: opus` is ignored for the
   session's model. On the Anthropic API and Claude Platform on AWS only, a blocked `opus`
@@ -129,11 +130,19 @@ cross-checking against the current source code**, then output recommended fixes 
   `env` block, `maxEffortLevel`, `modelSettings` and `availableModels` of `.claude/settings.json`
   and `.claude/settings.local.json`, and flag a `CLAUDE_CODE_EFFORT_LEVEL` below `medium` or set
   to `auto` / `unset` (no effort is sent, so the pinned `medium` does not apply), a
-  forced subagent model that is not an Opus model (the alias `opus` or an Opus model ID), a force
-  without `CLAUDE_CODE_SUBAGENT_MODEL` (subagents then run on the main conversation's model), a
-  `maxEffortLevel` below `medium`, globally or for an Opus model, and an `availableModels` that
-  contains no Opus model (the alias `opus` or an Opus model ID): in `settings.json` it defeats the
-  pins for everyone who clones the repo, in `settings.local.json` for that user. The two files'
+  forced subagent model that is not an Opus model (the alias `opus` or an Opus model ID) or is an
+  Opus model the allowlist blocks, a force without `CLAUDE_CODE_SUBAGENT_MODEL` (subagents then
+  run on the main conversation's model), a `maxEffortLevel` below `medium`, globally or for an
+  Opus model, and an `availableModels` that does not permit a pinned Opus value — check each value
+  itself, every Opus pin's (a frontmatter `model:` may be a full model ID; the Agent call's
+  `model` parameter takes aliases only) and a forced `CLAUDE_CODE_SUBAGENT_MODEL`: it is covered
+  only when some entry (a family, a version prefix or a full model ID) permits it, or when it is
+  the `opus` alias and the substitution above applies; a blocked full Opus model ID gets no
+  same-family substitution and falls back to `CLAUDE_CODE_SUBAGENT_MODEL` (if allowed), then to
+  the main conversation's model, so another allowed Opus ID does not count as coverage — flag it,
+  naming the fallback (a Sonnet main conversation, say) as what actually runs: in `settings.json`
+  it defeats the pins for everyone who clones the repo, in `settings.local.json` for that user.
+  The two files'
   `availableModels` lists are concatenated, so an Opus entry in either one means covered; if only
   one file defines the key, judge by that list, and if neither does, there is no restriction and
   nothing is flagged. If step 0 excluded either file, do not read it for this check; report this
