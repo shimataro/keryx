@@ -135,7 +135,17 @@ cross-checking against the current source code**, then output recommended fixes 
   this assumption: when the allowlist does not permit the `opus` alias itself but only specific
   Opus versions (a version prefix or a full model ID — which also disables the `opus` family
   wildcard), report an `opus` pin as covered only on the Anthropic API and Claude Platform on AWS,
-  and not covered on other providers. `CLAUDE_CODE_SUBAGENT_MODEL` without the force ranks below
+  and not covered on other providers. Separately, on any provider other than the Anthropic API,
+  when Claude Code cannot tell the parent conversation's model family (an Amazon Bedrock ARN it
+  cannot look up, say), an `opus` alias pin runs on the parent conversation's model, so it is
+  Opus only when the parent is; the parent model and the provider are chosen outside `.claude/`.
+  Report an `opus` alias pin as covered on such providers only when the audited `env`'s
+  `ANTHROPIC_DEFAULT_OPUS_MODEL` is identifiable as Opus and the verdict's `availableModels`
+  permits it (or there is no allowlist), identified and split into the two verdicts as described
+  below; otherwise state the assumption — covered on the Anthropic API, not verified on other
+  providers, where it depends on whether the parent's family can be told — and never take an
+  allowlist that permits `opus` as evidence of coverage there. A pin by full Opus model ID is
+  unaffected. `CLAUDE_CODE_SUBAGENT_MODEL` without the force ranks below
   both the call and the frontmatter, so it does not affect a pinned call. Read the `env` block,
   `maxEffortLevel`, `modelSettings`, `availableModels` and `fallbackModel` of
   `.claude/settings.json` and `.claude/settings.local.json`, and flag a `CLAUDE_CODE_EFFORT_LEVEL`
