@@ -562,12 +562,29 @@ class MeteredDeltaSyncTest {
         assertEquals(basesBefore, a.state(SYNC_STATE_KS_BASES))
         assertEquals(lastSyncedBefore, a.state(SYNC_STATE_LAST_SYNCED_AT))
         assertTrue(a.repo.syncDeferredForNetwork.value)
-        assertTrue(a.tempDir.listFiles().orEmpty().none { it.name.startsWith("ks-") }, "no download left behind: ${a.tempDir.list()?.toList()}")
+        assertTrue(
+            a.tempDir.listFiles().orEmpty().none { it.name.startsWith("ks-") && it.name != SYNC_CACHE_DIR_NAME },
+            "no download left behind outside the cache: ${a.tempDir.list()?.toList()}",
+        )
+        assertEquals(listOf(first.fileName), a.cachedNames(), "the base already downloaded is kept for the next sync")
 
+        val retryDownloads = mutableListOf<String>()
+        cloud.downloadHook = { retryDownloads += it }
         goUnmeteredAndLetTheWaiterSync(net)
+        cloud.downloadHook = null
 
         assertCompletedByTheWaiter(a)
         assertTrue(a.db.hasFeed("one"))
         assertTrue(a.db.hasFeed("two"))
+        assertEquals(listOf(second.fileName), retryDownloads.filter(::isBase), "the cached base is not downloaded again")
+    }
+
+    /** The files in this device's download cache (`syncCacheDir`'s default, under its temp dir). */
+    private fun SyncDevice.cachedNames(): List<String> =
+        File(tempDir, SYNC_CACHE_DIR_NAME).list().orEmpty().sorted()
+
+    private companion object {
+        /** `SyncRepository`'s default `syncCacheDir`, relative to its temp dir. */
+        const val SYNC_CACHE_DIR_NAME = "ks-cache"
     }
 }
