@@ -78,7 +78,7 @@ class GoogleDriveStorage(
      *
      * @return A successful result when access is available; otherwise, a mapped storage error.
      */
-    override suspend fun authenticate(): Result<Unit> = withToken { token ->
+    override suspend fun authenticate(): Result<Unit> = withToken(retryTransient = true) { token ->
         val response = client.get("$apiBase/files") {
             bearerAuth(token)
             url {
@@ -97,7 +97,7 @@ class GoogleDriveStorage(
      * @param destPath The local file to write the contents to.
      * @return The downloaded file's Google Drive revision.
      */
-    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken { token ->
+    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
         val file = findFile(token, cloudFileName(path)).valueOrElse { return@withToken it }
             ?: return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
         // The rev came from the name lookup above, which is the same read this download is
@@ -116,7 +116,7 @@ class GoogleDriveStorage(
     override suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> {
         val file = DriveFile.fromRev(entry.rev) ?: return download("/${entry.name}", destPath)
         var missing = false
-        val result = withToken { token ->
+        val result = withToken(retryTransient = true) { token ->
             val response = getMedia(token, file.id)
             if (response.status.value == 404) {
                 missing = true
@@ -315,7 +315,7 @@ class GoogleDriveStorage(
         else -> mapError(response)
     }
 
-    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken { token ->
+    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken(retryTransient = true) { token ->
         // `id` and `version` are already fetched by the same name lookup this call has always
         // made (they are what upload() compares as the rev), so returning it costs no extra request.
         findFile(token, cloudFileName(path)).map { file -> file?.let { CloudFileMeta(it.rev) } }
@@ -332,7 +332,7 @@ class GoogleDriveStorage(
      * @param prefix The basename prefix to keep.
      * @return The matching files (possibly with a name listed twice — see [CloudStorage.list]), or a mapped storage error.
      */
-    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken { token ->
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken(retryTransient = true) { token ->
         val entries = mutableListOf<CloudFileEntry>()
         var pageToken: String? = null
         // A token already used would answer the same page again, and the loop would never end.
@@ -484,8 +484,9 @@ class GoogleDriveStorage(
         return Result.Ok(DriveFile(id, version))
     }
 
-    private suspend fun <T> withToken(block: suspend (String) -> Result<T>): Result<T> =
-        withCloudToken(accessTokenProvider, PROVIDER_NAME, block)
+    /** [withCloudToken] for this provider; [retryTransient] marks a read (see [withCloudCredential]). */
+    private suspend fun <T> withToken(retryTransient: Boolean = false, block: suspend (String) -> Result<T>): Result<T> =
+        withCloudToken(accessTokenProvider, PROVIDER_NAME, retryTransient, block)
 
     /**
      * Maps a failed Google Drive [response] to a cloud storage error.

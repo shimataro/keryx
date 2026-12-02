@@ -48,7 +48,7 @@ class DropboxStorage(
      *
      * @return A successful result when authentication succeeds, or a mapped storage error otherwise.
      */
-    override suspend fun authenticate(): Result<Unit> = withToken { token ->
+    override suspend fun authenticate(): Result<Unit> = withToken(retryTransient = true) { token ->
         client.post("$apiBase/2/users/get_current_account") {
             bearerAuth(token)
         }.okOr(PROVIDER_NAME)
@@ -61,7 +61,7 @@ class DropboxStorage(
      * @param destPath The local file to write the contents to.
      * @return A result containing the downloaded revision, or a storage error.
      */
-    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken { token ->
+    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
         val response = client.post("$contentBase/2/files/download") {
             bearerAuth(token)
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
@@ -174,7 +174,7 @@ class DropboxStorage(
      * @param path The Dropbox path to check.
      * @return The file's metadata, `null` if the path is not found, or an error result for other failures.
      */
-    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken { token ->
+    override suspend fun metadata(path: String): Result<CloudFileMeta?> = withToken(retryTransient = true) { token ->
         val response = postJson(token, "$apiBase/2/files/get_metadata", buildJsonObject { put("path", path) })
         when {
             response.status.isSuccess() -> {
@@ -248,7 +248,7 @@ class DropboxStorage(
      * @param prefix The basename prefix to keep.
      * @return The matching files, or a mapped storage error.
      */
-    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken { token ->
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withToken(retryTransient = true) { token ->
         val entries = mutableListOf<CloudFileEntry>()
         var response = postJson(token, "$apiBase/2/files/list_folder", buildJsonObject { put("path", "") })
         // A cursor already used would answer the same page again, and the loop would never end.
@@ -309,8 +309,9 @@ class DropboxStorage(
      * @param block The operation to execute with the access token.
      * @return The result produced by the operation.
      */
-    private suspend fun <T> withToken(block: suspend (String) -> Result<T>): Result<T> =
-        withCloudToken(accessTokenProvider, PROVIDER_NAME, block)
+    /** [withCloudToken] for this provider; [retryTransient] marks a read (see [withCloudCredential]). */
+    private suspend fun <T> withToken(retryTransient: Boolean = false, block: suspend (String) -> Result<T>): Result<T> =
+        withCloudToken(accessTokenProvider, PROVIDER_NAME, retryTransient, block)
 
     /**
      * Converts a Dropbox API failure response into a storage error result.

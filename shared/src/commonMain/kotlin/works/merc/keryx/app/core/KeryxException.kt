@@ -55,6 +55,15 @@ class CloudStorageFullException(message: String) : CloudStorageException(message
  */
 internal class CloudRateLimitedException(message: String, val retryAfterMs: Long?) : CloudStorageException(message)
 
+/**
+ * A failure that may pass if tried again shortly — a dropped connection, a timeout, a 408 or a 5xx
+ * without `Retry-After`. A marker used only inside `data/cloud`: `withCloudCredential` runs a *read*
+ * again a few times on it (a write may already have been carried out, so it is never retried), and
+ * otherwise, or once it gives up, reports a plain [CloudStorageException], so this type never leaves
+ * that layer.
+ */
+internal class CloudTransientException(message: String) : CloudStorageException(message)
+
 /** Dropbox rev mismatch — another device wrote first. Retried internally. */
 class SyncConflictException : KeryxException("Sync conflict detected")
 
