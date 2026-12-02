@@ -116,7 +116,12 @@ cross-checking against the current source code**, then output recommended fixes 
   v2.1.247 and later) applies to pinned subagents and forked skills too: when a request fails
   over, the work continues on the first chain entry that accepts it, so a non-Opus entry runs the
   judgment work on that model — entries `availableModels` does not permit are dropped,
-  `"default"` expands to the default model, and only the first three distinct models count; and
+  `"default"` expands to the default model, and only the first three distinct models count;
+  `ANTHROPIC_DEFAULT_OPUS_MODEL` in the `env` block sets the model the `opus` alias resolves to,
+  for every `opus` alias the audit counts as Opus (a subagent's or forked skill's `model: opus`,
+  an Agent call's `model: "opus"`, a forced `CLAUDE_CODE_SUBAGENT_MODEL=opus`, an `opus`
+  failover entry) but not for a pin by full model ID, except that with `availableModels` set it
+  cannot point an allowed alias at a model outside the list; and
   an `availableModels` allowlist blocks any Opus pin whose value it does not permit (not only a
   list that permits no Opus model): an opus-pinned subagent (frontmatter or call parameter
   alike) runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is allowed, else on the main conversation's
@@ -137,7 +142,13 @@ cross-checking against the current source code**, then output recommended fixes 
   below `medium` or set to `auto` / `unset` (no effort is sent, so the pinned `medium` does not
   apply), a forced subagent model that is not an Opus model (the alias `opus` or an Opus model
   ID) or is an Opus model the allowlist blocks, a force without `CLAUDE_CODE_SUBAGENT_MODEL`
-  (subagents then run on the main conversation's model), a `maxEffortLevel` below `medium`,
+  (subagents then run on the main conversation's model), an `ANTHROPIC_DEFAULT_OPUS_MODEL` not
+  identifiable as Opus (an ID containing `claude-opus-`, such as `us.anthropic.claude-opus-4-8`,
+  is identifiable; name a non-Opus model ID as what an `opus` alias pin actually runs on unless
+  the parent conversation is already Opus, and flag a value such as an ARN or a deployment name
+  as not confirmable as Opus, stating that assumption as for a `"default"` failover entry; a
+  value the verdict's `availableModels` does not permit is not flagged, since the redirect does
+  not take effect), a `maxEffortLevel` below `medium`,
   globally or for an Opus model, an effective failover chain containing a non-Opus entry (name
   that entry as the model that would actually run; a `"default"` entry is flagged as not
   confirmable as Opus, since the default model is chosen outside `.claude/`, and the report
@@ -159,7 +170,11 @@ cross-checking against the current source code**, then output recommended fixes 
   chain. The shared verdict uses `settings.json`'s chain filtered by `settings.json`'s
   `availableModels` alone; the current user's uses `settings.local.json`'s chain if it defines
   one, else `settings.json`'s, filtered by the two files' merged `availableModels`. If neither
-  file defines it, nothing fails over to another model and nothing is flagged. If step 0 excluded
+  file defines it, nothing fails over to another model and nothing is flagged.
+  `ANTHROPIC_DEFAULT_OPUS_MODEL` follows the same split: the shared verdict uses the value in
+  `settings.json`'s `env` with `settings.json`'s `availableModels` alone; the current user's
+  uses the value from the higher-precedence file that defines it, with the merged
+  `availableModels`. If step 0 excluded
   either file, do not read it for this check; report this part — the `availableModels` and
   `fallbackModel` checks included — as "not verified (excluded by the user)". The same variables
   and keys set in the user's shell, `--settings`, the `--fallback-model` flag, or user-level or
