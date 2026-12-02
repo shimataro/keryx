@@ -165,6 +165,8 @@ Issue **every** Agent call in a single message so they run concurrently, with
 - the resolved target, as a command it can run itself (`git diff HEAD`, `git show db9b529`, …) —
   copy it exactly from what step 1 resolved; never retype a SHA or range from memory
 - the list of changed files
+- to `review-ui` only: the paths of any screenshots of the changed screens the caller handed you
+  (`review-ui` reads them; no other specialist gets them)
 - nothing about the other perspectives
 
 ## 4. Merge
