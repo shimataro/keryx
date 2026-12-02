@@ -210,8 +210,10 @@ as `BASE_SHA` and the noted branch as `BASE_BRANCH` — Step 4 re-checks both af
 the Step 3 approval, before the first batch is applied, and Step 7 needs `BASE_SHA`
 to review the accumulated per-batch commits, since by then the working tree itself
 will be clean. `BASE_BRANCH` is the
-**run's branch** of `.claude/etc/per-item-commit.md` §1, checked before every
-commit.
+**run's branch** of `.claude/etc/per-item-commit.md` §1 (the branch the run starts
+on): §4 step 2 checks it before each commit until §4 step 3's `/feature-branch` (run
+only when `BASE_BRANCH` is `v*`) creates a branch, and that created feature branch
+alone from then on.
 
 ### Step 2 — Inventory candidates (fork)
 
@@ -325,8 +327,10 @@ For each approved batch:
    the `implementer` fixes the stale doc reference now, **inside this same change
    set** — Step 6 is applied inline here, immediately before this batch's commit,
    not as a separate later pass.
-6. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
-   branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 5
+6. On success, commit per `.claude/etc/per-item-commit.md` §4 — its step 2
+   checks `BASE_BRANCH` (§1's run's branch) until its step 3's `/feature-branch`
+   (run only when `BASE_BRANCH` is `v*`) creates a branch, and that created
+   feature branch alone from then on — with any doc fix from step 5
    riding along, e.g. `refactor(domain): extract shared merge-guard helper`.
 
 Watch `SchemaTest` / `SyncMergerTest` / `SyncRepositoryTest` especially — a
