@@ -1242,6 +1242,39 @@ class SyncRepositoryTest {
     }
 
     @Test
+    fun aKnownBaseThatALaterReceiveStillNeedsStaysCachedAfterAFailedReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        a.churn("x", 5) // a folds a base over its deltas
+        // One of a's deltas is garbage-collected between b's listing and its download: b's receive sees
+        // it gone yet succeeds, and b's own fold builds a base over a's (which covers it), garbage-
+        // collecting a's. b records that base without having merged the vanished delta.
+        val vanished = deltasOf(cloud, a.deviceId()).map { it.fileName }.sorted().first()
+        cloud.downloadHook = { if (it == vanished) cloud.files.remove(it) }
+        b.syncOk()
+        val needed = basesOf(cloud).single().fileName
+        assertTrue(b.state(SYNC_STATE_KS_BASES).orEmpty().contains(needed), "b records the base")
+        assertTrue(vanished !in b.db.sync_bookkeepingQueries.appliedAll().executeAsList(), "but still lacks a delta it covers")
+
+        // The next receive fetches that base, then fails on a corrupt delta.
+        val corrupt = putCorruptDelta(cloud, sortsFirst = false)
+        val downloaded = transportDownloads(cloud)
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
+        assertTrue(needed in b.cachedNames(), "the base a later receive still needs is kept")
+
+        cloud.files.remove(corrupt.fileName)
+        b.syncOk()
+
+        assertEquals(1, downloaded.count { it == needed }, "the base is downloaded once, not again after the failure")
+        assertEquals(emptyList(), b.cachedNames(), "merged, it is dropped")
+    }
+
+    @Test
     fun disconnectingEmptiesTheCache() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud, compactionAllowed = { false })

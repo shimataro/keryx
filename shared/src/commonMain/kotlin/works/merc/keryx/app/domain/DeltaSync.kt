@@ -149,6 +149,29 @@ internal class DeltaSync(
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
 
+    /**
+     * What this device has merged — `sync_applied`, the delta seqs among it and the cursor per device —
+     * as both a receive (which bases to fetch) and the cache prune (which bases to keep) read it, so the
+     * two can never disagree on whether a base is still needed.
+     */
+    private class MergedState(
+        val applied: Set<String>,
+        val appliedSeqs: Set<Pair<String, Long>>,
+        val cursor: Map<String, Long>,
+    ) {
+        /**
+         * Whether [base] covers something this device has not merged. A delta a base names explicitly
+         * is merged only if its own name is in `sync_applied`: the cursor proves only that *some* file of
+         * each (device, seq) was merged, and a clone's duplicate of a seq below it is a different file
+         * whose changes may be nowhere else.
+         */
+        fun lacks(base: BaseCoverage): Boolean =
+            base.vector.any { (device, seq) ->
+                val from = cursor[device] ?: 0L
+                seq > from && ((from + 1)..seq).any { (device to it) !in appliedSeqs }
+            } || base.covered.keys.mapNotNull(TransportFileName::parse).any { it.fileName !in applied }
+    }
+
     /** A full pre-delta database a sync attempt merged, until [LegacyCloudFile.finish] takes it over. */
     private class LegacyHandoff {
         var absorbed: LegacyCloudFile.Absorbed? = null
@@ -551,23 +574,16 @@ internal class DeltaSync(
         val self = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID)) { "No sync identity" }
         val generation = checkNotNull(ownGeneration()) { "No generation" }
         val cache = loadBases().filterKeys { name -> listing.bases.keys.any { it.fileName == name } }.toMutableMap()
-        val applied = appliedNames()
-        val appliedSeqs = applied.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA }
-            .mapTo(mutableSetOf()) { it.device to it.number }
-        val cursor = db.sync_bookkeepingQueries.cursorAll().executeAsList().associate { it.device to it.seq }
+        val merged = readMergedState()
+        val applied = merged.applied
+        val appliedSeqs = merged.appliedSeqs
+        val cursor = merged.cursor
         val receivedAt = state(SYNC_STATE_KS_RECEIVED_AT)?.toLongOrNull()
         // A receive time in the future (the clock was set back since) proves nothing about what was seen.
         val sinceReceived = receivedAt?.let { clock.nowMillis() - it }
         val stale = joining || sinceReceived == null || sinceReceived < 0 || sinceReceived > KS_DELTA_GRACE_MS - KS_RECEIVE_STALE_MARGIN_MS
 
-        // A delta a base names explicitly is applied only if its own name is in sync_applied: the cursor
-        // proves only that *some* file of each (device, seq) was merged, and a clone's duplicate of a
-        // seq below it is a different file whose changes may be nowhere else.
-        fun lacks(base: BaseCoverage): Boolean =
-            base.vector.any { (device, seq) ->
-                val from = cursor[device] ?: 0L
-                seq > from && ((from + 1)..seq).any { (device to it) !in appliedSeqs }
-            } || base.covered.keys.mapNotNull(TransportFileName::parse).any { it.fileName !in applied }
+        fun lacks(base: BaseCoverage): Boolean = merged.lacks(base)
 
         val fetchedBases = mutableListOf<BaseCoverage>()
         val accumulator = FileIO.join(tempDir, "ks-receive.db")
@@ -1419,21 +1435,25 @@ internal class DeltaSync(
     /**
      * At the end of every attempt, successful or not, keeps only the cached downloads a later receive
      * still needs: drops what this device has merged (`sync_applied`) — the deltas a fold downloaded
-     * included —, every base whose coverage it already records (`ks_bases`) without having merged it,
-     * one downloaded only to learn what it covers, which would otherwise stay in the cache for as long
-     * as it is listed, and whatever [listing] no longer holds (a base this attempt's garbage collection
-     * deleted). A base a failed receive downloaded is not recorded yet, so it stays.
+     * included —, every base whose coverage it already records (`ks_bases`) once it no longer lacks
+     * anything the base covers ([MergedState.lacks], the same test a receive fetches a base by) — one
+     * downloaded only to learn what it covers, which would otherwise stay in the cache for as long as it
+     * is listed —, and whatever [listing] no longer holds (a base this attempt's garbage collection
+     * deleted). A recorded base a later receive still needs stays until it is merged, and so does one a
+     * failed receive downloaded before recording it.
      * Never throws: it runs in a `finally`, where an exception would hide the attempt's own outcome.
      */
     private fun pruneMergedFromCache(listing: Listing) {
-        val (applied, knownBases) = try {
-            appliedNames() to loadBases().keys
+        val (merged, knownBases) = try {
+            readMergedState() to loadBases()
         } catch (e: Exception) {
             Log.warn(TAG, "Sync: reading what to prune from the download cache failed: ${e.message}")
             return
         }
         val listed = (listing.deltaNames + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
-        pruneCache { it in listed && it !in applied && it !in knownBases }
+        pruneCache { name ->
+            name in listed && name !in merged.applied && knownBases[name].let { it == null || merged.lacks(it) }
+        }
     }
 
     private fun state(key: String): String? = db.sync_stateQueries.get(key).executeAsOneOrNull()
@@ -1449,6 +1469,14 @@ internal class DeltaSync(
     private fun lastSeq(): Long = state(SYNC_STATE_KS_LAST_SEQ)?.toLongOrNull() ?: 0L
 
     private fun appliedNames(): Set<String> = db.sync_bookkeepingQueries.appliedAll().executeAsList().toSet()
+
+    private fun readMergedState(): MergedState {
+        val applied = appliedNames()
+        val appliedSeqs = applied.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA }
+            .mapTo(mutableSetOf()) { it.device to it.number }
+        val cursor = db.sync_bookkeepingQueries.cursorAll().executeAsList().associate { it.device to it.seq }
+        return MergedState(applied, appliedSeqs, cursor)
+    }
 
     private fun loadBases(): Map<String, BaseCoverage> = SyncBaseCache.decode(state(SYNC_STATE_KS_BASES))
 
