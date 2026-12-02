@@ -149,8 +149,11 @@ the process's life. Each time it goes up, it enqueues a unique one-time `Deferre
 on a metered network ("always"; `NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork`). Only an unmetered network is
 sure to let a deferral through: under "changes only" it may need a bulk transfer, and Data Saver defers on a
 metered network too (switching Data Saver off lets a metered one through, but the job waits on the safe side). The effective mode is read
-from `LocalSettings.effectiveMeteredSyncMode`; the job is replaced if the setting changes while a deferral is
-pending. The worker just runs `SyncRepository.sync(SyncTrigger.AUTOMATIC)`, which
+from `LocalSettings.effectiveMeteredSyncMode`. At startup and whenever the setting changes — whether or not a
+deferral is pending, and whichever process enqueued the job — the constraint of the unfinished job is brought in
+line with the setting through `WorkManager.updateWork` (`NetworkUsagePolicy.deferredSyncJobNeedsUpdate`): the job,
+its enqueue time and its attempt count are kept, an attempt already running is not interrupted, and the next
+attempt waits on the new constraint. The worker just runs `SyncRepository.sync(SyncTrigger.AUTOMATIC)`, which
 on a network that allows it passes the network gate (and remains subject to `autoSyncSuspended`), retrying
 a `CloudStorageException` as `FeedRefreshWorker` does — and also when the flag is up again afterwards
 (the network turned restrictive before the gate ran, or the sync stopped before a bulk transfer, so the

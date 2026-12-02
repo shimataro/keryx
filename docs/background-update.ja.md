@@ -143,7 +143,10 @@ Google Drive も持つ（[sync-architecture.ja.md](sync-architecture.ja.md) の
 ジョブは 1 つ）を enqueue する。確実に通せるのは従量制でない回線だけである:
 「差分のみ同期」では大きな転送が必要な保留があり、データセーバーによる保留も従量制回線では保留される
 （データセーバーをオフにすれば従量制回線でも通るが、ジョブは安全側で待つ）。実効値は
-`LocalSettings.effectiveMeteredSyncMode` から読む。保留中にこの設定が変わったときはジョブを置き換える。
+`LocalSettings.effectiveMeteredSyncMode` から読む。起動時と、この設定が変わるたびに — 保留中かどうかにも、
+どのプロセスが enqueue したジョブかにも関係なく — 未完了ジョブの制約を `WorkManager.updateWork` で設定に揃える
+（`NetworkUsagePolicy.deferredSyncJobNeedsUpdate`）。ジョブ・enqueue 時刻・試行回数は保たれ、実行中の試行は
+中断されず、次の試行から新しい制約で待つ。
 Worker は `SyncRepository.sync(SyncTrigger.AUTOMATIC)` を呼ぶだけで、
 同期が許可される回線ではネットワークゲートを通過し（`autoSyncSuspended` の対象であることは変わらない）、
 `FeedRefreshWorker` と同じく `CloudStorageException` のときにリトライし、同期の後でフラグが再び立っている

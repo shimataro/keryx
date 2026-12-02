@@ -82,15 +82,18 @@ object NetworkUsagePolicy {
     fun deferredSyncNeedsUnmeteredNetwork(mode: MeteredSyncMode): Boolean = mode != MeteredSyncMode.ALWAYS
 
     /**
-     * Whether the background job for a deferred sync must be replaced when it is enqueued again.
-     * [enqueuedNeedsUnmetered] is what this process enqueued last ([deferredSyncNeedsUnmeteredNetwork]),
-     * `null` if it has enqueued nothing — then a job an earlier process left is kept, since its
-     * deferred changes have not been synced yet. Only a change of the network constraint this
-     * process knows about replaces the job, so the constraint follows the setting; everything else
-     * keeps the one job a burst of deferrals shares.
+     * Whether the unfinished background job for a deferred sync must have its network constraint
+     * updated. [pendingNeedsUnmetered] is whether the unfinished job the OS scheduler holds requires
+     * an unmetered network, `null` if there is no unfinished job; [needsUnmetered] is what the current
+     * setting asks for ([deferredSyncNeedsUnmeteredNetwork]).
+     *
+     * An unfinished job's constraint is always brought in line with the current setting, whatever the
+     * deferral flag says and whichever process enqueued the job — so a job left by an earlier process
+     * follows a setting changed in a later one. With no job there is nothing to update: a job is
+     * created only when a sync is deferred.
      */
-    fun deferredSyncJobReplaced(enqueuedNeedsUnmetered: Boolean?, needsUnmetered: Boolean): Boolean =
-        enqueuedNeedsUnmetered != null && enqueuedNeedsUnmetered != needsUnmetered
+    fun deferredSyncJobNeedsUpdate(pendingNeedsUnmetered: Boolean?, needsUnmetered: Boolean): Boolean =
+        pendingNeedsUnmetered != null && pendingNeedsUnmetered != needsUnmetered
 
     /**
      * Whether an automatic feed refresh may run. Feed fetches are conditional requests and usually

@@ -91,17 +91,21 @@ class NetworkUsagePolicyTest {
         assertEquals(false, NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(MeteredSyncMode.ALWAYS))
     }
 
+    /**
+     * The pending deferred-sync job may have been enqueued by an earlier process, so its constraint is
+     * read from the job itself rather than remembered by this process.
+     */
     @Test
-    fun deferredSyncJobIsReplacedOnlyWhenTheConstraintThisProcessEnqueuedChanges() {
-        // Nothing enqueued by this process yet: a job an earlier process left is kept.
-        assertFalse(NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered = null, needsUnmetered = true))
-        assertFalse(NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered = null, needsUnmetered = false))
-        // The same constraint again (a burst of deferrals): the one job stays.
-        assertFalse(NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered = true, needsUnmetered = true))
-        assertFalse(NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered = false, needsUnmetered = false))
+    fun aPendingDeferredSyncJobIsUpdatedOnlyWhenItsConstraintDiffersFromTheSetting() {
+        // No unfinished job: there is nothing to update.
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = null, needsUnmetered = true))
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = null, needsUnmetered = false))
+        // The pending job already has the constraint the setting asks for: it stays.
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = true, needsUnmetered = true))
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = false, needsUnmetered = false))
         // The setting moved the constraint either way: the job follows it.
-        assertTrue(NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered = true, needsUnmetered = false))
-        assertTrue(NetworkUsagePolicy.deferredSyncJobReplaced(enqueuedNeedsUnmetered = false, needsUnmetered = true))
+        assertTrue(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = true, needsUnmetered = false))
+        assertTrue(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = false, needsUnmetered = true))
     }
 
     @Test
