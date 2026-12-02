@@ -108,6 +108,12 @@ internal class DeltaSync(
     private val tempDir: String,
     /** Where a send's file is saved until it is committed — durable storage, never a temp dir. */
     private val dataDir: String,
+    /**
+     * Where downloaded sync files (still gzipped) are kept until they are merged, so a sync that
+     * failed or was cancelled does not download them again — this class's alone, so pruning it never
+     * touches anything else. See [downloadAndValidate].
+     */
+    private val syncCacheDir: String,
     private val newId: () -> String,
     /** Whether folding may run now ([NetworkUsagePolicy.compactionAllowed]). */
     private val compactionAllowed: suspend () -> Boolean,
@@ -148,7 +154,11 @@ internal class DeltaSync(
         var absorbed: LegacyCloudFile.Absorbed? = null
     }
 
-    /** Validated files downloaded during one sync, by name, so a fold does not download them twice. */
+    /**
+     * Validated files downloaded during one sync, by name, so a fold does not download them twice.
+     * These are the unpacked copies, gone with the attempt; the downloads themselves stay in
+     * [syncCacheDir] until merged, for the next sync to reuse.
+     */
     private class Downloads(private val tempDir: String) {
         private val paths = mutableMapOf<String, String>()
         private var counter = 0
@@ -242,6 +252,10 @@ internal class DeltaSync(
         legacy.finish(cloud, merged).valueOrElse { return it }
 
         val listing = list(cloud, generation).valueOrElse { return it }
+        // Only a listed file may be reused: anything else is gone from the cloud, of another
+        // generation, or a download that never completed.
+        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
+        pruneCache { it in listed }
         if (!joining && cloneDetectedInListing(listing)) {
             Log.warn(TAG, "Sync: another copy of this database writes as this device; rejoining")
             join(generation, state(SYNC_STATE_KS_POINTER_REV))
@@ -265,6 +279,7 @@ internal class DeltaSync(
         } finally {
             exceptPath?.let(::deleteDb)
             downloads.deleteAll()
+            pruneMergedFromCache(listing)
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
         return Result.Ok(Unit)
@@ -307,7 +322,7 @@ internal class DeltaSync(
      * one a commit left behind, which no record names any more). `ks_search_pending` stays (it belongs
      * to the local search index), and so do the feeds' raw folder assignments (`ks_feed_folder_raw`):
      * they are this device's data — the source of truth `feeds.folder_id` is resolved from — not a
-     * record of the connection's files.
+     * record of the connection's files. The cache of downloaded files ([syncCacheDir]) is emptied too.
      */
     fun clearConnectionState() {
         db.transaction {
@@ -318,6 +333,8 @@ internal class DeltaSync(
             db.sync_bookkeepingQueries.setCapture(enabled = 0, fullPending = 0)
         }
         sweepPendingFiles()
+        // The downloads are the user's data: none of it stays once the connection is gone.
+        pruneCache { false }
     }
 
     /** Whether there is anything to send: an outbox entry or a full send due, while recording. */
@@ -770,6 +787,13 @@ internal class DeltaSync(
      * shared, so several can run at once. A file failing check 3 is downloaded once more; failing
      * again, it is corrupt. Whatever it wrote is removed unless the outcome is [Fetched.Valid] —
      * also when it is cancelled or throws.
+     *
+     * The download itself (still gzipped) is kept in [syncCacheDir] under the file's name until it
+     * is merged, and a later call — the next sync's, after this one failed or was cancelled — unpacks
+     * and validates that copy instead of downloading it again. Every check is run again on it: the
+     * name carries the content's hash, so a damaged copy fails and is downloaded afresh. A download
+     * lands in `<name>.part` and is moved under its name only once complete, so an interrupted one is
+     * never mistaken for a whole file.
      */
     private suspend fun downloadAndValidate(
         cloud: CloudStorage,
@@ -778,15 +802,61 @@ internal class DeltaSync(
         plain: String,
         setPhase: (SyncPhase) -> Unit,
     ): Fetched {
-        val gz = "$plain.gz"
+        val part = partPath(name)
         var outcome: Fetched? = null
         try {
-            outcome = downloadAndValidateUnchecked(cloud, name, listing, plain, gz, setPhase)
+            outcome = validCached(name, plain, setPhase)
+                ?: downloadAndValidateUnchecked(cloud, name, listing, plain, part, setPhase)
             return outcome
         } finally {
-            FileIO.delete(gz)
+            FileIO.delete(part)
             if (outcome !is Fetched.Valid) deleteDb(plain)
         }
+    }
+
+    /**
+     * The cached download of [name], unpacked into [plain] and validated, or `null` (the copy removed)
+     * when there is none or it fails any check.
+     */
+    private fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched.Valid? {
+        val cached = cachedPath(name)
+        if (!FileIO.exists(cached)) return null
+        setPhase(SyncPhase.MERGING)
+        val failure = try {
+            val problem = unpackAndCheck(cached, plain, name)
+            if (problem.isEmpty()) {
+                when (val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))) {
+                    TransportValidation.Valid -> return Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
+                    else -> verdict.toString()
+                }
+            } else {
+                problem
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Whatever the copy did, a fresh download decides: it fails the same way if the cloud
+            // file is at fault.
+            "${e::class.simpleName}: ${e.message}"
+        }
+        Log.info(TAG, "Sync: the cached copy of $name failed its check ($failure); downloading it again")
+        deleteDb(plain)
+        evictCached(name)
+        return null
+    }
+
+    /** Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. */
+    private fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String = try {
+        Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
+        when {
+            !looksLikeSqliteFile(plain) -> "not a SQLite file"
+            ContentDigest.sha256File(plain)?.lowercase()?.startsWith(name.hash12) != true -> "hash mismatch"
+            else -> ""
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        "not a valid gzip file (${e.message})"
     }
 
     private suspend fun downloadAndValidateUnchecked(
@@ -794,18 +864,19 @@ internal class DeltaSync(
         name: TransportFileName,
         listing: Listing,
         plain: String,
-        gz: String,
+        part: String,
         setPhase: (SyncPhase) -> Unit,
     ): Fetched {
         var problem = ""
         repeat(2) { attempt ->
             setPhase(SyncPhase.DOWNLOADING)
+            SystemFileSystem.createDirectories(Path(syncCacheDir))
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
             val entry = listing.deltas[name] ?: listing.bases[name]
-            val downloaded = if (entry != null) cloud.downloadListed(entry, gz) else cloud.download("/${name.fileName}", gz)
+            val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download("/${name.fileName}", part)
             if (downloaded is Result.Err) {
-                FileIO.delete(gz)
+                FileIO.delete(part)
                 val gone = cloud.metadata("/${name.fileName}").let { it is Result.Ok && it.value == null }
                 if (gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
@@ -814,23 +885,15 @@ internal class DeltaSync(
                 Log.error(TAG, "Sync: download of $name failed: ${downloaded.exception.message}")
                 return Fetched.Failed(downloaded)
             }
+            // Complete: keep it under its name, for a later sync should this one not merge it.
+            val cached = cachedPath(name)
+            SystemFileSystem.atomicMove(Path(part), Path(cached))
             setPhase(SyncPhase.MERGING)
-            problem = try {
-                Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
-                when {
-                    !looksLikeSqliteFile(plain) -> "not a SQLite file"
-                    ContentDigest.sha256File(plain)?.lowercase()?.startsWith(name.hash12) != true -> "hash mismatch"
-                    else -> ""
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                "not a valid gzip file (${e.message})"
-            } finally {
-                FileIO.delete(gz)
-            }
+            problem = unpackAndCheck(cached, plain, name)
             if (problem.isEmpty()) {
-                return when (val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))) {
+                val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))
+                if (verdict != TransportValidation.Valid) evictCached(name)
+                return when (verdict) {
                     TransportValidation.Valid -> Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.Corrupt -> {
                         Log.warn(TAG, "Cloud file $name is corrupt: ${verdict.reason}")
@@ -846,6 +909,7 @@ internal class DeltaSync(
                 }
             }
             deleteDb(plain)
+            evictCached(name)
             Log.warn(TAG, "Cloud file $name failed its integrity check (attempt ${attempt + 1}): $problem")
         }
         return Fetched.Failed(Result.Err(CloudDataIncompatibleException("Cloud file is corrupt: $problem")))
@@ -1313,6 +1377,63 @@ internal class DeltaSync(
                 Log.warn(TAG, "Sync: deleting the saved send file ${path.name} failed: ${e.message}")
             }
         }
+    }
+
+    // ---- The cache of downloaded files ([syncCacheDir]) ----
+
+    private fun cachedPath(name: TransportFileName): String = FileIO.join(syncCacheDir, name.fileName)
+
+    private fun partPath(name: TransportFileName): String = FileIO.join(syncCacheDir, "${name.fileName}.part")
+
+    private fun evictCached(name: TransportFileName) {
+        try {
+            FileIO.delete(cachedPath(name))
+        } catch (e: Exception) {
+            Log.warn(TAG, "Sync: removing the cached copy of $name failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Removes every file in [syncCacheDir] whose name [keep] rejects. Best effort, like
+     * [sweepPendingFiles]: a failure is logged and the file left for the next pass, never thrown —
+     * a sync's own outcome, a disconnect or a join must not be overturned by a cache file.
+     */
+    private fun pruneCache(keep: (String) -> Boolean) {
+        val entries = try {
+            val dir = Path(syncCacheDir)
+            if (!SystemFileSystem.exists(dir)) return
+            SystemFileSystem.list(dir).filterNot { keep(it.name) }
+        } catch (e: Exception) {
+            Log.warn(TAG, "Sync: listing the download cache failed: ${e.message}")
+            return
+        }
+        for (path in entries) {
+            try {
+                SystemFileSystem.delete(path, mustExist = false)
+            } catch (e: Exception) {
+                Log.warn(TAG, "Sync: removing the cached file ${path.name} failed: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * At the end of every attempt, successful or not, keeps only the cached downloads a later receive
+     * still needs: drops what this device has merged (`sync_applied`) — the deltas a fold downloaded
+     * included —, every base whose coverage it already records (`ks_bases`) without having merged it,
+     * one downloaded only to learn what it covers, which would otherwise stay in the cache for as long
+     * as it is listed, and whatever [listing] no longer holds (a base this attempt's garbage collection
+     * deleted). A base a failed receive downloaded is not recorded yet, so it stays.
+     * Never throws: it runs in a `finally`, where an exception would hide the attempt's own outcome.
+     */
+    private fun pruneMergedFromCache(listing: Listing) {
+        val (applied, knownBases) = try {
+            appliedNames() to loadBases().keys
+        } catch (e: Exception) {
+            Log.warn(TAG, "Sync: reading what to prune from the download cache failed: ${e.message}")
+            return
+        }
+        val listed = (listing.deltaNames + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
+        pruneCache { it in listed && it !in applied && it !in knownBases }
     }
 
     private fun state(key: String): String? = db.sync_stateQueries.get(key).executeAsOneOrNull()

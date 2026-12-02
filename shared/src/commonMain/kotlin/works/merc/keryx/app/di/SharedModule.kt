@@ -44,6 +44,8 @@ import works.merc.keryx.app.domain.IdRemaps
 import works.merc.keryx.app.domain.TagRepository
 import works.merc.keryx.app.domain.UpdateChecker
 import works.merc.keryx.app.domain.UpdateRepository
+import works.merc.keryx.app.platform.AppDirs
+import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.NetworkConditionMonitor
 import works.merc.keryx.app.platform.SelfUpdateCheckSupport
 import works.merc.keryx.app.platform.detectInstallLocation
@@ -114,6 +116,9 @@ fun sharedModule(): Module = module {
             scope = get(),
             activityCenter = get(),
             notificationCenter = get(),
+            // Downloaded sync files wait here until merged: user-private and never backed up, unlike
+            // the shared temp dir (/tmp on Linux) or the app data dir.
+            syncCacheDir = FileIO.join(AppDirs.cacheDir(), "ks-sync"),
             // localDbPath left at its constructor default (platform/DatabaseFile.kt's
             // databaseFilePath(), already the platform-correct real DB path on both desktop and
             // Android) rather than passed here — see that function's own KDoc for why it exists.

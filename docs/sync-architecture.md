@@ -324,6 +324,23 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    failure in name order is reported, as a one-by-one download would have stopped at it. A file that ends up in
    nothing but a valid download is removed, cancellation included, and a valid one is kept only once every download
    has ended.
+
+   **Downloads are kept until they are merged.** A downloaded file (still gzipped) stays in a cache directory under
+   its name — it lands as `<name>.part` and is moved there once complete, so an interrupted download is never taken
+   for a whole file — and a later sync whose receive failed or was cancelled (an iOS app sent to the background, a
+   connection lost for minutes) reuses it instead of downloading it again: a join that failed on a delta does not
+   fetch the base again. Every check is run again on the cached copy; only the download is saved. That is safe since a
+   sync file never changes and its name carries its content's hash: a damaged copy fails its hash check and is
+   downloaded afresh. Only a listed file is reused, and the cache is pruned as files stop being needed — right after
+   the listing, of every name it does not show (garbage-collected, of another generation, a leftover `.part`); at the
+   end of every attempt, of what this device has merged (`sync_applied`, the deltas a fold downloaded included), of a
+   base whose coverage it records (`ks_bases`) without having merged it — one downloaded only to learn what it covers
+   — and of a base the attempt's garbage collection deleted; on a disconnect, entirely; and of a copy that fails a
+   check. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
+   the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
+   it, which costs only a download), not the temp directory, which is `/tmp` on Linux and readable by other local
+   users there, and so no place for the user's data to stay between syncs. Pruning is best effort and never fails a
+   sync.
 3. **Fold** the files into one temporary transport database with `ReduceSql` (per primary key, per field group,
    last-write-wins — the same rules as the merge, without its local guards), so the merge runs once however many
    files arrived.
@@ -453,7 +470,8 @@ thresholds; deltas a base covers are not downloaded. That is at most about 1.25�
   `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data").
 - **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
-  and every saved pending file (the best-effort sweep of step 0) are cleared. `ks_search_pending` and `ks_search_awaiting_body` stay — they belong to the local search index.
+  and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files
+  ("Receiving"), which holds the user's data. `ks_search_pending` and `ks_search_awaiting_body` stay — they belong to the local search index.
   `ks_feed_folder_raw` stays too, on a disconnect as on joining: it is this device's data — each feed's folder
   assignment, which `feeds.folder_id` is resolved from and the next full send carries — not a record of the files
   merged, so a new generation's files are ranked against the same value this device sends.

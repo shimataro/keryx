@@ -49,6 +49,7 @@ import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.ExternalAppLaunch
+import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.databaseFilePath
 
 /**
@@ -95,6 +96,13 @@ class SyncRepository(
      */
     private val dataDir: String = AppDirs.appDataDir(),
     /**
+     * Where downloaded sync files are kept until they are merged, so a sync that failed or was
+     * cancelled does not download them again ("Receiving"). Production passes a directory under the
+     * user-private, never-backed-up [AppDirs.cacheDir] (`di/SharedModule.kt`); the default, under
+     * [tempDir], keeps tests away from the real one.
+     */
+    private val syncCacheDir: String = FileIO.join(tempDir, "ks-cache"),
+    /**
      * Whether an [SyncTrigger.AUTOMATIC] sync may use the current network
      * ([NetworkUsagePolicy.automaticSyncAllowed]), as a flow so a deferred sync can wait for the
      * moment it becomes true. A lambda, like [cloudProvider], because what it reads
@@ -134,6 +142,7 @@ class SyncRepository(
         localDbPath = localDbPath,
         tempDir = tempDir,
         dataDir = dataDir,
+        syncCacheDir = syncCacheDir,
         newId = newId,
         compactionAllowed = { compactionAllowedFlow().first() },
         setPhase = { _syncPhase.value = it },
