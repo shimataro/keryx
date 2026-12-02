@@ -147,18 +147,18 @@ cross-checking against the current source code**, then output recommended fixes 
   entry — and the current user's, judged from the two files' lists merged, as Claude Code merges
   the arrays of non-managed scopes. Apply the per-value check above to both. If neither file
   defines the key, there is no restriction and nothing is flagged. If step 0 excluded either file,
-  do not read it for this check; report this part — the `availableModels` check included — as "not
-  verified (excluded by the user)".
-  The same variables and keys set in the user's shell, `--settings`, or user-level or managed settings lie outside `.claude/` and are not audited; the report
-  states that its coverage verdicts assume they are unset, rather than marking every check
-  unverified. A frontmatter value the call overrides does not
-  count as coverage. `subagent_type: "fork"` ignores both parameters and inherits the caller's,
-  so a fork launched from the main conversation after the hand-off does not count as a pin.
-  Flag a judgment step left in the main conversation, a call whose effective model is not
-  `opus` (an opus-pinned agent called with `model: "sonnet"`, say), a call whose effective
-  effort is unset or below `medium` — including one that passes `model` without `effort` for an
-  agent whose definition sets no `effort:` (a general-purpose agent, say) — and any note
-  claiming the fork's pin covers work after the hand-off.
+  do not read it for this check; report this part — the `availableModels` check included — as
+  "not verified (excluded by the user)". The same variables and keys set in the user's shell,
+  `--settings`, or user-level or managed settings lie outside `.claude/` and are not audited;
+  the report states that its coverage verdicts assume they are unset, rather than marking every
+  check unverified. A frontmatter value the call overrides does not count as coverage.
+  `subagent_type: "fork"` ignores both parameters and inherits the caller's, so a fork launched
+  from the main conversation after the hand-off does not count as a pin. Flag a judgment step
+  left in the main conversation, a call whose effective model is not `opus` (an opus-pinned
+  agent called with `model: "sonnet"`, say), a call whose effective effort is unset or below
+  `medium` — including one that passes `model` without `effort` for an agent whose definition
+  sets no `effort:` (a general-purpose agent, say) — and any note claiming the fork's pin covers
+  work after the hand-off.
 
 ## Output format
 
