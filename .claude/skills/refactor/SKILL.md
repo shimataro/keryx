@@ -13,9 +13,11 @@ context: fork
 > invariants. It runs in a forked subagent context, whose frontmatter pins `model: opus` at
 > `effort: medium` for the fork phase — the baseline and the candidate inventory. The approved
 > batches are applied in the main conversation on the session's model, which this frontmatter
-> does not pin: each batch's application is delegated to the opus-pinned `implementer` agent,
-> and the Step 7 constraint review dispatches the `review-*` agents, each pinned by its own
-> frontmatter.
+> does not pin: each batch's application — including fixing it when its tests go red, and the
+> Step 6 doc fix that rides along — is delegated to the opus-pinned `implementer` agent, its
+> tests to the opus-pinned `test-writer` agent, and the Step 7 constraint review dispatches the
+> `review-*` agents, each pinned by its own frontmatter. Verification, reverts and commit
+> decisions stay in the main conversation.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–2** only: it establishes a
@@ -282,8 +284,10 @@ branches while the Step 3 gate was open. If any check fails, apply nothing and a
 user to re-run `/refactor`.
 
 Delegate each batch's application to the **`implementer` agent** — its own frontmatter pins
-`model: opus`, which this skill's frontmatter cannot do for the main conversation — and keep the
-verification, revert and commit decisions below in the main conversation.
+`model: opus`, which this skill's frontmatter cannot do for the main conversation. One dispatch
+per batch covers the change (step 1) and the doc fix of step 5; when step 3 finds the batch red
+or missing a baseline test, send the failure back to the same agent with `SendMessage` to fix it.
+Keep the verification, revert and commit decisions below in the main conversation.
 
 For each approved batch:
 
@@ -300,15 +304,16 @@ For each approved batch:
    matching-or-higher count is *not* sufficient: a deleted test hidden behind a
    new one leaves the count unchanged. Only a **net addition** of tests is
    allowed, unless an approved **test-only batch (Step 5)** deliberately changed
-   the set. On red **or a missing baseline test**, fix *that batch* (feedback
-   loop: change → test → fix → repeat); if it cannot be made green, revert it per
+   the set. On red **or a missing baseline test**, have the `implementer` fix *that
+   batch* (feedback loop: change → test → fix → repeat, the main conversation re-running
+   the tests each round); if it cannot be made green, revert it per
    `.claude/etc/per-item-commit.md` §3 and record the reason for the "How to
    report" closing summary.
 4. Never cross an invariant from `## Do NOT touch`.
 5. If this batch changed something a doc *names* (per Step 6's criteria below),
-   fix the stale doc reference now, **inside this same change set** — Step 6 is
-   applied inline here, immediately before this batch's commit, not as a
-   separate later pass.
+   the `implementer` fixes the stale doc reference now, **inside this same change
+   set** — Step 6 is applied inline here, immediately before this batch's commit,
+   not as a separate later pass.
 6. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
    branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 5
    riding along, e.g. `refactor(domain): extract shared merge-guard helper`.
@@ -318,7 +323,8 @@ failure there means a DB/merge/sync regression slipped in.
 
 ### Step 5 — Tests
 
-**Executed in the main conversation** inline inside Step 4's loop.
+**Directed by the main conversation** inline inside Step 4's loop; the tests are written by the
+`test-writer` agent.
 
 Existing tests are the oracle: they must stay green, and a refactor must
 **never delete or weaken coverage** (no removed or loosened assertions). Two
@@ -326,7 +332,9 @@ kinds of test change are allowed, each in its **own batch, never mixed with the
 production code it verifies** (per `## Scope`): (a) **test-only tidying** — the
 same behavior-preserving cleanups you apply to production code, as long as every
 existing assertion still holds; (b) **new coverage** for a newly extracted seam
-(constraint #7). Delegate the writing to the **`test-writer` agent** if useful.
+(constraint #7). Delegate the writing to the **`test-writer` agent** (its frontmatter pins
+`model: opus`); running the tests and judging the result stay in Step 4's loop in the main
+conversation.
 Follow `docs/testing.md` conventions. Each of these is a batch like any other —
 it goes through Step 4's apply → verify → commit flow and gets its own single
 commit, independent of the production batch it accompanies.
@@ -340,7 +348,9 @@ below.
 
 ### Step 6 — Doc consistency check (targeted, auto-fix)
 
-**Executed in the main conversation** inline inside Step 4's loop.
+**Carried out by the batch's `implementer` dispatch** inline inside Step 4's loop (step 5); the
+main conversation passes these criteria along and checks the reported doc changes before the
+commit.
 
 This check is applied **inline inside Step 4's loop**, immediately before the
 commit for the batch that triggered it — not as a separate later pass — so the

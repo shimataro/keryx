@@ -17,7 +17,8 @@ context: fork
 > `implementer` agent and its tests to the opus-pinned `test-writer` agent, and the Step 3 and
 > Step 8 reviews dispatch the `review-*` agents, each pinned by its own frontmatter. Each item's
 > re-measurement — measuring and judging whether the improvement is real — is delegated to
-> `implementer` too. Verification, reverts and commit decisions stay in the main conversation.
+> `implementer` too, and so is the Step 7 doc fix that rides along with an item. Verification,
+> reverts and commit decisions stay in the main conversation.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–3** only: it establishes a
@@ -484,7 +485,8 @@ Delegate each item's application to the **`implementer` agent** — its own fron
 per item covers steps 1–3 below up to the snapshot confirmation: the fresh before-measurement,
 the change, its re-measurement, the judgment of whether the improvement is real, and removing
 the measurement code. The agent returns the before/after figures, its verdict, and the path of
-the change-only §4 snapshot it took.
+the change-only §4 snapshot it took. Once step 4 is green and the improvement confirmed, send
+step 6's doc fix to the same agent with `SendMessage`.
 The main conversation does not interpret the measurement itself; it keeps the snapshot
 confirmation and the verification, revert and commit decisions below.
 
@@ -517,8 +519,9 @@ For each approved item:
    `.claude/etc/per-item-commit.md` §3 and record the reason for the "How to report"
    closing summary.
 6. If this item changed something a doc *names* (per Step 7's criteria below),
-   fix the stale doc reference now, **inside this same change**, so it rides
-   along in this item's commit rather than a separate later one.
+   the `implementer` fixes the stale doc reference now, **inside this same
+   change**, so it rides along in this item's commit rather than a separate later
+   one.
 7. On success, commit per `.claude/etc/per-item-commit.md` §4 — the run's
    branch its step 2 checks is `BASE_BRANCH` — with any doc fix from step 6
    riding along, e.g. `perf(data): batch getByFeedAndGuid lookups`.
@@ -528,7 +531,8 @@ failure there means a DB/merge/sync regression slipped in.
 
 ### Step 6 — Tests
 
-**Executed in the main conversation** inline inside Step 5's loop.
+**Directed by the main conversation** inline inside Step 5's loop; the tests are written by the
+`test-writer` agent.
 
 Changed logic in `domain/`, `data/`, or a ViewModel needs a test (#7). For
 performance work, the valuable tests are **semantic-equivalence** tests: a batched
@@ -546,7 +550,9 @@ verification list instead.
 
 ### Step 7 — Doc consistency
 
-**Executed in the main conversation** inline inside Step 5's loop.
+**Carried out by the item's `implementer` dispatch** inline inside Step 5's loop (step 6); the
+main conversation passes these criteria along and checks the reported doc changes before the
+commit.
 
 This check is applied immediately before the commit for the item that triggered
 it — not as a separate later pass — so the doc fix rides along in that same
