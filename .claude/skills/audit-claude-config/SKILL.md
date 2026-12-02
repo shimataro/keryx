@@ -112,12 +112,17 @@ cross-checking against the current source code**, then output recommended fixes 
   `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` ignores the call's `model` and the frontmatter's `model:`
   and runs `CLAUDE_CODE_SUBAGENT_MODEL` (the main conversation's model when that is unset);
   `maxEffortLevel`, globally or per model as `modelSettings.<model>.maxEffortLevel`, caps effort
-  only — a higher effort runs at the cap; and an `availableModels` allowlist blocks any Opus pin
-  whose value it does not permit (not only a list that permits no Opus model): an opus-pinned
-  subagent (frontmatter or call parameter alike) runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is
-  allowed, else on the main conversation's model (the calling subagent's, when nested), and a
-  forked skill's `model: opus`, which runs in a subagent, falls back the same
-  way. On the Anthropic API and Claude Platform on AWS only, a blocked `opus`
+  only — a higher effort runs at the cap; the `fallbackModel` failover chain (Claude Code
+  v2.1.247 and later) applies to pinned subagents and forked skills too: when a request fails
+  over, the work continues on the first chain entry that accepts it, so a non-Opus entry runs the
+  judgment work on that model — entries `availableModels` does not permit are dropped,
+  `"default"` expands to the default model, and only the first three distinct models count; and
+  an `availableModels` allowlist blocks any Opus pin whose value it does not permit (not only a
+  list that permits no Opus model): an opus-pinned subagent (frontmatter or call parameter
+  alike) runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is allowed, else on the main conversation's
+  model (the calling subagent's, when nested), and a forked skill's `model: opus`, which runs in
+  a subagent, falls back the same way.
+  On the Anthropic API and Claude Platform on AWS only, a blocked `opus`
   alias is replaced by the latest Opus version the allowlist permits, so coverage
   holds there; on Amazon Bedrock, Google Cloud's Agent Platform, Microsoft Foundry
   and other providers a blocked alias falls back like any other blocked value.
@@ -126,39 +131,47 @@ cross-checking against the current source code**, then output recommended fixes 
   Opus versions (a version prefix or a full model ID — which also disables the `opus` family
   wildcard), report an `opus` pin as covered only on the Anthropic API and Claude Platform on AWS,
   and not covered on other providers. `CLAUDE_CODE_SUBAGENT_MODEL` without the force ranks below
-  both the call and the frontmatter, so it does not affect a pinned call. Read the
-  `env` block, `maxEffortLevel`, `modelSettings` and `availableModels` of `.claude/settings.json`
-  and `.claude/settings.local.json`, and flag a `CLAUDE_CODE_EFFORT_LEVEL` below `medium` or set
-  to `auto` / `unset` (no effort is sent, so the pinned `medium` does not apply), a
-  forced subagent model that is not an Opus model (the alias `opus` or an Opus model ID) or is an
-  Opus model the allowlist blocks, a force without `CLAUDE_CODE_SUBAGENT_MODEL` (subagents then
-  run on the main conversation's model), a `maxEffortLevel` below `medium`, globally or for an
-  Opus model, and an `availableModels` that does not permit a pinned Opus value — check each value
-  itself, every Opus pin's (a frontmatter `model:` may be a full model ID; the Agent call's
-  `model` parameter takes aliases only) and a forced `CLAUDE_CODE_SUBAGENT_MODEL`: it is covered
-  only when some entry (a family, a version prefix or a full model ID) permits it, or when it is
-  the `opus` alias and the substitution above applies; a blocked full Opus model ID gets no
-  same-family substitution and falls back to `CLAUDE_CODE_SUBAGENT_MODEL` (if allowed), then to
-  the main conversation's model, so another allowed Opus ID does not count as coverage — flag it,
-  naming the fallback (a Sonnet main conversation, say) as what actually runs: in `settings.json`
-  it defeats the pins for everyone who clones the repo, in `settings.local.json` for that user.
-  Give two verdicts: the shared one, judged from `settings.json`'s `availableModels` alone — what
-  every clone gets, so flag it when it blocks a pin even if `settings.local.json` adds an Opus
-  entry — and the current user's, judged from the two files' lists merged, as Claude Code merges
-  the arrays of non-managed scopes. Apply the per-value check above to both. If neither file
-  defines the key, there is no restriction and nothing is flagged. If step 0 excluded either file,
-  do not read it for this check; report this part — the `availableModels` check included — as
-  "not verified (excluded by the user)". The same variables and keys set in the user's shell,
-  `--settings`, or user-level or managed settings lie outside `.claude/` and are not audited;
-  the report states that its coverage verdicts assume they are unset, rather than marking every
-  check unverified. A frontmatter value the call overrides does not count as coverage.
-  `subagent_type: "fork"` ignores both parameters and inherits the caller's, so a fork launched
-  from the main conversation after the hand-off does not count as a pin. Flag a judgment step
-  left in the main conversation, a call whose effective model is not `opus` (an opus-pinned
-  agent called with `model: "sonnet"`, say), a call whose effective effort is unset or below
-  `medium` — including one that passes `model` without `effort` for an agent whose definition
-  sets no `effort:` (a general-purpose agent, say) — and any note claiming the fork's pin covers
-  work after the hand-off.
+  both the call and the frontmatter, so it does not affect a pinned call. Read the `env` block,
+  `maxEffortLevel`, `modelSettings`, `availableModels` and `fallbackModel` of
+  `.claude/settings.json` and `.claude/settings.local.json`, and flag a `CLAUDE_CODE_EFFORT_LEVEL`
+  below `medium` or set to `auto` / `unset` (no effort is sent, so the pinned `medium` does not
+  apply), a forced subagent model that is not an Opus model (the alias `opus` or an Opus model
+  ID) or is an Opus model the allowlist blocks, a force without `CLAUDE_CODE_SUBAGENT_MODEL`
+  (subagents then run on the main conversation's model), a `maxEffortLevel` below `medium`,
+  globally or for an Opus model, an effective failover chain containing a non-Opus entry (name
+  that entry as the model that would actually run; a `"default"` entry is flagged as not
+  confirmable as Opus, since the default model is chosen outside `.claude/`, and the report
+  states that assumption), and an `availableModels` that does not permit a pinned Opus value —
+  check each value itself, every Opus pin's (a frontmatter `model:` may be a full model ID; the
+  Agent call's `model` parameter takes aliases only) and a forced `CLAUDE_CODE_SUBAGENT_MODEL`: it
+  is covered only when some entry (a family, a version prefix or a full model ID) permits it, or
+  when it is the `opus` alias and the substitution above applies; a blocked full Opus model ID
+  gets no same-family substitution and falls back to `CLAUDE_CODE_SUBAGENT_MODEL` (if allowed),
+  then to the main conversation's model, so another allowed Opus ID does not count as coverage —
+  flag it, naming the fallback (a Sonnet main conversation, say) as what actually runs: in
+  `settings.json` it defeats the pins for everyone who clones the repo, in `settings.local.json`
+  for that user. Give two verdicts: the shared one, judged from `settings.json`'s
+  `availableModels` alone — what every clone gets, so flag it when it blocks a pin even if
+  `settings.local.json` adds an Opus entry — and the current user's, judged from the two files'
+  lists merged, as Claude Code merges the arrays of non-managed scopes. Apply the per-value check
+  above to both. If neither file defines the key, there is no restriction and nothing is flagged.
+  `fallbackModel` is not merged: the highest-precedence file that defines it supplies the whole
+  chain. The shared verdict uses `settings.json`'s chain filtered by `settings.json`'s
+  `availableModels` alone; the current user's uses `settings.local.json`'s chain if it defines
+  one, else `settings.json`'s, filtered by the two files' merged `availableModels`. If neither
+  file defines it, nothing fails over to another model and nothing is flagged. If step 0 excluded
+  either file, do not read it for this check; report this part — the `availableModels` and
+  `fallbackModel` checks included — as "not verified (excluded by the user)". The same variables
+  and keys set in the user's shell, `--settings`, the `--fallback-model` flag, or user-level or
+  managed settings lie outside `.claude/` and are not audited; the report states that its coverage
+  verdicts assume they are unset, rather than marking every check unverified. A frontmatter value
+  the call overrides does not count as coverage. `subagent_type: "fork"` ignores both parameters
+  and inherits the caller's, so a fork launched from the main conversation after the hand-off does
+  not count as a pin. Flag a judgment step left in the main conversation, a call whose effective
+  model is not `opus` (an opus-pinned agent called with `model: "sonnet"`, say), a call whose
+  effective effort is unset or below `medium` — including one that passes `model` without `effort`
+  for an agent whose definition sets no `effort:` (a general-purpose agent, say) — and any note
+  claiming the fork's pin covers work after the hand-off.
 
 ## Output format
 
