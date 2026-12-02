@@ -407,16 +407,19 @@ changes, or on §4 step 5's post-update branch and HEAD check — every run-endi
 review
 two targets instead, labelled, and give each specialist both: (a) the committed batches as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
-skipped when none committed — and (b) the retained uncommitted batch, from `git diff HEAD`
-(staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
-lists, noting that it is shown against the current HEAD rather than the last committed
-batch. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
+skipped when none committed — and (b) the retained uncommitted batch, from two labelled sources — `git diff --cached`
+(staged: the index against HEAD) and `git diff` (unstaged: the working tree against the
+index), so a staged change whose working-tree copy was reverted afterwards is still
+reviewed — plus the untracked (`??`) files `git status --porcelain` lists, noting that the
+staged source is shown against the current HEAD and the unstaged one against the index,
+rather than against the last committed batch. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
 compare-and-swap, or a staged diff holding unrelated changes (all leave the batch's changes
 uncommitted) — and after §4 step 5's
-empty staged diff too: the batch is staged for nothing there, and `git diff HEAD` shows the
-batch's edits only when the working tree still holds them unstaged, so review what target (b)'s
-definition sources (`git diff HEAD` and the untracked (`??`) batch files) show then, and when
-they show nothing (no unstaged edits and no untracked batch file), nothing of the batch remains
+empty staged diff too: the batch is staged for nothing there, so the staged source
+(`git diff --cached`) shows nothing and the unstaged one (`git diff`) shows the batch's edits
+only when the working tree still holds them, so review what target (b)'s definition sources
+(the staged and unstaged sources and the untracked (`??`) batch files) show then, and when
+they all show nothing (no staged or unstaged edits and no untracked batch file), nothing of the batch remains
 to review and the closing summary still reports that nothing of it was staged. A
 post-update branch and HEAD check leaves the stopped batch committed when §4 step 5's
 containment check still finds its commit on the confirmed branch, where it is (a)'s last

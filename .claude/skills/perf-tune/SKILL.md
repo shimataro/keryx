@@ -601,16 +601,19 @@ changes, or on §4 step 5's post-update branch and HEAD check — every run-endi
 review
 two targets instead, labelled, and give each specialist both: (a) the committed items as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
-skipped when none committed — and (b) the retained uncommitted item, from `git diff HEAD`
-(staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
-lists, noting that it is shown against the current HEAD rather than the last committed
-item. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
+skipped when none committed — and (b) the retained uncommitted item, from two labelled sources — `git diff --cached`
+(staged: the index against HEAD) and `git diff` (unstaged: the working tree against the
+index), so a staged change whose working-tree copy was reverted afterwards is still
+reviewed — plus the untracked (`??`) files `git status --porcelain` lists, noting that the
+staged source is shown against the current HEAD and the unstaged one against the index,
+rather than against the last committed item. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
 compare-and-swap, or a staged diff holding unrelated changes (all leave the item's changes
 uncommitted) — and after §4 step 5's
-empty staged diff too: the item is staged for nothing there, and `git diff HEAD` shows the
-item's edits only when the working tree still holds them unstaged, so review what target (b)'s
-definition sources (`git diff HEAD` and the untracked (`??`) item files) show then, and when
-they show nothing (no unstaged edits and no untracked item file), nothing of the item remains
+empty staged diff too: the item is staged for nothing there, so the staged source
+(`git diff --cached`) shows nothing and the unstaged one (`git diff`) shows the item's edits
+only when the working tree still holds them, so review what target (b)'s definition sources
+(the staged and unstaged sources and the untracked (`??`) item files) show then, and when
+they all show nothing (no staged or unstaged edits and no untracked item file), nothing of the item remains
 to review and the closing summary still reports that nothing of it was staged. A
 post-update branch and HEAD check leaves the stopped item committed when §4 step 5's
 containment check still finds its commit on the confirmed branch, where it is (a)'s last
