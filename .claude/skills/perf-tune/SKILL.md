@@ -290,22 +290,26 @@ warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
 (or clobbered by a revert during) a later item's commit. Right after that check,
 **before running anything**, note the current commit (`git rev-parse HEAD`) and the
-current branch (`git branch --show-current`). Then run the tests —
+current branch (`git branch --show-current`). Then run the build —
 or invoke the **`build` skill**:
 
 ```bash
-./gradlew :shared:desktopTest :composeApp:desktopTest
+./gradlew build
 ```
 
+This is the same command Step 5 verifies each item with: it compiles every source set,
+the Android ones included, and runs the desktop tests, so a failure that predates the run —
+an Android compile error included — stops it here as a red baseline instead of reverting
+every item.
 Record the baseline **from this run itself**: both the passing count and the set
-of test identities (class + method) from the reports of **both** modules —
+of test identities (class + method) from the `desktopTest` reports of **both** modules —
 `shared/build/test-results/desktopTest/*.xml` and
 `composeApp/build/test-results/desktopTest/*.xml` (or the HTML reports under each
 module's `build/reports/tests/desktopTest/`). Do not take a count from any doc.
-If the baseline is **red**, stop and report — never optimize on top of failing
-tests.
+If the baseline is **red** — a failing test or a build error — stop and report; never
+optimize on top of a failing build.
 
-Once the tests have finished, re-check: `git status --porcelain` must still print
+Once the build has finished, re-check: `git status --porcelain` must still print
 nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equal
 what was noted before the run. If any differs, the baseline does not belong to one
 commit — stop and report it as not established. Otherwise record the noted commit
@@ -508,11 +512,15 @@ For each approved item:
    confirmed or the run fails. The main conversation then confirms a fresh §4
    snapshot matches the change-only one taken before re-inserting it, before
    doing anything else.
-4. Re-run the tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
+4. Re-run the build and tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
 
    ```bash
-   ./gradlew :shared:desktopTest :composeApp:desktopTest
+   ./gradlew build
    ```
+
+   `build` compiles every source set — the Android ones too, which the desktop tests never
+   compile — and runs the desktop tests whose reports the Step 1 baseline set is checked
+   against.
 
    The full suite must be green **and the Step 1 baseline set must survive in
    full** — a matching count is not sufficient, since a deleted test can hide

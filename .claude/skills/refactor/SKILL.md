@@ -182,23 +182,27 @@ warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
 (or clobbered by a revert during) a later batch's commit. Right after that check,
 **before running anything**, note the current commit (`git rev-parse HEAD`) and the
-current branch (`git branch --show-current`). Then run the tests — or invoke the
+current branch (`git branch --show-current`). Then run the build — or invoke the
 **`build` skill**:
 
 ```bash
-./gradlew :shared:desktopTest :composeApp:desktopTest
+./gradlew build
 ```
 
+This is the same command Step 4 verifies each batch with: it compiles every source set,
+the Android ones included, and runs the desktop tests, so a failure that predates the run —
+an Android compile error included — stops it here as a red baseline instead of reverting
+every batch.
 Record the baseline **from this run itself**, never from a count written in a doc:
 capture both the passing **count** and the **set of test identities** (class + method
-names) from the Gradle test reports of **both** modules
+names) from the `desktopTest` reports of **both** modules
 (`shared/build/test-results/desktopTest/*.xml` and
 `composeApp/build/test-results/desktopTest/*.xml`, or the HTML reports under each
 module's `build/reports/tests/desktopTest/`). This recorded set is the oracle
-checked in Step 4. If the baseline is **red**, stop and report — never refactor
-on top of failing tests.
+checked in Step 4. If the baseline is **red** — a failing test or a build error — stop
+and report; never refactor on top of a failing build.
 
-Once the tests have finished, re-check: `git status --porcelain` must still print
+Once the build has finished, re-check: `git status --porcelain` must still print
 nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equal
 what was noted before the run. If any differs, the baseline does not belong to one
 commit — stop and report it as not established. Otherwise record the noted commit
@@ -299,8 +303,12 @@ For each approved batch:
    `.claude/etc/per-item-commit.md` §2:
 
    ```bash
-   ./gradlew :shared:desktopTest :composeApp:desktopTest
+   ./gradlew build
    ```
+
+   `build` compiles every source set — the Android ones too, which the desktop tests never
+   compile — and runs the desktop tests whose reports the Step 1 baseline set is checked
+   against.
 
 3. The **full suite must stay green** and the **Step 1 baseline set must survive
    in full** — every recorded baseline test still runs and passes. A
