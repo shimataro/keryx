@@ -100,11 +100,13 @@ cross-checking against the current source code**, then output recommended fixes 
   only the forked run; when it returns, the main conversation continues on the session's
   model. For every forked skill, check each step its hand-off leaves to the main conversation:
   judgment-bearing work (evaluating a claim, gathering or judging evidence, interpreting a
-  measurement, deciding whether a finding holds) must be delegated to an agent pinned by its
-  own frontmatter or by the Agent call's `model` parameter, while interactive and mechanical steps (asking the user, plan approval,
+  measurement, deciding whether a finding holds) must be delegated to an agent pinned on both
+  model and effort — by its own frontmatter (`model:` and `effort:`) or by the Agent call's
+  `model` and `effort` parameters — while interactive and mechanical steps (asking the user, plan approval,
   `git status` checks, applying a verdict an agent returned) may stay unpinned. Flag a
-  judgment step left in the main conversation, and any note claiming the fork's pin covers
-  work after the hand-off.
+  judgment step left in the main conversation, an Agent call that passes `model` without
+  `effort` for an agent whose definition sets no `effort:` (a general-purpose agent, say), and
+  any note claiming the fork's pin covers work after the hand-off.
 
 ## Output format
 
