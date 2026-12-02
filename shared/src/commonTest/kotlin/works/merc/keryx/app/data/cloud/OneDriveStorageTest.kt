@@ -116,6 +116,19 @@ class OneDriveStorageTest {
     }
 
     @Test
+    fun aListingIsRetriedAfterADroppedConnection() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { throw IOException("connection reset") },
+            { respond("""{"value":[]}""", HttpStatusCode.OK, jsonHeaders) },
+        )
+        val r = s.list("ks-")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(2, history.size)
+        verify()
+    }
+
+    @Test
     fun downloadFollowsSingleRedirect() = runTest {
         val bytes = byteArrayOf(9, 8, 7)
         val (s, history, verify) = storage(
@@ -277,12 +290,12 @@ class OneDriveStorageTest {
 
     @Test
     fun downloadNetworkExceptionIsCloudStorageError() = runTest {
-        val (s, history, verify) = storage("tok", { throw IOException("boom") })
+        val (s, history, verify) = storage("tok", { throw IOException("boom") }, { throw IOException("boom") }, { throw IOException("boom") })
         val dest = downloadDestPath()
         val r = s.download(CLOUD_DB_PATH, dest)
         assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
-        assertEquals(1, history.size)
+        assertEquals(CloudStorageException::class, r.exception::class)
+        assertEquals(3, history.size, "the first attempt and two retries")
         verify()
     }
 

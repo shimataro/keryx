@@ -130,11 +130,12 @@ class GoogleDriveStorageTest {
 
     @Test
     fun downloadListedMapsAFailureOtherThanNotFound() = runTest {
-        val (s, history, verify) = storage("tok", { respondError(HttpStatusCode.InternalServerError) })
+        val server500: MockRequestHandler = { respondError(HttpStatusCode.InternalServerError) }
+        val (s, history, verify) = storage("tok", server500, server500, server500)
         val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
         assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
-        assertEquals(1, history.size, "no fallback lookup for a server error")
+        assertEquals(CloudStorageException::class, r.exception::class)
+        assertEquals(List(3) { "/drive/v3/files/F9" }, history.map { it.url.encodedPath }, "retried by id, never by a name lookup")
         verify()
     }
 
@@ -204,6 +205,20 @@ class GoogleDriveStorageTest {
         assertIs<Result.Err>(r)
         assertIs<CloudAuthException>(r.exception)
         assertEquals(2, history.size, "not retried")
+        verify()
+    }
+
+    @Test
+    fun aListedDownloadIsRetriedAfterATransient503() = runTest {
+        val bytes = byteArrayOf(7)
+        val (s, history, verify) = storage(
+            "tok",
+            { respondError(HttpStatusCode.ServiceUnavailable) },
+            { respond(bytes, HttpStatusCode.OK) },
+        )
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath())
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(2, history.size)
         verify()
     }
 
@@ -668,20 +683,21 @@ class GoogleDriveStorageTest {
 
     @Test
     fun downloadContentFetchServerErrorMapsToCloudStorageError() = runTest {
-        val (s, history, verify) = storage(
-            "tok",
+        // The whole download (lookup, then contents) is run again after a 5xx: three attempts.
+        val attempt = arrayOf<MockRequestHandler>(
             { respond(foundFile(), HttpStatusCode.OK) },
             { respondError(HttpStatusCode.InternalServerError) },
         )
+        val (s, history, verify) = storage("tok", *attempt, *attempt, *attempt)
         val dest = downloadDestPath()
         val r = s.download(CLOUD_DB_PATH, dest)
         assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
-        assertEquals(2, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
-        assertEquals("GET", history[1].method.value)
-        assertEquals("/drive/v3/files/F1", history[1].url.encodedPath)
+        assertEquals(CloudStorageException::class, r.exception::class)
+        assertEquals(
+            List(3) { listOf("/drive/v3/files", "/drive/v3/files/F1") }.flatten(),
+            history.map { it.url.encodedPath },
+        )
+        assertTrue(history.all { it.method.value == "GET" })
         verify()
     }
 
@@ -726,14 +742,14 @@ class GoogleDriveStorageTest {
 
     @Test
     fun downloadNetworkExceptionIsCaughtAsCloudStorageError() = runTest {
-        val (s, history, verify) = storage("tok", { throw IOException("boom") })
+        // A read is tried again after a dropped connection: the first attempt and two retries.
+        val (s, history, verify) = storage("tok", { throw IOException("boom") }, { throw IOException("boom") }, { throw IOException("boom") })
         val dest = downloadDestPath()
         val r = s.download(CLOUD_DB_PATH, dest)
         assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
-        assertEquals(1, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
+        assertEquals(CloudStorageException::class, r.exception::class)
+        assertEquals(3, history.size)
+        assertTrue(history.all { it.method.value == "GET" && it.url.encodedPath == "/drive/v3/files" })
         verify()
     }
 
@@ -751,13 +767,12 @@ class GoogleDriveStorageTest {
 
     @Test
     fun metadataNetworkExceptionIsCaughtAsCloudStorageError() = runTest {
-        val (s, history, verify) = storage("tok", { throw IOException("boom") })
+        val (s, history, verify) = storage("tok", { throw IOException("boom") }, { throw IOException("boom") }, { throw IOException("boom") })
         val r = s.metadata(CLOUD_DB_PATH)
         assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
-        assertEquals(1, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
+        assertEquals(CloudStorageException::class, r.exception::class)
+        assertEquals(3, history.size)
+        assertTrue(history.all { it.method.value == "GET" && it.url.encodedPath == "/drive/v3/files" })
         verify()
     }
 

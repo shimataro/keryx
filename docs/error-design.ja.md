@@ -172,6 +172,21 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     ある。諦めたときの失敗は素の `CloudStorageException` になる。流量制限の印（`CloudRateLimitedException`）は
     `data/cloud` の外に出ないので、そのための `ErrorKind` はない——ストレージエラーの「後でもう一度お試しください」が
     そのまま正しい次の行動になる。
+  - **読み取りの一時的な失敗（全プロバイダー共通）**: 接続の途切れやタイムアウト（`IOException`。Ktor のエンジンも
+    Apple のエンジンもこれを投げる）、408、500、502、504、`Retry-After` のない 503。`withCloudCredential` は
+    **読み取り**（`download`、`downloadListed`、`metadata`、`list`、`authenticate`）を、1 秒、2 秒（それぞれ最大 0.5 秒の
+    ジッター付き）待ってからやり直す。回数は最大 `CLOUD_TRANSIENT_MAX_RETRIES`（2）回で、しかも、失敗した試行とその
+    あとの待ち時間の合計が `CLOUD_TRANSIENT_RETRY_BUDGET_MS`（10 秒。接続タイムアウトと同じ）に収まる間だけ。やり直しが
+    役に立つのはすぐに起きる失敗だけで、10 秒の接続タイムアウトや 60 秒のリクエストタイムアウトに達した試行はやり直さない。
+    始まったやり直しはこの上限で打ち切らず、通常のタイムアウトに従う（やり直した大きなダウンロードが完了できるように）。
+    そのため、失敗する読み取りが報告され、同期の mutex を手放すのは、1 回の試行の最悪の場合より最大 10 秒ほど遅くなる。
+    すぐに失敗したあとのやり直しがリクエストタイムアウトに達した場合で、60 秒ではなく約 70 秒になる。流量制限の
+    待ち時間はこの上限に数えない。**書き込み**はこの方法ではやり直さない。タイムアウトや
+    5xx になった書き込みは、サーバーですでに実行されているかもしれず、やり直すと自分の書き込みを別の端末の書き込みと
+    取り違えるおそれがある（rev 付きのポインター書き込みなら、自分の新しい rev を見てしまう）。書き込みのやり直しは、
+    これまでどおり次の同期に任せる。読み取りが諦めたとき、および書き込みでは、失敗は素の `CloudStorageException` に
+    なる。一時的な失敗の印（`CloudTransientException`）は `data/cloud` の外に出ない。流量制限のやり直しとは回数を
+    別に数える。
   - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
     文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
     して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
@@ -370,8 +385,9 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 
 \*\* `sync()` 1回の中で `repeat(SYNC_MAX_RETRY)` が再ループするのは `SyncConflictException` のみで、それ以外の
 エラー（`CloudStorageException` を含む）は即座に return する。ここでの「自動リトライ」はループ内の再試行では
-なく、次回のスケジュール済み同期試行を指す。唯一の例外は流量制限で、これはストレージ層が操作の中で待ってやり直す
-（「層ごとの処理」参照）。それでも駄目だった場合に限り `CloudStorageException` になる。
+なく、次回のスケジュール済み同期試行を指す。例外は流量制限と、読み取りの一時的な失敗（接続の途切れ、タイムアウト、
+5xx）で、これらはストレージ層が操作の中で待ってやり直す（「層ごとの処理」参照）。それでも駄目だった場合に限り
+`CloudStorageException` になる。
 
 \*\*\* 失敗したフィードごとに 1 件ずつ入るわけではない（失敗中のフィードはフィード一覧で示す）。通知センターに入るのは、
 1 回の更新で対象のどのフィードにも接続できなかったときの `NotificationText.RefreshFailed` の警告 1 件だけで（上記の
