@@ -122,28 +122,41 @@ labels and report too:
    `<expected-sha>` below is that value — the run's baseline HEAD, or since the run's first commit
    the SHA of the run's previous commit, the value step 2 compared `git rev-parse HEAD` against;
    never re-read HEAD at commit time, since reading it again after the check is the gap being
-   closed:
+   closed. This takes two separate Bash calls, with the diff judged between them, so nothing is
+   committed before that judgement can stop it. First, inspect:
 
    ```bash
    tree="$(git write-tree)"
+   printf 'tree: %s\n' "$tree"
+   git diff --quiet "<expected-sha>^{tree}" "$tree" && { echo "staged diff is empty — end the run" >&2; exit 1; }
    git diff "<expected-sha>^{tree}" "$tree"   # must show this item's changes, and nothing else
+   ```
+
+   `write-tree` snapshots the index first, and the commit below is built from the tree it printed,
+   so the diff judges exactly the tree the commit will carry — another process's switch to a
+   different commit re-bases the index and would otherwise ride into the commit as its content. If
+   that block ended on the empty check (nothing of the item was staged — the "nothing to commit" a
+   plain `git commit` refuses), or its diff shows anything beyond this item's changes, make no
+   commit for this item and **end the run** as step 2 prescribes, leaving the staged changes in
+   place. Only when the diff shows exactly this item's changes, commit — writing the `tree:` SHA
+   the first block printed into the command as `<tree>`, as `<expected-sha>` is written. Never run
+   `git write-tree` again here: a later snapshot would take an index that may have changed since
+   the diff was judged.
+
+   ```bash
    sign_args=()
    [ "$(git config --bool commit.gpgsign 2>/dev/null || echo false)" = "true" ] && sign_args=(-S)
-   commit="$(git commit-tree "$tree" -p "<expected-sha>" ${sign_args[@]+"${sign_args[@]}"} -m "<subject>")" \
+   commit="$(git commit-tree "<tree>" -p "<expected-sha>" ${sign_args[@]+"${sign_args[@]}"} -m "<subject>")" \
      || { echo "commit-tree failed — end the run as step 2 prescribes, leaving the staged changes in place" >&2; exit 1; }
    git update-ref "refs/heads/<confirmed-branch>" "$commit" "<expected-sha>"
    ```
 
-   `write-tree` snapshots the index first, so the diff judges exactly the tree the commit will
-   carry — another process's switch to a different commit re-bases the index and would otherwise
-   ride into the commit as its content. If the diff shows anything beyond this item's changes, or
-   nothing at all (the "nothing to commit" a plain `git commit` refuses), or `git commit-tree`
-   itself fails — signing with no usable signing key is the common case (`-S` was passed because
-   `commit.gpgsign` enables signing, but signing fails) — or `git update-ref` fails because the
-   confirmed branch no longer points at `<expected-sha>` — advanced, reset or deleted by another
-   process; the message names the value it found — make no commit for this item and **end the
-   run** as step 2 prescribes, leaving the staged changes in place; a commit object that was
-   created (the update-ref case) stays unreferenced and harmless. When the checks pass, the
+   If `git commit-tree` fails — signing with no usable signing key is the common case (`-S` was
+   passed because `commit.gpgsign` enables signing, but signing fails) — or `git update-ref` fails
+   because the confirmed branch no longer points at `<expected-sha>` — advanced, reset or deleted
+   by another process; the message names the value it found — make no commit for this item and
+   **end the run** as step 2 prescribes, leaving the staged changes in place; a commit object that
+   was created (the update-ref case) stays unreferenced and harmless. When the checks pass, the
    update lands the commit on the confirmed branch whatever the checkout shows: switched to
    another branch at the
    same commit, the commit is not lost. But the run must not continue on a checkout it can no
