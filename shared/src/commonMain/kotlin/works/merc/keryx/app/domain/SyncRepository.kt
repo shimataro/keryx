@@ -157,6 +157,12 @@ class SyncRepository(
         set(value) {
             engine.testHook = value
         }
+
+    /**
+     * Runs right before a sync that stopped before a bulk transfer records its deferral; for tests
+     * only, to hold the sync at that point while another sync or a disconnect tries to run.
+     */
+    internal var beforeDeferralRecorded: (suspend () -> Unit)? = null
     private val _lastSyncError = MutableStateFlow<ErrorKind?>(null)
 
     /**
@@ -473,6 +479,7 @@ class SyncRepository(
         when {
             outcome is Result.Ok && outcome.value is SyncOutcome.DeferredForBulkTransfer -> {
                 Log.info(TAG, "Automatic sync stopped before a bulk transfer; waiting for a network that allows it")
+                beforeDeferralRecorded?.invoke()
                 deferUntilNetworkAllows(AutoSyncScope.FULL, stoppedAt = outcome.value.stage)
             }
             outcome is Result.Ok -> clearNetworkDeferral(onlyIfGeneration = deferralAtStart)

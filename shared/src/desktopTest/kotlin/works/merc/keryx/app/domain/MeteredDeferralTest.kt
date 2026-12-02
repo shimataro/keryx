@@ -1,13 +1,13 @@
 package works.merc.keryx.app.domain
 
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withTimeoutOrNull
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.Result
@@ -19,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * How [SyncRepository] records and uses a sync's stop before a bulk transfer
@@ -123,73 +124,81 @@ class MeteredDeferralTest {
     // ---- The record is written inside the mutex ----
 
     /**
-     * A sync that stops before a bulk transfer is held right where it decides to stop, while a manual
-     * sync queues behind it. The manual sync then runs to its end, and what it settled must not be
-     * undone by the stopped sync recording its deferral late.
+     * A sync that stops before a bulk transfer is held right before it records its deferral, and a
+     * manual sync is started there. The manual sync must not be able to finish first — it would settle
+     * everything the stopped sync left, only for the stopped sync's late record to undo that.
      */
     @Test
-    fun aManualSyncQueuedBehindAStoppedSyncSettlesItsDeferral() = slowTest {
+    fun aManualSyncCannotRunBetweenAStoppedSyncAndItsDeferralRecord() = slowTest {
         val cloud = FakeCloudStorage() // no pointer: creating a generation is a bulk transfer
-        val gate = CompletableDeferred<Unit>()
-        val a = heldAtTheBulkTransferCheck(cloud, gate)
+        val a = deltasOnly(cloud)
         a.db.insertFeed("fa", now = 1)
+        val manual = interruptBeforeDeferralRecord(a) {
+            async { assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.MANUAL)) }
+        }
 
-        val stopped = launch { a.repo.sync(SyncTrigger.AUTOMATIC) }
-        runCurrent()
-        val manual = launch { assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.MANUAL)) }
-        runCurrent()
-        gate.complete(Unit)
-        stopped.join()
-        manual.join()
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        manual.job.join()
         runCurrent()
 
+        assertFalse(manual.finishedFirst, "the manual sync ran before the stopped one recorded its deferral")
         assertFalse(a.repo.syncDeferredForNetwork.value, "the manual sync did everything the stopped one left")
         assertTrue(cloud.names().isNotEmpty())
     }
 
-    /** The same ordering with a disconnect (or provider switch) queued behind the stopped sync. */
+    /** The same interruption with a disconnect (or provider switch) instead of a manual sync. */
     @Test
-    fun aDisconnectQueuedBehindAStoppedSyncLeavesNoDeferral() = slowTest {
+    fun aDisconnectCannotRunBetweenAStoppedSyncAndItsDeferralRecord() = slowTest {
         val cloud = FakeCloudStorage()
-        val gate = CompletableDeferred<Unit>()
-        val a = heldAtTheBulkTransferCheck(cloud, gate)
+        val a = deltasOnly(cloud)
         a.db.insertFeed("fa", now = 1)
+        val disconnect = interruptBeforeDeferralRecord(a) {
+            launch { a.repo.clearSyncFailureState() }
+        }
 
-        val stopped = launch { a.repo.sync(SyncTrigger.AUTOMATIC) }
-        runCurrent()
-        val disconnect = launch { a.repo.clearSyncFailureState() }
-        runCurrent()
-        gate.complete(Unit)
-        stopped.join()
-        disconnect.join()
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        disconnect.job.join()
         runCurrent()
 
+        assertFalse(disconnect.finishedFirst, "the disconnect ran before the stopped sync recorded its deferral")
         assertFalse(a.repo.syncDeferredForNetwork.value, "nothing is left waiting for a connection that is gone")
     }
 
+    /** A device on a network that allows deltas only. */
+    private fun TestScope.deltasOnly(cloud: FakeCloudStorage): SyncDevice =
+        SyncDevice(
+            label = "a", cloud, clock, backgroundScope, ids,
+            compactionAllowed = { false },
+            automaticSyncScopeFlow = { flowOf(AutoSyncScope.NO_BULK_TRANSFER) },
+        ).also(devices::add)
+
+    /** What [interruptBeforeDeferralRecord] started, and whether it finished before the record. */
+    private class Interruption {
+        lateinit var job: Job
+        var finishedFirst = false
+    }
+
     /**
-     * A device whose first read of the network scope (the entry check) allows deltas, and whose second
-     * (right before the bulk transfer) waits on [gate] and then allows deltas only — so the sync is held
-     * inside the mutex at the very point where it decides to stop.
+     * Holds [device]'s next stopped sync right before it records its deferral, starts [start] there,
+     * and lets the stopped sync go on once that has finished — or once it can make no progress
+     * (the scheduler idles, so the virtual-time timeout fires), which is what holding the sync's
+     * mutex there must cause.
      */
-    private fun TestScope.heldAtTheBulkTransferCheck(cloud: FakeCloudStorage, gate: CompletableDeferred<Unit>): SyncDevice {
-        var reads = 0
-        val scopeFlow: () -> Flow<AutoSyncScope> = {
-            val read = ++reads
-            if (read == 1) {
-                flowOf(AutoSyncScope.NO_BULK_TRANSFER)
-            } else {
-                flow {
-                    if (read == 2) gate.await()
-                    emit(AutoSyncScope.NO_BULK_TRANSFER)
-                }
-            }
+    private fun interruptBeforeDeferralRecord(device: SyncDevice, start: () -> Job): Interruption {
+        val interruption = Interruption()
+        device.repo.beforeDeferralRecorded = {
+            device.repo.beforeDeferralRecorded = null
+            val job = start()
+            interruption.job = job
+            interruption.finishedFirst = withTimeoutOrNull(INTERRUPTION_TIMEOUT) { job.join() } != null
         }
-        return SyncDevice(label = "held", cloud, clock, backgroundScope, ids, compactionAllowed = { false }, automaticSyncScopeFlow = scopeFlow)
-            .also(devices::add)
+        return interruption
     }
 
     private companion object {
         const val CLOCK_STEP_MS = 1_000L
+
+        /** Virtual time; it passes only once nothing else can run. */
+        val INTERRUPTION_TIMEOUT = 1.minutes
     }
 }
