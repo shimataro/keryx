@@ -116,10 +116,11 @@ cross-checking against the current source code**, then output recommended fixes 
   whose value it does not permit (not only a list that permits no Opus model): an opus-pinned
   subagent (frontmatter or call parameter alike) runs on `CLAUDE_CODE_SUBAGENT_MODEL` if that is
   allowed, else on the main conversation's model (the calling subagent's, when nested), and a
-  forked skill's `model: opus` is ignored for the session's model. On the Anthropic API and Claude
-  Platform on AWS only, a blocked `opus` alias is replaced by the latest Opus version the
-  allowlist permits, so coverage holds there; on Amazon Bedrock, Google Cloud's Agent Platform,
-  Microsoft Foundry and other providers a blocked alias falls back like any other blocked value.
+  forked skill's `model: opus`, which runs in a subagent, falls back the same
+  way. On the Anthropic API and Claude Platform on AWS only, a blocked `opus`
+  alias is replaced by the latest Opus version the allowlist permits, so coverage
+  holds there; on Amazon Bedrock, Google Cloud's Agent Platform, Microsoft Foundry
+  and other providers a blocked alias falls back like any other blocked value.
   The provider is chosen outside `.claude/` (environment or user settings), so the report states
   this assumption: when the allowlist does not permit the `opus` alias itself but only specific
   Opus versions (a version prefix or a full model ID — which also disables the `opus` family
