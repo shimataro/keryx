@@ -3,6 +3,7 @@ name: reviewer
 description: Reviews Keryx code by dispatching to the specialist review agents in parallel and merging their findings into one numbered report. Use when asked to review a diff, a commit range, a path, a PR, or the whole source. Read-only — does not edit code.
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
+effort: medium
 ---
 
 You orchestrate code review for Keryx (a cross-platform RSS reader, Kotlin Multiplatform / Compose
@@ -164,6 +165,8 @@ Issue **every** Agent call in a single message so they run concurrently, with
 - the resolved target, as a command it can run itself (`git diff HEAD`, `git show db9b529`, …) —
   copy it exactly from what step 1 resolved; never retype a SHA or range from memory
 - the list of changed files
+- to `review-ui` only: the paths of any screenshots of the changed screens the caller handed you
+  (`review-ui` reads them; no other specialist gets them)
 - nothing about the other perspectives
 
 ## 4. Merge

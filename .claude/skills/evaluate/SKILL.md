@@ -54,5 +54,15 @@ For each run, in order, invoke the target skill with the `Skill` tool, passing t
 the run outcome `Cancelled` (the user cancelled the whole evaluation), stop there: do not invoke
 the `Skill` tool for any later run.
 
+If a skill invoked earlier in this `/evaluate` — for an earlier run, or for a re-run its hand-off
+asked for — created a feature branch with `/feature-branch` before its first commit
+(`.claude/etc/per-item-commit.md` §4; record its name when it is created), put
+`--run-feature-branch <branch>` before the URLs in `args` for every later `evaluate-issue`
+invocation, so its checkout check does not count this `/evaluate`'s own commits on that branch as
+unrelated work (`evaluate-issue` Usage). Pass no other branch: a PR branch an `evaluate-review`
+run committed onto also carries the PR's own commits, which are unrelated work to an issue
+whoever made them, so an issue URL evaluated there stops at `evaluate-issue` Step 3's
+checkout-alignment hand-off, as it would without this `/evaluate`'s commits.
+
 From the moment a skill is invoked, follow its instructions completely. Add no preface, summary
 or output of your own: the dispatched skill's output is this skill's final output.

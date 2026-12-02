@@ -1,15 +1,37 @@
 ---
 name: refactor
 description: Refactor the Keryx source code for internal quality — reduce duplication, split oversized files/functions/composables, remove dead code, clarify naming, hoist magic numbers, flatten deep nesting, and modernize non-idiomatic Kotlin — behavior-preservingly, keeping the test suite green and never altering the sync/merge/FTS/error-taxonomy invariants or feature behavior. Works across the whole codebase or a single given path. After a one-time scope approval, each approved batch is verified and committed independently (one commit per batch) with no further per-batch confirmation. Invoke explicitly with /refactor (optionally /refactor <path>), or when asked to "refactor the source code", "clean up the code", "reduce duplication", "improve code quality".
+model: opus
+effort: medium
+context: fork
 ---
 
 # Refactor
 
 > This skill involves **high-accuracy judgments** — proving a change is genuinely
 > behavior-preserving, and not silently altering the sync / merge / FTS / error-taxonomy
-> invariants. **Run it in an opus session.** Skills inherit the caller session's model and
-> cannot pin one in frontmatter, so verify the session model is opus before executing;
-> if it is not, tell the user and ask whether to continue.
+> invariants. It runs in a forked subagent context, whose frontmatter pins `model: opus` at
+> `effort: medium` for the fork phase — the baseline and the candidate inventory. The approved
+> batches are applied in the main conversation on the session's model, which this frontmatter
+> does not pin: each batch's application — including fixing it when its tests go red, and the
+> Step 6 doc fix that rides along — is delegated to the opus-pinned `implementer` agent, its
+> tests to the opus-pinned `test-writer` agent, and the Step 7 constraint review dispatches the
+> `review-*` agents, each pinned by its own frontmatter. Verification, reverts and commit
+> decisions stay in the main conversation.
+>
+> **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
+> `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–2** only: it establishes a
+> green baseline and inventories refactoring candidates (plus test debt). It returns a prioritized
+> batch list and a plan file as one report. **The Step 3 scope-approval gate and Steps 4–7
+> (apply, test, doc consistency, constraint review) run in the main conversation** after it
+> receives the report, following the hand-off instructions at the end of the fork's output.
+>
+> **Default scope is a starting point.** When `/refactor` is invoked without a path argument, the
+> fork phase inventories the default scope listed below. That inventory is a proposal. If the main
+> conversation has already agreed on a different scope — or if the user specifies one when
+> re-running the skill — that agreed scope is applied at the Step 3 gate in the main conversation
+> (or passed as the skill argument so the fork phase inventories exactly that scope). A
+> domain-limited agreement is never silently widened back to the default.
 
 Improve the internal quality of Keryx's source **without changing observable
 behavior**. The existing test suite is the oracle: it must stay green from the
@@ -81,12 +103,8 @@ Pick the items that genuinely apply; don't churn code that is already clean.
   to report`), not applied.
 - **Magic numbers / literals** → named constants in `core/Constants.kt` where a
   name adds clarity. Don't over-abstract one-off literals.
-- **Deep nesting / complex conditionals** → guard clauses, early return, `when`,
-  extract-method.
-- **Non-idiomatic Kotlin** → scope functions (`let`/`also`/`apply`/`run`),
-  null-safety operators (`?.`/`?:`/`requireNotNull`), exhaustive `when` over
-  sealed types, immutability (`val`, immutable collections). Leave
-  already-idiomatic code alone.
+- **Deep nesting / complex conditionals, non-idiomatic Kotlin** → flatten and use
+  the idiomatic construct. Leave already-idiomatic code alone.
 - **Comment / KDoc hygiene** → drop stale/redundant comments; ensure English
   (constraint #9 — except a comment in a localized message file such as
   `values-ja/strings.xml`, which follows that file's own language; never translate it).
@@ -141,56 +159,63 @@ skill hands its performance findings off to.
 
 ## Do NOT touch (invariants)
 
-These are hard stops — see `.claude/CLAUDE.md` "Critical constraints" #1–#10 and
-`docs/*.md`. A refactor that crosses one of these is a redesign; stop and ask.
+`.claude/CLAUDE.md` "Critical constraints" #1–#10 and `docs/*.md` are hard stops; a
+refactor that crosses one is a redesign — stop and ask. Two need a refactoring-specific
+reading:
 
 1. **No behavior / API / feature change** (#5). Don't alter the sync algorithm,
    `MergeSql` statement semantics or application order, the error taxonomy, or
    feature scope (`docs/sync-architecture.md`, `docs/error-design.md`).
-2. **FTS rules** (#1): never add `articles_fts` to a `.sq` file, never DROP the
-   live index, never swap `FtsManager.indexMissing()` for a full `'rebuild'` on a
-   hot path.
-3. **Merge stays on `DatabaseMerger`'s dedicated JDBC connection** (#2) — not the
-   SQLDelight driver.
-4. **No hardcoded user-facing strings** (#3) — keep Compose Resources
-   (`values/strings.xml`, `getString`, `NotificationMessages`).
-5. **Platform code stays behind `expect`/`actual`** (#4); desktop `actual`s in
-   `desktopMain`.
-6. **No new architecture / patterns** (#6, `docs/app-architecture.md`): keep the
-   layered UI → ViewModel → Repository → DataSource shape, use SQLDelight
-   generated classes as-is (no separate domain model classes), no Riverpod.
-7. **English source** (#9) for comments, KDoc, and non-UI string literals (comments in a localized
-   message file follow that file's own language).
-8. **License attribution** (#8): only relevant if a shipped runtime dependency is
-   removed as dead — then update `THIRD-PARTY-LICENSES.md`.
+2. **No new architecture / patterns** (#6, `docs/app-architecture.md`): keep the
+   layered UI → ViewModel → Repository → DataSource shape, and use SQLDelight
+   generated classes as-is (no separate domain model classes).
 
 When a batch touches `ui/`, read the **`ui-guidelines` skill** first (pane tones,
 divider policy, article card style, flat native-feel components, dialog rules).
 
 ## Steps
 
-### Step 1 — Establish a green baseline
+### Step 1 — Establish a green baseline (fork)
 
 Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
-(or clobbered by a revert during) a later batch's commit. Then run the tests —
-or invoke the **`build` skill**:
+(or clobbered by a revert during) a later batch's commit. Right after that check,
+**before running anything**, note the current commit (`git rev-parse HEAD`) and the
+current branch (`git branch --show-current`). Then run the build — or invoke the
+**`build` skill**:
 
 ```bash
-./gradlew :shared:desktopTest :composeApp:desktopTest
+./gradlew build
 ```
 
+This is the same command Step 4 verifies each batch with: it compiles every source set,
+the Android ones included, and runs the desktop tests, so a failure that predates the run —
+an Android compile error included — stops it here as a red baseline instead of reverting
+every batch.
 Record the baseline **from this run itself**, never from a count written in a doc:
 capture both the passing **count** and the **set of test identities** (class + method
-names) from the Gradle test reports of **both** modules
+names) from the `desktopTest` reports of **both** modules
 (`shared/build/test-results/desktopTest/*.xml` and
 `composeApp/build/test-results/desktopTest/*.xml`, or the HTML reports under each
 module's `build/reports/tests/desktopTest/`). This recorded set is the oracle
-checked in Step 4. If the baseline is **red**, stop and report — never refactor
-on top of failing tests.
+checked in Step 4. If the baseline is **red** — a failing test or a build error — stop
+and report; never refactor on top of a failing build.
 
-### Step 2 — Inventory candidates
+Once the build has finished, re-check: `git status --porcelain` must still print
+nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equal
+what was noted before the run. If any differs, the baseline does not belong to one
+commit — stop and report it as not established. Otherwise record the noted commit
+as `BASE_SHA` and the noted branch as `BASE_BRANCH` — Step 4 re-checks both after
+the Step 3 approval, before the first batch is applied, and Step 7 needs `BASE_SHA`
+to review the accumulated per-batch commits, since by then the working tree itself
+will be clean. `BASE_BRANCH` is the
+**run's branch** of `.claude/etc/per-item-commit.md` §1 (the branch the run starts
+on): §4 step 2 checks it before each commit until §4 step 3's `/feature-branch` (run
+only when `BASE_BRANCH` is `v*`) creates a branch, and that created feature branch
+alone from then on.
+
+### Step 2 — Inventory candidates (fork)
 
 Survey the in-scope files with read-only tools (Grep / Read, plus compiler
 warnings from a build). Optionally run the **`review-quality` agent** to surface
@@ -213,7 +238,37 @@ wall-clock assertion, or `runTest` mixed with real IO / `HttpTimeout` per
 the pass finds none, note **None** explicitly, so an empty result reads as
 deliberate rather than a forgotten check.
 
+#### Fork-phase report
+
+Return a single report containing:
+- The Step 1 baseline result (pass/fail, passing count, baseline test set).
+- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 4's checks and Step 7's
+  `git diff "$BASE_SHA" <last committed sha>` — where `<last committed sha>` is the last
+  `Committed <sha>` this run recorded; skipped when the run recorded no commit. The range
+  ends at the recorded commit because a branch or HEAD mismatch stop can leave `HEAD` on
+  a commit that is not this run's last one (another process's commit, or `BASE_SHA` after
+  a `git reset --keep`). This diff works even if a reset made the commit unreachable from
+  `HEAD`: the object still exists as long as the SHA is recorded. Also capture the
+  `BASE_BRANCH` with it, for Step 4's checks.
+- The prioritized batch list. For each batch: category, files, why it is
+  behavior-preserving, and any risk/invariant it touches.
+- A plan file written to `~/.claude/plans/refactor-{timestamp}.md` with:
+  - **Context** — scope and goal.
+  - **One section per batch**, in priority order, each with:
+    - **Files to modify**
+    - **Changes** — concrete actions
+    - **Verification** — tests, build targets, manual checks
+    - **Commit message suggestion**
+  - **Commit Strategy** — one commit per approved batch, in priority order, per
+    `.claude/etc/per-item-commit.md` §4, made after that batch's verification passes.
+- A **hand-off block** that tells the main conversation exactly what to do (see
+  Steps 3–7 below). The hand-off carries the `BASE_SHA` and `BASE_BRANCH` captured in
+  Step 1 and tells the main conversation to re-check the baseline against them after
+  the Step 3 approval, before the first batch is applied (Step 4).
+
 ### Step 3 — Confirm scope (the single gate)
+
+**Executed in the main conversation** per the hand-off block from Step 2.
 
 Present the prioritized batch list and use **`AskUserQuestion`** once to
 confirm or narrow what to apply (e.g. all of it, only `domain/`, or exclude
@@ -225,6 +280,24 @@ worktree check is the clean baseline.
 
 ### Step 4 — Apply batches (behavior-preserving, verified)
 
+**Executed in the main conversation** per the hand-off block from Step 2.
+
+**Before the first batch is applied**, re-check the baseline: `git status --porcelain`
+must print nothing, `git branch --show-current` must equal the `BASE_BRANCH` the hand-off
+carries, and `git rev-parse HEAD` must equal its `BASE_SHA`. The inventory and the
+approval both rest on that commit, and the user may have edited, committed or switched
+branches while the Step 3 gate was open. If any check fails, apply nothing and ask the
+user to re-run `/refactor`.
+
+Delegate each batch's application to the **`implementer` agent** — its own frontmatter pins
+`model: opus`, which this skill's frontmatter cannot do for the main conversation. One dispatch
+per batch covers the change (step 1) and the doc fix of step 5; when step 3 finds the batch red
+or missing a baseline test, send the failure back to the same agent with `SendMessage` to fix it.
+Tell the agent to skip its post-implementation checklist items 2–5: tests come as their own
+batch from `test-writer` (Step 5), and the main conversation runs the build and test
+verification below, Apple targets included. Items 1, 6 and 7 still apply.
+Keep the verification, revert and commit decisions below in the main conversation.
+
 For each approved batch:
 
 1. Make one cohesive change set — small enough to review and revert on its own.
@@ -232,31 +305,41 @@ For each approved batch:
    `.claude/etc/per-item-commit.md` §2:
 
    ```bash
-   ./gradlew :shared:desktopTest :composeApp:desktopTest
+   ./gradlew build
    ```
+
+   `build` compiles every source set — the Android ones too, which the desktop tests never
+   compile — and runs the desktop tests whose reports the Step 1 baseline set is checked
+   against.
 
 3. The **full suite must stay green** and the **Step 1 baseline set must survive
    in full** — every recorded baseline test still runs and passes. A
    matching-or-higher count is *not* sufficient: a deleted test hidden behind a
    new one leaves the count unchanged. Only a **net addition** of tests is
    allowed, unless an approved **test-only batch (Step 5)** deliberately changed
-   the set. On red **or a missing baseline test**, fix *that batch* (feedback
-   loop: change → test → fix → repeat); if it cannot be made green, revert it per
+   the set. On red **or a missing baseline test**, have the `implementer` fix *that
+   batch* (feedback loop: change → test → fix → repeat, the main conversation re-running
+   the tests each round); if it cannot be made green, revert it per
    `.claude/etc/per-item-commit.md` §3 and record the reason for the "How to
    report" closing summary.
 4. Never cross an invariant from `## Do NOT touch`.
 5. If this batch changed something a doc *names* (per Step 6's criteria below),
-   fix the stale doc reference now, **inside this same change set** — Step 6 is
-   applied inline here, immediately before this batch's commit, not as a
-   separate later pass.
-6. On success, commit per `.claude/etc/per-item-commit.md` §4, with any doc
-   fix from step 5 riding along, e.g.
-   `refactor(domain): extract shared merge-guard helper`.
+   the `implementer` fixes the stale doc reference now, **inside this same change
+   set** — Step 6 is applied inline here, immediately before this batch's commit,
+   not as a separate later pass.
+6. On success, commit per `.claude/etc/per-item-commit.md` §4 — its step 2
+   checks `BASE_BRANCH` (§1's run's branch) until its step 3's `/feature-branch`
+   (run only when `BASE_BRANCH` is `v*`) creates a branch, and that created
+   feature branch alone from then on — with any doc fix from step 5
+   riding along, e.g. `refactor(domain): extract shared merge-guard helper`.
 
 Watch `SchemaTest` / `SyncMergerTest` / `SyncRepositoryTest` especially — a
 failure there means a DB/merge/sync regression slipped in.
 
 ### Step 5 — Tests
+
+**Directed by the main conversation** inline inside Step 4's loop; the tests are written by the
+`test-writer` agent.
 
 Existing tests are the oracle: they must stay green, and a refactor must
 **never delete or weaken coverage** (no removed or loosened assertions). Two
@@ -264,7 +347,9 @@ kinds of test change are allowed, each in its **own batch, never mixed with the
 production code it verifies** (per `## Scope`): (a) **test-only tidying** — the
 same behavior-preserving cleanups you apply to production code, as long as every
 existing assertion still holds; (b) **new coverage** for a newly extracted seam
-(constraint #7). Delegate the writing to the **`test-writer` agent** if useful.
+(constraint #7). Delegate the writing to the **`test-writer` agent** (its frontmatter pins
+`model: opus`); running the tests and judging the result stay in Step 4's loop in the main
+conversation.
 Follow `docs/testing.md` conventions. Each of these is a batch like any other —
 it goes through Step 4's apply → verify → commit flow and gets its own single
 commit, independent of the production batch it accompanies.
@@ -277,6 +362,10 @@ mixed with real IO/`HttpTimeout` per `docs/testing.md`'s known gotchas) — is
 below.
 
 ### Step 6 — Doc consistency check (targeted, auto-fix)
+
+**Carried out by the batch's `implementer` dispatch** inline inside Step 4's loop (step 5); the
+main conversation passes these criteria along and checks the reported doc changes before the
+commit.
 
 This check is applied **inline inside Step 4's loop**, immediately before the
 commit for the batch that triggered it — not as a separate later pass — so the
@@ -308,10 +397,47 @@ of every doc.
 
 ### Step 7 — Constraint review + closing summary
 
-Optionally review the accumulated diff (`git diff`) for constraint violations
-before finishing. Launch these five specialist agents **in parallel, in one
-message** — not the `reviewer` orchestrator, whose dispatch table would also pull
-in perspectives a behavior-preserving refactor cannot affect:
+**Executed in the main conversation** after Step 4–6 finish.
+
+Optionally review the accumulated changes (`git diff "$BASE_SHA" <last committed sha>`,
+using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as this run's
+last `Committed <sha>`, and carried by the hand-off) for constraint violations
+before finishing — that range, not a plain `git diff`, which shows nothing once every
+batch has committed itself, is the one each specialist reviews.
+Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
+(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed `git commit-tree` or
+failed compare-and-swap, on §4 step 5's empty staged diff or staged diff holding unrelated
+changes, or on §4 step 5's post-update branch and HEAD check — every run-ending stop of §4 —
+review
+two targets instead, labelled, and give each specialist both: (a) the committed batches as
+`git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
+skipped when none committed — and (b) the retained uncommitted batch, from two labelled sources — `git diff --cached`
+(staged: the index against HEAD) and `git diff` (unstaged: the working tree against the
+index), so a staged change whose working-tree copy was reverted afterwards is still
+reviewed — plus the untracked (`??`) files `git status --porcelain` lists, noting that the
+staged source is shown against the current HEAD and the unstaged one against the index,
+rather than against the last committed batch. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
+compare-and-swap, or a staged diff holding unrelated changes (all leave the batch's changes
+uncommitted) — and after §4 step 5's
+empty staged diff too: the batch is staged for nothing there, so the staged source
+(`git diff --cached`) shows nothing and the unstaged one (`git diff`) shows the batch's edits
+only when the working tree still holds them, so review what target (b)'s definition sources
+(the staged and unstaged sources and the untracked (`??`) batch files) show then, and when
+they all show nothing (no staged or unstaged edits and no untracked batch file), nothing of the batch remains
+to review and the closing summary still reports that nothing of it was staged. A
+post-update branch and HEAD check leaves the stopped batch committed when §4 step 5's
+containment check still finds its commit on the confirmed branch, where it is (a)'s last
+committed batch — but the checkout can still hold the batch's uncommitted changes: another
+process can switch the checkout from the confirmed branch to another branch at the same commit
+before `update-ref` (a switch at the same commit carries the staged changes along), the commit
+still lands on the confirmed branch, and the post-update branch or HEAD check stops the run
+with the staged batch still in the switched checkout's index. When the run stopped on the
+post-update branch or HEAD check, check `git status --porcelain` and report in the closing
+summary what the checkout holds, distinguishing the batch already committed on the confirmed
+branch from any uncommitted changes it still shows. Launch these five
+specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
+whose dispatch table would also pull in perspectives a behavior-preserving refactor
+cannot affect:
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-verification`**, **`review-state-consistency`** — the last because
 splitting a composable moves `remember`/`rememberSaveable` across a new function
@@ -337,6 +463,34 @@ message to produce here — finish by outputting the closing summary (see
   test set is intact (e.g. "all baseline tests pass, 0 failures, N added").
 - Any doc files updated for consistency (Step 6) — which file and what drifted.
 - Anything deferred or skipped, with the reason.
+- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
+  on §4 step 5's failed `git commit-tree` or failed compare-and-swap, or on §4 step 5's empty
+  staged diff or staged diff holding unrelated changes: the expected and the current branch, the expected SHA and the
+  checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the batch left
+  uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered. For
+  a failed compare-and-swap, report the reference value the confirmed branch held at the
+  failure — the value the update-ref failure message names — as the confirmed branch's ref
+  value, not as the checkout's HEAD (the checkout may have switched to another branch before
+  the failure). For a failed `git commit-tree`, report its error output (no usable signing
+  key, say) and that the batch's changes are still staged. For a staged-diff stop, also report what `git status --porcelain` shows in the
+  checkout — for the empty staged diff, that nothing of the batch was staged (its edits may
+  still be in the working tree, unstaged), and for one holding unrelated changes, what the
+  staged diff held beyond the batch's changes.
+- If the run stopped on §4 step 5's post-update branch and HEAD check: the branch the run
+  commits on and the one the checkout named as the mismatch, the stopped batch's
+  `Committed <sha>` (its commit landed on the confirmed branch only if §4 step 5's containment
+  check still finds it there; when it does not, report the commit's SHA and the branch's state
+  as two separate facts and do not say the branch includes it), the batches left unprocessed,
+  which diff ranges Step 7's review covered, and what `git status --porcelain` shows in the
+  checkout — any uncommitted residue of the committed batch in the checkout, reported as such.
+- If the run stopped on §4 step 5's post-update branch and HEAD check because `git rev-parse
+  HEAD` no longer equals the commit just created: the expected commit (the stopped batch's
+  `Committed <sha>`; its commit landed on the confirmed branch only if §4 step 5's containment
+  check still finds it there — when it does not, report the commit's SHA and the branch's
+  state as two separate facts and do not say the branch includes it) and the actual HEAD, the
+  batches left unprocessed, which diff ranges Step 7's review covered, and what
+  `git status --porcelain` shows in the checkout — any uncommitted residue of the committed
+  batch in the checkout, reported as such.
 - A **"Performance opportunities (report-only, not applied)"** list — each item:
   location + the suspected speed/memory win + why it was left out
   (behavior-affecting / needs a benchmark / on a protected hot path). This is the

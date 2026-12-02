@@ -1,14 +1,23 @@
 ---
 name: tidy-known-issues
 description: Tidy `docs/known-issues.md` and every translation of it (`docs/known-issues.*.md`) by cross-checking each entry against the current source — classify entries as removable (resolved / obsolete), incorrect (no longer matches the code), redundant (verbose or historical narrative), or now fixable (deferred work, or a constraint the architecture has since lifted). After one approval of the findings, the removable / incorrect / redundant entries are fixed and committed one entry at a time; the fixable ones get an implementation plan, refined with refine-plan and presented for approval, without implementing it. Invoke explicitly with /tidy-known-issues, or when asked to "tidy / clean up / refresh known-issues".
+model: opus
+effort: medium
 ---
 
 # Tidy Known Issues
 
 > This skill involves **high-accuracy judgments** — deciding that a defect is really gone, or
-> that a recorded constraint no longer holds, from the code alone. **Run it in an opus session.**
-> Skills inherit the caller session's model and cannot pin one in frontmatter, so verify the
-> session model is opus before executing; if it is not, tell the user and ask whether to continue.
+> that a recorded constraint no longer holds, from the code alone. Its frontmatter pins
+> `model: opus` at `effort: medium` for the turn that starts the skill — the investigation, the
+> classification and the per-entry commits are all judgment-heavy — but the pin does not survive
+> the turn: a later turn that resumes this run (a manual re-check's result, a picked-up plan,
+> any mid-run reply) runs on the session's own model and effort. This text stays in context
+> across those turns, which is what carries the check: verify the session model is opus before
+> executing — as a belt-and-braces check against a harness that ignores the pin — and again
+> whenever a later turn resumes this run, where no pin applies; if it is not, tell the user and
+> ask whether to continue (unless the user has already chosen to continue on this session's
+> non-opus model).
 
 `docs/known-issues.md` records defects deliberately left unfixed. Over time it collects entries that
 were fixed, descriptions that no longer match the code, changelog narrative, and deferred defects
@@ -29,7 +38,9 @@ This is `.claude/rules/docs-translation.md`.
 1. If Plan Mode is active, stop: Step 3 edits and commits. Tell the user to leave Plan Mode and
    re-run.
 2. Run `git status --porcelain`. If it prints anything, warn and stop (`Working tree not clean`) —
-   this clean state is the baseline of `.claude/etc/per-item-commit.md` §1.
+   this clean state is the baseline of `.claude/etc/per-item-commit.md` §1. Also record, at that
+   same point, `git branch --show-current` as the run's branch and `git rev-parse HEAD` as the
+   run's baseline HEAD.
 3. Read the criteria the classification uses:
    - the opening paragraphs of `docs/known-issues.md` — the **admission rule**: an entry needs an
      external root cause, or a fix that needs a redesign outside the scope of the change that found
@@ -103,7 +114,7 @@ Step 4's planning. If the user rejects it, change nothing and go to Step 5.
 
 ## Step 3 — Apply Removable / Incorrect / Redundant, one entry per commit
 
-For each approved entry, in table order (one item's failure never stops the rest):
+For each approved entry, in table order (one item's failure never stops the rest, except a run-ending stop of `.claude/etc/per-item-commit.md` §4 ("Run-ending stops"), which ends the run and is reported in Step 5 with the items it left unprocessed):
 
 1. Edit `docs/known-issues.md` and every listed translation identically:
    - **Removable** — delete the whole entry. In the same item, move its reason into the design doc
@@ -161,6 +172,8 @@ If at least one approved entry is **Fixable**:
 ## Step 5 — Closing summary
 
 A table of number / entry / category / outcome — the commit SHA; not addressed, with the reason
-(excluded by the user, verification failed, disproved); unconfirmed, with what was checked; or
-planned. Add "Apple targets not verified locally" where `.claude/etc/per-item-commit.md` §2 calls
+(excluded by the user, verification failed, disproved); unconfirmed, with what was checked;
+stopped, with the run-ending stop and, for the entry it stopped on, whether its changes are
+committed or left uncommitted (`.claude/etc/per-item-commit.md` §4); not processed because the
+run stopped; or planned. Add "Apple targets not verified locally" where `.claude/etc/per-item-commit.md` §2 calls
 for it.

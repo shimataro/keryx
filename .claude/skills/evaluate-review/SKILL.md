@@ -1,15 +1,31 @@
 ---
 name: evaluate-review
 description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. Invoke with /evaluate-review <url> [<url> ...].
+model: opus
+effort: medium
+context: fork
 ---
 
 # Evaluate Review
 
 > This skill involves **high-accuracy judgments** — deciding whether a reviewer's claim is
 > actually correct against this codebase, and committing fixes for the ones that are.
-> **Run it in an opus session.** Skills inherit the caller session's model and cannot pin
-> one in frontmatter, so verify the session model is opus before executing;
-> if it is not, tell the user and ask whether to continue.
+> It runs in a forked subagent context, whose frontmatter pins `model: opus` at `effort: medium`
+> for the fork phase — the evaluation and planning, this workflow's judgment-heavy half. The
+> post-approval steps run in the main conversation on the session's model, which this
+> frontmatter does not pin; their precision is carried by the opus-pinned `implementer` and
+> `test-writer` agents the hand-off dispatches — including gathering and judging runtime evidence
+> and any re-measurement, which `implementer` does — and by the agent it pins to opus to run
+> `refine-plan` before plan approval (8.5).
+>
+> **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
+> `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
+> validates URLs, fetches the review, gathers thread and code context, evaluates every item,
+> produces the summary table, detail blocks, drafted replies, a plan file and a hand-off, then
+> returns all of that as one report. **User decisions, runtime evidence (Step 7, gathered and
+> judged by `implementer`), plan approval and implementation happen in the main conversation**
+> after it receives the report, following the hand-off instructions at the end of the fork's
+> output.
 
 Evaluate a GitHub pull-request review comment or review summary for technical validity, then act
 on it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the
@@ -20,15 +36,22 @@ per item (Step 8).
 
 ```text
 /evaluate-review <github-pr-review-url> [<github-pr-review-url> ...]
+/evaluate-review --continue-unaligned <github-pr-review-url> [<github-pr-review-url> ...]
 ```
 
 Examples:
 
 ```text
 /evaluate-review https://github.com/shimataro/keryx/pull/3#discussion_r3618156689
-/evaluate-review https://github.com/shimataro/keryx/pull/3#pullrequestreview-2183723456
-/evaluate-review https://github.com/shimataro/keryx/pull/3#discussion_r3618156689 https://github.com/shimataro/keryx/pull/3#pullrequestreview-2183723456
+/evaluate-review --continue-unaligned https://github.com/shimataro/keryx/pull/3#pullrequestreview-2183723456
 ```
+
+The optional `--continue-unaligned` flag is used when the main conversation has decided to run
+the evaluation on the current checkout despite a checkout-alignment warning recorded by Step 3.
+It is stripped before URL validation and honored only by Step 3, which skips the alignment checks
+for this run and reports which check was skipped. It covers **every URL of the invocation it is
+given to**, so the main conversation passes it only with the URL(s) whose skipped check it
+approved (Step 3.3).
 
 ## Outcomes
 
@@ -39,10 +62,16 @@ Every place that reports a result uses only these labels — plus the suffix
 | Scope | Label | When |
 | --- | --- | --- |
 | Item | `Committed <sha>` | Fixed, verified and committed (8.6) |
-| Item | `No action needed` | Invalid, valid but needing no code change, unconfirmed (Step 7), or a review body covered by the line comments (Step 7) |
+| Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), an Invalid item the evidence confirmed that the user chose not to adopt (8.5), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
+| Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA (§4 step 2), or §4 step 5's compare-and-swap failed, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2 or step 5; 8.6) |
+| Item | `Staged diff empty` | §4 step 5's staged diff held nothing at all, so nothing of this item was staged; the run stopped with nothing of it committed (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
+| Item | `Staged diff has unrelated changes` | §4 step 5's staged diff held changes beyond this item's, so the run stopped with this item's changes left uncommitted among them (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
+| Item | `Commit failed: <reason>` | §4 step 5's `git commit-tree` failed (no usable signing key, say), so the run stopped with this item's changes left staged and uncommitted; `<reason>` summarizes the command's error (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
+| Item | `Commit not on branch <sha>` | Its commit was created and verified, but the confirmed branch no longer contains it at the post-update check — another process reset or deleted the branch after `update-ref` succeeded (`.claude/etc/per-item-commit.md` §4 step 5; 8.6) |
+| Item | `Not processed: run stopped` | A Fix & commit item left unapplied after the run stopped on a `Branch mismatch` (a §4 step 2 mismatch or a failed compare-and-swap), `Staged diff empty`, `Staged diff has unrelated changes`, `Commit failed`, or on the post-update branch and HEAD check (8.6) |
 | Item / URL | `Plan rejected` | The user rejected the plan (8.5) |
-| Item / URL | `Working tree not clean` | Uncommitted changes at 8.4 or 8.6 |
+| Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
 | URL | `Invalid URL` | Step 2 |
 | URL | `Fetch failed: <reason>` | A Step 4 request failed |
@@ -50,6 +79,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `No actionable feedback` | A review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
 | URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6) |
+| URL | `Needs checkout alignment` | Step 3 or an 8.5 checkout-identity check found a mismatch the main conversation must decide on |
 | Run | `Cancelled` | The user cancelled at Step 3 |
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,
@@ -58,25 +88,22 @@ the end of Step 8) if more than one URL was given.
 
 ## Steps
 
-### Step 1 — Validate presence of argument(s)
+### Step 1 — Arguments
 
-Check whether one or more URL arguments (space-separated) were passed to the skill.
+With no URL, ask the user for one. With several, the fork runs each URL through Steps 2–8.5 as
+its own independent pass, **one at a time, in the order given**. The main conversation then
+executes each URL's hand-off in that same order, finishing one URL's implementation before the
+next URL's plan approval; because a later plan is written before earlier fixes are committed, the
+8.5 hand-off re-checks each later plan against the current tree.
 
-- **If none**: ask the user for one, then proceed to Step 2 with it:
-
-  ```text
-  Please provide a GitHub PR review URL.
-  Usage: /evaluate-review <github-pr-review-url>
-  ```
-
-- **If one or more**: run each URL through Steps 2–8 as its own independent pass — its own
-  branch check, fetch, evaluation, plan approval, fixes and commits. Process them **one at a
-  time, strictly in the order given** — never reorder, batch, or run two URLs concurrently —
-  and fully finish one URL's Step 8 before starting the next at Step 2.
+If the first argument is `--continue-unaligned`, strip it and record it for Step 3. Do not pass
+it to URL validation; the flag applies to every URL of this invocation, which is why Step 3.3's
+hand-off re-runs only the approved URL(s) with it.
 
 ### Step 2 — Validate URL format
 
-Parse the URL. It must match one of the following patterns:
+Any leading `--continue-unaligned` flag has already been stripped in Step 1. Parse the remaining
+arguments as URLs. Each must match one of the following patterns:
 
 1. **Review comment** (line-level):
    `https://github.com/<owner>/<repo>/pull/<number>#discussion_r<comment_id>`
@@ -94,14 +121,9 @@ Parse the URL. It must match one of the following patterns:
   from the API, never retyping the value. The one exception is the PR head SHA 8.6 compares
   against, which is the value Step 3.1 printed (hex, so written in directly).
 - Determine `comment_type`: `review_comment` for `#discussion_r`, `pr_review` for `#pullrequestreview`.
-- If the URL does **not** match either pattern, output exactly the line below, then end this URL
-  (`Invalid URL`):
+- If the URL matches neither pattern, say so and end this URL (`Invalid URL`).
 
-  ```text
-  The provided URL does not appear to be a GitHub PR review comment or review link.
-  ```
-
-### Step 3 — Verify branch alignment
+### Step 3 — Verify branch alignment (read-only in fork; decisions in main conversation)
 
 The PR's head branch name is PR-controlled, like a review `path` (Step 6): bind it from the API
 into a shell variable and only ever use the variable, never the retyped name.
@@ -119,39 +141,25 @@ into a shell variable and only ever use the variable, never the retyped name.
    The printed `PR head` SHA is the one 8.6 compares against, so it stays in the transcript.
 
    If this fails (e.g. network error, bad credentials), output a warning and proceed to Step 4.
-2. Get the current local branch with `git branch --show-current`. If the directory is not a git
-   repository, output a warning and proceed to Step 4.
-3. If the branches match, go to 4. Otherwise output the mismatch
-   (`PR branch: <pr_branch>, Current branch: <current>`), then:
-   - **Fork PR** (`$pr_head_repo` is not `{owner}/{repo}`): `origin` does not carry that branch,
-     so do not offer to switch; warn that the evaluation runs against the current branch and
-     go to 4.
-   - **Otherwise** ask via `AskUserQuestion`. If `git status --porcelain` is not empty, say in the
-     question that those uncommitted changes travel with a switch and will make 8.4 skip this URL.
-     Options:
-     - **Switch to PR branch** (Recommended) — `git fetch origin "$pr_branch"`, then
-       `git switch "$pr_branch"`, then go to 4. `git switch` carries uncommitted changes along
-       (no stash); if it refuses because of a conflict, report that and go to 4 on the
-       current branch.
-     - **Stay on current branch** — go to 4 with the warning still displayed.
-     - **Cancel evaluation** — stop the whole run (`Cancelled`); remaining URLs are not processed.
-4. **Head check** — the branch name alone does not prove the checkout carries the PR's code, and
-   a stale one would receive Step 8's fixes against the wrong revision. If `$pr_head_sha` is not
-   present locally (`git cat-file -e "$pr_head_sha^{commit}"` fails) and this is not a fork PR,
-   run `git fetch origin "$pr_branch"` first. Then:
-   - `git merge-base --is-ancestor "$pr_head_sha" HEAD` succeeds (HEAD is the PR head or ahead
-     of it) → proceed to Step 4.
-   - Otherwise (behind, diverged, or the commit is not available) output the state and ask via
-     `AskUserQuestion`:
-     - **Fast-forward to the PR head** (Recommended) — offered only when the current branch is
-       `$pr_branch` (the names matched, or the switch succeeded) and HEAD is an ancestor of
-       `$pr_head_sha` (simply behind): `git merge --ff-only "$pr_head_sha"`, then proceed to
-       Step 4. If git refuses (e.g. uncommitted changes in the way), report that and ask again
-       without this option. Never offer it after **Stay**, on a fork PR or after a failed
-       switch: the checkout is then a branch the user chose to keep, and must not be moved.
-     - **Continue on the current HEAD** — proceed to Step 4 with a warning that fixes will be
-       made against older code and may conflict with the PR head when pushed.
-     - **Cancel evaluation** — stop the whole run (`Cancelled`).
+2. Get the current local branch with `git branch --show-current`, print it, and save it for the
+   8.5 hand-off. Also print `git rev-parse HEAD` as the **evaluated HEAD**, saved for the same
+   hand-off. If the directory is not a git repository, output a warning and proceed to Step 4.
+3. If the `--continue-unaligned` flag was recorded in Step 1, report which checkout-alignment
+   check is being skipped (branch mismatch, or PR head not an ancestor of HEAD), include the usual
+   warning, and continue with the evaluation for this run only. The guard is unchanged for runs
+   without the flag.
+
+   If the flag is **not** set and the branches do not match, or if
+   `git merge-base --is-ancestor "$pr_head_sha" HEAD` fails (HEAD is behind, diverged, or the
+   commit is not available), the fork **does not continue**. Instead, report the observed state
+   precisely (PR branch, current branch, HEAD/ancestor state) and append a **hand-off block**
+   that tells the main conversation what decision is needed and how to proceed. The executable
+   options are: realign the checkout (switch to the PR branch, or fast-forward to the PR head when
+   possible; never on a fork PR) and re-run the skill; or cancel. If the main conversation decides
+   to evaluate on the current checkout anyway, it re-runs the skill with `--continue-unaligned`
+   **only for the URL(s) whose skipped check the user approved**; any other URL still to be
+   (re-)evaluated runs in a separate invocation without the flag, so the override never reaches a
+   URL nobody approved it for. End this URL with the outcome `Needs checkout alignment`.
 
 ### Step 4 — Fetch the comment or review
 
@@ -168,14 +176,8 @@ comment's current position, not what the reviewer saw.
 
 **PR membership check** — right after fetching the comment or review, and before anything else,
 confirm its `pull_request_url` equals
-`https://api.github.com/repos/{owner}/{repo}/pulls/{pull_number}`. If not, output the block below
-(`<kind>` is `comment` or `review`) and end this URL (`Not in this PR`):
-
-```text
-The fetched <kind> does not belong to the requested PR.
-Expected: <expected_url>
-Got:      <pull_request_url>
-```
+`https://api.github.com/repos/{owner}/{repo}/pulls/{pull_number}`. If not, report both URLs and
+end this URL (`Not in this PR`).
 
 #### If `review_comment`
 
@@ -333,27 +335,23 @@ later commit. If so, note this in its evaluation reasoning.
 
 ### Step 7 — Evaluate validity
 
-Evaluate **every item independently** against the code and project conventions, producing a
-separate verdict per item. Consider:
+Evaluate **every item independently** — is its claim true of the code it points at (a line
+comment: its lines; a review body: the PR diff or the files it names), and is the change it asks
+for worth making? A vague review body that only asks questions may need no code change. Beyond
+that, hold each item to:
 
-1. **Accuracy** — Is the factual claim correct? (e.g., a reported bug must actually exist)
-2. **Relevance** — Does the item apply to the code at the stated location?
-   - Line-comment item: the specific line(s).
-   - Review-body item: the overall PR diff (or the specific files/areas explicitly named in the body).
-3. **Constructiveness** — Does it clearly identify a problem or suggest a valid improvement?
-   - Review-body item: if the body is vague or only asks questions without requesting changes, the evaluation may conclude that no code change is required.
-4. **Project conventions** — Does it align with the project's documented rules (check `.claude/CLAUDE.md` and `docs/*.md`)?
-5. **Language / library / framework / external-service correctness** — When the item concerns usage
+1. **Project conventions** — Does it align with the project's documented rules (check `.claude/CLAUDE.md` and `docs/*.md`)?
+2. **Language / library / framework / external-service correctness** — When the item concerns usage
    of a language runtime, library, framework, or external service (e.g., REST API, cloud SDK),
    verify the claim against the **official documentation of the exact version the project uses**.
    Prefer official docs (API reference, language spec, release notes, vendor API docs) over blog
    posts or Stack Overflow. If the docs do not cover the point, inspect the source code or make a
    controlled test request directly. Do not rely on memory or general assumptions.
-6. **Regression / security / data-integrity risk** — If the item proposes or implies a code change, consider whether adopting it could break existing behavior (regression), weaken security boundaries, or corrupt data. Focus especially on:
+3. **Regression / security / data-integrity risk** — If the item proposes or implies a code change, consider whether adopting it could break existing behavior (regression), weaken security boundaries, or corrupt data. Focus especially on:
    - **Security**: authorization checks, input validation, secrets handling, injection vectors, and race conditions (e.g., TOCTOU).
    - **Data integrity**: transaction boundaries, unique / foreign-key constraints, merge semantics (`DatabaseMerger`, `MergeSql`, `SyncRepository`), FTS index consistency (`articles_fts` lifetime rules), and logical-deletion timestamps.
    - Verify the proposal does not violate documented critical constraints (e.g., `.claude/CLAUDE.md` "Critical constraints", `docs/sync-architecture.md`).
-7. **Likelihood is not a verdict** — An item reporting a reachable failure path or race is not Invalid, or only Partially Valid, because its window is narrow or it "practically never happens" (`.claude/CLAUDE.md` "Error handling and race conditions"). Judge whether the interleaving or failure is reachable, not how often.
+4. **Likelihood is not a verdict** — An item reporting a reachable failure path or race is not Invalid, or only Partially Valid, because its window is narrow or it "practically never happens" (`.claude/CLAUDE.md` "Error handling and race conditions"). Judge whether the interleaving or failure is reachable, not how often.
 
 A review-body item is evaluated only for what it raises **beyond** the review's line-comment
 items. If everything it says is already covered by them, its verdict is **No action needed —
@@ -376,24 +374,36 @@ per-item detail block:
 [Your analysis. Cite specific lines or docs where applicable.]
 ```
 
-#### Confirming Medium / Low confidence with temporary instrumentation
+#### Confirming Medium / Low confidence
 
 Any item whose Confidence is **Medium** or **Low** — whatever its Validity, so an Invalid
 verdict is not dismissed on a guess either — must be backed by evidence that directly
-observes the claim before its verdict is final. Gather it, and handle any temporary code,
-per `.claude/etc/temporary-instrumentation.md` (read it before inserting anything); it keeps
-Step 8's clean-tree guard intact by requiring every probe to be removed first.
+observes the claim before its verdict is final. The fork phase is read-only: it inserts no
+temporary code and creates no test files, so start with code-trace confirmation. An item still
+at Medium or Low after that is marked **Awaiting evidence**: its Reasoning records the evidence
+that would settle it — what to observe, and where. The 8.5 hand-off has the `implementer` agent
+gather and judge it per `.claude/etc/temporary-instrumentation.md` before plan approval, so
+evidence that refutes the item keeps it out of the plan.
 
-- **Where the outcome goes**: update the item's Validity / Confidence and record the evidence
-  (what was inserted, what was observed, any mock and why it does not affect the conclusion —
-  or why the comment cannot be observed at runtime) in its Reasoning.
-- **A reproducing test** is temporary at this stage and is removed with the other probes; if
-  it would serve as the fix's test, include it in that item's section of the Step 8 plan.
-- **Unconfirmed** (`.claude/etc/temporary-instrumentation.md` §2): the item's Next action is
-  **No action needed**, its Reasoning records what was tried, and its reviewer reply (8.2) says
-  the point could not be confirmed and what evidence would settle it.
+- **Where the outcome goes**: the `implementer` agent the 8.5 hand-off dispatches gathers and
+  judges the evidence; the main conversation records its reported evidence (what was inserted,
+  what was observed, any mock and why it does not affect the conclusion — or why the comment
+  cannot be observed at runtime) and verdict in the item's Reasoning, and updates Validity /
+  Confidence from it. The main conversation never judges the evidence itself, since this skill
+  does not pin its model.
+- **A reproducing test** written while gathering evidence is temporary and is removed with the
+  other probes; if it would serve as the fix's test, the item's plan section says so.
+- **Outcomes** — the evidence **confirms** the item → Fix & commit, except an item recorded
+  Invalid above: the evidence shows its claim holds, not that the change is worth making, so the
+  8.5 hand-off asks the user with `AskUserQuestion` — giving its Invalid grounds (from its
+  Reasoning), the evidence and a recommendation — whether to adopt it; adopted → Fix & commit,
+  declined → **No action needed**, its reviewer reply (8.2) saying why no change is being made;
+  **refutes** it → **No action needed**; **neither confirms nor refutes** it
+  (`.claude/etc/temporary-instrumentation.md` §2) → **No action needed** (unconfirmed), its
+  Reasoning recording what was tried, and its reviewer reply (8.2) saying the point could not be
+  confirmed and what evidence would settle it.
 
-### Step 8 — Take action
+### Step 8 — Take action (fork prepares the report and plan; main conversation approves and implements)
 
 Every URL goes through the same steps below, whether it has one item or many.
 
@@ -408,9 +418,10 @@ row per item, in item order:
 - **Comment URL** — for a line-comment item, its `html_url` (fall back to `path`:`line` /
   `original_line` if missing); for a review-body item, the `pullrequestreview-...` URL.
 - **Finding summary** — a concise one-line paraphrase (not a verbatim quote) of the item's point.
-- **Validity** / **Confidence** — that item's Step 7 Validity / Confidence.
-- **Next action** — **Fix & commit** (Valid/Partially Valid + code change needed) or
-  **No action needed**.
+- **Validity** / **Confidence** — that item's Step 7 Validity / Confidence (provisional for an
+  item awaiting evidence).
+- **Next action** — **Fix & commit** (Valid/Partially Valid + code change needed),
+  **Awaiting evidence** (Step 7) or **No action needed**.
 
 This table is a preview; 8.7 reports what actually happened to each item.
 
@@ -420,17 +431,56 @@ Right after the table, print every item's Step 7 detail block in item order, so 
 is visible before the plan is approved; they are not printed again during execution.
 
 Directly after the detail block, output a suggested reply for the reviewer as a fenced
-```markdown``` code block the user can copy into GitHub — this skill never posts it — for:
+```markdown``` code block the user can copy into GitHub — this skill never posts it — for every
+**No action needed** item, except a review body covered by the line comments: why no change is
+being made.
 
-- every **No action needed** item, except a review body covered by the line comments: why no
-  change is being made;
-- every **Partially Valid** item marked **Fix & commit**: which part is being fixed and why the
-  rest is left as-is.
+A **Fix & commit** item — Partially Valid included — gets no reply here: until its plan is
+approved and its fix verified and committed, a reply promising the change could turn out false.
+An item **Awaiting evidence** gets none either: its verdict is not final. Each such item's reply
+is drafted in this form **exactly once**, when its outcome is known (the 8.5 hand-off says where):
 
-Compose it from the Step 7 Reasoning as plain, polite prose for a public PR reply (no internal
-labels like "Confidence: Low"), opening with a brief nod to what the item pointed out. Write it
-in the language of the reviewer's own `body`; if that cannot be confidently identified, use
-English.
+- refuted or unconfirmed by the evidence (`No action needed`) — when the evidence settles it: why
+  no change is being made, or that the point could not be confirmed and what would settle it
+  (Step 7); confirmed, the item becomes Fix & commit and follows the points below — an item Step 7
+  recorded Invalid only once the user adopts it, and declined (`No action needed`) it gets its
+  reply, why no change is being made, at that decision;
+- `Committed <sha>` — at the end of the URL's run, after its last Fix & commit item, when a
+  branch or HEAD mismatch stops the run, or when the post-update branch and HEAD check stops it
+  and its commit is still contained in the confirmed branch (§4 step 5's containment check):
+  what was changed;
+- `Commit not on branch <sha>` — when the run stops: the commit was created but the confirmed
+  branch no longer contains it (another process reset or deleted the branch after `update-ref`
+  succeeded) — write the commit's SHA and the branch's state as two separate facts, and do not
+  say the change is included;
+- `Verification failed: <reason>` — at the failure: the change was attempted but is not included
+  yet and remains under consideration;
+- `Branch mismatch` — when the run stops: the same as for `Verification failed`;
+- `Not processed: run stopped` — when the run stops: no change was attempted for it and it
+  remains planned;
+- `Staged diff empty` / `Staged diff has unrelated changes` / `Commit failed` — when the run
+  stops: the same as for `Verification failed`, stating the actual stop reason — for `Staged
+  diff empty` that nothing of the item's changes was staged, for `Staged diff has unrelated
+  changes` that edits beyond the item got into the staged tree, for `Commit failed` that the
+  commit could not be created;
+- `Plan rejected` — at the rejection: it is not being addressed this time;
+- `Working tree not clean` at the check right before the first edit — at that stop: it is not
+  being addressed this time and is not included yet.
+
+No reply is drafted for a Fix & commit or Awaiting evidence item when the URL ends before any
+item is applied — `Working tree not clean` at 8.4 or at the checks before or right after
+gathering evidence, `Needs checkout alignment` at the 8.5 hand-off's checkout-identity checks
+before or right after gathering evidence, `Needs checkout alignment` or `PR head moved` at its
+pre-implementation checks, or a stale plan sent back for a re-run: a re-run evaluates those items
+again and drafts their replies then. The stop says so, and so does the closing summary (8.7).
+A URL that ends before Step 7 has no evaluated item, so it drafts no reply at all.
+
+A Partially Valid item's reply also says which part was left alone and why.
+
+Compose it from the Step 7 Reasoning (and the item's outcome, once known) as plain, polite
+prose for a public PR reply (no internal labels like "Confidence: Low"), opening with a brief nod
+to what the item pointed out. Write it in the language of the reviewer's own `body`; if that
+cannot be confidently identified, use English.
 
 **Every suggested reply is paired with the URL it answers** — never output a reply block on its
 own. Put a `**Reply to**: <url>` line directly above the code block, where `<url>` is the item's
@@ -448,23 +498,7 @@ holds):
   the reply's language: `In reply to <url>:` in English, `<url> への返信です：` in Japanese, and an
   equally natural lead-in for any other language.
 
-For example:
-
-````markdown
-**Reply to**: https://github.com/<owner>/<repo>/pull/<number>#discussion_r<id>
-
-```markdown
-Thanks for the review. After checking, I've concluded no change is needed here because 〈reason〉.
-```
-````
-
-````markdown
-**Reply to**: https://github.com/<owner>/<repo>/pull/<number>#discussion_r<id>
-
-```markdown
-ご指摘ありがとうございます。確認した結果、〈理由〉のため、現状のコードに変更は不要と判断しました。
-```
-````
+For example, for a review-body item:
 
 ````markdown
 **Reply to**: https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<id>
@@ -472,88 +506,224 @@ Thanks for the review. After checking, I've concluded no change is needed here b
 ```markdown
 In reply to https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<id>:
 
-Thanks for the review. 〈Which part is being fixed, and why the rest is left as-is.〉
+Thanks for the review. 〈Why no change is being made.〉
 ```
 ````
 
 #### 8.3 — Nothing to fix
 
-If no item is **Fix & commit**, output the line below and end this URL
-(`No implementation plan needed`):
-
-```text
-No implementation plan is needed.
-```
+If no item is **Fix & commit** or **Awaiting evidence**, say so and end this URL
+(`No implementation plan needed`).
 
 #### 8.4 — Guards
 
 Before planning anything:
 
-1. Check `git status --porcelain`. If it prints anything, warn and end this URL
-   (`Working tree not clean`) — a failed-verification revert (8.6)
+1. Check `git status --porcelain`. If it prints anything, warn, draft no reply (8.2), and end
+   this URL (`Working tree not clean`) — a failed-verification revert (8.6)
    must never be able to destroy pre-existing uncommitted work in the same file. A clean result
    here is the baseline for 8.6's re-check.
 
-#### 8.5 — Plan, refine, approve
+#### 8.5 — Plan and hand-off (fork writes the file; main conversation approves and implements)
 
-1. Call `EnterPlanMode`.
-2. Explore the codebase to understand the surrounding architecture of every **Fix & commit** item.
-3. Write the plan to `~/.claude/plans/evaluate-review-{id}.md` (`{id}` = the URL's trailing
-   numeric ID) with:
+The fork phase performs only the planning write; approval and execution are left to the main
+conversation.
+
+1. Write the plan to `~/.claude/plans/evaluate-review-{id}-{run_id}.md` (`{id}` = the URL's
+   trailing numeric ID; `{run_id}` is a random token the fork generates when it writes the file;
+   if the path already exists, it regenerates the token rather than overwriting — a bare
+   timestamp would not close the collision, since two runs can write within the same
+   millisecond), so two sessions evaluating the same review comment never share a file. The fork
+   passes the resulting full path through the hand-off block below, so the main conversation and
+   the hand-off's `refine-plan` step use that passed path instead of re-deriving the name from
+   the ID. The plan holds:
    - **Context** — what the review pointed out and why it matters.
    - **One section per Fix & commit item**, in item order, each with:
      - **Files to modify** — exact file paths (a review-body item may span several files)
+     - **Premise files** — the files to modify plus every file the item's Reasoning cites, as
+       exact repo-relative paths; the hand-off's staleness test (step 2) checks this list. When
+       the item's Reasoning rests on something not existing ("no doc covers X", "no test for
+       Y"), it also lists every directory searched, repo-relative with a trailing `/` (`./` for
+       a repo-wide search) — a file added later cannot be listed by its own path
      - **Changes** — concrete, line-level actions
      - **Verification** — the tests, build targets and manual checks that confirm this item.
-       For an item whose evidence came from Step 7's temporary instrumentation and whose effect
-       is measurable, add "re-measure per 8.6".
+       For an item whose evidence will come from temporary instrumentation and whose effect is
+       measurable, add "re-measure per 8.6".
+   - **One section per Awaiting evidence item** too, in item order with the others, marked
+     pending that evidence: confirmed, it proceeds like a Fix & commit item — an item Step 7
+     recorded Invalid only once the user adopts it, its section dropped if declined
+     (`No action needed`); refuted (`No action needed`) or unconfirmed (`No action needed`,
+     unconfirmed), its section is dropped. Its **Premise files** line, defined as above, also
+     lists every file its evidence would observe.
    - **Commit Strategy** — one commit per item, in item order, per
      `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
-4. Invoke the `refine-plan` skill with the plan file path as its argument, and resolve any
-   question it asks before proceeding.
-5. Call `ExitPlanMode` to submit the refined plan for user approval. This approval is the
-   whole URL's one-time run confirmation (`.claude/etc/per-item-commit.md` §1). If the user rejects it, implement nothing, commit nothing, and end this URL
-   (`Plan rejected`); revise the plan instead if the user asks for changes.
+2. Append a **hand-off block** that tells the main conversation exactly what to do. It runs
+   the **checkout-identity check** at three points — before gathering evidence, right after
+   gathering it, and before the first edit — with or without `--continue-unaligned`. The check
+   passes only when all of these hold:
+   - the current branch is the branch Step 3.2 printed or — only when that branch is a version
+     branch (`v*`) — the feature branch an earlier URL of this run created with `/feature-branch`
+     before its first commit (`.claude/etc/per-item-commit.md` §4); the main conversation records
+     that branch's name when it creates it;
+   - HEAD is the evaluated HEAD Step 3.2 printed, or descends from it
+     (`git merge-base --is-ancestor <evaluated HEAD> HEAD`) and every commit in
+     `git rev-list <evaluated HEAD>..HEAD` is one this run committed (its `Committed <sha>`
+     outcomes, an earlier URL's included);
+   - unless Step 3.3 skipped the ancestry check under `--continue-unaligned`,
+     `git merge-base --is-ancestor <PR head> HEAD` succeeds, with the `PR head` SHA Step 3.1
+     printed.
+
+   Commits this run made pass it; a commit by another process or the user, a reset that discarded
+   the evaluated commit, or a branch switch fails it — the verdicts then rest on a tree that is
+   gone. On failure, commit nothing, draft no reply (8.2), and end this URL
+   (`Needs checkout alignment`).
+
+   The hand-off block's steps:
+   - If an earlier URL of this run has already committed fixes, run
+     `git diff --name-only --no-renames <evaluated HEAD> HEAD`, with the evaluated HEAD Step 3.2
+     printed (`--no-renames` so a renamed file lists its old path too). A listed path matches a
+     **Premise files** entry ending in `/` when it lies under that directory (`./` matches every
+     path), and any other entry only when equal. If any listed path matches an entry in any
+     section's **Premise files**, the plan is stale: do not approve it; re-run
+     `/evaluate-review` for this URL alone instead, drafting no reply for this pass's items (8.2).
+     No overlap → continue. The test needs no judgment, so it may run in the main conversation,
+     whose model this skill does not pin (`audit-claude-config`'s "Pin coverage after a
+     hand-off"); an overlap that turns out harmless — a broad directory entry included — costs
+     only a re-evaluation by the pinned fork.
+   - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
+     clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
+     `Working tree not clean`), and run the checkout-identity check, so evidence is never
+     gathered on another tree. If it passes, check that the HEAD reflog has entries: when
+     `git reflog show HEAD | wc -l` prints 0 (the reflog is disabled or missing), the run cannot
+     prove that no branch round trip happens while gathering, so treat it as a failure of that
+     check — say why, commit nothing, draft no reply (8.2), and end this URL
+     (`Needs checkout alignment`) before gathering. Otherwise record the HEAD reflog digest and
+     print it, so it stays in the transcript:
+     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`. Also
+     create a marker file at a fresh path in the session scratchpad (`touch "$marker"`) and print
+     its path; the third check below compares modification times against it. Then delegate
+     gathering and judging each such item's evidence to the `implementer` agent,
+     passing the item's claim, its Reasoning, the evidence Step 7 recorded to observe,
+     `.claude/etc/temporary-instrumentation.md`, and this instruction: remove every probe, then
+     return what was inserted and what was observed (any mock, what it replaced, and why it does
+     not affect the conclusion), every path it created, edited or deleted (probes, reproducing
+     tests), repo-relative, and a verdict — confirms, refutes or neither. When a manual run
+     is needed (that file's §1), the agent returns the steps; ask the user for the result with
+     `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
+     Then, before applying any verdict, check the tree three times:
+     - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
+       reply (8.2), and leave the changes as they are — never revert them: they may be the user's
+       edits or a probe the agent left behind, which the user should inspect. End this URL
+       (`Working tree not clean`) and re-run once the tree is clean.
+     - Run the checkout-identity check again, and confirm the HEAD reflog digest, recomputed
+       with the same command, equals the one recorded before gathering — a manual run leaves time
+       for a reset or a switch to another clean branch, which the status check alone does not
+       catch, and a round trip (switch away, run there, switch back) leaves the branch, HEAD and
+       the PR-head ancestry unchanged but still appends HEAD reflog entries. (A digest, not an
+       entry count: reflog expiry during gathering could remove as many entries as a round trip
+       adds; with the digest, expiry only causes a safe stop.) The digest sees only this checkout:
+       a run the user makes in another checkout is outside what this skill can observe. Nor can
+       the marker check below tell an edit to a file the `implementer` itself probed from its own,
+       and a manual run's result is the user's own report (edits the user makes during it are
+       theirs). Likewise it cannot see a transient file another process creates and deletes in a
+       directory holding a path the `implementer` reported: that directory is excluded, and the
+       exclusion cannot be narrowed, since the agent's own Edit/Write replaces a file atomically
+       and bumps its directory's mtime even for an in-place probe edit. A real fix would need
+       filesystem event monitoring (no portable tool installed by default) or an isolated
+       checkout (not adopted, see the marker check below). If the identity check or the digest
+       comparison fails, commit nothing, draft no reply (8.2), and end this URL
+       (`Needs checkout alignment`).
+     - List the tracked files, and the directories holding tracked files, modified after the
+       marker — another process or session in this checkout can edit a tracked file, run
+       something and restore it, leaving the status, HEAD and the digest unchanged, and a
+       directory's mtime also catches a transient file created and deleted in it:
+
+       ```bash
+       git ls-files -z | MARKER="$marker" xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$MARKER"; done' _
+       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | MARKER="$marker" xargs -0 sh -c 'for d; do find "$d" -prune -newer "$MARKER"; done' _
+       ```
+
+       The marker reaches `sh -c` through `MARKER`, never as a positional parameter: skill
+       loading replaces positional parameters in this text with the skill's arguments. They print
+       `./`-prefixed paths (the repository root as `./.`). Remove from the output the
+       paths the `implementer` reported and their parent directories (the root for a top-level
+       file). If anything is left, commit nothing, draft no reply (8.2), and end this URL
+       (`Working tree not clean`) naming those paths, leaving the tree as it is, as for the
+       status check. (Gathering in an isolated checkout instead was not adopted: a fresh worktree
+       lacks the gitignored `local.properties` — cloud API keys, see `docs/build.md` — and
+       `appleApp/Local.xcconfig`, so the evidence would describe a different build.)
+
+     Only then apply the verdict (Step 7's outcomes). Drop the plan section of a refuted or
+     unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
+     evidence confirmed, ask the user now whether to adopt it, per Step 7's outcomes; drop a
+     declined item's plan section and draft its reviewer reply in 8.2's form. If no section
+     remains, end this URL (`No implementation plan needed`).
+   - First, outside plan mode, refine the plan through the Agent tool with `model: "opus"` and
+     `effort: "medium"`: a general-purpose agent told to invoke the `refine-plan` skill with the
+     hand-off-carried plan file path as its argument. Refining is judgment-bearing, so the pin
+     must cover it, and
+     a skill's own `model:` does not apply when Claude invokes it. When the agent returns a
+     blocking question, ask the user with `AskUserQuestion` and pass the answer back to the same
+     agent with `SendMessage`; repeat until it reports convergence. Then call `EnterPlanMode` and
+     `ExitPlanMode` to submit the refined plan for user approval. This approval is the whole
+     URL's one-time run confirmation (`.claude/etc/per-item-commit.md` §1). If the user rejects it, implement
+     nothing, commit nothing, draft each Fix & commit item's reply (8.2), and end this URL
+     (`Plan rejected`).
+   - Right before the first edit, re-run `git status --porcelain` and confirm it still matches
+     8.4's clean baseline. If it no longer does, commit nothing, draft each Fix & commit item's
+     reply (8.2), and end this URL (`Working tree not clean`).
+   - Re-fetch the PR head with
+     `gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'` and compare it with the
+     `PR head` SHA Step 3.1 printed. Never re-bind it from the API here: that returns the new
+     head, and the comparison would always pass.
+     - **Same SHA** → run the checkout-identity check (above). Plan approval leaves time for a
+       commit, a reset or a branch switch, and a switch can leave the PR head an ancestor of HEAD
+       while the current branch is wrong, so the status check alone is not enough.
+     - **Different SHA, but the fetched SHA is already in HEAD** (`git merge-base --is-ancestor <sha> HEAD`)
+       → run the checkout-identity check (above); if it passes, continue.
+     - **Otherwise** → commit nothing and end this URL (`PR head moved`).
+
+     Whichever of these checks ends this URL, draft no reply (8.2).
+   - For each **Fix & commit** item, in item order (one item's failure never stops the rest,
+     except a run-ending stop of `.claude/etc/per-item-commit.md` §4 ("Run-ending stops"),
+     which ends the run: `Branch mismatch` for the item whose changes the stop left uncommitted (a step 2 mismatch, or step 5's failed
+     compare-and-swap), `Commit failed: <reason>` for step 5's failed
+     `git commit-tree`, `Staged diff empty` for step 5's empty staged diff, `Staged diff has
+     unrelated changes` for a staged diff holding unrelated changes, `Committed <sha>` for the
+     item the post-update branch and HEAD check stopped the run on when its commit is still
+     contained in the confirmed branch (§4 step 5's containment check), `Commit not on branch
+     <sha>` when that check found the confirmed branch no longer contains it — another process
+     reset or deleted the branch after `update-ref` succeeded —, `Not processed: run stopped`
+     for the ones after the stop;
+     when the run stops, draft each of those items' reply (8.2)):
+     implement that item's section of the approved plan, verify per
+     `.claude/etc/per-item-commit.md` §2 (re-measuring first when the plan says so, which the
+     `implementer` agent does: it measures, judges whether the improvement is real, removes the
+     measurement code and reports the figures and its verdict, which the main conversation acts
+     on), and commit
+     per `.claude/etc/per-item-commit.md` §4. On failure, revert per
+     `.claude/etc/per-item-commit.md` §3, record `Verification failed: <reason>`, and draft the
+     item's reply (8.2).
+   - When the run ends — after the last Fix & commit item, or when a branch or HEAD mismatch stops
+     it — draft the reply (8.2) for each item committed in this run.
+   - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
+     agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
+     though the main conversation's model is not pinned by this skill.
 
 #### 8.6 — Fix, verify, commit each item
 
-Approval can take an unbounded time, so right before the first edit re-run
-`git status --porcelain` and confirm it still matches 8.4's clean baseline. If it no longer
-does, commit nothing and end this URL (`Working tree not clean`).
-
-The PR can also gain commits during that wait. Re-fetch its head with
-`gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'` and compare it with the
-`PR head` SHA Step 3.1 printed (a hex SHA, so it is written into the command directly). Never
-re-bind it from the API here: that returns the new head, and the comparison would always pass.
-
-- **Same SHA**, or the fetched SHA is already in HEAD (`git merge-base --is-ancestor <sha> HEAD`,
-  e.g. it was pushed from this checkout) → continue. If Step 3.1 printed no head SHA, only the
-  ancestor check applies.
-- **Otherwise** → commit nothing and end this URL (`PR head moved`): the new commits may already
-  change what was evaluated and planned, so tell the user to bring the checkout up to the PR head
-  and re-run.
-- **The request fails** → warn, as Step 3.1 does, and continue.
-
-Then, for each **Fix & commit** item, in item order (one item's failure never stops the rest):
-
-1. Implement that item's section of the approved plan — that item only — following the repo's
-   standing constraints (`.claude/CLAUDE.md`, `docs/testing.md` — including adding/updating
-   tests where constraint #7 applies).
-2. Verify per `.claude/etc/per-item-commit.md` §2. When the plan says to re-measure, do that
-   first: re-insert Step 7's measurement and check the effect, then remove it and confirm a fresh
-   `.claude/etc/temporary-instrumentation.md` §4 snapshot matches the fix-only one taken before
-   re-inserting it. Then run the item's planned Verification — at minimum `./gradlew build` (or
-   the narrowest relevant test target, e.g. `:shared:desktopTest --tests "..."` /
-   `:composeApp:desktopTest --tests "..."`, when that clearly covers the change).
-3. On failure (including a re-measurement that does not confirm the effect), revert the item per
-   `.claude/etc/per-item-commit.md` §3 and record `Verification failed: <reason>`.
-4. On success, commit per `.claude/etc/per-item-commit.md` §4, e.g.
-   `fix(sync): correct rev comparison for Google Drive`.
+**Executed in the main conversation** per the hand-off block from 8.5.
 
 #### 8.7 — Closing summary
 
-Output a short summary listing, for each item (its Comment URL), its verdict and its item
-outcome from the Outcomes table.
+**Executed in the main conversation** after 8.6. Output a short summary listing, for each item
+(its Comment URL), its verdict and its item outcome from the Outcomes table. Every reply has
+already been drafted at the point 8.2 assigns it; the summary drafts none of its own.
+
+A URL that ends at one of 8.2's stops before any item is applied gets this summary where it
+ends — in the fork at 8.4 — listing each item's verdict and, for its Fix & commit and Awaiting
+evidence items, the URL's outcome and that they got no reply because a re-run evaluates them
+again.
 
 #### Multiple top-level URLs
 

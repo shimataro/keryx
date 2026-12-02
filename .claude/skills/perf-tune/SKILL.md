@@ -1,15 +1,41 @@
 ---
 name: perf-tune
 description: Measurement-driven performance work on the Keryx source — reduce total work (CPU / SQL / IO / allocation), improve perceived speed (show what's ready, report progress, optimistic display), and fix concurrency/scheduling — while never weakening security, data integrity, or observable behavior. After a one-time gate approval (bulk for Green/Yellow, individual for each Red), each approved item is measured, verified, and committed independently (one commit per item) with no further per-item confirmation. Invoke explicitly with /perf-tune (optionally /perf-tune <path>), or when asked to "make it faster", "optimize performance", "speed up startup", "reduce memory", or "the app feels slow".
+model: opus
+effort: medium
+context: fork
 ---
 
 # Perf Tune
 
 > This skill involves **high-accuracy judgments** — interpreting measurements, and
 > deciding whether a change trades away durability, security, or observable behavior.
-> **Run it in an opus session.** Skills inherit the caller session's model and cannot
-> pin one in frontmatter, so verify the session model is opus before executing;
-> if it is not, tell the user and ask whether to continue.
+> It runs in a forked subagent context, whose frontmatter pins `model: opus` at `effort: medium`
+> for the fork phase — the baseline, the measurements, the candidate inventory and the mandatory
+> review gate. The approved items are applied in the main conversation on the session's model,
+> which this frontmatter does not pin: each item's change is delegated to the opus-pinned
+> `implementer` agent and its tests to the opus-pinned `test-writer` agent, and the Step 3 and
+> Step 8 reviews dispatch the `review-*` agents, each pinned by its own frontmatter. Each item's
+> re-measurement — measuring and judging whether the improvement is real — is delegated to
+> `implementer` too, and so is the Step 7 doc fix that rides along with an item. Verification,
+> reverts and commit decisions stay in the main conversation.
+>
+> **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
+> `ExitPlanMode` from this subagent, so the fork phase runs **Steps 1–3** only: it establishes a
+> green baseline, measures, inventories candidates, tiers them, runs the mandatory Yellow/Red
+> review gate and returns a tiered candidate list plus an application plan as one report. **The
+> Step 4 approval gate and Steps 5–8 (apply, test, docs, constraint review) run in the main
+> conversation** after it receives the report, following the hand-off instructions at the end of
+> the fork's output.
+
+> **Default scope is a starting point.** When `/perf-tune` is invoked without a path argument, the
+> fork phase sweeps the default scope listed below. That sweep is a proposal. If the main
+> conversation has already agreed on a target that maps to a path, it is passed as the skill
+> argument so the fork phase inventories exactly that path. A target that maps to no path (e.g.
+> startup speed, how one screen feels) cannot narrow the fork's sweep, so the main conversation
+> applies it at the Step 4 gate instead: candidates outside the agreed target are marked as such
+> and left out of the approval by default. An agreed target is never silently widened back to the
+> default.
 
 Make Keryx faster **without ever trading away durability, security, or observable
 behavior**. Every change must be justified by a measurement taken before it, and
@@ -257,31 +283,46 @@ headroom:
 
 ## Steps
 
-### Step 1 — Establish a green baseline
+### Step 1 — Establish a green baseline (fork)
 
 Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would
 contaminate the baseline below and risk an unrelated file getting swept into
-(or clobbered by a revert during) a later item's commit. Then run the tests —
+(or clobbered by a revert during) a later item's commit. Right after that check,
+**before running anything**, note the current commit (`git rev-parse HEAD`) and the
+current branch (`git branch --show-current`). Then run the build —
 or invoke the **`build` skill**:
 
 ```bash
-./gradlew :shared:desktopTest :composeApp:desktopTest
+./gradlew build
 ```
 
+This is the same command Step 5 verifies each item with: it compiles every source set,
+the Android ones included, and runs the desktop tests, so a failure that predates the run —
+an Android compile error included — stops it here as a red baseline instead of reverting
+every item.
 Record the baseline **from this run itself**: both the passing count and the set
-of test identities (class + method) from the reports of **both** modules —
+of test identities (class + method) from the `desktopTest` reports of **both** modules —
 `shared/build/test-results/desktopTest/*.xml` and
 `composeApp/build/test-results/desktopTest/*.xml` (or the HTML reports under each
 module's `build/reports/tests/desktopTest/`). Do not take a count from any doc.
-If the baseline is **red**, stop and report — never optimize on top of failing
-tests.
+If the baseline is **red** — a failing test or a build error — stop and report; never
+optimize on top of a failing build.
 
-Also capture the branch's current commit as `BASE_SHA` (`git rev-parse
-HEAD`) — Step 8 needs it to review the accumulated per-item commits, since
-by then the working tree itself will be clean.
+Once the build has finished, re-check: `git status --porcelain` must still print
+nothing, and `git rev-parse HEAD` and `git branch --show-current` must still equal
+what was noted before the run. If any differs, the baseline does not belong to one
+commit — stop and report it as not established. Otherwise record the noted commit
+as `BASE_SHA` — Step 8 needs it to review the accumulated per-item commits, since
+by then the working tree itself will be clean — and the noted branch as
+`BASE_BRANCH`. `BASE_BRANCH` is the **run's branch** of
+`.claude/etc/per-item-commit.md` §1 (the branch the run starts on): §4 step 2 checks
+it before each commit until §4 step 3's `/feature-branch` (run only when
+`BASE_BRANCH` is `v*`) creates a branch, and that created feature branch alone from
+then on. Step 2 measures
+on this same commit and re-checks it once more at its end.
 
-### Step 2 — Measure (never guess)
+### Step 2 — Measure (never guess) (fork)
 
 Each axis has its own method.
 
@@ -298,23 +339,13 @@ Each axis has its own method.
   sampling discipline as the CPU/memory axis below (warm-up, several samples,
   median plus spread) — before proposing an SQL candidate. Where the CLI is
   unavailable, use a throwaway JDBC connection.
-- **Axis 1, CPU / memory** — write disposable seeding code under the scratch
-  directory and run the **same seeded workload** before and after, with warm-up
-  runs to let the JIT settle, several repeated samples, and a reported **median
-  plus spread** — a single before/after timing lets JIT / GC / scheduler noise
-  pass the gate. Wall-clock time measures **elapsed** time, not CPU work — and
-  neither reflects memory or allocation; when the claimed win is allocation or
-  memory rather than speed, measure it **resource-specifically** with an explicit
-  allocation/heap delta in that same disposable code (e.g. `System.gc()` +
-  `Runtime.totalMemory() - Runtime.freeMemory()` sampled before and after — an
-  **approximate retained-heap proxy, not a precise allocation count** — or a real
-  allocation counter such as `com.sun.management.ThreadMXBean.getThreadAllocatedBytes()`,
-  the JDK-specific extension interface rather than the standard
-  `java.lang.management.ThreadMXBean`, and only valid where
-  `isThreadAllocatedMemorySupported()` / `isThreadAllocatedMemoryEnabled()` report
-  it available) — never an unspecified local measurement —
-  this never means adding a profiler dependency or a telemetry service (see the
-  security invariant above). **Call counts are candidate evidence only** (e.g. how
+- **Axis 1, CPU / memory** — run the **same seeded workload** (disposable code
+  under the scratch directory) before and after, with warm-up and enough repeated
+  samples to report a **median plus spread**; a single timing lets JIT / GC /
+  scheduler noise pass the gate. When the claimed win is memory or allocation
+  rather than speed, measure that resource directly and say which measure you used
+  and its limits — elapsed time does not show it. Never add a profiler dependency
+  or a telemetry service (see the security invariant above). **Call counts are candidate evidence only** (e.g. how
   many `Ksoup.parse` calls N articles cost): reading the code establishes how often
   something runs, never whether CPU, memory, or allocation cost improved, so a count
   ranks a candidate in Step 3 but is never the before/after evidence. For work moved
@@ -354,34 +385,91 @@ here in Step 2 is removed like any other probe; Step 5 adds the test back as par
 of the change, without the `TEMP-INSTRUMENTATION` marker, keeps it through Step
 5's measurement cleanup, and commits it with the item.
 
-### Step 3 — Inventory, tier, and gate the candidates
+**When the measurements are done** and every probe is removed, repeat Step 1's
+re-check against `BASE_SHA` and `BASE_BRANCH`: a clean `git status --porcelain`,
+the same branch, the same HEAD. If any differs, the measurements do not rest on
+`BASE_SHA` — stop and report the baseline as not established. These figures are
+the proposal and ranking evidence for Steps 3–4, taken at `BASE_SHA`; Step 5
+re-baselines each item immediately before its change, because earlier items'
+commits can shift what the same measurement observes.
+
+### Step 3 — Inventory, tier, and gate the candidates (fork)
 
 Label each candidate with its axis and its Green/Yellow/Red tier, then prioritize
 by benefit ÷ risk. Every Red carries its integrity and sync-compatibility impact.
 Every axis-2 candidate states **both sides of the trade**.
 
 **Mandatory gate for Yellow/Red candidates.** If the tiered list contains any Yellow
-or Red item, launch **`review-architecture`**, **`review-data-integrity`**,
-**`review-sync-merge`**, **`review-concurrency`**, **`review-security`**, and
-**`review-state-consistency`** in one message, in parallel, scoped to the files/areas
-those candidates touch — this must complete before Step 4. It is not optional, unlike
-a Green-only list: Green is integrity-irrelevant by this file's own tier definition
-(see "Risk tiers" above), so a candidate set with no Yellow/Red item skips this gate
-entirely. Do **not** call `review-performance` — you are the performance analysis;
-what you need from review is whether the ground you are about to touch is
-load-bearing. `review-state-consistency` is on the list because narrowing a query,
-memoizing a derived list, or changing a flow's sharing strategy can silently drop
-state the UI is still showing. If any of the six fails to run, do not proceed to
-Step 4: stop, name which perspective is unchecked, and report that the run is blocked
-(never hide a gap — `.claude/etc/review/common.md` §"Never hide a gap").
+or Red item, first write the plan file (see "Fork-phase report" below) — at least the
+sections of the Yellow/Red candidates — so their proposed changes exist. Then launch
+**`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
+**`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
+one message, in parallel. Pass each Yellow/Red candidate's proposed change — its
+location, and its **Files to modify** and **Changes** as the plan file states them — as
+the review target, and tell each specialist that these proposed changes stand in for the
+"changed files" of `.claude/etc/review/common.md` §2: it judges applicability and
+findings against them and the code they would touch, not against the working-tree diff,
+which is empty at this point (Step 2's re-check). This must complete before the report
+is returned. It is not optional, unlike a Green-only list: Green is integrity-irrelevant
+by this file's own tier definition (see "Risk tiers" above), so a candidate set with no
+Yellow/Red item skips this gate entirely. Do **not** call `review-performance` — you are the
+performance analysis; what you need from review is whether the ground you are about
+to touch is load-bearing. `review-state-consistency` is on the list because
+narrowing a query, memoizing a derived list, or changing a flow's sharing strategy
+can silently drop state the UI is still showing. If any of the six fails to run,
+do not return a candidate list: stop, name which perspective is unchecked, and report
+that the run is blocked (never hide a gap — `.claude/etc/review/common.md` §"Never
+hide a gap").
+
+#### Fork-phase report
+
+Return a single report containing:
+- The Step 1 baseline result (pass/fail, passing count, baseline test set).
+- The `BASE_SHA` captured in Step 1 (`git rev-parse HEAD`), for Step 8's
+  `git diff "$BASE_SHA" <last committed sha>` — where `<last committed sha>` is the last
+  `Committed <sha>` this run recorded; skipped when the run recorded no commit. The range
+  ends at the recorded commit because a branch or HEAD mismatch stop can leave `HEAD` on
+  a commit that is not this run's last one (another process's commit, or `BASE_SHA` after
+  a `git reset --keep`). This diff works even if a reset made the commit unreachable from
+  `HEAD`: the object still exists as long as the SHA is recorded. Also capture the
+  `BASE_BRANCH` with the `BASE_SHA`, for Step 5's checks.
+- The tiered, prioritized candidate list. For each candidate: axis, tier, location,
+  measured baseline, suspected win, integrity/sync-compatibility impact (Red only),
+  both sides of the trade (axis-2 only).
+- The mandatory-review gate result (completed or blocked, and which perspectives
+  ran). Every finding the six mandatory reviews produced — each naming the
+  candidate it affects and its severity — passes through unchanged.
+- A plan file written to `~/.claude/plans/perf-tune-{timestamp}.md` (before the
+  mandatory gate when it runs, whose review target it supplies) with:
+  - **Context** — what is being optimized and why.
+  - **One section per candidate**, in priority order, each with:
+    - **Files to modify**
+    - **Changes** — concrete actions
+    - **Measurement method** — the exact axis-appropriate measurement to re-run
+    - **Verification** — tests, build targets, manual checks
+    - **Commit message suggestion**
+  - **Commit Strategy** — one commit per approved item, in priority order, per
+    `.claude/etc/per-item-commit.md` §4, made after that item's verification passes.
+- A **hand-off block** that tells the main conversation exactly what to do (see
+  Steps 4–8 below). The hand-off carries the `BASE_SHA` and `BASE_BRANCH` captured in
+  Step 1 and the mandatory-review findings unchanged, and tells the main conversation to
+  re-check the baseline against that `BASE_SHA` and `BASE_BRANCH` after the Step 4
+  approval, before the first item is applied (Step 5).
 
 ### Step 4 — Confirm scope (the single gate)
 
-Present the tiered, prioritized list and use **`AskUserQuestion`** once to confirm
-the Green and Yellow batches. Take Red items **one at a time**, each with its
-impact stated. Proceed with only what was approved. If the list contains any
-Yellow/Red item, Step 3's mandatory review must have completed first — this gate
-is downstream of that one, not a substitute for it.
+**Executed in the main conversation** per the hand-off block from Step 3.
+
+Present the tiered, prioritized list together with every mandatory-review finding that
+names each candidate, and use **`AskUserQuestion`** once to confirm the Green and Yellow
+batches. Take Red items **one at a time**, each with its impact and every associated
+finding shown. Proceed with only what was approved. If the list contains any Yellow/Red
+item, Step 3's mandatory review must have completed first — this gate is downstream of
+that one, not a substitute for it. A candidate with an unresolved integrity finding is
+not approved unless that finding was shown. If the conversation agreed on a target the fork's
+path scope could not express (see "Default scope is a starting point" above), mark every
+candidate outside that target as such and leave it out of the approval unless the user opts it
+in.
 
 Each of these approvals is also its item's **one-time run confirmation**
 (`.claude/etc/per-item-commit.md` §1): the bulk Green/Yellow approval covers
@@ -390,46 +478,85 @@ item. Step 1's worktree check is the clean baseline.
 
 ### Step 5 — Apply one at a time, verified
 
+**Executed in the main conversation** per the hand-off block from Step 3.
+
+**Before the first item is applied**, re-check the baseline: `git status --porcelain`
+must print nothing, `git branch --show-current` must equal the `BASE_BRANCH` the hand-off
+carries, and `git rev-parse HEAD` must equal its `BASE_SHA`. The measurements, tiers and
+approvals all rest on that commit, and the user may have edited, committed or switched
+branches while the Step 4 gate was open. If any check fails, apply nothing and ask the
+user to re-run `/perf-tune`.
+
+Delegate each item's application to the **`implementer` agent** — its own frontmatter pins
+`model: opus`, which this skill's frontmatter cannot do for the main conversation. One dispatch
+per item covers steps 1–3 below up to the snapshot confirmation: the fresh before-measurement,
+the change, its re-measurement, the judgment of whether the improvement is real, and removing
+the measurement code. The agent returns the before/after figures, its verdict, and the path of
+the change-only §4 snapshot it took. Once step 4 is green and the improvement confirmed, send
+step 6's doc fix to the same agent with `SendMessage`.
+Tell the agent to skip its post-implementation checklist items 2–5: tests come from
+`test-writer` (Step 6), and the main conversation runs the build and test verification below,
+Apple targets included. Items 1, 6 and 7 still apply.
+The main conversation does not interpret the measurement itself; it keeps the snapshot
+confirmation and the verification, revert and commit decisions below.
+
 For each approved item:
 
-1. Make one cohesive change.
-2. Re-measure with that axis's method and check whether the improvement is real,
-   then remove the measurement code again (never a test the item keeps — see
-   Step 2) per
-   `.claude/etc/temporary-instrumentation.md` §3–§4 **whatever the outcome** —
-   including when the improvement is not confirmed or the run fails — and confirm
-   a fresh §4 snapshot matches the change-only one taken before re-inserting it,
-   before doing anything else.
-3. Re-run the tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
+1. Measure the item's axis with that axis's Step 2 method on the tree as it
+   stands after any earlier items' commits — probes inserted and removed as in
+   Step 2; this fresh figure is the before the item is judged against
+   (`implementer`).
+2. Make one cohesive change (`implementer`).
+3. Re-measure with that axis's method and judge whether the improvement is real
+   against the fresh before-measurement from step 1 rather than the Step 2
+   figure (`implementer`), then remove the measurement code again (never a test
+   the item keeps — see Step 2) per `.claude/etc/temporary-instrumentation.md`
+   §3–§4 **whatever the outcome** — including when the improvement is not
+   confirmed or the run fails. The main conversation then confirms a fresh §4
+   snapshot matches the change-only one taken before re-inserting it, before
+   doing anything else.
+4. Re-run the build and tests, plus the Apple targets per `.claude/etc/per-item-commit.md` §2:
 
    ```bash
-   ./gradlew :shared:desktopTest :composeApp:desktopTest
+   ./gradlew build
    ```
+
+   `build` compiles every source set — the Android ones too, which the desktop tests never
+   compile — and runs the desktop tests whose reports the Step 1 baseline set is checked
+   against.
 
    The full suite must be green **and the Step 1 baseline set must survive in
    full** — a matching count is not sufficient, since a deleted test can hide
    behind a new one.
-4. If the improvement cannot be measured, the improvement is not confirmed, or
-   the suite goes red, revert the item per `.claude/etc/per-item-commit.md` §3
-   and record the reason for the "How to report" closing summary.
-5. If this item changed something a doc *names* (per Step 7's criteria below),
-   fix the stale doc reference now, **inside this same change**, so it rides
-   along in this item's commit rather than a separate later one.
-6. On success, commit per `.claude/etc/per-item-commit.md` §4, with any doc
-   fix from step 5 riding along, e.g. `perf(data): batch getByFeedAndGuid
-   lookups`.
+5. If the improvement cannot be measured, the improvement is not confirmed (the
+   `implementer` verdict from step 3), or the suite goes red, revert the item per
+   `.claude/etc/per-item-commit.md` §3 and record the reason for the "How to report"
+   closing summary.
+6. If this item changed something a doc *names* (per Step 7's criteria below),
+   the `implementer` fixes the stale doc reference now, **inside this same
+   change**, so it rides along in this item's commit rather than a separate later
+   one.
+7. On success, commit per `.claude/etc/per-item-commit.md` §4 — its step 2
+   checks `BASE_BRANCH` (§1's run's branch) until its step 3's `/feature-branch`
+   (run only when `BASE_BRANCH` is `v*`) creates a branch, and that created
+   feature branch alone from then on — with any doc fix from step 6
+   riding along, e.g. `perf(data): batch getByFeedAndGuid lookups`.
 
 Watch `SchemaTest` / `SyncMergerTest` / `SyncRepositoryTest` especially — a
 failure there means a DB/merge/sync regression slipped in.
 
 ### Step 6 — Tests
 
+**Directed by the main conversation** inline inside Step 5's loop; the tests are written by the
+`test-writer` agent.
+
 Changed logic in `domain/`, `data/`, or a ViewModel needs a test (#7). For
 performance work, the valuable tests are **semantic-equivalence** tests: a batched
 query returns the same rows in the same order as the loop it replaced; a
 parallelized refresh still serializes its writes; an optimistic display still
-dispatches its persisted write. Delegate to the **`test-writer` agent** if useful
-and follow `docs/testing.md`.
+dispatches its persisted write. Delegate the writing to the **`test-writer` agent**
+(its frontmatter pins `model: opus`), following `docs/testing.md`; running the tests
+and judging the result stay in Step 5's loop in the main conversation.
 
 **Never assert on wall-clock timings** — those tests are flaky by construction.
 
@@ -439,9 +566,13 @@ verification list instead.
 
 ### Step 7 — Doc consistency
 
-This check is applied **inline inside Step 5's loop**, immediately before the
-commit for the item that triggered it — not as a separate later pass — so the
-doc fix rides along in that same item's single commit.
+**Carried out by the item's `implementer` dispatch** inline inside Step 5's loop (step 6); the
+main conversation passes these criteria along and checks the reported doc changes before the
+commit.
+
+This check is applied immediately before the commit for the item that triggered
+it — not as a separate later pass — so the doc fix rides along in that same
+item's single commit.
 
 Update only the docs whose stated performance characteristics actually changed.
 **Every `docs/` page has an English `X.md` and a translation `X.<lang>.md` per
@@ -459,12 +590,48 @@ CLAUDE.md "Documentation").
 
 ### Step 8 — Constraint review + closing summary
 
+**Executed in the main conversation** after Step 5–7 finish.
+
 This is a supplementary final sweep, not the primary gate — Step 3 already required
 review of every Yellow/Red candidate before it was applied. What this step catches
 instead is **interaction effects across the accumulated diff**: something that only
 becomes a problem once several independently-fine items are combined. Optionally
-review the accumulated changes (`git diff "$BASE_SHA" HEAD`, using the `BASE_SHA`
-captured in Step 1) for invariants broken by the optimization. Launch
+review the accumulated changes (`git diff "$BASE_SHA" <last committed sha>`,
+using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as this run's
+last `Committed <sha>`, and carried by the hand-off) for invariants broken by the optimization.
+Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
+(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed `git commit-tree` or
+failed compare-and-swap, on §4 step 5's empty staged diff or staged diff holding unrelated
+changes, or on §4 step 5's post-update branch and HEAD check — every run-ending stop of §4 —
+review
+two targets instead, labelled, and give each specialist both: (a) the committed items as
+`git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
+skipped when none committed — and (b) the retained uncommitted item, from two labelled sources — `git diff --cached`
+(staged: the index against HEAD) and `git diff` (unstaged: the working tree against the
+index), so a staged change whose working-tree copy was reverted afterwards is still
+reviewed — plus the untracked (`??`) files `git status --porcelain` lists, noting that the
+staged source is shown against the current HEAD and the unstaged one against the index,
+rather than against the last committed item. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
+compare-and-swap, or a staged diff holding unrelated changes (all leave the item's changes
+uncommitted) — and after §4 step 5's
+empty staged diff too: the item is staged for nothing there, so the staged source
+(`git diff --cached`) shows nothing and the unstaged one (`git diff`) shows the item's edits
+only when the working tree still holds them, so review what target (b)'s definition sources
+(the staged and unstaged sources and the untracked (`??`) item files) show then, and when
+they all show nothing (no staged or unstaged edits and no untracked item file), nothing of the item remains
+to review and the closing summary still reports that nothing of it was staged. A
+post-update branch and HEAD check leaves the stopped item committed when §4 step 5's
+containment check still finds its commit on the confirmed branch, where it is (a)'s last
+committed item — but
+the checkout can still hold the item's uncommitted changes: another process can switch the
+checkout from the confirmed branch to another branch at the same commit before `update-ref`
+(a switch at the same commit carries the staged changes along), the commit still lands on the
+confirmed branch, and the post-update branch or HEAD check stops the run with the staged item
+still in the switched checkout's index. When the run stopped on the post-update branch or HEAD
+check, check
+`git status --porcelain` and report in the closing summary what the checkout holds,
+distinguishing the item already committed on the confirmed branch from any uncommitted
+changes it still shows. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
 parallel — `review-concurrency` matters here specifically because performance work
@@ -499,6 +666,35 @@ produce here — finish by outputting the closing summary (see `## How to report
 - For any applied Red change: the sync-compatibility impact (`user_version`
   change and what older devices will do).
 - Docs updated — naming both languages of each pair.
+- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
+  on §4 step 5's failed `git commit-tree` or failed compare-and-swap, or on §4 step 5's empty
+  staged diff or staged diff holding unrelated changes: the expected and the current branch, the expected SHA and the
+  checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the item left
+  uncommitted, the items left unprocessed, and which diff ranges Step 8's review covered. For
+  a failed compare-and-swap, report the reference value the confirmed branch held at the
+  failure — the value the update-ref failure message names — as the confirmed branch's ref
+  value, not as the checkout's HEAD (the checkout may have switched to another branch before
+  the failure). For a failed `git commit-tree`, report its error output (no usable signing
+  key, say) and that the item's changes are still staged. For a staged-diff stop, also report what
+  `git status --porcelain` shows in the checkout — for the empty staged diff, that nothing of
+  the item was staged (its edits may still be in the working tree, unstaged), and for one
+  holding unrelated changes, what the staged diff held beyond the item's changes.
+- If the run stopped on §4 step 5's post-update branch and HEAD check because the checkout no
+  longer names the branch the run commits on: the branch the run commits on and
+  the one the checkout named as the mismatch, the stopped item's `Committed <sha>` (its commit
+  landed on the confirmed branch only if §4 step 5's containment check still finds it there;
+  when it does not, report the commit's SHA and the branch's state as two separate facts and do
+  not say the branch includes it), the items left unprocessed, which diff ranges Step 8's
+  review covered, and what `git status --porcelain` shows in the checkout — any uncommitted
+  residue of the committed item in the checkout, reported as such.
+- If the run stopped on §4 step 5's post-update branch and HEAD check because `git rev-parse
+  HEAD` no longer equals the commit just created: the expected commit (the stopped item's
+  `Committed <sha>`; its commit landed on the confirmed branch only if §4 step 5's containment
+  check still finds it there — when it does not, report the commit's SHA and the branch's
+  state as two separate facts and do not say the branch includes it) and the actual HEAD, the
+  items left unprocessed, which diff ranges Step 8's review covered, and what
+  `git status --porcelain` shows in the checkout — any uncommitted residue of the committed
+  item in the checkout, reported as such.
 - Anything deferred, with the reason (integrity risk / no measurable win /
   schema-compatibility cost not worth it / not worth overturning an existing
   deliberate trade).
