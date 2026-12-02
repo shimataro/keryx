@@ -61,11 +61,16 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   [sync-architecture.md](sync-architecture.md).
 - While a sync is running, the connected provider's row in the Cloud Sync settings tab shows its
   current progress instead of just a plain spinner, so a long first sync doesn't look stalled.
-- **On Android and iOS, automatic sync waits for Wi-Fi by default.** A sync can still move large
-  files (a newly connected device's full upload, catching up from a full copy), so an automatic sync is held back on a metered network (mobile data, tethering, a Wi-Fi
-  marked as metered) and under the OS's Data Saver / Low Data Mode, and runs as soon as the network
-  allows. The Cloud Sync settings tab offers "Sync automatically over mobile data" (off by default,
-  device-local) to allow metered networks; Data Saver / Low Data Mode always defers. "Sync now"
+- **On Android and iOS, automatic sync over mobile data sends and receives changes only, by default.**
+  Most syncs move only small change files, but some still move large ones (a newly connected device's
+  full upload, catching up from a full copy after sync data was reset on another device or after about a
+  week without syncing). On a metered network (mobile data, tethering, a Wi-Fi marked as metered) an
+  automatic sync therefore exchanges changes only, and waits for an unrestricted network as soon as it
+  needs one of those large transfers; under the OS's Data Saver / Low Data Mode it waits altogether. The
+  Cloud Sync settings tab's "Automatic sync over mobile data" (device-local) chooses between "Never"
+  (wait for an unrestricted network), "Changes only" (the default) and "Always"; Data Saver / Low Data
+  Mode always defers. A new installation starts on "Changes only"; an installation that already had
+  the earlier on/off setting keeps what it meant — off becomes "Never", on becomes "Always". "Sync now"
   and "Refresh All" always sync immediately; pull-to-refresh does too when the selected scope has
   feeds and a provider is connected. Desktop and macOS are never restricted.
   See "Network Gate" in [sync-architecture.md](sync-architecture.md).

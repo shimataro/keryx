@@ -437,7 +437,8 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 | `lastUnreadOnlyStarred` | boolean\|null | null（スター付きフィルタ専用。`lastUnreadOnly` とは独立） |
 | `lastNewestFirst` | boolean\|null | null |
 | `appMenuBarVisible` | boolean\|null | null（Linux KDE Global Menu: null=自動（`RegisterWindow` が成功するまで表示し、その後非表示）。true/false は Ctrl+M またはエクスポートされた「メニューバーを表示」チェックボックスによる明示的な上書き。`com.canonical.AppMenu.Registrar` が存在しない環境では効果なし） |
-| `syncOnMeteredNetwork` | boolean | false（従量制回線 — モバイルデータ通信、テザリング、Android ではユーザーが従量制に設定した Wi-Fi — でも自動クラウド同期を行うか。OS のデータセーバー / 低データモードより優先されることはない。Android と iOS でのみ設定できる。[sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照） |
+| `meteredSyncMode` | string\|null | "deltas_only"（従量制回線 — モバイルデータ通信、テザリング、Android ではユーザーが従量制に設定した Wi-Fi — で自動クラウド同期がどこまで行うか: `"never"`、`"deltas_only"`（差分のみ。大きな転送の手前で止まる）、`"always"`。後のビルドで値が増えても古いビルドでファイル全体の decode が失敗しないよう、enum ではなく文字列で保存する。新規インストール（ファイルなし）は `"deltas_only"` で始まる。`meteredSyncMode` のキーがないファイル — この設定ができる前に書かれたもの、またはキーを知らない古いビルドが書き直したもの — は、読み込み時（`LocalSettingsStore.load`）に `syncOnMeteredNetwork` から移行する: true なら `"always"`、それ以外は `"never"`（スイッチのオフが意味していたもの）。未知の値も同じ扱い。トレードオフ: `"deltas_only"` は `syncOnMeteredNetwork` を false にして保存するので、これを選んだ状態で旧版に戻して再アップグレードすると `"never"` に戻る（安全側）。OS のデータセーバー / 低データモードより優先されることはない。Android と iOS でのみ設定できる。[sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照） |
+| `syncOnMeteredNetwork` | boolean | false（`meteredSyncMode` の旧来のオン・オフ形式。`meteredSyncMode` に既知の値がないときだけ読む。古いビルドに戻しても安全側で動くよう、`meteredSyncMode == "always"` として今も書き込む） |
 | `faviconMissedAt` | object（フィード ID → Unix ms） | `{}`（更新時の favicon 探索がそのフィードで最後に何も見つけられなかった時刻。そのフィードは `FAVICON_RETRY_INTERVAL_MS`（24 時間）の間は探し直さない。それより古いエントリは、追加のたびに削除する。端末ローカルで同期対象外） |
 
 ## キャッシュ削除
