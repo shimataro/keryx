@@ -287,6 +287,9 @@ Delegate each batch's application to the **`implementer` agent** — its own fro
 `model: opus`, which this skill's frontmatter cannot do for the main conversation. One dispatch
 per batch covers the change (step 1) and the doc fix of step 5; when step 3 finds the batch red
 or missing a baseline test, send the failure back to the same agent with `SendMessage` to fix it.
+Tell the agent to skip its post-implementation checklist items 2–5: tests come as their own
+batch from `test-writer` (Step 5), and the main conversation runs the build and test
+verification below, Apple targets included. Items 1, 6 and 7 still apply.
 Keep the verification, revert and commit decisions below in the main conversation.
 
 For each approved batch:

@@ -487,6 +487,9 @@ the change, its re-measurement, the judgment of whether the improvement is real,
 the measurement code. The agent returns the before/after figures, its verdict, and the path of
 the change-only §4 snapshot it took. Once step 4 is green and the improvement confirmed, send
 step 6's doc fix to the same agent with `SendMessage`.
+Tell the agent to skip its post-implementation checklist items 2–5: tests come from
+`test-writer` (Step 6), and the main conversation runs the build and test verification below,
+Apple targets included. Items 1, 6 and 7 still apply.
 The main conversation does not interpret the measurement itself; it keeps the snapshot
 confirmation and the verification, revert and commit decisions below.
 
