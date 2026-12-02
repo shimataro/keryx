@@ -106,7 +106,24 @@ cross-checking against the current source code**, then output recommended fixes 
   `git status` checks, applying a verdict an agent returned) may stay unpinned. Judge the
   effective values per call: an Agent call's `model` / `effort` parameter, when passed, takes
   precedence over the agent definition's `model:` / `effort:` frontmatter for that call;
-  otherwise the frontmatter value applies. A frontmatter value the call overrides does not
+  otherwise the frontmatter value applies. Settings can replace or cap those effective values:
+  `CLAUDE_CODE_EFFORT_LEVEL` replaces the call's `effort` and the frontmatter's `effort:`;
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` ignores the call's `model` and the frontmatter's `model:`
+  and runs `CLAUDE_CODE_SUBAGENT_MODEL` (the main conversation's model when that is unset); and
+  `maxEffortLevel`, globally or per model as `modelSettings.<model>.maxEffortLevel`, caps effort
+  only — a higher effort runs at the cap. `CLAUDE_CODE_SUBAGENT_MODEL` without the force ranks
+  below both the call and the frontmatter, so it does not affect a pinned call. Read the `env`
+  block, `maxEffortLevel` and `modelSettings` of `.claude/settings.json` and
+  `.claude/settings.local.json`, and flag a `CLAUDE_CODE_EFFORT_LEVEL` below `medium`, a forced
+  subagent model that is not an Opus model (the alias `opus` or an Opus model ID), a force
+  without `CLAUDE_CODE_SUBAGENT_MODEL` (subagents then run on the main conversation's model),
+  and a `maxEffortLevel` below `medium`, globally or for an Opus model: in `settings.json` it
+  defeats the pins for everyone who clones the repo, in `settings.local.json` for that user. If
+  step 0 excluded either file, do not read it for this check; report this part as "not verified
+  (excluded by the user)". The same variables and keys set in the user's shell, `--settings`,
+  or user-level or managed settings lie outside `.claude/` and are not audited; the report
+  states that its coverage verdicts assume they are unset, rather than marking every check
+  unverified. A frontmatter value the call overrides does not
   count as coverage. `subagent_type: "fork"` ignores both parameters and inherits the caller's,
   so a fork launched from the main conversation after the hand-off does not count as a pin.
   Flag a judgment step left in the main conversation, a call whose effective model is not
