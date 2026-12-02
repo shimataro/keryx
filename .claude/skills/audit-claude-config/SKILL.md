@@ -101,7 +101,7 @@ cross-checking against the current source code**, then output recommended fixes 
   model. For every forked skill, check each step its hand-off leaves to the main conversation:
   judgment-bearing work (evaluating a claim, gathering or judging evidence, interpreting a
   measurement, deciding whether a finding holds) must be delegated to an agent pinned by its
-  own frontmatter, while interactive and mechanical steps (asking the user, plan approval,
+  own frontmatter or by the Agent call's `model` parameter, while interactive and mechanical steps (asking the user, plan approval,
   `git status` checks, applying a verdict an agent returned) may stay unpinned. Flag a
   judgment step left in the main conversation, and any note claiming the fork's pin covers
   work after the hand-off.
