@@ -1168,7 +1168,9 @@ class SyncRepositoryTest {
         val b = device("b", cloud)
         val base = basesOf(cloud).single().fileName
 
-        assertIs<Result.Err>(b.repo.sync())
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
         assertTrue(base in b.cachedNames(), "the verified base is kept")
         assertTrue(corrupt.fileName !in b.cachedNames(), "a file that failed its check is not kept")
 
@@ -1190,7 +1192,9 @@ class SyncRepositoryTest {
         val corrupt = putCorruptDelta(cloud, sortsFirst = false)
         val b = device("b", cloud)
 
-        assertIs<Result.Err>(b.repo.sync())
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
         assertEquals(6, b.cachedNames().size, "the base and every delta that passed")
 
         cloud.files.remove(corrupt.fileName)
@@ -1245,7 +1249,9 @@ class SyncRepositoryTest {
         a.churn("x", 3)
         putCorruptDelta(cloud, sortsFirst = false)
         val b = device("b", cloud)
-        assertIs<Result.Err>(b.repo.sync())
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
         assertTrue(b.cachedNames().isNotEmpty())
 
         b.repo.clearSyncFailureState()
@@ -1261,7 +1267,9 @@ class SyncRepositoryTest {
         a.churn("x", 3)
         val corrupt = putCorruptDelta(cloud, sortsFirst = false)
         val b = device("b", cloud)
-        assertIs<Result.Err>(b.repo.sync())
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
         val damaged = deltasOf(cloud).map { it.fileName }.first { it != corrupt.fileName }
         File(File(b.tempDir, "ks-cache"), damaged).writeBytes("damaged".encodeToByteArray())
 
@@ -1281,7 +1289,9 @@ class SyncRepositoryTest {
         a.churn("x", 3)
         val corrupt = putCorruptDelta(cloud, sortsFirst = false)
         val b = device("b", cloud)
-        assertIs<Result.Err>(b.repo.sync())
+        val failed = b.repo.sync()
+        assertIs<Result.Err>(failed)
+        assertIs<CloudDataIncompatibleException>(failed.exception)
         val collected = deltasOf(cloud).map { it.fileName }.first { it != corrupt.fileName }
         assertTrue(collected in b.cachedNames())
 
