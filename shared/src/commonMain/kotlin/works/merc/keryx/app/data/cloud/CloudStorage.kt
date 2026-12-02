@@ -88,7 +88,9 @@ internal suspend fun <T> withCloudToken(
  * transiently failed attempts and the waits after them would pass [CLOUD_TRANSIENT_RETRY_BUDGET_MS]:
  * retrying pays off only for a failure that comes quickly, and an attempt that ran into a timeout
  * would otherwise multiply the wait for a failing read (and the sync's mutex) by the number of
- * attempts. Rate-limit waits, which are meant to be waited out, do not count towards it.
+ * attempts. The budget limits which retries are started, not how long a started one runs: that is left
+ * to the HTTP client's own timeouts. Rate-limit waits, which are meant to be waited out, do not count
+ * towards it.
  *
  * @param credentialProvider Supplies the credential, or `null` when not connected.
  * @param providerName The cloud provider name used in authentication and storage error messages.

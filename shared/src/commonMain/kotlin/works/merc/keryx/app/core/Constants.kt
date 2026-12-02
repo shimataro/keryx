@@ -124,8 +124,13 @@ const val CLOUD_TRANSIENT_MAX_RETRIES = 2
  * it stops retrying. Retrying only pays off for a failure that happens, and passes, quickly (a dropped
  * connection, a one-off 5xx); an attempt that ran into a timeout is unlikely to fare better at once.
  * Kept equal to [CONNECTION_TIMEOUT_MS] (a literal, since that constant is declared further down), so
- * an attempt that timed out is never retried, and the retries delay the report of a failing read —
- * and the sync's mutex — by at most about this long.
+ * an attempt that timed out is never retried.
+ *
+ * The budget decides whether another attempt is started, not how long that attempt may run: an
+ * admitted retry runs under the HTTP client's ordinary timeouts, since a large download that failed
+ * quickly needs its full time to succeed on the retry. So the retries make a failing read report —
+ * and release the sync's mutex — at most about this long later than a single attempt could
+ * (`REQUEST_TIMEOUT_MS`), and no read waits out a timeout more than once.
  */
 const val CLOUD_TRANSIENT_RETRY_BUDGET_MS = 10_000L
 

@@ -245,6 +245,24 @@ class CloudRateLimitTest {
     }
 
     @Test
+    fun aRetryAdmittedWithinTheBudgetRunsUnderTheClientTimeoutAndIsTheLast() = runTest {
+        var calls = 0
+        val start = testScheduler.currentTime
+        val result = withCloudCredential(
+            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+        ) {
+            calls++
+            // Two quick failures (3.2 s with the waits, within the budget) admit a third attempt, which
+            // stalls until the 60 s request timeout: the budget does not cut it off.
+            delay(if (calls < 3) 100 else 60_000)
+            Result.Err(CloudTransientException("HTTP 502"))
+        }
+        assertEquals(3, calls)
+        assertEquals(100L + 1_000 + 100 + 2_000 + 60_000, testScheduler.currentTime - start)
+        assertEquals(CloudStorageException::class, assertIs<Result.Err>(result).exception::class)
+    }
+
+    @Test
     fun rateLimitWaitsDoNotCountTowardsTheTransientBudget() = runTest {
         var calls = 0
         val result = withCloudCredential(
