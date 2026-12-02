@@ -114,7 +114,7 @@ Step 4's planning. If the user rejects it, change nothing and go to Step 5.
 
 ## Step 3 — Apply Removable / Incorrect / Redundant, one entry per commit
 
-For each approved entry, in table order (one item's failure never stops the rest, except a stop at commit — §4 step 2's checks, or §4 step 5's failed compare-and-swap, an empty staged diff, a staged diff holding unrelated changes, or the post-update branch and HEAD check — which ends the run per `.claude/etc/per-item-commit.md` §4):
+For each approved entry, in table order (one item's failure never stops the rest, except a run-ending stop of `.claude/etc/per-item-commit.md` §4 ("Run-ending stops"), which ends the run and is reported in Step 5 with the items it left unprocessed):
 
 1. Edit `docs/known-issues.md` and every listed translation identically:
    - **Removable** — delete the whole entry. In the same item, move its reason into the design doc
@@ -172,6 +172,8 @@ If at least one approved entry is **Fixable**:
 ## Step 5 — Closing summary
 
 A table of number / entry / category / outcome — the commit SHA; not addressed, with the reason
-(excluded by the user, verification failed, disproved); unconfirmed, with what was checked; or
-planned. Add "Apple targets not verified locally" where `.claude/etc/per-item-commit.md` §2 calls
+(excluded by the user, verification failed, disproved); unconfirmed, with what was checked;
+stopped, with the run-ending stop and, for the entry it stopped on, whether its changes are
+committed or left uncommitted (`.claude/etc/per-item-commit.md` §4); not processed because the
+run stopped; or planned. Add "Apple targets not verified locally" where `.claude/etc/per-item-commit.md` §2 calls
 for it.

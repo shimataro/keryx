@@ -578,16 +578,18 @@ review the accumulated changes (`git diff "$BASE_SHA" <last committed sha>`,
 using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as this run's
 last `Committed <sha>`, and carried by the hand-off) for invariants broken by the optimization.
 Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
-(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed compare-and-swap, on §4
-step 5's empty staged diff or staged diff holding unrelated changes, or on §4 step 5's
-post-update branch and HEAD check, review
+(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed `git commit-tree` or
+failed compare-and-swap, on §4 step 5's empty staged diff or staged diff holding unrelated
+changes, or on §4 step 5's post-update branch and HEAD check — every run-ending stop of §4 —
+review
 two targets instead, labelled, and give each specialist both: (a) the committed items as
 `git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
 skipped when none committed — and (b) the retained uncommitted item, from `git diff HEAD`
 (staged and unstaged changes) plus the untracked (`??`) files `git status --porcelain`
 lists, noting that it is shown against the current HEAD rather than the last committed
-item. Target (b) exists after a step 2 mismatch, a failed compare-and-swap, or a staged diff
-holding unrelated changes (all leave the item's changes uncommitted) — and after §4 step 5's
+item. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
+compare-and-swap, or a staged diff holding unrelated changes (all leave the item's changes
+uncommitted) — and after §4 step 5's
 empty staged diff too: the item is staged for nothing there, and `git diff HEAD` shows the
 item's edits only when the working tree still holds them unstaged, so review what target (b)'s
 definition sources (`git diff HEAD` and the untracked (`??`) item files) show then, and when
@@ -640,14 +642,15 @@ produce here — finish by outputting the closing summary (see `## How to report
   change and what older devices will do).
 - Docs updated — naming both languages of each pair.
 - If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
-  on §4 step 5's failed compare-and-swap, or on §4 step 5's empty staged diff or staged diff
-  holding unrelated changes: the expected and the current branch, the expected SHA and the
+  on §4 step 5's failed `git commit-tree` or failed compare-and-swap, or on §4 step 5's empty
+  staged diff or staged diff holding unrelated changes: the expected and the current branch, the expected SHA and the
   checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the item left
   uncommitted, the items left unprocessed, and which diff ranges Step 8's review covered. For
   a failed compare-and-swap, report the reference value the confirmed branch held at the
   failure — the value the update-ref failure message names — as the confirmed branch's ref
   value, not as the checkout's HEAD (the checkout may have switched to another branch before
-  the failure). For a staged-diff stop, also report what
+  the failure). For a failed `git commit-tree`, report its error output (no usable signing
+  key, say) and that the item's changes are still staged. For a staged-diff stop, also report what
   `git status --porcelain` shows in the checkout — for the empty staged diff, that nothing of
   the item was staged (its edits may still be in the working tree, unstaged), and for one
   holding unrelated changes, what the staged diff held beyond the item's changes.

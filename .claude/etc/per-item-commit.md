@@ -61,12 +61,24 @@ When the item fails verification and the caller's own retry (if any) cannot fix 
    any untracked file it created — and confirm `git status --porcelain` is back to the baseline,
    so nothing of it reaches the next item.
 4. Make **no commit** for it. Record the reason for the caller's closing summary and move on to
-   the next item — one item's failure never stops the rest (the one exception is a stop at
-   commit — §4 step 2's checks, or §4 step 5's failed commit-tree, failed compare-and-swap, an
-   empty staged diff, a staged diff holding unrelated changes, or the post-update branch and
-   HEAD check — which ends the run).
+   the next item — one item's failure never stops the rest (the one exception is one of §4's
+   run-ending stops, which ends the run).
 
 ## 4. Commit
+
+**Run-ending stops.** Each of these makes no further commit and ends the run; every caller
+enumerates its outcomes from this list, so a stop added here is added to each caller's result
+labels and report too:
+
+- step 2's branch check or HEAD check fails (the item's changes stay uncommitted);
+- step 5's `git commit-tree` fails — signing with no usable key is the common case (the item's
+  changes stay staged, uncommitted);
+- step 5's compare-and-swap (`git update-ref`) fails (the item's changes stay staged,
+  uncommitted);
+- step 5's staged diff is empty (nothing of the item was staged);
+- step 5's staged diff holds changes beyond the item's (they stay staged, uncommitted);
+- step 5's post-update branch or HEAD check fails (the item is committed; its containment
+  check decides whether the report may say it landed on the confirmed branch).
 
 1. Review `git status --porcelain` / `git diff`, then run the marker check from
    `.claude/etc/temporary-instrumentation.md` §3 and confirm it prints nothing **before staging
