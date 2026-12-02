@@ -1,5 +1,8 @@
 package works.merc.keryx.app.data.cloud
 
+import kotlinx.coroutines.delay
+import works.merc.keryx.app.core.CONNECTION_TIMEOUT_MS
+import works.merc.keryx.app.core.CLOUD_TRANSIENT_RETRY_BUDGET_MS
 import kotlinx.io.IOException
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_MAX_RETRIES
 import works.merc.keryx.app.core.CloudTransientException
@@ -189,6 +192,73 @@ class CloudRateLimitTest {
         }
         assertEquals(Result.Ok("done"), result)
         assertEquals(4, calls)
+    }
+
+    // ---- Transient retry budget ----
+
+    @Test
+    fun theRetryBudgetStaysEqualToTheConnectTimeout() {
+        assertEquals(CONNECTION_TIMEOUT_MS, CLOUD_TRANSIENT_RETRY_BUDGET_MS)
+    }
+
+    @Test
+    fun anAttemptThatRanIntoTheConnectTimeoutIsNotRetried() = runTest {
+        var calls = 0
+        val start = testScheduler.currentTime
+        val result = withCloudCredential(
+            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+        ) {
+            calls++
+            delay(CONNECTION_TIMEOUT_MS)
+            Result.Err(CloudTransientException("connect timed out"))
+        }
+        assertEquals(1, calls)
+        assertEquals(CONNECTION_TIMEOUT_MS, testScheduler.currentTime - start, "no wait and no second attempt")
+        assertEquals(CloudStorageException::class, assertIs<Result.Err>(result).exception::class)
+    }
+
+    @Test
+    fun anAttemptThatRanIntoTheRequestTimeoutIsNotRetried() = runTest {
+        var calls = 0
+        withCloudCredential(
+            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+        ) {
+            calls++
+            delay(60_000)
+            Result.Err(CloudTransientException("request timed out"))
+        }
+        assertEquals(1, calls, "a stalled read is not waited out three times")
+    }
+
+    @Test
+    fun retryingStopsOnceTheFailedAttemptsAndWaitsWouldPassTheBudget() = runTest {
+        var calls = 0
+        withCloudCredential(
+            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+        ) {
+            calls++
+            // 0.1 s, then (after a 1 s wait) 8 s: 0.1 + 1 + 8 + the next 2 s wait passes 10 s.
+            delay(if (calls == 1) 100 else 8_000)
+            Result.Err(CloudTransientException("HTTP 502"))
+        }
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun rateLimitWaitsDoNotCountTowardsTheTransientBudget() = runTest {
+        var calls = 0
+        val result = withCloudCredential(
+            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+        ) {
+            calls++
+            when (calls) {
+                1 -> limited(retryAfterMs = 30_000)
+                2 -> Result.Err(CloudTransientException("HTTP 502"))
+                else -> Result.Ok("done")
+            }
+        }
+        assertEquals(Result.Ok("done"), result, "the quick 502 after a 30 s rate-limit wait is still retried")
+        assertEquals(3, calls)
     }
 
     // ---- Retry ----

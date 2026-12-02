@@ -17,6 +17,7 @@ import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_RETRIES
 import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_MAX_RETRIES
+import works.merc.keryx.app.core.CLOUD_TRANSIENT_RETRY_BUDGET_MS
 import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudTransientException
 import works.merc.keryx.app.core.CloudStorageFullException
@@ -25,6 +26,7 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
 import kotlin.random.Random
+import kotlin.time.TimeSource
 
 /**
  * A cloud file's revision, without its contents.
@@ -82,12 +84,17 @@ internal suspend fun <T> withCloudToken(
  * timed out or got a 5xx may already have been carried out on the server, and running it again could
  * mistake this device's own write for another device's (a revision-checked pointer write would then
  * see its own new revision), so a write leaves the retry to the next sync. Either way the marker is
- * reported as a plain [CloudStorageException].
+ * reported as a plain [CloudStorageException]. A read stops retrying, too, once the time spent on its
+ * transiently failed attempts and the waits after them would pass [CLOUD_TRANSIENT_RETRY_BUDGET_MS]:
+ * retrying pays off only for a failure that comes quickly, and an attempt that ran into a timeout
+ * would otherwise multiply the wait for a failing read (and the sync's mutex) by the number of
+ * attempts. Rate-limit waits, which are meant to be waited out, do not count towards it.
  *
  * @param credentialProvider Supplies the credential, or `null` when not connected.
  * @param providerName The cloud provider name used in authentication and storage error messages.
  * @param retryTransient Whether [block] is a read, which may be run again after a transient failure.
  * @param random The jitter source; replaced by tests only.
+ * @param timeSource Measures the attempts for [CLOUD_TRANSIENT_RETRY_BUDGET_MS]; replaced by tests only.
  * @param block The operation to execute with the credential.
  * @return The result produced by [block], or an error when no credential is available or [block] throws.
  * @throws CancellationException If the coroutine is cancelled while executing the operation.
@@ -97,12 +104,16 @@ internal suspend fun <C : Any, T> withCloudCredential(
     providerName: String,
     retryTransient: Boolean = false,
     random: Random = Random.Default,
+    timeSource: TimeSource = TimeSource.Monotonic,
     block: suspend (C) -> Result<T>,
 ): Result<T> {
     var rateLimitRetry = 0
     var transientRetry = 0
+    // Time spent on transiently failed attempts and the waits after them (not on rate-limit waits).
+    var transientSpentMs = 0L
     fun backoff(retry: Int) = (CLOUD_RETRY_BACKOFF_MS shl retry) + random.nextLong(CLOUD_RETRY_JITTER_MS + 1)
     while (true) {
+        val attemptStart = timeSource.markNow()
         val result = runWithCredential(credentialProvider, providerName, block)
         when (val e = (result as? Result.Err)?.exception) {
             is CloudRateLimitedException -> {
@@ -116,12 +127,22 @@ internal suspend fun <C : Any, T> withCloudCredential(
                 delay(wait)
             }
             is CloudTransientException -> {
-                if (!retryTransient || transientRetry >= CLOUD_TRANSIENT_MAX_RETRIES) {
-                    if (retryTransient) Log.warn(CLOUD_LOG_TAG, "$providerName request failed transiently; giving up: ${e.messageText}")
+                transientSpentMs += attemptStart.elapsedNow().inWholeMilliseconds
+                val wait = backoff(transientRetry)
+                if (!retryTransient || transientRetry >= CLOUD_TRANSIENT_MAX_RETRIES ||
+                    transientSpentMs + wait > CLOUD_TRANSIENT_RETRY_BUDGET_MS
+                ) {
+                    if (retryTransient) {
+                        Log.warn(
+                            CLOUD_LOG_TAG,
+                            "$providerName request failed transiently; giving up after retry $transientRetry " +
+                                "(${transientSpentMs}ms spent, next wait ${wait}ms, budget ${CLOUD_TRANSIENT_RETRY_BUDGET_MS}ms): ${e.messageText}",
+                        )
+                    }
                     return Result.Err(CloudStorageException(e.messageText))
                 }
-                val wait = backoff(transientRetry)
                 transientRetry++
+                transientSpentMs += wait
                 Log.warn(CLOUD_LOG_TAG, "$providerName request failed transiently (${e.messageText}); retry $transientRetry in ${wait}ms")
                 delay(wait)
             }

@@ -184,8 +184,11 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
   - **Transient read failures, every provider**: a dropped connection or timeout (an `IOException` — Ktor's and the
     Apple engine's request errors alike), a 408, 500, 502, 504, or a 503 without `Retry-After`. `withCloudCredential`
     runs a **read** (`download`, `downloadListed`, `metadata`, `list`, `authenticate`) again after 1 s, then 2 s (plus up to
-    0.5 s of jitter), at most `CLOUD_TRANSIENT_MAX_RETRIES` (2) times — few, so an offline device reports the failure
-    within seconds. A **write** is never retried this way: one that timed out or got a 5xx may already have been carried
+    0.5 s of jitter), at most `CLOUD_TRANSIENT_MAX_RETRIES` (2) times, and only while the time spent on its failed
+    attempts and the waits after them stays within `CLOUD_TRANSIENT_RETRY_BUDGET_MS` (10 s, the connect timeout).
+    Retrying pays off only for a failure that comes quickly; an attempt that ran into the 10 s connect timeout or the 60 s
+    request timeout is not retried, so the retries delay the report of a failing read — and the sync's mutex — by at
+    most about 10 s. Rate-limit waits do not count towards that budget. A **write** is never retried this way: one that timed out or got a 5xx may already have been carried
     out, and running it again could mistake the device's own write for another device's (a revision-checked pointer
     write would see its own new revision). Its retry is the next sync's, as before. When a read gives up, or for a write,
     the failure is a plain `CloudStorageException`; the transient marker (`CloudTransientException`) never leaves

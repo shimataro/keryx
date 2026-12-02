@@ -115,9 +115,19 @@ const val CLOUD_RATE_LIMIT_MAX_RETRIES = 3
 
 /**
  * How many times a cloud *read* is run again after a transient failure (a dropped connection, a
- * timeout, a 5xx). Few, so an offline device reports the failure within seconds.
+ * timeout, a 5xx), within [CLOUD_TRANSIENT_RETRY_BUDGET_MS].
  */
 const val CLOUD_TRANSIENT_MAX_RETRIES = 2
+
+/**
+ * The most time a cloud read spends on transiently failed attempts and the waits after them before
+ * it stops retrying. Retrying only pays off for a failure that happens, and passes, quickly (a dropped
+ * connection, a one-off 5xx); an attempt that ran into a timeout is unlikely to fare better at once.
+ * Kept equal to [CONNECTION_TIMEOUT_MS] (a literal, since that constant is declared further down), so
+ * an attempt that timed out is never retried, and the retries delay the report of a failing read —
+ * and the sync's mutex — by at most about this long.
+ */
+const val CLOUD_TRANSIENT_RETRY_BUDGET_MS = 10_000L
 
 /**
  * The longest a rate-limited cloud operation waits before running again. A longer `Retry-After` is
