@@ -91,6 +91,10 @@ and lose more than the access itself is worth. The accesses that are, today:
   ever reach the disk. What a failure costs is a change the next save does not overwrite, lost only if the
   process ends before any save succeeds. `SettingsRepository.flush`, which setup completion and the shutdown hook
   call because durability matters there, is not best-effort: its failure reaches its caller.
+- The "last synced" read behind the long-deferral warning (`SyncRepository.warnIfDeferredLong`'s
+  `lastSyncedAt()`). It runs inside the deferral lock while a deferral is recorded, and only decides whether
+  `NotificationText.SyncDeferredLong` is posted. A failure is logged and skips the warning, and the next deferral
+  checks again; propagating it would break recording the deferral and starting the waiter that resumes the sync.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported

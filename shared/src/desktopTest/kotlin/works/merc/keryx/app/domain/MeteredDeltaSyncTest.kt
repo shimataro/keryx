@@ -108,8 +108,9 @@ class MeteredDeltaSyncTest {
 
     /**
      * Runs an automatic sync on [d] (its clock moved on, so a recorded `last_synced_at` would differ)
-     * and checks it stopped before a bulk transfer: Ok, no error, no notification but the long-deferral
-     * warning (which a last completed sync a day old or more brings), no write to the cloud, no base or pre-delta download, `last_synced_at` untouched, and the deferral raised.
+     * and checks it stopped before a bulk transfer: Ok, no error, no notification but the
+     * long-deferral warning (which a last completed sync a day old or more brings), no write to the
+     * cloud, no base or pre-delta download, `last_synced_at` untouched, and the deferral raised.
      */
     private suspend fun assertStopsBeforeBulkTransfer(d: SyncDevice, cloud: FakeCloudStorage) {
         now += CLOCK_STEP_MS

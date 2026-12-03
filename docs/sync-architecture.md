@@ -679,7 +679,10 @@ the deferral's reason — it posts one coalesced `WARNING` to the notification c
 are); a device that never completed a sync gets none. The warning is withdrawn when a sync completes (inside the sync
 `mutex`, after `last_synced_at` is recorded, whatever the deferral generation) and when the deferral is cleared
 (disconnect / switch, automatic syncing suspended); the waiter dropping the flag does not withdraw it, since the sync
-it schedules has not completed yet. The check and the post run under the deferral lock in one step, and so does the
+it schedules has not completed yet. The `last_synced_at` read is best-effort (see [error-design.md](error-design.md)): if it fails, the warning is
+skipped and logged, the deferral is recorded and its waiter started all the same, and the next deferral checks again.
+The withdrawal after a completed sync runs even if that sync is cancelled at that point (inside `NonCancellable`), so
+a warning is never left up for a sync that completed. The check and the post run under the deferral lock in one step, and so does the
 withdrawal, so a check that read a stale `last_synced_at` can never post after a completed sync withdrew. The
 notification center is session-only, so after a restart the next deferral posts it again if it still applies.
 

@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -11,6 +12,7 @@ import works.merc.keryx.app.core.AppNotification
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.AppNotificationLevel
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.NotificationText
@@ -40,9 +42,9 @@ import kotlin.time.Duration.Companion.minutes
 class SyncDeferralWarningTest {
 
     private val devices = mutableListOf<SyncDevice>()
-    private var now = 1_700_000_000_000L
+    private var now = START_MILLIS
     private val clock = Clock { now }
-    private val ids = idSource(Random(7))
+    private val ids = idSource(Random(ID_SEED))
 
     @AfterTest
     fun tearDown() {
@@ -58,8 +60,8 @@ class SyncDeferralWarningTest {
         ).also(devices::add)
 
     /** A device that completed a sync at the current time, on an unrestricted network. */
-    private suspend fun TestScope.synced(net: Net): SyncDevice {
-        val a = gated(net)
+    private suspend fun TestScope.synced(net: Net, cloud: FakeCloudStorage = FakeCloudStorage()): SyncDevice {
+        val a = gated(net, cloud)
         a.db.insertFeed("fa", now = 1)
         assertIs<Result.Ok<Unit>>(a.repo.sync())
         assertEquals(now, a.repo.lastSyncedAt())
@@ -130,7 +132,7 @@ class SyncDeferralWarningTest {
         a.db.insertFeed("fa", now = 1)
 
         a.automatic()
-        now += 7 * SYNC_DEFERRAL_WARNING_MS
+        now += AWAY_FOR_A_WEEK_MS
         a.automatic()
 
         assertNull(a.repo.lastSyncedAt())
@@ -277,6 +279,117 @@ class SyncDeferralWarningTest {
         a.assertNoWarning()
     }
 
+    /**
+     * The `last_synced_at` read the warning's judgement makes is best-effort: when it fails, the
+     * deferral is still recorded and its waiter still started, so the sync is scheduled once the
+     * network allows it. (Judging before the waiter was started, or letting the failure out, left the
+     * deferral flagged with nothing to resume it.)
+     */
+    @Test
+    fun aFailingLastSyncedReadDoesNotBreakTheDeferralItsWaiterOrTheWarningCheck() = slowTest {
+        val net = neverOnMetered()
+        val a = synced(net)
+        now += SYNC_DEFERRAL_WARNING_MS
+        net.set(METERED)
+
+        // The table is renamed (not dropped) so that nothing is lost and its name can be restored.
+        a.driver.execute(null, "ALTER TABLE sync_state RENAME TO sync_state_hidden", 0)
+        try {
+            a.automatic()
+        } finally {
+            a.driver.execute(null, "ALTER TABLE sync_state_hidden RENAME TO sync_state", 0)
+        }
+        assertTrue(a.repo.syncDeferredForNetwork.value, "the deferral is recorded")
+        a.assertNoWarning()
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        runCurrent()
+        assertFalse(a.repo.syncDeferredForNetwork.value, "the waiter dropped the deferral")
+        now += CLOCK_STEP_MS
+        advanceTimeBy(SYNC_DEBOUNCE_MS + 1)
+        runCurrent()
+
+        assertEquals(now, a.repo.lastSyncedAt(), "the scheduled sync completed")
+        a.assertNoWarning()
+    }
+
+    /**
+     * A failure that suspends automatic syncing leaves nothing to resume the deferral, so the warning
+     * about it goes with it.
+     */
+    @Test
+    fun aFailureThatSuspendsAutomaticSyncWithdrawsTheWarning() = slowTest {
+        val net = neverOnMetered()
+        val cloud = FakeCloudStorage()
+        val a = synced(net, cloud)
+        now += SYNC_DEFERRAL_WARNING_MS
+        net.set(METERED)
+        a.automatic()
+        a.assertOneWarning()
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        val corrupt = TransportFileName(generationOf(cloud), TransportFileKind.DELTA, ids(), 1, now, "0123456789ab")
+        cloud.put(corrupt.fileName, "not gzip".encodeToByteArray())
+        now += CLOCK_STEP_MS
+        val result = a.repo.sync(SyncTrigger.AUTOMATIC)
+
+        assertIs<Result.Err>(result)
+        assertIs<CloudDataIncompatibleException>(result.exception)
+        assertTrue(a.repo.autoSyncSuspended.value)
+        a.assertNoWarning()
+    }
+
+    /**
+     * A sync that completes withdraws the warning even when it is cancelled while it waits for the
+     * deferral lock to do so. Forced order: manual sync S is held after it started (it read the
+     * deferral generation) and before its send; an automatic sync D is deferred at its entry and
+     * held after it judged the warning due and before it posts it, holding the lock; S is let go and
+     * runs to the point where it waits for that lock to settle; S is cancelled there; D posts. S's
+     * settle then finds the deferral newer than the one it started with and leaves it, so only its
+     * withdrawal after a completed sync can remove the warning — which must not be skipped by the
+     * cancellation.
+     */
+    @Test
+    fun aCompletedSyncCancelledWhileWaitingToSettleStillWithdrawsTheWarning() = slowTest {
+        val net = Net()
+        val a = synced(net)
+        a.db.insertFeed("fb", now = 2)
+        now += SYNC_DEFERRAL_WARNING_MS
+        val release = CompletableDeferred<Unit>()
+        var heldAtSend = false
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) {
+                a.repo.testHook = null
+                heldAtSend = true
+                release.await()
+            }
+        }
+        val manual = async { a.repo.sync(SyncTrigger.MANUAL) }
+        runCurrent()
+        assertTrue(heldAtSend, "the manual sync is held before its send, after reading the deferral generation")
+        net.set(METERED_DATA_SAVER)
+
+        var manualFinishedFirst = true
+        var manualReachedItsEnd = false
+        a.repo.beforeDeferralWarningPosted = {
+            a.repo.beforeDeferralWarningPosted = null
+            release.complete(Unit)
+            // Virtual time passes only once nothing else can run: the manual sync has then gone as
+            // far as it can, which is waiting for the deferral lock this hook holds.
+            manualFinishedFirst = withTimeoutOrNull(INTERRUPTION_TIMEOUT) { manual.join() } != null
+            manualReachedItsEnd = a.repo.lastSyncedAt() == now
+            manual.cancel()
+        }
+
+        a.automatic()
+        manual.join()
+        runCurrent()
+
+        assertFalse(manualFinishedFirst, "the manual sync is waiting for the deferral lock")
+        assertTrue(manualReachedItsEnd, "the manual sync completed its work and recorded last_synced_at")
+        a.assertNoWarning()
+    }
+
     /** What [interruptBeforeWarningPosted] started, and whether it finished before the post. */
     private class Interruption {
         lateinit var job: Job
@@ -304,6 +417,11 @@ class SyncDeferralWarningTest {
 
     private companion object {
         const val CLOCK_STEP_MS = 1_000L
+        const val START_MILLIS = 1_700_000_000_000L
+        const val ID_SEED = 7
+
+        /** Away for a week: far past the threshold, however many deferrals it takes to get there. */
+        const val AWAY_FOR_A_WEEK_MS = 7 * SYNC_DEFERRAL_WARNING_MS
 
         /** Virtual time; it passes only once nothing else can run. */
         val INTERRUPTION_TIMEOUT = 1.minutes

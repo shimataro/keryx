@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.AppNotificationLevel
@@ -189,8 +191,9 @@ class SyncRepository(
 
     /**
      * Guards [deferredSyncWaiter], [deferralGeneration], [requiredScope], [receiveDeferralPending],
-     * [deferralWarningId] (and their pairing with [_syncDeferredForNetwork]). Lock order: [mutex] first, then this one — never
-     * the reverse, so a sync can record its own deferral inside [mutex] without risking a deadlock.
+     * [deferralWarningId] (and their pairing with [_syncDeferredForNetwork]). Lock order: [mutex]
+     * first, then this one — never the reverse, so a sync can record its own deferral inside
+     * [mutex] without risking a deadlock.
      */
     private val deferralMutex = Mutex()
 
@@ -481,10 +484,15 @@ class SyncRepository(
                     val result = outcome.map { }
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
-                    settleNetworkDeferral(outcome, deferralAtStart)
-                    // Whatever was deferred meanwhile, a sync just completed (and recorded
-                    // last_synced_at), so "no sync for a day" no longer holds.
-                    if (completed) deferralMutex.withLock { withdrawDeferralWarning() }
+                    // Not cancellable: once the sync has completed, a cancellation arriving here
+                    // must not skip the withdrawal (the lock wait would throw) and leave a warning
+                    // up that "no sync for a day" no longer justifies. Only short lock waits.
+                    withContext(NonCancellable) {
+                        settleNetworkDeferral(outcome, deferralAtStart)
+                        // Whatever was deferred meanwhile, a sync just completed (and recorded
+                        // last_synced_at), so "no sync for a day" no longer holds.
+                        if (completed) deferralMutex.withLock { withdrawDeferralWarning() }
+                    }
                     result
                 } finally {
                     if (!completed && hadUnsyncedChanges) unsyncedChanges.value = true
@@ -526,11 +534,7 @@ class SyncRepository(
             if (required > requiredScope.value) requiredScope.value = required
             if (stoppedAt != null) receiveDeferralPending = stoppedAt == DeferralStage.RECEIVE
             _syncDeferredForNetwork.value = true
-            // Checked on every deferral, not only the one that starts the waiter: the deferral can
-            // outlast the warning threshold while one waiter keeps waiting.
-            warnIfDeferredLong()
-            if (deferredSyncWaiter?.isActive == true) return
-            deferredSyncWaiter = scope.launch {
+            if (deferredSyncWaiter?.isActive != true) deferredSyncWaiter = scope.launch {
                 val self = currentCoroutineContext()[Job]
                 while (true) {
                     // The scope the network allows once it reaches what the deferral needs. A gate flow
@@ -563,6 +567,10 @@ class SyncRepository(
                     }
                 }
             }
+            // Last, so that a failing check can never leave the deferral half-recorded. Checked on
+            // every deferral, not only the one that starts the waiter: the deferral can outlast the
+            // warning threshold while one waiter keeps waiting.
+            warnIfDeferredLong()
         }
     }
 
@@ -595,13 +603,18 @@ class SyncRepository(
      */
     private suspend fun warnIfDeferredLong() {
         if (deferralWarningId != null) return
-        val lastSynced = lastSyncedAt() ?: return
-        if (clock.nowMillis() - lastSynced < SYNC_DEFERRAL_WARNING_MS) return
+        // Best-effort (docs/error-design.md): a failed read only skips the warning, and the next
+        // deferral checks again. Throwing would break recording the deferral and starting the waiter.
+        val lastSynced = runCatchingUnlessCancelled { lastSyncedAt() }
+            .onFailure { e -> Log.warn(TAG, "Could not read the last sync time for the deferral warning", e) }
+            .getOrNull() ?: return
+        val now = clock.nowMillis()
+        if (now - lastSynced < SYNC_DEFERRAL_WARNING_MS) return
         beforeDeferralWarningPosted?.invoke()
         val notification = newNotification(
             level = AppNotificationLevel.WARNING,
             text = NotificationText.SyncDeferredLong,
-            nowMillis = clock.nowMillis(),
+            nowMillis = now,
             action = AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_CLOUD_SYNC),
         )
         notificationCenter.addCoalescing(notification)
