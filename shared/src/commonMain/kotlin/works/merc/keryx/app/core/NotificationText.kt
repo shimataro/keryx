@@ -41,6 +41,13 @@ sealed interface NotificationText {
     data object RefreshFailed : NotificationText
 
     /**
+     * Automatic sync is deferred for the network (metered network, Data Saver / Low Data Mode, or a
+     * bulk transfer the network does not allow) and no sync has completed for at least
+     * [SYNC_DEFERRAL_WARNING_MS]; withdrawn once a sync completes or the deferral is cleared.
+     */
+    data object SyncDeferredLong : NotificationText
+
+    /**
      * A change the user made could not be saved to the local database, for the reason [kind] names;
      * the change was undone on screen (see `domain/LocalWriteFailureReporter`).
      */

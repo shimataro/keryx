@@ -188,6 +188,15 @@ const val SYNC_DEBOUNCE_MS = 5_000L
  * whole database, so syncing after each article read would cost one full upload per article.
  */
 const val DEFERRED_SYNC_DEBOUNCE_MS = 5 * MILLIS_PER_MINUTE
+
+/**
+ * How long after the last completed sync (`last_synced_at`) a sync deferred for the network
+ * ("Network Gate" in sync-architecture.md) raises a warning in the notification center
+ * ([works.merc.keryx.app.core.NotificationText.SyncDeferredLong]). An ordinary deferral clears by
+ * itself once the device is back on an unrestricted network; one that lasts this long may mean the
+ * device is never on one, and nothing reaches other devices until it is.
+ */
+const val SYNC_DEFERRAL_WARNING_MS = MILLIS_PER_DAY
 const val CONNECTION_TIMEOUT_MS = 10_000L
 const val READ_TIMEOUT_SECONDS_DEFAULT = 30
 const val MAX_REDIRECTS = 5 // redirect loop guard

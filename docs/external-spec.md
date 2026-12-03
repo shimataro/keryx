@@ -72,7 +72,9 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   Mode always defers. A new installation starts on "Changes only"; an installation that already had
   the earlier on/off setting keeps what it meant — off becomes "Never", on becomes "Always". "Sync now"
   and "Refresh All" always sync immediately; pull-to-refresh does too when the selected scope has
-  feeds and a provider is connected. Desktop and macOS are never restricted.
+  feeds and a provider is connected. When automatic sync is put on hold and the last completed sync was a day or
+  more ago — even on the first hold — a warning in the notification center says so and leads to the Cloud Sync
+  settings tab; it goes away once a sync (or a reset of the cloud sync data) completes. Desktop and macOS are never restricted.
   See "Network Gate" in [sync-architecture.md](sync-architecture.md).
 
 ## 5. Conflict Resolution Policy

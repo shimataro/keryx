@@ -21,6 +21,7 @@ import works.merc.keryx.app.resources.notification_local_write_failed_other
 import works.merc.keryx.app.resources.notification_local_write_failed_other_detail
 import works.merc.keryx.app.resources.notification_refresh_failed
 import works.merc.keryx.app.resources.notification_refresh_failed_detail
+import works.merc.keryx.app.resources.notification_sync_deferred_long
 import works.merc.keryx.app.resources.notification_token_storage_fallback
 import works.merc.keryx.app.resources.notification_token_storage_fallback_detail
 import works.merc.keryx.app.resources.notification_token_storage_not_persisted
@@ -94,6 +95,7 @@ private fun stringResourceOf(text: NotificationText): Pair<StringResource, Array
     NotificationText.TokenStorageNotPersisted -> Res.string.notification_token_storage_not_persisted to emptyArray()
     NotificationText.AppTranslocated -> Res.string.notification_app_translocated to emptyArray()
     NotificationText.RefreshFailed -> Res.string.notification_refresh_failed to emptyArray()
+    NotificationText.SyncDeferredLong -> Res.string.notification_sync_deferred_long to emptyArray()
     is NotificationText.LocalWriteFailed -> localWriteFailedResource(text.kind) to emptyArray()
 }
 
