@@ -32,9 +32,7 @@ import platform.zlib.inflate
 import platform.zlib.inflateEnd
 import platform.zlib.inflateInit2_
 import platform.zlib.z_stream
-
-/** Bytes processed per read/write. Keeps peak memory constant regardless of the file's size. */
-private const val GZIP_CHUNK_BYTES = 64 * 1024
+import works.merc.keryx.app.core.IO_CHUNK_BYTES
 
 /** windowBits + 16 selects a gzip (not raw zlib) wrapper for deflate; + 32 auto-detects either for inflate. */
 private const val GZIP_WRAPPER = 16
@@ -57,8 +55,8 @@ actual object Gzip {
                     )
                     if (init != Z_OK) throw IOException("deflateInit2 failed ($init)")
                     try {
-                        val inBuf = ByteArray(GZIP_CHUNK_BYTES)
-                        val outBuf = ByteArray(GZIP_CHUNK_BYTES)
+                        val inBuf = ByteArray(IO_CHUNK_BYTES)
+                        val outBuf = ByteArray(IO_CHUNK_BYTES)
                         var finished = false
                         while (!finished) {
                             val read = input.readAtMostTo(inBuf, 0, inBuf.size)
@@ -109,8 +107,8 @@ actual object Gzip {
         val init = inflateInit2_(stream.ptr, MAX_WBITS + AUTO_DETECT_WRAPPER, ZLIB_VERSION, sizeOf<z_stream>().convert())
         if (init != Z_OK) throw IOException("inflateInit2 failed ($init)")
         try {
-            val inBuf = ByteArray(GZIP_CHUNK_BYTES)
-            val outBuf = ByteArray(GZIP_CHUNK_BYTES)
+            val inBuf = ByteArray(IO_CHUNK_BYTES)
+            val outBuf = ByteArray(IO_CHUNK_BYTES)
             var total = 0L
             var ended = false
             while (!ended) {

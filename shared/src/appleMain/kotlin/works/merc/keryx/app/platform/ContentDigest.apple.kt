@@ -15,10 +15,8 @@ import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
 import platform.CoreCrypto.CC_SHA256_Final
 import platform.CoreCrypto.CC_SHA256_Init
 import platform.CoreCrypto.CC_SHA256_Update
+import works.merc.keryx.app.core.IO_CHUNK_BYTES
 import works.merc.keryx.app.core.Log
-
-/** Bytes hashed per read. Keeps peak memory constant regardless of how large the snapshot is. */
-private const val DIGEST_CHUNK_BYTES = 64 * 1024
 
 actual object ContentDigest {
     /** Hex SHA-256 of the file at [path], streamed in fixed-size chunks; `null` if unreadable. */
@@ -27,7 +25,7 @@ actual object ContentDigest {
         memScoped {
             val ctx = alloc<CC_SHA256_CTX>()
             CC_SHA256_Init(ctx.ptr)
-            val buffer = ByteArray(DIGEST_CHUNK_BYTES)
+            val buffer = ByteArray(IO_CHUNK_BYTES)
             SystemFileSystem.source(Path(path)).buffered().use { source ->
                 while (true) {
                     val read = source.readAtMostTo(buffer, 0, buffer.size)

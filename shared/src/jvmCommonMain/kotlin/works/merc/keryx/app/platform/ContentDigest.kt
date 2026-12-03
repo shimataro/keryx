@@ -1,11 +1,9 @@
 package works.merc.keryx.app.platform
 
+import works.merc.keryx.app.core.IO_CHUNK_BYTES
 import works.merc.keryx.app.core.Log
 import java.io.File
 import java.security.MessageDigest
-
-/** Bytes hashed per read. Keeps peak memory constant regardless of how large the snapshot is. */
-private const val DIGEST_CHUNK_BYTES = 64 * 1024
 
 actual object ContentDigest {
     /**
@@ -16,7 +14,7 @@ actual object ContentDigest {
      */
     actual fun sha256File(path: String): String? {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(DIGEST_CHUNK_BYTES)
+        val buffer = ByteArray(IO_CHUNK_BYTES)
         return try {
             File(path).inputStream().use { input ->
                 while (true) {

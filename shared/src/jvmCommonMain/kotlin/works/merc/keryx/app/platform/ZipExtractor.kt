@@ -1,13 +1,9 @@
 package works.merc.keryx.app.platform
 
+import works.merc.keryx.app.core.IO_CHUNK_BYTES
 import java.io.File
 import java.io.OutputStream
 import java.util.zip.ZipInputStream
-
-/** Bytes moved per read while extracting a single entry — matches the chunk size the rest of the
- * update pipeline (`data/remote/UpdateDownloader.kt`, `data/cloud/CloudFileTransfer.kt`) already
- * uses. */
-private const val EXTRACT_CHUNK_BYTES = 64 * 1024
 
 /** A defense against a maliciously (or corruptly) crafted archive with an unreasonable number of
  * entries — an update ZIP has at most a few thousand files. */
@@ -22,7 +18,7 @@ actual object ZipExtractor {
         var entryCount = 0
         // One buffer per call, not per entry: an app image is a few hundred entries, and at
         // MAX_ZIP_ENTRIES it would be a hundred thousand short-lived 64 KB allocations.
-        val buffer = ByteArray(EXTRACT_CHUNK_BYTES)
+        val buffer = ByteArray(IO_CHUNK_BYTES)
         ZipInputStream(File(zipPath).inputStream().buffered()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
@@ -61,7 +57,7 @@ actual object ZipExtractor {
         val destRootPath = destRoot.toPath()
         var totalBytes = 0L
         var entryCount = 0
-        val buffer = ByteArray(EXTRACT_CHUNK_BYTES)
+        val buffer = ByteArray(IO_CHUNK_BYTES)
         // Deliberately does not create destRoot: a caller that rejects the archive must be left
         // with nothing on disk at all.
         ZipInputStream(File(zipPath).inputStream().buffered()).use { zip ->

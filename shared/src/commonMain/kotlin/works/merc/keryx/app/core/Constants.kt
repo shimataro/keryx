@@ -49,6 +49,14 @@ const val MILLIS_PER_DAY = 24 * MILLIS_PER_HOUR
 const val MILLIS_PER_MINUTE = 60_000L
 const val MILLIS_PER_SECOND = 1_000L
 
+// --- IO ---
+/**
+ * Bytes moved per read wherever a file or an HTTP body is streamed in chunks (cloud transfers, update
+ * downloads, zip extraction, gzip, hashing), so peak memory stays a small multiple of this rather than
+ * the size of the data.
+ */
+const val IO_CHUNK_BYTES = 64 * 1024
+
 /**
  * The pre-compression cloud file of the pre-delta format. This version neither reads nor writes it:
  * builds that old keep the one-way divergence documented for them in "Migration from the
