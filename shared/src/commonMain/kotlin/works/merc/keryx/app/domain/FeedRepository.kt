@@ -133,9 +133,6 @@ class FeedRepository(
             }
         }
 
-    /** [feedId]'s device-local fetch state, or `null` when it has none yet (never fetched here). */
-    fun getFetchState(feedId: String): Feed_fetch_state? = fetchStates.getByFeedId(feedId).executeAsOneOrNull()
-
     /**
      * Retrieves a feed by its identifier.
      *
