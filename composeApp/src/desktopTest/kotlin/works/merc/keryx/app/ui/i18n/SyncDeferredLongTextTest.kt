@@ -31,7 +31,7 @@ class SyncDeferredLongTextTest {
     fun resolvesToTheEnglishText() = runTest {
         Locale.setDefault(Locale.ENGLISH)
         assertEquals(
-            "Sync has been on hold for over a day to save data. Connect to Wi-Fi, or use Sync Now.",
+            "Not synced for over a day — automatic sync is on hold to save data. Connect to a network without data limits, check your data settings, or use Sync Now.",
             resolveNotificationText(NotificationText.SyncDeferredLong),
         )
     }
@@ -40,7 +40,7 @@ class SyncDeferredLongTextTest {
     fun resolvesToTheJapaneseText() = runTest {
         Locale.setDefault(Locale.JAPANESE)
         assertEquals(
-            "通信量を抑えるため、1 日以上同期を保留しています。Wi-Fi などに接続するか、「今すぐ同期」で同期してください。",
+            "1 日以上同期していません。通信量を抑えるため、自動同期を保留しています。通信量の制限がない回線に接続するか、データ通信の設定を確認するか、「今すぐ同期」を実行してください。",
             resolveNotificationText(NotificationText.SyncDeferredLong),
         )
     }
