@@ -15,6 +15,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
+import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
@@ -107,8 +108,8 @@ class MeteredDeltaSyncTest {
 
     /**
      * Runs an automatic sync on [d] (its clock moved on, so a recorded `last_synced_at` would differ)
-     * and checks it stopped before a bulk transfer: Ok, no error, no notification, no write to the
-     * cloud, no base or pre-delta download, `last_synced_at` untouched, and the deferral raised.
+     * and checks it stopped before a bulk transfer: Ok, no error, no notification but the long-deferral
+     * warning (which a last completed sync a day old or more brings), no write to the cloud, no base or pre-delta download, `last_synced_at` untouched, and the deferral raised.
      */
     private suspend fun assertStopsBeforeBulkTransfer(d: SyncDevice, cloud: FakeCloudStorage) {
         now += CLOCK_STEP_MS
@@ -121,7 +122,10 @@ class MeteredDeltaSyncTest {
         assertIs<Result.Ok<Unit>>(result, "${d.label}: $result")
         assertNull(d.repo.lastSyncError.value)
         assertFalse(d.repo.autoSyncSuspended.value)
-        assertTrue(d.notificationCenter.items.value.isEmpty(), "${d.notificationCenter.items.value}")
+        assertTrue(
+            d.notificationCenter.items.value.all { it.text == NotificationText.SyncDeferredLong },
+            "${d.notificationCenter.items.value}",
+        )
         assertTrue(d.repo.syncDeferredForNetwork.value, "the rest waits for a network that allows it")
         assertEquals(before.lastSyncedAt, d.state(SYNC_STATE_LAST_SYNCED_AT), "a stopped sync records no last_synced_at")
         assertEquals(before.written, cloud.written.size, "nothing written: ${cloud.written.drop(before.written)}")
@@ -230,6 +234,8 @@ class MeteredDeltaSyncTest {
 
         assertFalse(a.db.hasFeed("unseen"))
         assertEquals(basesBefore, a.state(SYNC_STATE_KS_BASES))
+        // Away for a week: the stop is also reported, since the last completed sync is over a day old.
+        assertTrue(a.notificationCenter.items.value.any { it.text == NotificationText.SyncDeferredLong })
 
         goUnmeteredAndLetTheWaiterSync(net)
 

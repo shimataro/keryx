@@ -328,6 +328,7 @@
     <string name="notification_app_translocated_detail">macOS は、ディスクイメージ（DMG）や「ダウンロード」フォルダから直接起動されたアプリを、App Translocation という仕組みによって毎回ランダムな一時的な場所にコピーして実行します。\n\nこのとき Keryx の実体のパスが変わるため、OS が keryx:// のリンクを Keryx に届けられず、Dropbox や OneDrive の連携（OAuth 認証）が完了しないことがあります。\n\n対処方法: Keryx.app を「アプリケーション」フォルダにコピーし、コピーしたものから起動し直してください。</string>
     <string name="notification_refresh_failed">新着を確認できませんでした。接続を確認するか、時間をおいて再度お試しください。</string>
     <string name="notification_refresh_failed_detail">今回更新したフィードのどれにも接続できませんでした（タイムアウトしたか、応答がありませんでした）。多くの場合は端末がオフラインですが、フィードのサーバーが停止していることもあります。\n\n対処: インターネット接続を確認して、もう一度更新してください。接続に問題がない場合は、失敗したフィードにフィード一覧で印が付きます。時間をおいて再度試すか、そのフィードの URL を確認してください。</string>
+    <string name="notification_sync_deferred_long">通信量を抑えるため、1 日以上同期を保留しています。Wi-Fi などに接続するか、「今すぐ同期」で同期してください。</string>
     <string name="notification_local_write_failed_busy">データが使用中のため、変更を保存できませんでした。もう一度お試しください。</string>
     <string name="notification_local_write_failed_busy_detail">直前の変更を保存しようとしたとき、別の処理（多くはクラウド同期やフィードの更新）が同時にデータを書き込んでいて、時間内に終わりませんでした。変更は元に戻したので、画面の表示は保存されている内容と一致しています。\n\n対処: もう一度同じ操作をしてください。何度も失敗する場合は、実行中の同期や更新が終わるのを待ってから、もう一度お試しください。</string>
     <string name="notification_local_write_failed_disk_full">ストレージの空き容量が足りないため、変更を保存できませんでした。空き容量を増やしてから、もう一度お試しください。</string>

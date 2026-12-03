@@ -14,6 +14,7 @@ func notificationText(_ text: NotificationText) -> String {
     case .tokenStorageNotPersisted: return L("notification_token_storage_not_persisted")
     case .appTranslocated: return L("notification_app_translocated")
     case .refreshFailed: return L("notification_refresh_failed")
+    case .syncDeferredLong: return L("notification_sync_deferred_long")
     case .localWriteFailed(let t): return localWriteFailedMessage(t.kind)
     case .updateAvailable(let t): return LF("update_available_notification", t.version)
     case .updateReadyToInstall(let t): return LF("update_ready_notification", t.version)

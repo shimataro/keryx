@@ -26,6 +26,7 @@ import works.merc.keryx.app.resources.notification_local_write_failed_other
 import works.merc.keryx.app.resources.notification_local_write_failed_other_detail
 import works.merc.keryx.app.resources.notification_refresh_failed
 import works.merc.keryx.app.resources.notification_refresh_failed_detail
+import works.merc.keryx.app.resources.notification_sync_deferred_long
 import works.merc.keryx.app.resources.notification_token_storage_fallback
 import works.merc.keryx.app.resources.notification_token_storage_fallback_detail
 import works.merc.keryx.app.resources.notification_token_storage_not_persisted
@@ -89,6 +90,7 @@ class NotificationTextsTest {
         assertEquals(getString(Res.string.notification_token_storage_not_persisted), resolveNotificationText(NotificationText.TokenStorageNotPersisted))
         assertEquals(getString(Res.string.notification_app_translocated), resolveNotificationText(NotificationText.AppTranslocated))
         assertEquals(getString(Res.string.notification_refresh_failed), resolveNotificationText(NotificationText.RefreshFailed))
+        assertEquals(getString(Res.string.notification_sync_deferred_long), resolveNotificationText(NotificationText.SyncDeferredLong))
     }
 
     @Test

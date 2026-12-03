@@ -39,6 +39,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
 import works.merc.keryx.app.core.SETTINGS_TAB_UPDATES
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
+import works.merc.keryx.app.core.SYNC_DEFERRAL_WARNING_MS
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -163,6 +164,13 @@ class SyncRepository(
      * only, to hold the sync at that point while another sync or a disconnect tries to run.
      */
     internal var beforeDeferralRecorded: (suspend () -> Unit)? = null
+
+    /**
+     * Runs inside [deferralMutex] after a deferral has read `last_synced_at` and found it old enough
+     * to warn, right before the warning is posted; for tests only, to hold the deferral there while a
+     * sync tries to complete and withdraw the warning.
+     */
+    internal var beforeDeferralWarningPosted: (suspend () -> Unit)? = null
     private val _lastSyncError = MutableStateFlow<ErrorKind?>(null)
 
     /**
@@ -180,8 +188,8 @@ class SyncRepository(
     private val _syncDeferredForNetwork = MutableStateFlow(false)
 
     /**
-     * Guards [deferredSyncWaiter], [deferralGeneration], [requiredScope], [receiveDeferralPending] (and
-     * their pairing with [_syncDeferredForNetwork]). Lock order: [mutex] first, then this one — never
+     * Guards [deferredSyncWaiter], [deferralGeneration], [requiredScope], [receiveDeferralPending],
+     * [deferralWarningId] (and their pairing with [_syncDeferredForNetwork]). Lock order: [mutex] first, then this one — never
      * the reverse, so a sync can record its own deferral inside [mutex] without risking a deadlock.
      */
     private val deferralMutex = Mutex()
@@ -211,6 +219,15 @@ class SyncRepository(
      * unchanged since it started: a deferral raised while it ran covers changes it did not upload.
      */
     private var deferralGeneration = 0
+
+    /**
+     * The id of the [NotificationText.SyncDeferredLong] warning this repository posted and has not
+     * withdrawn yet, or `null` for none. Posted by a deferral once no sync has completed for
+     * [SYNC_DEFERRAL_WARNING_MS]; withdrawn by a completed sync or a cleared deferral. Read and
+     * written under [deferralMutex] only, so a deferral's check-and-post and a sync's withdrawal never
+     * interleave.
+     */
+    private var deferralWarningId: String? = null
 
     /** Waits for the network to allow automatic syncing again, then schedules the deferred sync. */
     private var deferredSyncWaiter: Job? = null
@@ -465,6 +482,9 @@ class SyncRepository(
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
                     settleNetworkDeferral(outcome, deferralAtStart)
+                    // Whatever was deferred meanwhile, a sync just completed (and recorded
+                    // last_synced_at), so "no sync for a day" no longer holds.
+                    if (completed) deferralMutex.withLock { withdrawDeferralWarning() }
                     result
                 } finally {
                     if (!completed && hadUnsyncedChanges) unsyncedChanges.value = true
@@ -506,6 +526,9 @@ class SyncRepository(
             if (required > requiredScope.value) requiredScope.value = required
             if (stoppedAt != null) receiveDeferralPending = stoppedAt == DeferralStage.RECEIVE
             _syncDeferredForNetwork.value = true
+            // Checked on every deferral, not only the one that starts the waiter: the deferral can
+            // outlast the warning threshold while one waiter keeps waiting.
+            warnIfDeferredLong()
             if (deferredSyncWaiter?.isActive == true) return
             deferredSyncWaiter = scope.launch {
                 val self = currentCoroutineContext()[Job]
@@ -559,7 +582,40 @@ class SyncRepository(
             receiveDeferralPending = false
             deferredSyncWaiter?.cancel()
             deferredSyncWaiter = null
+            withdrawDeferralWarning()
         }
+    }
+
+    /**
+     * Posts the [NotificationText.SyncDeferredLong] warning when none is up yet and the last
+     * completed sync is at least [SYNC_DEFERRAL_WARNING_MS] old. A device that has never completed a
+     * sync gets none. Must be called while holding [deferralMutex]: the read of `last_synced_at` and
+     * the post form one step that a completing sync's [withdrawDeferralWarning] cannot split, so a
+     * warning judged on a stale value is never posted after the sync that made it stale withdrew it.
+     */
+    private suspend fun warnIfDeferredLong() {
+        if (deferralWarningId != null) return
+        val lastSynced = lastSyncedAt() ?: return
+        if (clock.nowMillis() - lastSynced < SYNC_DEFERRAL_WARNING_MS) return
+        beforeDeferralWarningPosted?.invoke()
+        val notification = newNotification(
+            level = AppNotificationLevel.WARNING,
+            text = NotificationText.SyncDeferredLong,
+            nowMillis = clock.nowMillis(),
+            action = AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_CLOUD_SYNC),
+        )
+        notificationCenter.addCoalescing(notification)
+        deferralWarningId = notification.id
+    }
+
+    /**
+     * Withdraws the [NotificationText.SyncDeferredLong] warning, if one is up. Must be called while
+     * holding [deferralMutex].
+     */
+    private fun withdrawDeferralWarning() {
+        val id = deferralWarningId ?: return
+        notificationCenter.dismiss(id)
+        deferralWarningId = null
     }
 
     /**
