@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.AppNotificationLevel
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.NotificationText
@@ -20,6 +21,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.SYNC_DEFERRAL_WARNING_MS
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -217,6 +219,102 @@ class SyncDeferralWarningTest {
         a.repo.clearSyncFailureState()
 
         assertFalse(a.repo.syncDeferredForNetwork.value)
+        a.assertNoWarning()
+    }
+
+    /** A successful reset records `last_synced_at` as a completed sync does, so the warning goes. */
+    @Test
+    fun aSuccessfulResetWithdrawsTheWarning() = slowTest {
+        val net = neverOnMetered()
+        val a = synced(net)
+        now += SYNC_DEFERRAL_WARNING_MS
+        net.set(METERED)
+        a.automatic()
+        a.assertOneWarning()
+
+        now += CLOCK_STEP_MS
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+
+        assertEquals(now, a.repo.lastSyncedAt())
+        a.assertNoWarning()
+    }
+
+    /** A failed reset recorded no sync, so "no sync for a day" still holds and the warning stays. */
+    @Test
+    fun aFailedResetKeepsTheWarning() = slowTest {
+        val net = neverOnMetered()
+        val cloud = FakeCloudStorage()
+        val a = synced(net, cloud)
+        now += SYNC_DEFERRAL_WARNING_MS
+        net.set(METERED)
+        a.automatic()
+        a.assertOneWarning()
+        val syncedAt = a.repo.lastSyncedAt()
+
+        // The reset's first cloud call is the pointer's metadata read.
+        val pathsRead = mutableListOf<String>()
+        cloud.metadataHook = { path -> pathsRead += path }
+        cloud.queueMetadata(Result.Err(CloudStorageException("pointer metadata failed")))
+        now += CLOCK_STEP_MS
+        val result = a.repo.resetCloudData()
+
+        assertIs<Result.Err>(result)
+        assertIs<CloudStorageException>(result.exception)
+        assertEquals(listOf(SYNC_POINTER_PATH), pathsRead, "the failure hit the pointer read, and nothing after it")
+        assertEquals(syncedAt, a.repo.lastSyncedAt(), "the failed reset recorded no sync")
+        a.assertOneWarning()
+    }
+
+    /**
+     * A reset that succeeds withdraws the warning even when it is cancelled while it waits for the
+     * deferral lock to do so. Forced order: reset R is held at its first cloud call (the pointer's
+     * metadata), holding the sync lock; an automatic sync D is deferred at its entry — which takes
+     * only the deferral lock, not the sync lock — and held after it judged the warning due (R has not
+     * recorded `last_synced_at` yet) and before it posts it, holding the deferral lock; R is let go
+     * and runs to the point where it waits for that lock to withdraw the warning; R is cancelled
+     * there; D posts. Only R's withdrawal can then remove the warning, and the cancellation must not
+     * skip it.
+     */
+    @Test
+    fun aSuccessfulResetCancelledWhileWaitingToWithdrawStillWithdrawsTheWarning() = slowTest {
+        val net = Net()
+        val cloud = FakeCloudStorage()
+        val a = synced(net, cloud)
+        now += SYNC_DEFERRAL_WARNING_MS
+        val release = CompletableDeferred<Unit>()
+        var heldAtPointer = false
+        cloud.metadataHook = { path ->
+            if (path == SYNC_POINTER_PATH) {
+                cloud.metadataHook = null
+                heldAtPointer = true
+                release.await()
+            }
+        }
+        val reset = async { a.repo.resetCloudData() }
+        runCurrent()
+        assertTrue(heldAtPointer, "the reset is held at its pointer read, inside the sync lock")
+        net.set(METERED_DATA_SAVER)
+
+        var resetFinishedFirst = true
+        var resetReachedItsEnd = false
+        a.repo.beforeDeferralWarningPosted = {
+            a.repo.beforeDeferralWarningPosted = null
+            release.complete(Unit)
+            // Virtual time passes only once nothing else can run: the reset has then gone as far as
+            // it can, which is waiting for the deferral lock this hook holds.
+            resetFinishedFirst = withTimeoutOrNull(INTERRUPTION_TIMEOUT) { reset.join() } != null
+            resetReachedItsEnd = a.repo.lastSyncedAt() == now
+            reset.cancel()
+        }
+
+        a.automatic()
+        reset.join()
+        runCurrent()
+
+        assertFalse(resetFinishedFirst, "the reset is waiting for the deferral lock")
+        assertTrue(resetReachedItsEnd, "the reset completed its work and recorded last_synced_at")
+        assertTrue(reset.isCancelled, "the reset was cancelled")
+        assertTrue(a.repo.syncDeferredForNetwork.value, "the automatic sync was deferred")
         a.assertNoWarning()
     }
 

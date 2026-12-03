@@ -672,17 +672,17 @@ and once the waiter sees enough it checks again under the lock that the requirem
 **A deferral that lasts.** An ordinary deferral resolves itself once an unrestricted network returns, so it is shown
 only in the Cloud Sync settings tab's connected row. But one that needs a bulk transfer can leave a device syncing
 nothing at all for as long as it stays on mobile data, so every time a deferral is recorded, `SyncRepository` also
-checks how long ago the last sync completed (`last_synced_at`, recorded only on `SyncOutcome.Completed` and kept
+checks how long ago the last sync completed (`last_synced_at`, recorded only on `SyncOutcome.Completed` and on a successful reset of the cloud data, and kept
 across processes, unlike the deferral itself). When that is at least `SYNC_DEFERRAL_WARNING_MS` (24 hours) — whatever
 the deferral's reason — it posts one coalesced `WARNING` to the notification center
 (`NotificationText.SyncDeferredLong`, next action `ShowSettingsTab(cloud_sync)`, where the reason and "Sync Now"
-are); a device that never completed a sync gets none. The warning is withdrawn when a sync completes (inside the sync
+are); a device that never completed a sync gets none. The warning is withdrawn when a sync or a reset of the cloud data completes (inside the sync
 `mutex`, after `last_synced_at` is recorded, whatever the deferral generation) and when the deferral is cleared
 (disconnect / switch, automatic syncing suspended); the waiter dropping the flag does not withdraw it, since the sync
 it schedules has not completed yet. The `last_synced_at` read is best-effort (see [error-design.md](error-design.md)): if it fails, the warning is
 skipped and logged, the deferral is recorded and its waiter started all the same, and the next deferral checks again.
-The withdrawal after a completed sync runs even if that sync is cancelled at that point (inside `NonCancellable`), so
-a warning is never left up for a sync that completed. The check and the post run under the deferral lock in one step, and so does the
+The withdrawal after a completed sync or reset runs even if it is cancelled at that point (inside `NonCancellable`), so
+a warning is never left up for a sync or reset that completed. The check and the post run under the deferral lock in one step, and so does the
 withdrawal, so a check that read a stale `last_synced_at` can never post after a completed sync withdrew. The
 notification center is session-only, so after a restart the next deferral posts it again if it still applies.
 

@@ -226,9 +226,9 @@ class SyncRepository(
     /**
      * The id of the [NotificationText.SyncDeferredLong] warning this repository posted and has not
      * withdrawn yet, or `null` for none. Posted by a deferral once no sync has completed for
-     * [SYNC_DEFERRAL_WARNING_MS]; withdrawn by a completed sync or a cleared deferral. Read and
-     * written under [deferralMutex] only, so a deferral's check-and-post and a sync's withdrawal never
-     * interleave.
+     * [SYNC_DEFERRAL_WARNING_MS]; withdrawn by a completed sync, a successful reset of the cloud
+     * data or a cleared deferral. Read and written under [deferralMutex] only, so a deferral's
+     * check-and-post and a sync's withdrawal never interleave.
      */
     private var deferralWarningId: String? = null
 
@@ -665,6 +665,12 @@ class SyncRepository(
                     val result = engine.reset(cloud)
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
+                    // A successful reset recorded last_synced_at, so "no sync for a day" no longer
+                    // holds. Not cancellable for the same reason as in sync(): a cancellation
+                    // arriving at the lock wait must not leave the warning up.
+                    if (result is Result.Ok) {
+                        withContext(NonCancellable) { deferralMutex.withLock { withdrawDeferralWarning() } }
+                    }
                     result
                 } finally {
                     _syncPhase.value = SyncPhase.IDLE
