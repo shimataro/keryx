@@ -163,14 +163,14 @@ const val KS_DOWNLOAD_CONCURRENCY = 4
  * before a base's `ks_vector` (rather than its `ks_covered`) may imply it — measured from the base's
  * own creation time, so a duplicate of an implied `(device, seq)` written after that is never implied.
  */
-const val KS_DELTA_GRACE_MS = 7 * 24 * 60 * 60 * 1000L
+const val KS_DELTA_GRACE_MS = 7 * MILLIS_PER_DAY
 
 /**
  * A device whose last receive is older than [KS_DELTA_GRACE_MS] minus this margin fetches the bases
  * of its generation, since a delta it never saw may have been garbage-collected meanwhile. The
  * margin covers listing delay and clock differences between devices.
  */
-const val KS_RECEIVE_STALE_MARGIN_MS = 24 * 60 * 60 * 1000L
+const val KS_RECEIVE_STALE_MARGIN_MS = MILLIS_PER_DAY
 
 /**
  * The oldest an interrupted send may be and still be uploaded under its recorded name (step 0 of
@@ -178,7 +178,7 @@ const val KS_RECEIVE_STALE_MARGIN_MS = 24 * 60 * 60 * 1000L
  * uploaded late under its old time, it could look old enough to garbage-collect before a device that
  * syncs occasionally ever listed it. Smaller than [KS_RECEIVE_STALE_MARGIN_MS].
  */
-const val KS_RESUME_MAX_AGE_MS = 12 * 60 * 60 * 1000L
+const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 
