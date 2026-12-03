@@ -91,8 +91,9 @@ check or the FTS rebuild. The startup sequence is stopped the same way if it is 
 
 **Metered networks and Low Data Mode.** A background run goes through the same `RefreshCycleRunner`
 gates as every other automatic cycle (see "Network Gate" in [sync-architecture.md](sync-architecture.md)):
-on cellular or tethering the sync is deferred unless the user allowed syncing over mobile data, and
-under Low Data Mode the refresh is skipped as well. iOS has no counterpart of Android's
+on cellular or tethering the sync follows the "automatic sync over mobile data" setting (by default it
+exchanges changes only and is deferred once it needs a bulk transfer), and under Low Data Mode the sync
+is deferred and the refresh is skipped as well. iOS has no counterpart of Android's
 unmetered-network job: a sync deferred when the app was suspended happens in the next background run
 or foreground sync that the network allows.
 
@@ -134,8 +135,9 @@ permanent failures it marks non-retryable (`CloudAuthException`/`SchemaVersionEx
 `CloudDataIncompatibleException`) for the next regularly-scheduled run instead.
 
 **Metered networks and Data Saver.** The periodic job keeps its `NetworkType.CONNECTED` constraint:
-on a metered network the feed refresh still runs, and only the sync step is deferred (unless the
-user allowed syncing over mobile data); with Data Saver on, the cycle skips its refresh too — see
+on a metered network the feed refresh still runs, and the sync step follows the "automatic sync over
+mobile data" setting (by default it exchanges changes only and is deferred once it needs a bulk
+transfer); with Data Saver on, the sync is deferred and the cycle skips its refresh too — see
 "Network Gate" in [sync-architecture.md](sync-architecture.md). A user who allows the app
 unrestricted data in the OS is exempt from Data Saver, and is treated as such.
 
@@ -143,13 +145,20 @@ unrestricted data in the OS is exempt from Data Saver, and is treated as such.
 (`background/DeferredSync.kt`), which watches `SyncRepository.syncDeferredForNetwork` for the rest of
 the process's life. Each time it goes up, it enqueues a unique one-time `DeferredSyncWorker`
 (`"deferred_sync"`, `ExistingWorkPolicy.KEEP`, so a burst of deferrals leaves one job) constrained to
-`NetworkType.UNMETERED` — or `NetworkType.CONNECTED` when the user allows syncing on a metered network
-(`NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork`); the job is replaced if that opt-in changes
-while a deferral is pending. The worker just runs `SyncRepository.sync(SyncTrigger.AUTOMATIC)`, which
+`NetworkType.UNMETERED` — or `NetworkType.CONNECTED` when the setting lets automatic sync do everything
+on a metered network ("always"; `NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork`). Only an unmetered network is
+sure to let a deferral through: under "changes only" it may need a bulk transfer, and Data Saver defers on a
+metered network too (switching Data Saver off lets a metered one through, but the job waits on the safe side). The effective mode is read
+from `LocalSettings.effectiveMeteredSyncMode`. At startup and whenever the setting changes — whether or not a
+deferral is pending, and whichever process enqueued the job — the constraint of the unfinished job is brought in
+line with the setting through `WorkManager.updateWork` (`NetworkUsagePolicy.deferredSyncJobNeedsUpdate`): the job,
+its enqueue time and its attempt count are kept, an attempt already running is not interrupted, and the next
+attempt waits on the new constraint. The worker just runs `SyncRepository.sync(SyncTrigger.AUTOMATIC)`, which
 on a network that allows it passes the network gate (and remains subject to `autoSyncSuspended`), retrying
 a `CloudStorageException` as `FeedRefreshWorker` does — and also when the flag is up again afterwards
-(the network turned restrictive before the gate ran, so the sync was deferred and this job is the only
-one left to run it; the retry keeps the job's network constraint). This is what syncs the pending changes once
+(the network turned restrictive before the gate ran, or the sync stopped before a bulk transfer, so the
+sync was deferred and this job is the only one left to run it; the retry keeps the job's network
+constraint). This is what syncs the pending changes once
 the device reaches Wi-Fi after the app has been closed — `SyncRepository`'s own in-process waiter
 covers only the time the process is alive. When the flag drops in this process (the in-process waiter took over, a sync succeeded, or
 the connection was removed), the job is cancelled; a job left by an earlier process is never cancelled

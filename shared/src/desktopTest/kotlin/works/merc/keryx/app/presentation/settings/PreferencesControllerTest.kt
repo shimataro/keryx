@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import works.merc.keryx.app.core.LOCAL_WRITE_REREAD_RETRY_INITIAL_MS
 import works.merc.keryx.app.HoldingDispatcher
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.SETTING_CACHE_RETENTION_DAYS
 import works.merc.keryx.app.core.SETTING_READ_TIMEOUT_SECONDS
 import works.merc.keryx.app.insertGlobalSetting
@@ -198,14 +199,22 @@ class PreferencesControllerTest {
     }
 
     @Test
-    fun syncOnMeteredNetworkSetterPersistsToLocalSettings() {
+    fun meteredSyncModeSetterPersistsToLocalSettingsWithTheLegacyKey() {
         val controller = newController()
-        assertFalse(controller.localSettings.value.syncOnMeteredNetwork)
+        assertEquals(MeteredSyncMode.DELTAS_ONLY, controller.localSettings.value.effectiveMeteredSyncMode)
 
-        controller.setSyncOnMeteredNetwork(true)
+        controller.setMeteredSyncMode(MeteredSyncMode.ALWAYS)
 
-        assertTrue(controller.localSettings.value.syncOnMeteredNetwork)
-        assertTrue(LocalSettingsStore(dirOverride = dir).load().syncOnMeteredNetwork)
+        assertEquals(MeteredSyncMode.ALWAYS, controller.localSettings.value.effectiveMeteredSyncMode)
+        val stored = LocalSettingsStore(dirOverride = dir).load()
+        assertEquals("always", stored.meteredSyncMode)
+        assertTrue(stored.syncOnMeteredNetwork)
+
+        controller.setMeteredSyncMode(MeteredSyncMode.DELTAS_ONLY)
+
+        val reloaded = LocalSettingsStore(dirOverride = dir).load()
+        assertEquals("deltas_only", reloaded.meteredSyncMode)
+        assertFalse(reloaded.syncOnMeteredNetwork)
     }
 
     @Test

@@ -3,6 +3,7 @@ package works.merc.keryx.app.data.local
 import kotlinx.serialization.Serializable
 import works.merc.keryx.app.core.ARTICLE_LIST_PANE_WIDTH_DEFAULT
 import works.merc.keryx.app.core.FEED_LIST_PANE_WIDTH_DEFAULT
+import works.merc.keryx.app.core.MeteredSyncMode
 
 /**
  * Device-local settings, stored as JSON in `local_settings.json`. NOT synced to
@@ -56,12 +57,22 @@ data class LocalSettings(
      */
     val appMenuBarVisible: Boolean? = null,
     /**
-     * Whether automatic cloud sync also runs on a metered network (mobile data, a metered Wi-Fi,
-     * tethering). Off by default: a sync uploads the whole database. Never overrides the OS's
-     * data-saving mode (see [works.merc.keryx.app.domain.NetworkUsagePolicy]). Only offered where
-     * the platform reports metered networks (Android, iOS).
+     * The legacy form of [meteredSyncMode], from when the setting was a switch ("sync automatically
+     * over mobile data"). Read only when [meteredSyncMode] holds nothing this build knows — a file
+     * written before it existed, or one an older build rewrote without it
+     * ([LocalSettingsStore.load] migrates those): on means [MeteredSyncMode.ALWAYS], off
+     * [MeteredSyncMode.NEVER]. Still written ([withMeteredSyncMode]) as `mode == ALWAYS`, so a
+     * downgraded build that reads only this key keeps to the safe side.
      */
     val syncOnMeteredNetwork: Boolean = false,
+    /**
+     * How much automatic cloud sync may do on a metered network, as a [MeteredSyncMode.id]. A
+     * string, not the enum, so a mode a later build adds does not fail this whole file's decode (which
+     * would reset every setting) in an older one. Read it through [effectiveMeteredSyncMode] and write
+     * it through [withMeteredSyncMode]. Only offered where the platform reports metered networks
+     * (Android, iOS). A new install starts at [MeteredSyncMode.DEFAULT].
+     */
+    val meteredSyncMode: String? = MeteredSyncMode.DEFAULT.id,
     /**
      * When a refresh's favicon lookup last found nothing, per feed id (Unix ms): a feed listed here
      * is not looked up again for `FAVICON_RETRY_INTERVAL_MS`. Pruned of expired entries whenever one
@@ -69,4 +80,12 @@ data class LocalSettings(
      * the rest — a miss on one device says nothing about another's network.
      */
     val faviconMissedAt: Map<String, Long> = emptyMap(),
-)
+) {
+    /** The [MeteredSyncMode] in effect — [MeteredSyncMode.resolve] over the two stored keys. */
+    val effectiveMeteredSyncMode: MeteredSyncMode
+        get() = MeteredSyncMode.resolve(meteredSyncMode, syncOnMeteredNetwork)
+
+    /** A copy with [mode] stored, and the legacy [syncOnMeteredNetwork] written to match. */
+    fun withMeteredSyncMode(mode: MeteredSyncMode): LocalSettings =
+        copy(meteredSyncMode = mode.id, syncOnMeteredNetwork = mode == MeteredSyncMode.ALWAYS)
+}

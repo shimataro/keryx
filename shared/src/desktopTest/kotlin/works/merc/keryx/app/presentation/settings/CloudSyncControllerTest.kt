@@ -37,6 +37,8 @@ import works.merc.keryx.app.awaitConditionBlocking
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.MeteredSyncMode
+import works.merc.keryx.app.domain.AutoSyncScope
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
@@ -237,7 +239,7 @@ class CloudSyncControllerTest {
         // to assert it was actually used or to hold work in flight.
         dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         // The SyncRepository's network gate (default: always allowed) and the platform's monitor.
-        automaticSyncAllowedFlow: () -> Flow<Boolean> = { flowOf(true) },
+        automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
         networkConditionMonitor: NetworkConditionMonitor = UnrestrictedNetworkConditionMonitor,
     ): CloudSyncController {
         val syncScheduler = SyncScheduler {}
@@ -257,7 +259,7 @@ class CloudSyncControllerTest {
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
             tempDir = "unused",
-            automaticSyncAllowedFlow = automaticSyncAllowedFlow,
+            automaticSyncScopeFlow = automaticSyncScopeFlow,
         )
         val session = cloudSession ?: run {
             val authClient = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
@@ -347,20 +349,22 @@ class CloudSyncControllerTest {
     }
 
     @Test
-    fun syncOnMeteredNetworkFollowsTheSettingWrittenThroughPreferences() {
+    fun meteredSyncModeFollowsTheSettingWrittenThroughPreferences() {
         val controller = newController()
-        assertFalse(controller.syncOnMeteredNetwork.value)
+        assertEquals(MeteredSyncMode.DELTAS_ONLY, controller.meteredSyncMode.value)
 
-        PreferencesController(createdSettingsRepository).setSyncOnMeteredNetwork(true)
+        PreferencesController(createdSettingsRepository).setMeteredSyncMode(MeteredSyncMode.ALWAYS)
+        assertEquals(MeteredSyncMode.ALWAYS, controller.meteredSyncMode.value)
 
-        assertTrue(controller.syncOnMeteredNetwork.value)
+        PreferencesController(createdSettingsRepository).setMeteredSyncMode(MeteredSyncMode.NEVER)
+        assertEquals(MeteredSyncMode.NEVER, controller.meteredSyncMode.value)
     }
 
     @Test
     fun syncDeferredForNetworkMirrorsTheSyncRepositoryUntilTheDeferralClears() = runTest {
         val controller = newController(
             syncCloudProvider = { AlwaysFailingCloudStorage() },
-            automaticSyncAllowedFlow = { MutableStateFlow(false) },
+            automaticSyncScopeFlow = { MutableStateFlow(AutoSyncScope.NONE) },
         )
         assertFalse(controller.syncDeferredForNetwork.value)
 

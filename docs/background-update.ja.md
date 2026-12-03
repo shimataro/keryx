@@ -87,8 +87,8 @@ FTS の再構築に枠を使わないようにするため。起動時シーケ�
 
 **従量制回線と低データモード。** バックグラウンド実行も、他の自動サイクルと同じ `RefreshCycleRunner` の
 ゲートを通る（[sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照）: モバイル
-回線やテザリングでは、ユーザーがモバイルデータ通信での同期を許可していない限り同期を保留し、低データ
-モードではフィード更新もスキップする。iOS には Android の従量制でない回線を待つジョブに相当するものは
+回線やテザリングでは同期は「モバイルデータ通信での自動同期」の設定に従い（既定では差分だけをやり取りし、
+大きな転送が必要になった時点で保留する）、低データモードでは同期を保留し、フィード更新もスキップする。iOS には Android の従量制でない回線を待つジョブに相当するものは
 なく、アプリが中断中に保留された同期は、回線が許す次のバックグラウンド実行か前面での同期で行われる。
 
 **アプリアイコンのバッジ。** アプリアイコンには未読の総数（`setBadgeCount`。macOS の Dock バッジと
@@ -129,22 +129,29 @@ Google Drive も持つ（[sync-architecture.ja.md](sync-architecture.ja.md) の
 定期実行に委ねる。
 
 **従量制回線とデータセーバー。** 周期ジョブの `NetworkType.CONNECTED` 制約は維持する: 従量制回線でも
-フィード更新は実行し、保留されるのは同期ステップだけ（ユーザーがモバイルデータ通信での同期を許可して
-いない場合）。データセーバーがオンのときはサイクルのフィード更新もスキップする —
+フィード更新は実行し、同期ステップは「モバイルデータ通信での自動同期」の設定に従う（既定では差分だけを
+やり取りし、大きな転送が必要になった時点で保留する）。データセーバーがオンのときは同期を保留し、サイクルの
+フィード更新もスキップする —
 [sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照。OS でアプリにデータ使用を
 無制限に許可した場合はデータセーバーの対象外となり、そのように扱われる。
 
 **保留された同期。** `KeryxApplication.onCreate` は `startDeferredSyncHandoff`
 （`background/DeferredSync.kt`）も呼ぶ。これはプロセスが生きている間ずっと
-`SyncRepository.syncDeferredForNetwork` を監視し、立つたびに `NetworkType.UNMETERED`（ユーザーが従量制回線での同期を許可している場合は
-`NetworkType.CONNECTED`。`NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork`）を条件とする一意な
-単発 `DeferredSyncWorker`（`"deferred_sync"`、`ExistingWorkPolicy.KEEP` なので連続して保留されても
-ジョブは 1 つ）を enqueue する。保留中にこの許可設定が変わったときはジョブを置き換える。
+`SyncRepository.syncDeferredForNetwork` を監視し、立つたびに `NetworkType.UNMETERED`（従量制回線でも自動同期に
+全部を許す設定 —「常に同期」— の場合は `NetworkType.CONNECTED`。`NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork`）を
+条件とする一意な単発 `DeferredSyncWorker`（`"deferred_sync"`、`ExistingWorkPolicy.KEEP` なので連続して保留されても
+ジョブは 1 つ）を enqueue する。確実に通せるのは従量制でない回線だけである:
+「差分のみ同期」では大きな転送が必要な保留があり、データセーバーによる保留も従量制回線では保留される
+（データセーバーをオフにすれば従量制回線でも通るが、ジョブは安全側で待つ）。実効値は
+`LocalSettings.effectiveMeteredSyncMode` から読む。起動時と、この設定が変わるたびに — 保留中かどうかにも、
+どのプロセスが enqueue したジョブかにも関係なく — 未完了ジョブの制約を `WorkManager.updateWork` で設定に揃える
+（`NetworkUsagePolicy.deferredSyncJobNeedsUpdate`）。ジョブ・enqueue 時刻・試行回数は保たれ、実行中の試行は
+中断されず、次の試行から新しい制約で待つ。
 Worker は `SyncRepository.sync(SyncTrigger.AUTOMATIC)` を呼ぶだけで、
 同期が許可される回線ではネットワークゲートを通過し（`autoSyncSuspended` の対象であることは変わらない）、
 `FeedRefreshWorker` と同じく `CloudStorageException` のときにリトライし、同期の後でフラグが再び立っている
-ときもリトライする（ゲート評価前に回線が制限付きに戻って同期が保留された場合で、この一意なジョブだけが
-それを実行できるため。リトライでもジョブのネットワーク制約は維持される）。アプリを閉じた後で端末が
+ときもリトライする（ゲート評価前に回線が制限付きに戻って同期が保留された場合や、同期が大きな転送の手前で
+止まった場合で、この一意なジョブだけがそれを実行できるため。リトライでもジョブのネットワーク制約は維持される）。アプリを閉じた後で端末が
 Wi-Fi につながったときに保留中の変更を同期するのはこのジョブ — `SyncRepository` 自身のプロセス内の待機
 ジョブはプロセスが生きている間しか働かない。このプロセス内でフラグが下りたとき（プロセス内の待機ジョブが引き継いだ、同期が成功した、または
 接続が解除された）はジョブを取り消す。以前のプロセスが残したジョブは、その変更がまだ同期されていない

@@ -70,10 +70,12 @@ import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.FileSelector
+import works.merc.keryx.app.platform.NetworkConditionMonitor
 import works.merc.keryx.app.platform.OpenFileRequest
 import works.merc.keryx.app.platform.PathPickedFile
 import works.merc.keryx.app.platform.PickedFile
 import works.merc.keryx.app.platform.SaveFileRequest
+import works.merc.keryx.app.platform.UnrestrictedNetworkConditionMonitor
 import works.merc.keryx.app.presentation.settings.CloudSyncController
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -252,6 +254,8 @@ class SettingsViewModelFixture {
         cloudStorage: CloudStorage? = null,
         // The providers the Cloud Sync tab lists; defaults to whatever this build configures.
         availableCloudTypes: List<CloudStorageType> = CloudStorageAvailability.available,
+        // What the metered-network setting is offered by; the default (desktop) offers none.
+        networkConditionMonitor: NetworkConditionMonitor = UnrestrictedNetworkConditionMonitor,
     ): SettingsViewModel {
         val clock = Clock { 0L }
         val syncScheduler = SyncScheduler {}
@@ -308,6 +312,7 @@ class SettingsViewModelFixture {
             // Unconfined so connectDelegatesToCloudSyncController's testScheduler.advanceUntilIdle()
             // actually observes the token-save/sync hop, rather than it landing on a real thread.
             Dispatchers.Unconfined,
+            networkConditionMonitor = networkConditionMonitor,
             availableCloudTypes = availableCloudTypes,
         ).also { createdCloudSyncControllers += it }
         return SettingsViewModel(

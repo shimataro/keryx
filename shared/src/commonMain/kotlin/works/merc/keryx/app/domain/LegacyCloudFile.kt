@@ -179,20 +179,33 @@ internal class LegacyCloudFile(
      * is a transient failure, retried by the next sync, as is a local failure preparing the stub
      * ([prepareStub]). The stub's revision is recorded only after
      * the upload succeeded, so a crash in between makes the next sync download the stub and record it.
+     *
+     * [bulkTransferAllowed] is asked right before each download of the file and before its archive is
+     * uploaded; once it says no, this stops with [SyncOutcome.DeferredForBulkTransfer] before that
+     * transfer, leaving the cloud file as it is — the next sync allowed to transfer it looks at it
+     * again (a full database merged meanwhile is merged again, harmlessly).
      */
-    suspend fun finish(cloud: CloudStorage, merged: Absorbed?): Result<Unit> {
+    suspend fun finish(
+        cloud: CloudStorage,
+        merged: Absorbed?,
+        bulkTransferAllowed: suspend () -> Boolean = { true },
+    ): Result<SyncOutcome> {
         var current: Absorbed? = merged
         val stub = FileIO.join(tempDir, "ks-legacy-stub.db")
         val stubGz = "$stub.gz"
         try {
             if (current == null) {
-                if (!changed(cloud).valueOrElse { return it }) return Result.Ok(Unit)
+                if (!changed(cloud).valueOrElse { return it }) return Result.Ok(SyncOutcome.Completed)
+                if (!bulkTransferAllowed()) return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
                 current = when (val found = absorb(cloud).valueOrElse { return it }) {
-                    Found.Absent, Found.Stub -> return Result.Ok(Unit)
+                    Found.Absent, Found.Stub -> return Result.Ok(SyncOutcome.Completed)
                     is Found.Full -> found.file
                 }
             }
-            if (stubRev() == null) backup(cloud, current.gzPath).valueOrElse { return it }
+            if (stubRev() == null) {
+                if (!bulkTransferAllowed()) return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
+                backup(cloud, current.gzPath).valueOrElse { return it }
+            }
             prepareStub(stub, stubGz).valueOrElse { return it }
             repeat(SYNC_MAX_RETRY) {
                 val target = checkNotNull(current)
@@ -203,7 +216,7 @@ internal class LegacyCloudFile(
                         testHook()?.invoke(SyncHookPoint.AFTER_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
                         db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, written.value.rev)
                         Log.info(TAG, "Placed the pre-delta stub (rev ${written.value.rev})")
-                        return Result.Ok(Unit)
+                        return Result.Ok(SyncOutcome.Completed)
                     }
                     is Result.Err -> {
                         if (written.exception !is SyncConflictException) {
@@ -213,8 +226,9 @@ internal class LegacyCloudFile(
                         Log.info(TAG, "Sync: the pre-delta file changed before the stub replaced it; absorbing it again")
                         discard(target)
                         current = null
+                        if (!bulkTransferAllowed()) return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
                         current = when (val found = absorb(cloud).valueOrElse { return it }) {
-                            Found.Absent, Found.Stub -> return Result.Ok(Unit)
+                            Found.Absent, Found.Stub -> return Result.Ok(SyncOutcome.Completed)
                             is Found.Full -> found.file
                         }
                     }

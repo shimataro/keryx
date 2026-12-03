@@ -9,6 +9,7 @@ import works.merc.keryx.app.core.ARTICLE_LIST_PANE_MIN_WIDTH
 import works.merc.keryx.app.core.FEED_LIST_PANE_MAX_WIDTH
 import works.merc.keryx.app.core.FEED_LIST_PANE_MIN_WIDTH
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.domain.SettingsRepository
@@ -57,7 +58,8 @@ class PreferencesController(
     fun setNotificationEnabled(enabled: Boolean) = update { it.copy(notificationEnabled = enabled) }
     fun setStartMinimized(enabled: Boolean) = update { it.copy(startMinimized = enabled) }
     fun setUpdateCheckIntervalHours(hours: Int) = update { it.copy(updateCheckIntervalHours = hours) }
-    fun setSyncOnMeteredNetwork(enabled: Boolean) = update { it.copy(syncOnMeteredNetwork = enabled) }
+    /** "Automatic sync over mobile data" — stored with its legacy key ([LocalSettings.withMeteredSyncMode]). */
+    fun setMeteredSyncMode(mode: MeteredSyncMode) = update { it.withMeteredSyncMode(mode) }
 
     fun updateReadTimeout(seconds: Int) {
         // Shown before the write is queued, so a write that fails at once (an inline writer) finds

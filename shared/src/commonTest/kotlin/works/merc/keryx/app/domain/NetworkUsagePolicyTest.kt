@@ -3,9 +3,12 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class NetworkUsagePolicyTest {
 
@@ -17,22 +20,25 @@ class NetworkUsagePolicyTest {
     private val unmeteredDataSaver = NetworkCondition(metered = false, dataSaver = true)
 
     @Test
-    fun automaticSyncRunsOnAnUnrestrictedNetworkWhateverTheSetting() {
-        assertEquals(true, NetworkUsagePolicy.automaticSyncAllowed(unrestricted, syncOnMetered = false))
-        assertEquals(true, NetworkUsagePolicy.automaticSyncAllowed(unrestricted, syncOnMetered = true))
+    fun automaticSyncRunsFullyOnAnUnrestrictedNetworkWhateverTheSetting() {
+        for (mode in MeteredSyncMode.entries) {
+            assertEquals(AutoSyncScope.FULL, NetworkUsagePolicy.automaticSyncScope(unrestricted, mode))
+        }
     }
 
     @Test
     fun automaticSyncOnAMeteredNetworkFollowsTheSetting() {
-        assertEquals(false, NetworkUsagePolicy.automaticSyncAllowed(metered, syncOnMetered = false))
-        assertEquals(true, NetworkUsagePolicy.automaticSyncAllowed(metered, syncOnMetered = true))
+        assertEquals(AutoSyncScope.NONE, NetworkUsagePolicy.automaticSyncScope(metered, MeteredSyncMode.NEVER))
+        assertEquals(AutoSyncScope.NO_BULK_TRANSFER, NetworkUsagePolicy.automaticSyncScope(metered, MeteredSyncMode.DELTAS_ONLY))
+        assertEquals(AutoSyncScope.FULL, NetworkUsagePolicy.automaticSyncScope(metered, MeteredSyncMode.ALWAYS))
     }
 
     @Test
     fun automaticSyncNeverRunsWhileDataSaverIsOn() {
         for (condition in listOf(meteredDataSaver, unmeteredDataSaver)) {
-            assertEquals(false, NetworkUsagePolicy.automaticSyncAllowed(condition, syncOnMetered = false))
-            assertEquals(false, NetworkUsagePolicy.automaticSyncAllowed(condition, syncOnMetered = true))
+            for (mode in MeteredSyncMode.entries) {
+                assertEquals(AutoSyncScope.NONE, NetworkUsagePolicy.automaticSyncScope(condition, mode))
+            }
         }
     }
 
@@ -50,18 +56,20 @@ class NetworkUsagePolicyTest {
     }
 
     @Test
-    fun syncGateFlowFollowsBothTheNetworkAndTheOptIn() = runTest {
+    fun syncGateFlowFollowsBothTheNetworkAndTheSetting() = runTest {
         val condition = MutableStateFlow(metered)
-        val optIn = MutableStateFlow(false)
-        val gate = NetworkUsagePolicy.automaticSyncAllowedFlow(condition, optIn)
+        val mode = MutableStateFlow(MeteredSyncMode.NEVER)
+        val gate = NetworkUsagePolicy.automaticSyncScopeFlow(condition, mode)
 
-        assertEquals(false, gate.first())
-        optIn.value = true
-        assertEquals(true, gate.first())
+        assertEquals(AutoSyncScope.NONE, gate.first())
+        mode.value = MeteredSyncMode.DELTAS_ONLY
+        assertEquals(AutoSyncScope.NO_BULK_TRANSFER, gate.first())
+        mode.value = MeteredSyncMode.ALWAYS
+        assertEquals(AutoSyncScope.FULL, gate.first())
         condition.value = meteredDataSaver
-        assertEquals(false, gate.first())
+        assertEquals(AutoSyncScope.NONE, gate.first())
         condition.value = unrestricted
-        assertEquals(true, gate.first())
+        assertEquals(AutoSyncScope.FULL, gate.first())
     }
 
     @Test
@@ -77,8 +85,32 @@ class NetworkUsagePolicyTest {
     }
 
     @Test
-    fun deferredSyncJobWaitsForAnUnmeteredNetworkOnlyWithoutTheOptIn() {
-        assertEquals(true, NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(syncOnMetered = false))
-        assertEquals(false, NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(syncOnMetered = true))
+    fun deferredSyncJobWaitsForAnUnmeteredNetworkUnlessEverythingMayRunOnMetered() {
+        assertEquals(true, NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(MeteredSyncMode.NEVER))
+        assertEquals(true, NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(MeteredSyncMode.DELTAS_ONLY))
+        assertEquals(false, NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork(MeteredSyncMode.ALWAYS))
+    }
+
+    /**
+     * The pending deferred-sync job may have been enqueued by an earlier process, so its constraint is
+     * read from the job itself rather than remembered by this process.
+     */
+    @Test
+    fun aPendingDeferredSyncJobIsUpdatedOnlyWhenItsConstraintDiffersFromTheSetting() {
+        // No unfinished job: there is nothing to update.
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = null, needsUnmetered = true))
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = null, needsUnmetered = false))
+        // The pending job already has the constraint the setting asks for: it stays.
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = true, needsUnmetered = true))
+        assertFalse(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = false, needsUnmetered = false))
+        // The setting moved the constraint either way: the job follows it.
+        assertTrue(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = true, needsUnmetered = false))
+        assertTrue(NetworkUsagePolicy.deferredSyncJobNeedsUpdate(pendingNeedsUnmetered = false, needsUnmetered = true))
+    }
+
+    @Test
+    fun scopesAreOrderedFromLeastToMost() {
+        assertTrue(AutoSyncScope.NONE < AutoSyncScope.NO_BULK_TRANSFER)
+        assertTrue(AutoSyncScope.NO_BULK_TRANSFER < AutoSyncScope.FULL)
     }
 }

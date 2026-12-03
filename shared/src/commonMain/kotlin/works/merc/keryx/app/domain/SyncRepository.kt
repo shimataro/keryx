@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
@@ -42,6 +43,7 @@ import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.UpdateException
+import works.merc.keryx.app.core.map
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.syncErrorKind
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -103,13 +105,13 @@ class SyncRepository(
      */
     private val syncCacheDir: String = FileIO.join(tempDir, "ks-cache"),
     /**
-     * Whether an [SyncTrigger.AUTOMATIC] sync may use the current network
-     * ([NetworkUsagePolicy.automaticSyncAllowed]), as a flow so a deferred sync can wait for the
-     * moment it becomes true. A lambda, like [cloudProvider], because what it reads
-     * (`SettingsRepository`) itself depends on this class as its [SyncScheduler]. The default (always
-     * allowed) is for tests that do not exercise the gate.
+     * How much an [SyncTrigger.AUTOMATIC] sync may do on the current network
+     * ([NetworkUsagePolicy.automaticSyncScope]), as a flow so a deferred sync can wait for the
+     * moment it allows enough. A lambda, like [cloudProvider], because what it reads
+     * (`SettingsRepository`) itself depends on this class as its [SyncScheduler]. The default
+     * (everything, always) is for tests that do not exercise the gate.
      */
-    private val automaticSyncAllowedFlow: () -> Flow<Boolean> = { flowOf(true) },
+    private val automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
     /**
      * The local writes queued but not yet run (a global-setting change, a feed-list action), which
      * schedule their sync only once they run; [flushPendingSync] waits for them. Shared with
@@ -155,6 +157,12 @@ class SyncRepository(
         set(value) {
             engine.testHook = value
         }
+
+    /**
+     * Runs right before a sync that stopped before a bulk transfer records its deferral; for tests
+     * only, to hold the sync at that point while another sync or a disconnect tries to run.
+     */
+    internal var beforeDeferralRecorded: (suspend () -> Unit)? = null
     private val _lastSyncError = MutableStateFlow<ErrorKind?>(null)
 
     /**
@@ -171,8 +179,32 @@ class SyncRepository(
     private val _autoSyncSuspended = MutableStateFlow(false)
     private val _syncDeferredForNetwork = MutableStateFlow(false)
 
-    /** Guards [deferredSyncWaiter], [deferralGeneration] (and their pairing with [_syncDeferredForNetwork]). */
+    /**
+     * Guards [deferredSyncWaiter], [deferralGeneration], [requiredScope], [receiveDeferralPending] (and
+     * their pairing with [_syncDeferredForNetwork]). Lock order: [mutex] first, then this one — never
+     * the reverse, so a sync can record its own deferral inside [mutex] without risking a deadlock.
+     */
     private val deferralMutex = Mutex()
+
+    /**
+     * What the network must allow before the deferred sync is worth scheduling, while
+     * [_syncDeferredForNetwork] is up: [AutoSyncScope.NO_BULK_TRANSFER] for a sync deferred outright,
+     * [AutoSyncScope.FULL] once one stopped before a bulk transfer. Only ever raised while a deferral
+     * lasts — a weaker deferral arriving later must not let the waiter fire on a network the stronger
+     * one cannot use — and back to [AutoSyncScope.NO_BULK_TRANSFER] when the deferral clears. A flow, so
+     * the waiter sees a raise while it waits. Written under [deferralMutex] only.
+     */
+    private val requiredScope = MutableStateFlow(AutoSyncScope.NO_BULK_TRANSFER)
+
+    /**
+     * The deferred sync stopped before its receive finished ([DeferralStage.RECEIVE]) and nothing has
+     * cleared the deferral since. While it holds, an automatic sync on a network that still does not
+     * allow [AutoSyncScope.FULL] is deferred at its entry without touching the network: it would
+     * list the cloud again and stop at the same bulk transfer, once per debounced change or
+     * background cycle. A stop at [DeferralStage.FULL_SEND] does not set it — its receive is done, so
+     * another sync can still bring in other devices' deltas. Written under [deferralMutex] only.
+     */
+    private var receiveDeferralPending = false
 
     /**
      * Bumped each time a sync is deferred. A sync that succeeds clears the deferral only if this is
@@ -273,11 +305,13 @@ class SyncRepository(
 
     /**
      * True while an [SyncTrigger.AUTOMATIC] sync was held back because the current network does not
-     * allow it ([NetworkUsagePolicy.automaticSyncAllowed] — a metered network without the user's
-     * opt-in, or the OS's data-saving mode) and the network has not allowed one since. While it is
-     * true, a waiter schedules a sync the moment the network allows one (and drops the flag then); Android additionally hands the
-     * deferred sync to a `WorkManager` job constrained to an unmetered network, so it also happens
-     * with the app closed.
+     * allow it ([NetworkUsagePolicy.automaticSyncScope] — a metered network under
+     * [works.merc.keryx.app.core.MeteredSyncMode.NEVER], or the OS's data-saving mode), or stopped
+     * before a bulk transfer the network allows only deltas for ([SyncOutcome.DeferredForBulkTransfer]),
+     * and the network has not allowed what it needs since ([requiredScope]). While it is true, a
+     * waiter schedules a sync the moment the network allows that (and drops the flag then); Android
+     * additionally hands the deferred sync to a `WorkManager` job constrained to a network it can use,
+     * so it also happens with the app closed.
      *
      * Deliberately in-memory, like [autoSyncSuspended]: the pending changes themselves are persisted
      * in `sync_outbox`, so the next sync that is allowed sends every change made in the meantime. Also cleared by a successful sync (a manual one included) unless
@@ -373,88 +407,143 @@ class SyncRepository(
      * @param trigger Who is asking. [SyncTrigger.AUTOMATIC] is skipped (returning [Result.Ok]) while
      * [autoSyncSuspended] is true, so a known-unusable cloud DB does not get re-downloaded and
      * re-merged on every debounced write or background cycle, and is deferred (also returning
-     * [Result.Ok], see [syncDeferredForNetwork]) while the current network does not allow it;
-     * [SyncTrigger.MANUAL] (the default) always runs, so a person who explicitly asked for a sync
-     * always gets a real attempt.
+     * [Result.Ok], see [syncDeferredForNetwork]) while the current network does not allow it — or
+     * stops before a bulk transfer where the network allows only deltas
+     * ([AutoSyncScope.NO_BULK_TRANSFER]), returning [Result.Ok] and deferring the rest the same way;
+     * [SyncTrigger.MANUAL] (the default) always runs in full, so a person who explicitly asked for a
+     * sync always gets a real attempt.
      * @return The synchronization result.
      */
     suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> {
-        if (trigger == SyncTrigger.AUTOMATIC) {
+        // Read afresh before each bulk transfer: the network may change while the sync runs.
+        val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
                 Log.info(TAG, "Automatic sync skipped: cloud data is unusable until it is reset")
                 // Nothing will resume a deferral while automatic syncing is suspended.
                 clearNetworkDeferral()
                 return Result.Ok(Unit)
             }
-            // Nothing to defer with no provider connected; syncLocked() would skip it anyway.
-            if (!automaticSyncAllowedFlow().first() && cloudProvider() != null) {
+            // Nothing to defer with no provider connected; syncLocked() would skip it anyway. The provider
+            // is looked up only once a deferral is otherwise due, so an unrestricted network never asks.
+            val scope = automaticSyncScopeFlow().first()
+            if (scope == AutoSyncScope.NONE && cloudProvider() != null) {
                 Log.info(TAG, "Automatic sync deferred: the current network does not allow it")
-                deferUntilNetworkAllows()
+                deferUntilNetworkAllows(AutoSyncScope.NO_BULK_TRANSFER)
                 return Result.Ok(Unit)
             }
+            if (scope != AutoSyncScope.FULL && deferralMutex.withLock { receiveDeferralPending } && cloudProvider() != null) {
+                Log.info(TAG, "Automatic sync deferred: an earlier one waits for a bulk transfer this network does not allow")
+                deferUntilNetworkAllows(AutoSyncScope.FULL)
+                return Result.Ok(Unit)
+            }
+            { automaticSyncScopeFlow().first() == AutoSyncScope.FULL }
+        } else {
+            { true }
         }
-        val deferralAtStart = deferralMutex.withLock { deferralGeneration }
         // The gate and the failure text are written inside the lock, not after it: they are two of
         // the four fields clearSyncFailureState() clears, and it takes the same lock so a
-        // disconnect can never be undone by a sync that was already in flight.
+        // disconnect can never be undone by a sync that was already in flight. So is the network
+        // deferral this sync raises or clears: recorded after the lock were released, it could land
+        // after a later sync (a manual one, say) had already settled everything this one left.
         return activityCenter.trackSync {
             mutex.withLock {
+                // Read inside the lock: a deferral recorded by the sync ahead of this one belongs to
+                // what this sync is about to do, so it clears it; one raised while this runs does not.
+                val deferralAtStart = deferralMutex.withLock { deferralGeneration }
                 // Cleared before the delta is built, so a change made during this sync re-arms
                 // it; restored on every exit but success (an error result, a throw, a cancellation)
                 // so a sync that uploaded nothing doesn't drop pending changes.
                 val hadUnsyncedChanges = unsyncedChanges.getAndUpdate { false }
-                var succeeded = false
+                var completed = false
                 try {
-                    val result = syncLocked()
-                    succeeded = result is Result.Ok
+                    val outcome = syncLocked(bulkTransferAllowed)
+                    completed = outcome is Result.Ok && outcome.value == SyncOutcome.Completed
+                    // A sync stopped before a bulk transfer did reach the cloud: as far as errors go it
+                    // succeeded (the reason shown clears, a suspension lifts). It may not have sent
+                    // everything, though, so the pending flag is restored as on a failure.
+                    val result = outcome.map { }
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
+                    settleNetworkDeferral(outcome, deferralAtStart)
                     result
                 } finally {
-                    if (!succeeded && hadUnsyncedChanges) unsyncedChanges.value = true
+                    if (!completed && hadUnsyncedChanges) unsyncedChanges.value = true
                     _syncPhase.value = SyncPhase.IDLE
                 }
-            }
-        }.also { result ->
-            when {
-                result is Result.Ok -> clearNetworkDeferral(onlyIfGeneration = deferralAtStart)
-                // A failure that suspends automatic syncing leaves nothing to resume the deferral.
-                _autoSyncSuspended.value -> clearNetworkDeferral()
             }
         }
     }
 
+    /** Records what a finished sync leaves of the network deferral; called inside [mutex]. */
+    private suspend fun settleNetworkDeferral(outcome: Result<SyncOutcome>, deferralAtStart: Int) {
+        when {
+            outcome is Result.Ok && outcome.value is SyncOutcome.DeferredForBulkTransfer -> {
+                Log.info(TAG, "Automatic sync stopped before a bulk transfer; waiting for a network that allows it")
+                beforeDeferralRecorded?.invoke()
+                deferUntilNetworkAllows(AutoSyncScope.FULL, stoppedAt = outcome.value.stage)
+            }
+            outcome is Result.Ok -> clearNetworkDeferral(onlyIfGeneration = deferralAtStart)
+            // A failure that suspends automatic syncing leaves nothing to resume the deferral.
+            _autoSyncSuspended.value -> clearNetworkDeferral()
+        }
+    }
+
     /**
-     * Marks a sync as deferred for the network and starts — once, however many syncs get deferred
-     * meanwhile — a waiter that schedules a sync as soon as [automaticSyncAllowedFlow] turns true,
-     * at which point the deferral is over (the flag drops): the sync it schedules either runs, and
-     * reports its own failure, or is deferred anew should the network turn restrictive again first.
+     * Marks a sync as deferred for the network until it allows at least [required] ([requiredScope]
+     * keeps the strongest requirement of the deferral), and starts — once, however many syncs get
+     * deferred meanwhile — a waiter that schedules a sync as soon as [automaticSyncScopeFlow] reaches
+     * that, at which point the deferral is over (the flag drops): the sync it schedules either runs,
+     * and reports its own failure, or is deferred anew should the network turn restrictive again first.
+     *
+     * @param stoppedAt Where a sync that stopped before a bulk transfer got to ([receiveDeferralPending]);
+     * `null` for a sync deferred before it started, which leaves that as it is.
      */
-    private suspend fun deferUntilNetworkAllows() {
+    private suspend fun deferUntilNetworkAllows(required: AutoSyncScope, stoppedAt: DeferralStage? = null) {
         deferralMutex.withLock {
             // A disconnect may have landed since the caller looked; it must not be undone.
             if (cloudProvider() == null) return
             deferralGeneration++
+            if (required > requiredScope.value) requiredScope.value = required
+            if (stoppedAt != null) receiveDeferralPending = stoppedAt == DeferralStage.RECEIVE
             _syncDeferredForNetwork.value = true
             if (deferredSyncWaiter?.isActive == true) return
             deferredSyncWaiter = scope.launch {
                 val self = currentCoroutineContext()[Job]
-                // A gate flow that completes without ever allowing a sync leaves nothing to schedule.
-                automaticSyncAllowedFlow().firstOrNull { it } ?: return@launch
-                val current = deferralMutex.withLock {
-                    (deferredSyncWaiter === self).also {
-                        if (it) {
-                            _syncDeferredForNetwork.value = false
-                            deferredSyncWaiter = null
+                while (true) {
+                    // The scope the network allows once it reaches what the deferral needs. A gate flow
+                    // that completes without ever allowing that leaves nothing to schedule.
+                    val allowed = combine(automaticSyncScopeFlow(), requiredScope) { network, needed ->
+                        network.takeIf { it >= needed }
+                    }.firstOrNull { it != null } ?: return@launch
+                    val decision = deferralMutex.withLock {
+                        when {
+                            deferredSyncWaiter !== self -> WaiterDecision.STALE
+                            // A stronger deferral was raised after the value above was seen: keep waiting.
+                            allowed < requiredScope.value -> WaiterDecision.KEEP_WAITING
+                            else -> {
+                                _syncDeferredForNetwork.value = false
+                                requiredScope.value = AutoSyncScope.NO_BULK_TRANSFER
+                                receiveDeferralPending = false
+                                deferredSyncWaiter = null
+                                WaiterDecision.SCHEDULE
+                            }
+                        }
+                    }
+                    when (decision) {
+                        WaiterDecision.STALE -> return@launch
+                        WaiterDecision.KEEP_WAITING -> continue
+                        WaiterDecision.SCHEDULE -> {
+                            Log.info(TAG, "Network allows automatic sync again; scheduling the deferred sync")
+                            scheduleSync()
+                            return@launch
                         }
                     }
                 }
-                if (!current) return@launch
-                Log.info(TAG, "Network allows automatic sync again; scheduling the deferred sync")
-                scheduleSync()
             }
         }
     }
+
+    private enum class WaiterDecision { STALE, KEEP_WAITING, SCHEDULE }
 
     /**
      * Drops the deferral: nothing is pending any more (a sync took over, or the connection is gone).
@@ -466,6 +555,8 @@ class SyncRepository(
         deferralMutex.withLock {
             if (onlyIfGeneration != null && onlyIfGeneration != deferralGeneration) return
             _syncDeferredForNetwork.value = false
+            requiredScope.value = AutoSyncScope.NO_BULK_TRANSFER
+            receiveDeferralPending = false
             deferredSyncWaiter?.cancel()
             deferredSyncWaiter = null
         }
@@ -560,14 +651,15 @@ class SyncRepository(
 
     /**
      * Synchronizes the local database with the cloud database — the delta flow ("Sync Flow" in
-     * sync-architecture.md), run by [engine].
+     * sync-architecture.md), run by [engine], which stops before a bulk transfer once
+     * [bulkTransferAllowed] says no.
      */
-    private suspend fun syncLocked(): Result<Unit> {
+    private suspend fun syncLocked(bulkTransferAllowed: suspend () -> Boolean): Result<SyncOutcome> {
         val cloud = cloudProvider() ?: run {
             Log.info(TAG, "Sync skipped: no cloud provider connected")
-            return Result.Ok(Unit)
+            return Result.Ok(SyncOutcome.Completed)
         }
-        return engine.sync(cloud)
+        return engine.sync(cloud, bulkTransferAllowed)
     }
 
     private fun setSyncState(key: String, value: String) {

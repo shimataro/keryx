@@ -124,10 +124,10 @@ fun sharedModule(): Module = module {
             // Android) rather than passed here — see that function's own KDoc for why it exists.
             // Lazy for the same reason as cloudProvider: SettingsRepository depends on this class
             // (as its SyncScheduler), so resolving it eagerly here would be a cycle.
-            automaticSyncAllowedFlow = {
-                NetworkUsagePolicy.automaticSyncAllowedFlow(
+            automaticSyncScopeFlow = {
+                NetworkUsagePolicy.automaticSyncScopeFlow(
                     condition = get<NetworkConditionMonitor>().condition,
-                    syncOnMetered = get<SettingsRepository>().localSettings.map { it.syncOnMeteredNetwork },
+                    mode = get<SettingsRepository>().localSettings.map { it.effectiveMeteredSyncMode },
                 )
             },
             compactionAllowedFlow = {

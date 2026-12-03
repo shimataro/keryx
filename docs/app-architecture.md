@@ -406,11 +406,14 @@ Its only consumer is `domain/NetworkUsagePolicy`, wired into `SyncRepository` an
 `RefreshCycleRunner` in `SharedModule` (and `CloudSyncController.meteredSettingSupported` reads
 `supported`); see "Network Gate" in [sync-architecture.md](sync-architecture.md).
 
-On Android and iOS the Cloud Sync settings tab shows "Sync automatically over mobile data" only while a
-provider is connected. While `SyncRepository.syncDeferredForNetwork` is up, the connected provider's row
+On Android and iOS the Cloud Sync settings tab shows "Automatic sync over mobile data" — a three-way
+choice ("Never" / "Changes only" / "Always", a `SegmentedControl` in Compose and a `Picker` in SwiftUI, with both
+explanations always shown so the choice never changes the layout, and each segment announced with the setting's
+heading through `SegmentedControl`'s `label`) — whether or not a provider is connected, since it is a device-local setting
+that can be chosen before connecting. While `SyncRepository.syncDeferredForNetwork` is up, the connected provider's row
 says the sync is paused to save data and will run on an unrestricted network; it does not say which
-restriction applies, since it may be a metered network or Data Saver / Low Data Mode, which the opt-in
-does not override.
+restriction applies, since it may be a metered network, a bulk transfer the "Changes only" setting holds
+back, or Data Saver / Low Data Mode, which no setting overrides.
 
 ### DatabaseMerger (expect / actual) — Key to Sync Merge
 

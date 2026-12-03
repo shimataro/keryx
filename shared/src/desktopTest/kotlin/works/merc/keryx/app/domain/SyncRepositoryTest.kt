@@ -29,6 +29,7 @@ import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
 import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.LOCAL_WRITES_FLUSH_WAIT_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
@@ -69,8 +70,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Thrown by a test hook to stand in for the process dying at that point. */
-private class SimulatedCrash : RuntimeException("simulated crash")
-
 /**
  * The delta sync flow (`docs/sync-architecture.md` "Sync Flow" … "Joining, Reset, Disconnect") end to
  * end against [FakeCloudStorage], plus the scheduling, gates and user-facing state around it.
@@ -115,7 +114,7 @@ class SyncRepositoryTest {
     private fun TestScope.newRepo(
         cloud: FakeCloudStorage,
         activityCenter: ActivityCenter = ActivityCenter(),
-        automaticSyncAllowedFlow: () -> Flow<Boolean> = { flowOf(true) },
+        automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
         pendingLocalWrites: PendingLocalWrites = PendingLocalWrites(),
         cloudProvider: () -> FakeCloudStorage? = { cloud },
     ): SyncRepository =
@@ -131,7 +130,7 @@ class SyncRepositoryTest {
             localDbPath = localFile.absolutePath,
             tempDir = tempDir.absolutePath,
             dataDir = tempDir.absolutePath,
-            automaticSyncAllowedFlow = automaticSyncAllowedFlow,
+            automaticSyncScopeFlow = automaticSyncScopeFlow,
             pendingLocalWrites = pendingLocalWrites,
             newId = ids,
         )
@@ -145,17 +144,12 @@ class SyncRepositoryTest {
         SyncDevice(label, cloud, clock, backgroundScope, ids, compactionAllowed = compactionAllowed, existingDbFile = existingDbFile)
             .also(devices::add)
 
-    private fun networkGate(monitor: FakeNetworkConditionMonitor, syncOnMetered: MutableStateFlow<Boolean>): () -> Flow<Boolean> = {
-        NetworkUsagePolicy.automaticSyncAllowedFlow(monitor.condition, syncOnMetered)
+    private fun networkGate(monitor: FakeNetworkConditionMonitor, mode: MutableStateFlow<MeteredSyncMode>): () -> Flow<AutoSyncScope> = {
+        NetworkUsagePolicy.automaticSyncScopeFlow(monitor.condition, mode)
     }
 
     private fun feedIds(db: KeryxDatabase): Set<String> =
         db.feedsQueries.getAllIncludingDeleted().executeAsList().filter { it.deleted_at == null }.map { it.id }.toSet()
-
-    private fun KeryxDatabase.hasFeed(id: String) = feedsQueries.getById(id).executeAsOneOrNull()?.let { it.deleted_at == null } == true
-
-    private fun generationOf(cloud: FakeCloudStorage): String =
-        (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
 
     private fun deltasOf(cloud: FakeCloudStorage, device: String? = null) =
         cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && (device == null || it.device == device) }
@@ -389,9 +383,6 @@ class SyncRepositoryTest {
         a.syncOk()
         return a to generationOf(cloud)
     }
-
-    private fun feedRow(id: String) =
-        "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('$id', 'https://$id', '$id', 1, 1, 0)"
 
     @Test
     fun aDeltaFromAnotherDeviceIsMergedAndRecorded() = runTest {
@@ -1867,7 +1858,7 @@ class SyncRepositoryTest {
     fun automaticSyncOnAMeteredNetworkIsDeferredWithoutTouchingTheCloud() = runTest {
         val cloud = FakeCloudStorage()
         val activityCenter = ActivityCenter()
-        val repo = newRepo(cloud, activityCenter = activityCenter, automaticSyncAllowedFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(false)))
+        val repo = newRepo(cloud, activityCenter = activityCenter, automaticSyncScopeFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(MeteredSyncMode.NEVER)))
 
         assertIs<Result.Ok<Unit>>(repo.sync(SyncTrigger.AUTOMATIC))
 
@@ -1882,12 +1873,12 @@ class SyncRepositoryTest {
     @Test
     fun automaticSyncOnAMeteredNetworkRunsWhenTheUserOptedInButDataSaverStillDefers() = runTest {
         val cloud = FakeCloudStorage()
-        val repo = newRepo(cloud, automaticSyncAllowedFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(true)))
+        val repo = newRepo(cloud, automaticSyncScopeFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(MeteredSyncMode.ALWAYS)))
         assertIs<Result.Ok<Unit>>(repo.sync(SyncTrigger.AUTOMATIC))
         assertEquals(1, cloud.pointerChecks)
 
         val saver = FakeCloudStorage()
-        val saving = newRepo(saver, automaticSyncAllowedFlow = networkGate(FakeNetworkConditionMonitor(NetworkCondition(metered = true, dataSaver = true)), MutableStateFlow(true)))
+        val saving = newRepo(saver, automaticSyncScopeFlow = networkGate(FakeNetworkConditionMonitor(NetworkCondition(metered = true, dataSaver = true)), MutableStateFlow(MeteredSyncMode.ALWAYS)))
         saving.sync(SyncTrigger.AUTOMATIC)
         assertEquals(0, saver.metadataCount)
         assertTrue(saving.syncDeferredForNetwork.value)
@@ -1897,7 +1888,7 @@ class SyncRepositoryTest {
     fun manualSyncOnAMeteredNetworkRunsAndClearsTheDeferral() = runTest {
         val cloud = FakeCloudStorage()
         val monitor = FakeNetworkConditionMonitor(METERED)
-        val repo = newRepo(cloud, automaticSyncAllowedFlow = networkGate(monitor, MutableStateFlow(false)))
+        val repo = newRepo(cloud, automaticSyncScopeFlow = networkGate(monitor, MutableStateFlow(MeteredSyncMode.NEVER)))
         repo.sync(SyncTrigger.AUTOMATIC)
 
         assertIs<Result.Ok<Unit>>(repo.sync(SyncTrigger.MANUAL))
@@ -1914,7 +1905,7 @@ class SyncRepositoryTest {
     fun aDeferredSyncRunsOnceWhenTheNetworkAllowsIt() = runTest {
         val cloud = FakeCloudStorage()
         val monitor = FakeNetworkConditionMonitor(METERED)
-        val repo = newRepo(cloud, automaticSyncAllowedFlow = networkGate(monitor, MutableStateFlow(false)))
+        val repo = newRepo(cloud, automaticSyncScopeFlow = networkGate(monitor, MutableStateFlow(MeteredSyncMode.NEVER)))
         repeat(3) { repo.sync(SyncTrigger.AUTOMATIC) }
         runCurrent()
         assertEquals(0, cloud.metadataCount)
@@ -1931,7 +1922,7 @@ class SyncRepositoryTest {
     fun aDeferralEndsWhenTheNetworkAllowsEvenIfTheSyncThenFails() = runTest {
         val cloud = FakeCloudStorage()
         val monitor = FakeNetworkConditionMonitor(METERED)
-        val repo = newRepo(cloud, automaticSyncAllowedFlow = networkGate(monitor, MutableStateFlow(false)))
+        val repo = newRepo(cloud, automaticSyncScopeFlow = networkGate(monitor, MutableStateFlow(MeteredSyncMode.NEVER)))
         repo.sync(SyncTrigger.AUTOMATIC)
         cloud.queueMetadata(Result.Err(CloudStorageException("boom")))
         monitor.current.value = NetworkCondition.UNRESTRICTED
@@ -1945,7 +1936,7 @@ class SyncRepositoryTest {
     fun aSyncSucceedingDoesNotClearADeferralRaisedWhileItRan() = runTest {
         val cloud = FakeCloudStorage()
         val monitor = FakeNetworkConditionMonitor(NetworkCondition.UNRESTRICTED)
-        val repo = newRepo(cloud, automaticSyncAllowedFlow = networkGate(monitor, MutableStateFlow(false)))
+        val repo = newRepo(cloud, automaticSyncScopeFlow = networkGate(monitor, MutableStateFlow(MeteredSyncMode.NEVER)))
         val gate = CompletableDeferred<Unit>()
         cloud.metadataHook = { if (it == SYNC_POINTER_PATH) gate.await() }
 
@@ -1972,14 +1963,14 @@ class SyncRepositoryTest {
         val cloud = FakeCloudStorage()
         malformedPointer(cloud)
         val monitor = FakeNetworkConditionMonitor(METERED)
-        val repo = newRepo(cloud, automaticSyncAllowedFlow = networkGate(monitor, MutableStateFlow(false)))
+        val repo = newRepo(cloud, automaticSyncScopeFlow = networkGate(monitor, MutableStateFlow(MeteredSyncMode.NEVER)))
         repo.sync(SyncTrigger.AUTOMATIC)
         assertTrue(repo.syncDeferredForNetwork.value)
         assertIs<Result.Err>(repo.sync(SyncTrigger.MANUAL))
         assertFalse(repo.syncDeferredForNetwork.value)
 
         val other = FakeCloudStorage()
-        val repo2 = newRepo(other, automaticSyncAllowedFlow = networkGate(monitor, MutableStateFlow(false)))
+        val repo2 = newRepo(other, automaticSyncScopeFlow = networkGate(monitor, MutableStateFlow(MeteredSyncMode.NEVER)))
         repo2.sync(SyncTrigger.AUTOMATIC)
         repo2.clearSyncFailureState()
         assertFalse(repo2.syncDeferredForNetwork.value)
@@ -1995,7 +1986,7 @@ class SyncRepositoryTest {
         var providerCalls = 0
         val repo = newRepo(
             cloud,
-            automaticSyncAllowedFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(false)),
+            automaticSyncScopeFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(MeteredSyncMode.NEVER)),
             cloudProvider = { if (providerCalls++ == 0) cloud else null },
         )
         repo.sync(SyncTrigger.AUTOMATIC)
@@ -2006,7 +1997,7 @@ class SyncRepositoryTest {
     fun automaticSyncWithNoProviderIsNotDeferred() = runTest {
         val repo = newRepo(
             FakeCloudStorage(),
-            automaticSyncAllowedFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(false)),
+            automaticSyncScopeFlow = networkGate(FakeNetworkConditionMonitor(METERED), MutableStateFlow(MeteredSyncMode.NEVER)),
             cloudProvider = { null },
         )
         assertIs<Result.Ok<Unit>>(repo.sync(SyncTrigger.AUTOMATIC))
@@ -2308,5 +2299,3 @@ class SyncRepositoryTest {
         assertEquals(SyncPhase.IDLE, repo.syncPhase.value)
     }
 }
-
-private val METERED = NetworkCondition(metered = true, dataSaver = false)

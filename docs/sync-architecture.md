@@ -294,6 +294,9 @@ Everything below runs under `SyncRepository`'s `mutex`.
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. Record `last_synced_at`.
 
+An automatic sync on a network that allows deltas only stops before any bulk transfer these steps would start, and
+records nothing in step 6 (see "Network Gate" below).
+
 A sync with nothing to do costs three requests (two `metadata` calls and one listing page) and no payload. The
 `keryx.db.gz` watch goes away with the rest of the
 pre-delta compatibility at v1.0.0. `SYNC_MAX_RETRY` now bounds
@@ -580,8 +583,9 @@ Nothing about the reset/notification UI is affected by the gate: the notificatio
 ### Network Gate (Metered Networks and Data Saver)
 
 A second `AUTOMATIC`-only gate sits beside the one above. Deltas are small, but a sync can still move large files —
-a join's full send, a base to catch up from, a fold — so automatic syncing on a phone still waits for an
-unmetered network by default, as it did when every sync uploaded the whole database. The OS
+a join's full send, a base to catch up from, the pre-delta `keryx.db.gz`, a fold — so on a metered network an
+automatic sync by default exchanges deltas only and waits for an unrestricted network as soon as it needs one of
+those bulk transfers. The OS
 reports two signals through `platform/NetworkConditionMonitor` (an interface obtained from the
 `platformNetworkConditionMonitor()` expect, as a `core/NetworkCondition(metered, dataSaver)` flow):
 whether the current network is **metered** (Android: the default network lacks
@@ -596,21 +600,29 @@ are never restricted.
 
 | | Unrestricted | Metered | Data Saver / Low Data Mode |
 | --- | --- | --- | --- |
-| Automatic sync (`SyncTrigger.AUTOMATIC`) | runs | deferred, unless `syncOnMeteredNetwork` is on | deferred |
+| Automatic sync (`SyncTrigger.AUTOMATIC`), `meteredSyncMode` "never" | full | deferred | deferred |
+| Automatic sync, `meteredSyncMode` "changes only" (the default) | full | deltas only: stops before a bulk transfer and is deferred | deferred |
+| Automatic sync, `meteredSyncMode` "always" | full | full (no fold) | deferred |
 | Automatic feed refresh (an `AUTOMATIC` `RefreshCycleRunner` cycle) | runs | runs | skipped |
-| Manual sync / Refresh All / pull-to-refresh (`MANUAL`) | runs | runs | runs |
+| Manual sync / Refresh All / pull-to-refresh (`MANUAL`) | runs | runs (no fold) | runs (no fold) |
 
-`syncOnMeteredNetwork` is a device-local setting (`local_settings.json`, off by default).
-`SyncRepository` takes the gate as an `automaticSyncAllowedFlow: () -> Flow<Boolean>` lambda — lazy for the
-same reason as `cloudProvider`, since `SettingsRepository` depends on `SyncRepository` as its
-`SyncScheduler` — which `SharedModule` builds with `NetworkUsagePolicy.automaticSyncAllowedFlow` from the monitor and the setting.
+`meteredSyncMode` is a device-local setting (`local_settings.json`; `core/MeteredSyncMode`: `never` /
+`deltas_only` / `always`, default `deltas_only`). It replaced the boolean `syncOnMeteredNetwork`: a file with no `meteredSyncMode` key (written before the setting, or
+rewritten by an older build) is migrated from it when loaded (on → "always", off → "never"), and it is still written
+as `mode == always`, so a downgraded build stays on the safe side; a new install starts at "changes only" (see
+`docs/db-schema.md` for the trade-off). `LocalSettings.effectiveMeteredSyncMode` is the one place that decides
+it. `NetworkUsagePolicy.automaticSyncScope` turns the network and the setting into an `AutoSyncScope` — `NONE`,
+`NO_BULK_TRANSFER` (what the setting "changes only" allows on a metered network) or `FULL`. `SyncRepository` takes it as an `automaticSyncScopeFlow: () -> Flow<AutoSyncScope>` lambda —
+lazy for the same reason as `cloudProvider`, since `SettingsRepository` depends on `SyncRepository` as its
+`SyncScheduler` — which `SharedModule` builds with `NetworkUsagePolicy.automaticSyncScopeFlow` from the monitor and
+the setting.
 
-When `sync(AUTOMATIC)` finds the network disallowed (and a provider is connected), it does not enter
+When `sync(AUTOMATIC)` finds the scope `NONE` (and a provider is connected), it does not enter
 `trackSync` at all — no spinner, no phase, no notification, `lastSyncError` untouched — and returns
 `Result.Ok(Unit)`, but unlike the suspension gate it remembers that something is pending:
 `syncDeferredForNetwork` (a `StateFlow<Boolean>`) goes up, and a single waiter on the app scope
-(started once, however many syncs are deferred meanwhile) calls `scheduleSync()` the moment the gate
-flow turns true, and drops the flag at that moment: the deferral is over, and the sync it schedules either
+(started once, however many syncs are deferred meanwhile) calls `scheduleSync()` the moment the scope reaches
+what the deferral needs, and drops the flag at that moment: the deferral is over, and the sync it schedules either
 runs (a failure then reaches `lastSyncError` as usual, so the flag never claims a wait nothing is
 performing) or is deferred anew if the network turned restrictive again before the debounce elapsed. A
 successful sync (a manual one included) also drops the flag and cancels the waiter — unless another sync
@@ -618,9 +630,51 @@ was deferred while it ran (a generation counter tells), since that deferral cove
 upload. Automatic syncing becoming suspended (`autoSyncSuspended`) and `clearSyncFailureState()`
 (disconnect / switch) drop it too; a deferral racing a disconnect never raises the flag.
 
+**No bulk transfer.** With any other scope the sync runs, and `DeltaSync.sync` is given `bulkTransferAllowed` — for an
+`AUTOMATIC` sync, whether the scope is `FULL` at that moment; for a `MANUAL` one, always yes. It is asked afresh right
+before every bulk transfer, before any local state is changed for it, and once it says no the sync stops there with
+`SyncOutcome.DeferredForBulkTransfer`:
+
+- pointer absent and `keryx.db.gz` changed — before it is absorbed ("Migration");
+- pointer absent and this device would create a new generation as its first device — before joining;
+- the pointer names another generation — before rejoining;
+- the recorded send to resume (step 0) is a full send — before its upload;
+- the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and before its archive is uploaded;
+- a clone detected in the listing or in the bases — before rejoining;
+- receiving — before each base download (`firstBases`, including every unknown base when away too long, and the
+  unknown bases fetched for a gap), discarding what was folded so far: the merge runs only at the end, so nothing of
+  that receive is merged or recorded;
+- sending while `full_pending` is set — before the full send.
+
+There is no partial sync — sending deltas past a skipped base: clone detection relies on the bases, and a send under
+a stale generation or a clone's identity would go to the wrong place. A receive merged before the stop stays merged
+(merging is idempotent), and a transfer already started finishes even if the network changes meanwhile, as a fold
+does. Folding is governed by `compactionAllowed` alone, as before. A sync that stopped this way did reach the cloud,
+so as far as errors go it succeeded — `lastSyncError` clears, no notification, `autoSyncSuspended` lifts — but it
+may have sent nothing, so the pending-changes flag is restored as on a failure, `last_synced_at` is not recorded
+(only a completed sync records it), and the deferral is raised requiring `FULL`.
+
+The outcome also says where the sync stopped (`DeferralStage`). A stop before the receive was done (`RECEIVE`: a base,
+a join or rejoin, the pre-delta file, a resumed full send) is remembered (`receiveDeferralPending`); while it holds and
+the network still does not allow `FULL`, an `AUTOMATIC` sync is deferred at its entry without touching the network, as
+a scope `NONE` is, since listing the cloud again would only stop at the same transfer. A stop at `FULL_SEND` (the
+receive finished; only the full send is left) is not remembered, so another sync can still receive other devices'
+deltas. The flag is cleared with the deferral (a completed sync, a disconnect, the waiter firing). The deferral is
+recorded inside the sync `mutex` (lock order `mutex`, then the deferral lock — never the reverse), so a manual sync or a
+disconnect queued behind a stopped sync always settles after it, never before.
+
+The waiter waits for "at least what the deferral needs": the required scope (`NO_BULK_TRANSFER` for a sync deferred
+outright, `FULL` for one stopped before a bulk transfer) is a `StateFlow` raised only upward under the deferral lock
+while the deferral lasts, and reset when it clears; the waiter `combine`s it with the scope flow. So a `FULL`
+deferral raised while the waiter already waits for `NO_BULK_TRANSFER` is not dropped when the network allows only deltas,
+and once the waiter sees enough it checks again under the lock that the requirement has not been raised meanwhile.
+
 Like `autoSyncSuspended`, the deferral is **in-memory**: the pending changes themselves are already
 persisted in `sync_outbox`, so the next sync that is allowed sends every change made in the meantime. The waiter only covers the time the process stays alive; Android additionally
-hands the deferred sync to a `WorkManager` job that waits for a network the sync is allowed on (an unmetered one, unless the user opted in to syncing on a metered one), so it also happens
+hands the deferred sync to a `WorkManager` job that waits for a network the sync is allowed on (an unmetered one,
+unless the setting is "always" — only an unmetered network is sure to let a deferral through: under "changes only" it
+may need a bulk transfer, and Data Saver defers on a metered network too, though switching Data Saver off lets a
+metered one through and the job merely waits on the safe side — `NetworkUsagePolicy.deferredSyncNeedsUnmeteredNetwork`), so it also happens
 after the app is closed (see "Deferred sync" in [background-update.md](background-update.md)). On iOS a
 deferral left by a closed app is picked up by the next background refresh or foreground sync that the
 network allows.

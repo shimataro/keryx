@@ -2,7 +2,14 @@ package works.merc.keryx.app.ui.settings
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +25,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -26,6 +34,7 @@ import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.OAuthTokens
 import works.merc.keryx.app.domain.CloudConnectFlow
 import works.merc.keryx.app.domain.CloudConnectRequest
+import works.merc.keryx.app.platform.FakeNetworkConditionMonitor
 
 /** Completes a connect at once and counts how many times the provider's flow was started. */
 private class CountingConnectFlow : CloudConnectFlow {
@@ -71,7 +80,12 @@ class CloudSyncTabTest {
     private val resetLabel = "同期データをリセット"
     private val reconnectLabel = "連携し直す"
     private val syncNowLabel = "今すぐ同期"
-    private val meteredLabel = "モバイルデータ通信でも自動で同期する"
+    private val meteredLabel = "モバイルデータ通信での自動同期"
+    private val meteredNeverLabel = "同期しない"
+    private val meteredChangesOnlyLabel = "差分のみ同期"
+    private val meteredAlwaysLabel = "常に同期"
+    private val meteredScopeHint = "「モバイルデータ通信」には従量制の Wi-Fi・テザリングも含みます。データセーバー / 低データモード中は自動同期しません。"
+    private val meteredChangesOnlyHint = "「差分のみ同期」では、変更があった分だけをやり取りします。"
 
     @BeforeTest
     fun setUp() {
@@ -136,6 +150,88 @@ class CloudSyncTabTest {
 
         assertTrue(!vm.meteredSettingSupported)
         onAllNodesWithText(meteredLabel).assertCountEquals(0)
+        onAllNodesWithText(meteredNeverLabel).assertCountEquals(0)
+        onAllNodesWithText(meteredChangesOnlyLabel).assertCountEquals(0)
+        onAllNodesWithText(meteredAlwaysLabel).assertCountEquals(0)
+    }
+
+    private fun ComposeUiTest.connect(vm: SettingsViewModel) {
+        onAllNodesWithText(connectLabel)[vm.availableCloudTypes.indexOf(type)].performClick()
+        waitUntil(timeoutMillis = 5_000) { vm.connectedType.value == type }
+        waitForIdle()
+    }
+
+    @Test
+    fun meteredNetworkSettingShowsTheThreeChoicesAndBothHintsWhereTheNetworkIsReported() = runDesktopComposeUiTest {
+        val vm = fx.newViewModel(
+            cloudType = type,
+            connectFlow = CountingConnectFlow(),
+            availableCloudTypes = providers,
+            networkConditionMonitor = FakeNetworkConditionMonitor(),
+        )
+        setContent { MaterialTheme { CloudSyncTabContent(vm) } }
+        waitForIdle()
+        assertTrue(vm.meteredSettingSupported)
+        assertEquals(null, vm.connectedType.value)
+        // A device-local setting: offered before any provider is connected, and still after one is.
+        assertMeteredSettingShown()
+
+        connect(vm)
+
+        assertMeteredSettingShown()
+    }
+
+    private fun ComposeUiTest.assertMeteredSettingShown() {
+        onNodeWithText(meteredLabel).assertExists()
+        onNodeWithText(meteredNeverLabel).assertExists()
+        onNodeWithText(meteredChangesOnlyLabel).assertExists()
+        onNodeWithText(meteredAlwaysLabel).assertExists()
+        onNodeWithText(meteredScopeHint).assertExists()
+        onNodeWithText(meteredChangesOnlyHint, substring = true).assertExists()
+    }
+
+    @Test
+    fun choosingAMeteredSyncModeBeforeConnectingReachesTheController() = runDesktopComposeUiTest {
+        val vm = fx.newViewModel(
+            cloudType = type,
+            connectFlow = CountingConnectFlow(),
+            availableCloudTypes = providers,
+            networkConditionMonitor = FakeNetworkConditionMonitor(),
+        )
+        setContent { MaterialTheme { CloudSyncTabContent(vm) } }
+        waitForIdle()
+        assertEquals(null, vm.connectedType.value)
+        assertEquals(MeteredSyncMode.DELTAS_ONLY, vm.meteredSyncMode.value)
+
+        onNodeWithText(meteredAlwaysLabel).performClick()
+        waitForIdle()
+        assertEquals(MeteredSyncMode.ALWAYS, vm.meteredSyncMode.value)
+
+        onNodeWithText(meteredNeverLabel).performClick()
+        waitForIdle()
+        assertEquals(MeteredSyncMode.NEVER, vm.meteredSyncMode.value)
+    }
+
+    /** Each segment is read out with the setting's heading, not as a bare "Never" with no subject. */
+    @Test
+    fun everyMeteredChoiceIsAnnouncedWithTheSettingsHeading() = runDesktopComposeUiTest {
+        val vm = fx.newViewModel(
+            cloudType = type,
+            connectFlow = CountingConnectFlow(),
+            availableCloudTypes = providers,
+            networkConditionMonitor = FakeNetworkConditionMonitor(),
+        )
+        setContent { MaterialTheme { CloudSyncTabContent(vm) } }
+        connect(vm)
+
+        for (choice in listOf(meteredNeverLabel, meteredChangesOnlyLabel, meteredAlwaysLabel)) {
+            onNode(hasText(choice) and isSelectable()).assert(
+                SemanticsMatcher("accessible name names the setting and the choice") { node ->
+                    val names = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    names.any { meteredLabel in it && choice in it }
+                },
+            )
+        }
     }
 
     @Test
