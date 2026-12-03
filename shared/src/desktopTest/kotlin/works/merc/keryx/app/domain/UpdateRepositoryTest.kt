@@ -689,7 +689,7 @@ class UpdateRepositoryTest {
 
         // The one progression this run emits. Downloading appears exactly once: runDownload() posts
         // Downloading(update, 0, size) before the transfer starts, and a 1 KiB payload is a single
-        // DOWNLOAD_CHUNK_BYTES read, so shouldEmitProgress fires only its final (done >= total)
+        // IO_CHUNK_BYTES read, so shouldEmitProgress fires only its final (done >= total)
         // call — which is the Verifying transition. Every state past Checking carries the same
         // AvailableUpdate instance nextStateAfterCheck built once, so it is recoverable from Ready.
         val ready = repo.state.value as UpdateState.Ready

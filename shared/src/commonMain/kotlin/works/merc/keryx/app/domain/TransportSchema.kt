@@ -287,7 +287,6 @@ enum class TransportFileKind(
 
     companion object {
         fun fromToken(token: String): TransportFileKind? = entries.firstOrNull { it.token == token }
-        fun fromMetaValue(value: String): TransportFileKind? = entries.firstOrNull { it.metaValue == value }
     }
 }
 

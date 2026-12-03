@@ -11,12 +11,7 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
-
-/**
- * Bytes moved per read when streaming between a file and an HTTP body. The whole point of these
- * helpers is that peak memory is a small multiple of this rather than the size of the sync DB.
- */
-private const val TRANSFER_CHUNK_BYTES = 64 * 1024
+import works.merc.keryx.app.core.IO_CHUNK_BYTES
 
 /**
  * Streams this response's body into the file at [destPath], replacing any existing file.
@@ -24,7 +19,7 @@ private const val TRANSFER_CHUNK_BYTES = 64 * 1024
  * The sync DB is the largest thing this app moves — tens of megabytes on a mature subscription
  * list — and it always ends up on disk anyway (the merge attaches it as a file). Reading it into
  * a `ByteArray` first would put that whole payload on the heap for no benefit, so it is copied
- * through in [TRANSFER_CHUNK_BYTES] pieces instead.
+ * through in [IO_CHUNK_BYTES] pieces instead.
  *
  * @param destPath Filesystem path to write the body to.
  * @param maxBytes Upper bound on the written size. Throws before writing a chunk that would
@@ -36,7 +31,7 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
     var total = 0L
     SystemFileSystem.sink(Path(destPath)).buffered().use { sink ->
         while (true) {
-            val packet = channel.readRemaining(TRANSFER_CHUNK_BYTES.toLong())
+            val packet = channel.readRemaining(IO_CHUNK_BYTES.toLong())
             if (packet.exhausted()) break
             val bytes = packet.readByteArray()
             total += bytes.size
@@ -74,7 +69,7 @@ internal class FileUploadContent(
     override suspend fun writeTo(channel: ByteWriteChannel) {
         if (prefix.isNotEmpty()) channel.writeFully(prefix)
         SystemFileSystem.source(Path(sourcePath)).buffered().use { source ->
-            val buffer = ByteArray(TRANSFER_CHUNK_BYTES)
+            val buffer = ByteArray(IO_CHUNK_BYTES)
             while (true) {
                 val read = source.readAtMostTo(buffer, 0, buffer.size)
                 if (read <= 0) break

@@ -17,6 +17,7 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.APP_NAME
+import works.merc.keryx.app.core.IO_CHUNK_BYTES
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MAX_REDIRECTS
 import works.merc.keryx.app.core.Result
@@ -27,10 +28,6 @@ import works.merc.keryx.app.platform.ContentDigest
 import works.merc.keryx.app.platform.FileSystemExtras
 
 private const val TAG = "UpdateDownloader"
-
-/** Bytes moved per read while streaming the download to disk — see [CloudFileTransfer]'s
- * `TRANSFER_CHUNK_BYTES` for why this is a chunked copy rather than a single in-memory read. */
-private const val DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 
@@ -220,7 +217,7 @@ class UpdateDownloader(private val client: HttpClient) {
         var lastEmitted = 0L
         SystemFileSystem.sink(Path(partPath)).buffered().use { sink ->
             while (true) {
-                val packet = channel.readRemaining(DOWNLOAD_CHUNK_BYTES.toLong())
+                val packet = channel.readRemaining(IO_CHUNK_BYTES.toLong())
                 if (packet.exhausted()) break
                 // transferTo copies straight into sink and reports how much it moved, rather than
                 // materializing this chunk into a ByteArray just to measure its size and hand it to

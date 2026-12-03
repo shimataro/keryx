@@ -290,7 +290,7 @@ internal class DeltaSync(
                     // This device already sent into its generation (as its first device, perhaps
                     // interrupted before creating the pointer): point at it.
                     when (val created = createPointer(cloud, own)) {
-                        is Result.Err -> if (created.exception is SyncConflictException) return null else return created
+                        is Result.Err -> return if (created.exception is SyncConflictException) null else created
                         is Result.Ok -> Unit
                     }
                     generation = own
@@ -303,7 +303,7 @@ internal class DeltaSync(
                     when (val created = createPointer(cloud, fresh)) {
                         // Another device created the pointer first: the next read sees its generation
                         // and this device rejoins there. The base just sent is never pointed at.
-                        is Result.Err -> if (created.exception is SyncConflictException) return null else return created
+                        is Result.Err -> return if (created.exception is SyncConflictException) null else created
                         is Result.Ok -> Unit
                     }
                     generation = fresh

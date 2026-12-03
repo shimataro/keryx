@@ -133,9 +133,6 @@ class FeedRepository(
             }
         }
 
-    /** [feedId]'s device-local fetch state, or `null` when it has none yet (never fetched here). */
-    fun getFetchState(feedId: String): Feed_fetch_state? = fetchStates.getByFeedId(feedId).executeAsOneOrNull()
-
     /**
      * Retrieves a feed by its identifier.
      *
@@ -594,10 +591,10 @@ class FeedRepository(
             val ownFavicon = current?.let { batch?.faviconWrittenAfter(it.id, observedBatchWrites) }
             val hasFaviconBaseline = ownFavicon != null || prefetchRead != null
             val faviconBaseline = if (ownFavicon != null) ownFavicon.value else prefetchRead?.faviconUrl
-            val keepContent = stored != null && contentBaseline != null && stored.withoutFavicon() != contentBaseline
-            val keepFavicon = stored != null && hasFaviconBaseline && stored.faviconUrl != faviconBaseline
-            val values = (if (keepContent) stored!! else fetchedValues)
-                .copy(faviconUrl = if (keepFavicon) stored!!.faviconUrl else fetchedValues.faviconUrl)
+            val keptContent = stored?.takeIf { contentBaseline != null && it.withoutFavicon() != contentBaseline }
+            val keptFavicon = stored?.takeIf { hasFaviconBaseline && it.faviconUrl != faviconBaseline }
+            val values = (keptContent ?: fetchedValues)
+                .copy(faviconUrl = if (keptFavicon != null) keptFavicon.faviconUrl else fetchedValues.faviconUrl)
 
             feeds.upsert(
                 id = feedId,
@@ -640,9 +637,9 @@ class FeedRepository(
             // Rows prepared for another id (an existing row whose id predates deterministic ids) are
             // prepared again here: rare, and the only case doing that CPU work inside the transaction.
             val rows = if (feedId == articleRowsFeedId) articleRows else articleRepository.prepareRows(feedId, fetched.articles)
-            articleRepository.insertPrepared(articleRepository.countPrepared(feedId, rows), overwriteExisting = !keepContent)
+            articleRepository.insertPrepared(articleRepository.countPrepared(feedId, rows), overwriteExisting = keptContent == null)
 
-            SubscribeWrite(feedId, wasNewlyCreated = current == null, values, replacedContent = !keepContent, replacedFavicon = !keepFavicon)
+            SubscribeWrite(feedId, wasNewlyCreated = current == null, values, replacedContent = keptContent == null, replacedFavicon = keptFavicon == null)
         }
     }
 

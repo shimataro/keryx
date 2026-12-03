@@ -258,8 +258,9 @@ internal fun relativeLuminance(argb: Int): Float {
     return (0.2126 * r + 0.7152 * g + 0.0722 * b).toFloat()
 }
 
+private const val HEX_DIGITS = "0123456789abcdef"
+
 private fun Int.toHex2(): String {
-    val hexChars = "0123456789abcdef"
     val v = coerceIn(0, 255)
-    return "${hexChars[(v shr 4) and 0xF]}${hexChars[v and 0xF]}"
+    return "${HEX_DIGITS[(v shr 4) and 0xF]}${HEX_DIGITS[v and 0xF]}"
 }
