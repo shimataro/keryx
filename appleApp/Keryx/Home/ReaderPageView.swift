@@ -50,6 +50,8 @@ struct ReaderPageView: View {
     var body: some View {
         ArticleWebView(
             html: document.html,
+            articleId: document.articleId,
+            headerHtml: document.headerHtml,
             isDarkTheme: colorScheme == .dark,
             initialScrollFraction: initialScrollFraction,
             onScroll: onScroll,
@@ -141,18 +143,23 @@ struct ReaderPageView: View {
         guard let row else {
             guard let header else { return ReaderDocumentInputs(theme: theme, content: .placeholder) }
             return ReaderDocumentInputs(theme: theme, content: .header(documentHeader(
-                title: header.title, author: nil, publishedAt: header.published_at, url: header.url
+                articleId: header.id, title: header.title, author: nil, publishedAt: header.published_at, url: header.url
             )))
         }
-        let header = documentHeader(title: row.title, author: row.author, publishedAt: row.published_at, url: row.url)
+        let header = documentHeader(
+            articleId: row.id, title: row.title, author: row.author, publishedAt: row.published_at, url: row.url
+        )
         return ReaderDocumentInputs(
             theme: theme,
             content: .article(header, row: row, noContentMessage: L("article_no_content"))
         )
     }
 
-    private func documentHeader(title: String, author: String?, publishedAt: KotlinLong?, url: String) -> ReaderDocumentInputs.Header {
+    private func documentHeader(
+        articleId: String, title: String, author: String?, publishedAt: KotlinLong?, url: String
+    ) -> ReaderDocumentInputs.Header {
         ReaderDocumentInputs.Header(
+            articleId: articleId,
             title: title.isEmpty ? L("article_no_title") : title,
             meta: FormattingKt.articleMetaText(author: author, publishedAt: publishedAt, feedName: feedName),
             metaIconUrl: feedFaviconUrl,

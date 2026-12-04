@@ -351,6 +351,13 @@ already there, so nothing moves when it comes and goes (Least surprise), and scr
 "Loading article", without an announcement of its own. The Linux arm64 fallback reader shows none.
 See "Reader loading indicator" in [app-architecture.md](app-architecture.md).
 
+**The title shows first.** When the reader switches to another article, it shows that article's title,
+feed name and date first and fills in the body once it arrives, so an article whose content is slow to
+arrive or to start does not leave the reader blank or still showing the previous article. Changing the
+theme or text size of the article on screen redraws it in place, with no such step. The loading
+indicator above stays up until the body itself can be shown. See "The article's header is shown before
+its body" in [app-architecture.md](app-architecture.md).
+
 **Swipe between articles.** At narrow layouts, a horizontal swipe on the reader moves to the
 next/previous article, following the finger and settling once released. A swipe is treated as a
 scroll when its vertical travel is not clearly smaller than its horizontal travel, and ignored for

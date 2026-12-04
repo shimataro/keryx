@@ -414,6 +414,14 @@ const val READER_HEADER_FIRST_GRACE_MS = 50L
  */
 const val READER_LOADING_INDICATOR_DELAY_MS = 300L
 
+/**
+ * How long the article reader waits for an article's header-only document to parse before it loads
+ * the full document anyway — see `presentation/article/ReaderHeaderBeforeBody`. The header has no
+ * feed content, so it normally parses at once; this only bounds a header that never reports (a lost
+ * load, a stalled web view), so the article itself is never held back for long.
+ */
+const val READER_HEADER_PARSE_TIMEOUT_MS = 2_000L
+
 /** Debounce for re-running search as the user types, so every keystroke doesn't trigger an FTS query. */
 const val SEARCH_DEBOUNCE_MS = 250L
 

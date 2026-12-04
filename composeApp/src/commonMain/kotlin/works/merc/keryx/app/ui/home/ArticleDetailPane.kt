@@ -246,8 +246,8 @@ internal fun ArticleDetailPaneContent(
     swipeNavigation: ArticleSwipeNavigation? = null,
     readerPaging: ArticleReaderPaging? = null,
     isTouchPrimary: Boolean = works.merc.keryx.app.platform.isTouchPrimary,
-    reader: @Composable (html: String, body: String, articleUrl: String?, active: Boolean) -> Unit =
-        { html, body, articleUrl, active -> ArticleWebView(html, body, articleUrl, active) },
+    reader: @Composable (document: ReaderDocument, active: Boolean) -> Unit =
+        { document, active -> ArticleWebView(document, active) },
 ) {
     // Inline "copied" feedback for the toolbar copy button.
     var showCopied by remember { mutableStateOf(false) }
@@ -445,7 +445,7 @@ internal fun ArticleDetailPaneContent(
                                 theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
                             )
                         }
-                        reader(document.html, document.body, document.articleUrl, true)
+                        reader(document, true)
                     }
                 }
             }
@@ -581,13 +581,26 @@ private fun ArticleDetailToolbar(
 }
 
 /**
- * One pager page's rendered document, plus the two values [ArticleWebView] needs alongside it.
+ * One reader document, plus the values [ArticleWebView] needs alongside it.
  *
  * @property html The complete document to render.
  * @property body The raw article body HTML, for resolving which link clicks escape to the browser.
  * @property articleUrl The article's own URL.
+ * @property articleId The article the document shows, or `null` for the "no article selected"
+ *   placeholder — what `readerShowsHeaderBeforeBody` (`:shared`) compares to tell another article
+ *   from a re-render of the same one.
+ * @property headerHtml The same article's header alone (title, byline, date) over an empty body,
+ *   given only when [html] has a body: the document the reader loads first when it switches to this
+ *   article (see `ReaderHeaderBeforeBody`). `null` for a document that paints at once by itself (the
+ *   placeholder, a header shown while the body loads, the "no content" notice).
  */
-internal data class ReaderDocument(val html: String, val body: String, val articleUrl: String?)
+internal data class ReaderDocument(
+    val html: String,
+    val body: String,
+    val articleUrl: String?,
+    val articleId: String? = null,
+    val headerHtml: String? = null,
+)
 
 /**
  * The localized strings every reader document needs, bundled so the pager's slots take one parameter
@@ -629,14 +642,20 @@ internal fun readerDocument(
     val meta = articleMetaText(full?.author, full?.published_at ?: row.published_at, feedName)
     val metaIconUrl = feedFaviconUrl.takeIf { feedName != null }
     val body = full?.readerBody()
+    fun wrap(body: String) =
+        wrapArticleHtml(theme, title, meta, body, baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
     // A body not loaded yet (full == null, so body is null too) renders as an empty article rather
     // than the "no content" placeholder, which is only for an article that really has none.
-    val html = if (full != null && body.isNullOrBlank()) {
-        articleNoContentHtml(theme, title, meta, noContentText, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
-    } else {
-        wrapArticleHtml(theme, title, meta, body.orEmpty(), baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
+    return when {
+        full != null && body.isNullOrBlank() -> ReaderDocument(
+            articleNoContentHtml(theme, title, meta, noContentText, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl),
+            body = "",
+            articleUrl = url,
+            articleId = row.id,
+        )
+        body.isNullOrBlank() -> ReaderDocument(wrap(""), body = "", articleUrl = url, articleId = row.id)
+        else -> ReaderDocument(wrap(body), body, url, articleId = row.id, headerHtml = wrap(""))
     }
-    return ReaderDocument(html, body.orEmpty(), url)
 }
 
 /**

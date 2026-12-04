@@ -155,4 +155,26 @@ class ReaderDocumentTest {
     private companion object {
         const val FAVICON = "https://favicon.example/icon.png"
     }
+
+    @Test
+    fun anArticleWithABodyCarriesItsHeaderAloneForTheHeaderStage() {
+        val doc = build(full = full())
+
+        assertEquals("a1", doc.articleId)
+        val header = doc.headerHtml
+        kotlin.test.assertNotNull(header)
+        assertTrue(header.contains("FULL-TITLE"))
+        assertFalse(header.contains("FULL-BODY"))
+        assertTrue(doc.html.contains("FULL-BODY"))
+    }
+
+    @Test
+    fun aDocumentThatPaintsAtOnceHasNoHeaderStage() {
+        // The body still loading: the document is the header itself.
+        assertEquals(null, build(full = null).headerHtml)
+        assertEquals("a1", build(full = null).articleId)
+        // The "no content" notice.
+        assertEquals(null, build(full = full(content = null, summary = null)).headerHtml)
+        assertEquals(null, build(full = full(content = "  ", summary = null)).headerHtml)
+    }
 }

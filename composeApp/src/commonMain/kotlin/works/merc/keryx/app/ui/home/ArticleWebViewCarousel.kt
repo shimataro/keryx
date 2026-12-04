@@ -71,7 +71,7 @@ internal fun ArticleWebViewCarousel(
     widthPx: () -> Float,
     theme: ArticleHtmlTheme,
     strings: ReaderStrings,
-    reader: @Composable (html: String, body: String, articleUrl: String?, active: Boolean) -> Unit,
+    reader: @Composable (document: ReaderDocument, active: Boolean) -> Unit,
 ) {
     for (slot in 0 until ARTICLE_READER_SLOT_COUNT) {
         key(slot) {
@@ -136,7 +136,7 @@ internal fun ArticleWebViewSlot(
     widthPx: () -> Float,
     theme: ArticleHtmlTheme,
     strings: ReaderStrings,
-    reader: @Composable (html: String, body: String, articleUrl: String?, active: Boolean) -> Unit,
+    reader: @Composable (document: ReaderDocument, active: Boolean) -> Unit,
 ) {
     val index = slotIndex(slot, pagerState.currentPage, pages.size) ?: return
     val row = pages.getOrNull(index) ?: return
@@ -166,6 +166,6 @@ internal fun ArticleWebViewSlot(
             }
             .let { if (active) it else it.clearAndSetSemantics {} },
     ) {
-        reader(document.html, document.body, document.articleUrl, active)
+        reader(document, active)
     }
 }

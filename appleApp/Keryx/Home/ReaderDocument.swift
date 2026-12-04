@@ -17,6 +17,8 @@ struct ReaderThemeColors: Sendable {
 /// actor (a whole article body is the one large string here).
 struct ReaderDocumentInputs: Sendable {
     struct Header: Sendable {
+        /// The article the document shows.
+        let articleId: String
         let title: String
         let meta: String
         /// The feed's favicon URL, shown before `meta` (nil where the toolbar names the feed).
@@ -58,6 +60,14 @@ struct ReaderDocumentKey: Hashable {
 /// A reader document ready to load.
 struct ReaderDocument: Sendable {
     let html: String
+    /// The article the document shows, or nil for the placeholder — what `ReaderHeaderBeforeBody`
+    /// (`:shared`) compares to tell another article from a re-render of the same one.
+    var articleId: String?
+    /// The same article's header alone (title, byline, date) over an empty body, given only when `html`
+    /// has a body: what `ArticleWebView` loads first when it switches to this article. Nil for a
+    /// document that paints at once by itself (the placeholder, a header shown while the body loads,
+    /// the "no content" notice).
+    var headerHtml: String?
 
     /// Held only until the first build lands (a few milliseconds after the reader appears);
     /// `ArticleWebView` loads nothing for it.
@@ -74,33 +84,31 @@ struct ReaderDocument: Sendable {
             mutedColor: colors.mutedColor,
             fontScale: colors.fontScale
         )
-        switch inputs.content {
-        case .placeholder:
-            return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
-        case let .header(header):
-            return ReaderDocument(html: ArticleWebViewHtmlKt.wrapArticleHtml(
+        func wrap(_ header: ReaderDocumentInputs.Header, body: String) -> String {
+            ArticleWebViewHtmlKt.wrapArticleHtml(
                 theme: theme,
                 title: header.title,
                 meta: header.meta,
-                body: "",
+                body: body,
                 baseUrl: header.url,
                 titleUrl: header.url,
                 titleTooltip: header.openInBrowserTooltip,
                 metaIconUrl: header.metaIconUrl
-            ))
+            )
+        }
+        switch inputs.content {
+        case .placeholder:
+            return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
+        case let .header(header):
+            return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId)
         case let .article(header, row, noContentMessage):
             let body = row.readerBody()
             if let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return ReaderDocument(html: ArticleWebViewHtmlKt.wrapArticleHtml(
-                    theme: theme,
-                    title: header.title,
-                    meta: header.meta,
-                    body: body,
-                    baseUrl: header.url,
-                    titleUrl: header.url,
-                    titleTooltip: header.openInBrowserTooltip,
-                    metaIconUrl: header.metaIconUrl
-                ))
+                return ReaderDocument(
+                    html: wrap(header, body: body),
+                    articleId: header.articleId,
+                    headerHtml: wrap(header, body: "")
+                )
             }
             return ReaderDocument(html: ArticleWebViewHtmlKt.articleNoContentHtml(
                 theme: theme,
@@ -110,7 +118,7 @@ struct ReaderDocument: Sendable {
                 titleUrl: header.url,
                 titleTooltip: header.openInBrowserTooltip,
                 metaIconUrl: header.metaIconUrl
-            ))
+            ), articleId: header.articleId)
         }
     }
 }

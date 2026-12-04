@@ -1484,6 +1484,28 @@ messages the SwiftUI reader accepts; the network itself needs a manual check. Th
 - With TalkBack or VoiceOver, the bar is read as "Loading article" when focused, and nothing is
   announced when it appears.
 
+### The reader shows the header before the body
+
+`ReaderHeaderBeforeBodyTest` (`:shared`) covers when the header goes first, `ReaderHeaderPushTest`,
+`ReaderDocumentTest` and `ArticleDetailPaneTest` the Compose side's order of pushes and its fallbacks,
+and `ReaderHeaderStageTests` (`KeryxTests`) which signals end the SwiftUI reader's header stage; whether
+the engine keeps the header painted needs a manual check. Serve a feed (a local server will do) whose
+item's body starts with `<script src="…/slow.js"></script>`, a script the server answers only after
+several seconds, and open it on each platform — macOS and iOS (WebKit) above all:
+
+- Switching to that article from another one shows its title, feed name and date at once, while the
+  loading indicator stays up; the body follows once the script has run. Note whether the header stays on
+  screen for the whole wait or the reader goes blank (WebKit holding the next document's first paint).
+- Switch to another article while the slow one's header is showing: the other article shows, and the
+  slow one's body never replaces it.
+- Change the theme (or text size) while an ordinary article is on screen: it redraws in place, with no
+  header-only step.
+- On Android and iOS, swipe to a neighbour the reader has kept ready: it already shows its whole
+  article (its header stage ran off screen), and swiping back keeps the previous article's scroll
+  position.
+- With a reading position restored after the process was killed in the background (see "(Android)
+  Restoring the reader after the process dies" above), the article comes back at that position, not at the top.
+
 ### (iOS) The sidebar
 
 The iOS sidebar is a UIKit collection view (see "Sidebar (iOS)" in [app-architecture.md](app-architecture.md));
