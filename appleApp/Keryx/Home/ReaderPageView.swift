@@ -59,13 +59,11 @@ struct ReaderPageView: View {
             // Shows through the WebView until its first document paints (see `ArticleWebView`).
             .background(.background)
             #endif
-            // The loading indicator along the reader's top edge, laid over the page so nothing moves
-            // when it comes and goes. Each page has its own, so in the iOS pager only the page on
-            // screen shows its state.
+            // The loading indicator, laid over the page so nothing moves when it comes and goes. Each
+            // page has its own, so in the iOS pager only the page on screen shows its state.
             .overlay(alignment: .top) {
                 if isLoading {
-                    ProgressView()
-                        .progressViewStyle(.linear)
+                    loadingIndicator
                         .accessibilityLabel(L("article_loading"))
                 }
             }
@@ -73,6 +71,25 @@ struct ReaderPageView: View {
                 await rebuildDocument()
             }
     }
+
+    /// The platform's own loading indicator. macOS: a linear bar along the reader's top edge. iOS: a
+    /// spinner near the top centre, just below the toolbar — iOS's indeterminate linear
+    /// `ProgressView` does not animate (it draws a static track nobody reads as loading).
+    @ViewBuilder
+    private var loadingIndicator: some View {
+        #if os(iOS)
+        ProgressView()
+            .padding(.top, Self.loadingSpinnerTopPadding)
+        #else
+        ProgressView()
+            .progressViewStyle(.linear)
+        #endif
+    }
+
+    #if os(iOS)
+    /// The spinner's gap below the reader's top edge (the toolbar's bottom).
+    private static let loadingSpinnerTopPadding: CGFloat = 16
+    #endif
 
     /// What the document depends on. The article is keyed by instance identity rather than by
     /// content: a new instance only arrives when `HomeViewModel` actually publishes one, and an

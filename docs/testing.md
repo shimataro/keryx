@@ -1475,9 +1475,9 @@ body is several screens long and contains images:
 messages the SwiftUI reader accepts; the network itself needs a manual check. Throttle the network
 (Network Link Conditioner on a Mac, the emulator's network speed setting on Android) and open an article:
 
-- A thin bar appears along the bottom edge of the reader's toolbar (Android, Windows, Linux) or the top
-  edge of the reader (macOS, iOS) after a moment, and goes once the text shows, even while images are
-  still arriving. Nothing in the reader or the toolbar moves when it comes and goes.
+- After a moment a thin bar appears along the bottom edge of the reader's toolbar (Android, Windows,
+  Linux) or the top edge of the reader (macOS), or a spinning indicator near the top centre of the reader
+  just below its toolbar (iOS), and goes once the text shows, even while images are still arriving. Nothing in the reader or the toolbar moves when it comes and goes.
 - Without throttling, opening articles shows no bar at all.
 - Switch quickly from a slow article to another: the bar follows the new article; on Android and iOS,
   swiping to a neighbour that has already loaded shows no bar.

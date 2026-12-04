@@ -645,7 +645,7 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
 ところ、素早い切り替え 150 回中、新しい選択の下に前の記事が残ったのは修正前 4 回、修正後 0 回だった。
 
 **リーダーの読み込み表示。** どちらのリーダーも、読み込ませた文書のパースがまだ済んでいない間は不確定の
-バーを表示する（external-spec §9「リーダーの読み込み表示」）。規則は `:shared` の
+進捗表示を出す（external-spec §9「リーダーの読み込み表示」）。規則は `:shared` の
 `presentation/article/ReaderLoadingIndicator.kt` にある: 表示するのは、現在の文書がまだパースされておらず
 ——`document.readyState` が `"loading"` を過ぎた、つまり `DOMContentLoaded` であって load イベントではない
 ので、画像の読み込みが続いていても残らない——その読み込み開始から `READER_LOADING_INDICATOR_DELAY_MS`
@@ -669,7 +669,9 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
   ビューが表示するすべての文書で動くので、`ReaderLoadingProgress`（`appleApp/Keryx/Home/`）は現在の読み込み
   自身の遷移がコミットした後のメッセージだけを受け付け、読み込みのたびに（再試行も含めて）受付を閉じ直す。
   ページが `DOMContentLoaded` をリスナーに届かせない場合に備え、遷移の `didFinish` も代わりに使う。
-  `ReaderPageView` はページの上端に線形の `ProgressView` を重ねるので、iOS のページャーでは各ページが自分の
+  `ReaderPageView` はページに `ProgressView` を重ねる——macOS では上端に線形のもの、iOS では上部中央、ツール
+  バーのすぐ下に円形のスピナー（iOS の不確定の線形 `ProgressView` はアニメーションせず、薄い静止したトラックに
+  しか見えないため）。そのため iOS のページャーでは各ページが自分の
   状態を表示し、見えるのは画面上のページのものだけになる。
 
 **Android がバックグラウンドでプロセスを終了させても、読んでいた位置は残る。** `ArticleWebView` は

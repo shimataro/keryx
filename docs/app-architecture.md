@@ -659,7 +659,7 @@ not yet on screen is pushed again, up to `:shared`'s `READER_DOCUMENT_RELOAD_LIM
 desktop with an article whose script sets `location` every millisecond: the previous article stayed
 on screen under the new selection in 4 of 150 quick switches before, 0 after.
 
-**Reader loading indicator.** Both readers show an indeterminate bar while the document they asked
+**Reader loading indicator.** Both readers show an indeterminate indicator while the document they asked
 for has not parsed yet (external-spec §9, "Reader loading feedback"). The rule is `:shared`'s
 `presentation/article/ReaderLoadingIndicator.kt`: visible only while the current document is unparsed
 — `document.readyState` past `"loading"`, i.e. `DOMContentLoaded`, not the load event, so images still
@@ -686,7 +686,9 @@ dying again) is abandoned, which hides the bar too.
   `ReaderLoadingProgress` (`appleApp/Keryx/Home/`) accepts a message only after the current load's own
   navigation has committed, and closes that gate again on every load (a retry included); the
   navigation's `didFinish` is a fallback for a page that keeps `DOMContentLoaded` from reaching the
-  listener. `ReaderPageView` lays a linear `ProgressView` over the top edge of its page, so in the iOS
+  listener. `ReaderPageView` lays a `ProgressView` over its page — on macOS a linear one along the top
+  edge, on iOS the circular spinner near the top centre, just below the toolbar, since iOS's
+  indeterminate linear `ProgressView` does not animate (it draws a static, faint track) — so in the iOS
   pager each page shows its own state and only the page on screen is seen.
 
 **The reading position survives Android killing the process in the background.** `ArticleWebView`
