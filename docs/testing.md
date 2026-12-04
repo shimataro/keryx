@@ -1468,6 +1468,22 @@ body is several screens long and contains images:
 - With TalkBack on, repeat the first step, then scroll the restored article with TalkBack's two-finger swipe
   before its images finish loading: the page is not pulled back to the restored position.
 
+### The reader's loading indicator
+
+`ReaderLoadingIndicatorTest` (`:shared`) covers the rule, `ReaderLoadingBarTest` and
+`ArticleDetailPaneTest` the Compose side, and `ReaderLoadingProgressTests` (`KeryxTests`) which
+messages the SwiftUI reader accepts; the network itself needs a manual check. Throttle the network
+(Network Link Conditioner on a Mac, the emulator's network speed setting on Android) and open an article:
+
+- A thin bar appears along the bottom edge of the reader's toolbar (Android, Windows, Linux) or the top
+  edge of the reader (macOS, iOS) after a moment, and goes once the text shows, even while images are
+  still arriving. Nothing in the reader or the toolbar moves when it comes and goes.
+- Without throttling, opening articles shows no bar at all.
+- Switch quickly from a slow article to another: the bar follows the new article; on Android and iOS,
+  swiping to a neighbour that has already loaded shows no bar.
+- With TalkBack or VoiceOver, the bar is read as "Loading article" when focused, and nothing is
+  announced when it appears.
+
 ### (iOS) The sidebar
 
 The iOS sidebar is a UIKit collection view (see "Sidebar (iOS)" in [app-architecture.md](app-architecture.md));

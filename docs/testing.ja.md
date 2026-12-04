@@ -1529,6 +1529,22 @@ thumb の比率計算そのものは `ScrollIndicatorGeometryTest.kt` が単体�
 - TalkBack をオンにして 1 つ目の手順を繰り返し、画像の読み込みが終わる前に TalkBack の 2 本指スワイプで
   復元された記事をスクロールする: 復元した位置へ引き戻されない。
 
+### リーダーの読み込み表示
+
+規則は `ReaderLoadingIndicatorTest`（`:shared`）が、Compose 側は `ReaderLoadingBarTest` と
+`ArticleDetailPaneTest` が、SwiftUI のリーダーが受け付けるメッセージは `ReaderLoadingProgressTests`
+（`KeryxTests`）がカバーしているが、ネットワークそのものは手動で確認する。ネットワークを遅くして（Mac では
+Network Link Conditioner、Android ではエミュレータのネットワーク速度設定）記事を開く:
+
+- 少したつとリーダーのツールバーの下端（Android、Windows、Linux）またはリーダーの上端（macOS、iOS）に細い
+  バーが現れ、本文が表示されると、画像の読み込みが続いていても消える。現れたり消えたりしても、リーダーや
+  ツールバーの中は何も動かない。
+- ネットワークを遅くしなければ、記事を開いてもバーはまったく出ない。
+- 遅い記事から別の記事へ素早く切り替える: バーは新しい記事に従う。Android と iOS では、読み込み済みの隣の
+  記事へスワイプしてもバーは出ない。
+- TalkBack や VoiceOver では、バーにフォーカスすると「記事を読み込み中」と読み上げられ、現れたときに
+  アナウンスはされない。
+
 ### （iOS）サイドバー
 
 iOS のサイドバーは UIKit のコレクションビューである（[app-architecture.ja.md](app-architecture.ja.md) の

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -67,6 +68,42 @@ class ArticleDetailPaneTest {
         val selectedBounds = onNodeWithTag(ARTICLE_READER_TEST_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
         assertEquals(emptyBounds, selectedBounds)
+    }
+
+    /**
+     * The reader on screen reports that its document is still loading: the toolbar shows the labelled
+     * bar, and the reader beneath it does not move when the bar comes and goes.
+     */
+    @Test
+    fun theLoadingBarShowsWhileTheReaderReportsItWithoutMovingTheReader() = runDesktopComposeUiTest {
+        var loading by mutableStateOf(false)
+        val owner = Any()
+
+        setContent {
+            ArticleDetailPaneContent(
+                readerContent = readerContentOf(testArticle()),
+                modifier = Modifier.size(PANE_TEST_SIZE),
+                reader = { _, _, _, _ ->
+                    val report = LocalReaderLoadingReport.current
+                    LaunchedEffect(loading) { report?.report(owner, loading) }
+                    Box(Modifier.fillMaxSize())
+                },
+            )
+        }
+        waitForIdle()
+        onNodeWithTag(READER_LOADING_BAR_TEST_TAG).assertDoesNotExist()
+        val idleBounds = onNodeWithTag(ARTICLE_READER_TEST_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+        loading = true
+        waitForIdle()
+        onNodeWithTag(READER_LOADING_BAR_TEST_TAG).assertExists()
+        onNodeWithContentDescription("記事を読み込み中").assertExists()
+        val loadingBounds = onNodeWithTag(ARTICLE_READER_TEST_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(idleBounds, loadingBounds)
+
+        loading = false
+        waitForIdle()
+        onNodeWithTag(READER_LOADING_BAR_TEST_TAG).assertDoesNotExist()
     }
 
     @Test

@@ -6,11 +6,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +50,7 @@ import works.merc.keryx.app.platform.setNativeWebViewVisible
 import works.merc.keryx.app.presentation.home.isHttpOrHttpsUrl
 import works.merc.keryx.app.ui.article.ArticleContentView
 import works.merc.keryx.app.presentation.article.ReaderDocumentLoad
+import works.merc.keryx.app.presentation.article.ReaderLoadingIndicator
 import works.merc.keryx.app.presentation.article.ReaderScrollRestoration
 import works.merc.keryx.app.presentation.article.extractLinks
 import works.merc.keryx.app.presentation.article.wrapArticleHtml
@@ -181,12 +184,26 @@ private fun ReaderWebViewHost(
     // anything — see ReaderDocumentLoad (`:shared`) and verifyReaderDocument.
     val documentLoad = remember { ReaderDocumentLoad() }
     var pushGeneration by remember { mutableIntStateOf(0) }
+    // The loading indicator's rule (`:shared`): the token of the document last pushed, and whether the
+    // bar shows for it. Reported to the detail pane's toolbar only while this page is the one on screen.
+    val loadingIndicator = remember { ReaderLoadingIndicator() }
+    var loadingToken by remember { mutableLongStateOf(0L) }
+    var loadingVisible by remember { mutableStateOf(false) }
+    val loadingReport = LocalReaderLoadingReport.current
+    val loadingOwner = remember { Any() }
+    LaunchedEffect(loadingReport, active, loadingVisible) {
+        if (active) loadingReport?.report(loadingOwner, loadingVisible) else loadingReport?.release(loadingOwner)
+    }
+    DisposableEffect(loadingReport) {
+        onDispose { loadingReport?.release(loadingOwner) }
+    }
     val viewReady = isReaderWebViewReady(webViewState.loadingState, viewCreated = webViewState.webView != null)
     LaunchedEffect(viewReady, webViewState.loadingState, html) {
         if (shouldLoadArticleHtml(viewReady, loadedHtml.value, html)) {
             scrollRestoration.documentReplaced(readerDocumentKey(html))
             loadedHtml.value = html
             documentLoad.documentRequested()
+            loadingToken = loadingIndicator.documentRequested(readerScrollNowMillis())
             pushGeneration++
             navigator.loadHtml(markReaderDocument(html, readerDocumentMarker(pushGeneration)))
         } else if (webViewState.loadingState is LoadingState.Finished && loadedHtml.value == html) {
@@ -196,12 +213,32 @@ private fun ReaderWebViewHost(
     LaunchedEffect(pushGeneration) {
         val pushed = loadedHtml.value ?: return@LaunchedEffect
         val marker = readerDocumentMarker(pushGeneration)
-        verifyReaderDocument(
+        val token = loadingToken
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = documentLoad,
             probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_KEY_PROBE, onResult) },
             reload = { navigator.loadHtml(markReaderDocument(pushed, marker)) },
             isCurrent = { loadedHtml.value == pushed },
+        )
+        // Nothing is loading any more: the bar must not stay up for a document the reader gave up on.
+        if (gaveUp) {
+            loadingIndicator.documentAbandoned(token)
+            loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
+        }
+    }
+    // Follows the pushed document until it has parsed, for the loading indicator. Keyed like the
+    // check above, so a newer push cancels it; a late answer about an older document is refused by
+    // its marker and by the indicator's token.
+    LaunchedEffect(pushGeneration) {
+        if (pushGeneration == 0) return@LaunchedEffect
+        trackReaderDocumentParse(
+            token = loadingToken,
+            marker = readerDocumentMarker(pushGeneration),
+            indicator = loadingIndicator,
+            probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_STATE_PROBE, onResult) },
+            nowMillis = ::readerScrollNowMillis,
+            onVisibilityChanged = { loadingVisible = it },
         )
     }
 
@@ -352,9 +389,32 @@ internal fun isReaderDocumentOnScreen(probeResult: String, marker: String): Bool
     probeResult.trim().removeSurrounding("\"") == marker
 
 /**
+ * Evaluates to the tag [markReaderDocument] put on the document on screen ("" for none), a `|`, and
+ * the document's `readyState` — what [trackReaderDocumentParse] reads to tell whether the reader's own
+ * document has parsed. Separate from [READER_DOCUMENT_KEY_PROBE], whose answer [verifyReaderDocument]
+ * compares whole.
+ */
+internal const val READER_DOCUMENT_STATE_PROBE = "$READER_DOCUMENT_KEY_PROBE+'|'+document.readyState"
+
+/**
+ * Whether [probeResult] — what [READER_DOCUMENT_STATE_PROBE] evaluated to, JSON-encoded (quoted) by the
+ * platforms — says the document tagged with [marker] is on screen and has finished parsing
+ * (`readyState` past `"loading"`, i.e. `DOMContentLoaded`; images may still be loading).
+ */
+internal fun isReaderDocumentParsed(probeResult: String, marker: String): Boolean {
+    val answer = probeResult.trim().removeSurrounding("\"")
+    val separator = answer.lastIndexOf('|')
+    if (separator < 0) return false
+    val readyState = answer.substring(separator + 1)
+    return answer.substring(0, separator) == marker && readyState.isNotEmpty() && readyState != "loading"
+}
+
+/**
  * Checks, every [READER_DOCUMENT_CHECK_INTERVAL_MS], that the document tagged with [marker] is the
  * one on screen, and pushes it again ([reload]) when it is not, while [documentLoad] allows it. Stops
  * once it is shown, the reload budget is spent, or [isCurrent] says a newer document took over.
+ * Returns true only when it stopped because the reload budget was spent — the reader gave up on the
+ * document.
  *
  * @param probe evaluates [READER_DOCUMENT_KEY_PROBE] in the page and hands its result to the callback
  *   (the web view's `evaluateJavaScript`).
@@ -365,22 +425,23 @@ internal suspend fun verifyReaderDocument(
     probe: (onResult: (String) -> Unit) -> Unit,
     reload: () -> Unit,
     isCurrent: () -> Boolean,
-) {
+): Boolean {
     while (documentLoad.isPending) {
         delay(READER_DOCUMENT_CHECK_INTERVAL_MS)
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         val probed = CompletableDeferred<String>()
         probe { probed.complete(it) }
         val result = withTimeoutOrNull(READER_DOCUMENT_PROBE_TIMEOUT_MS) { probed.await() }
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         if (result != null && isReaderDocumentOnScreen(result, marker)) {
             documentLoad.documentConfirmed()
-            return
+            return false
         }
-        if (!documentLoad.documentMayBeLost()) return
+        if (!documentLoad.documentMayBeLost()) return true
         documentLoad.retryStarted()
         reload()
     }
+    return false
 }
 
 /**

@@ -339,6 +339,16 @@ shortcuts work on Android tablets with hardware keyboards. See [app-architecture
 uses a native web view; on Linux arm64 a Compose fallback is used because no native web-view binary
 is available. See [app-architecture.md](app-architecture.md) and [known-issues.md](known-issues.md).
 
+**Reader loading feedback.** When an article's page is slow to arrive, the reader shows a thin
+indeterminate progress bar until the page has been laid out — on Android, Windows and Linux along the
+bottom edge of the reader's toolbar, on macOS and iOS along the top edge of the reader. It appears only
+once the page has taken a moment (a fast load never flashes it), goes as soon as the text can be shown
+(images still loading do not keep it up), and belongs to the article on screen: a neighbouring article
+the reader keeps ready, or the previous article's page, never shows or hides it. It sits in a slot of
+its own, so nothing moves when it comes and goes (Least surprise), and screen readers hear it as
+"Loading article", without an announcement of its own. The Linux arm64 fallback reader shows no bar.
+See "Reader loading indicator" in [app-architecture.md](app-architecture.md).
+
 **Swipe between articles.** At narrow layouts, a horizontal swipe on the reader moves to the
 next/previous article, following the finger and settling once released. A swipe is treated as a
 scroll when its vertical travel is not clearly smaller than its horizontal travel, and ignored for

@@ -154,6 +154,7 @@
     <string name="article_open_in_browser">Open in browser</string>
     <string name="article_star">Star</string>
     <string name="article_unstar">Unstar</string>
+    <string name="article_loading">Loading article</string>
     <string name="article_no_content">No content</string>
     <string name="article_no_title">Untitled</string>
     <!-- Article states announced by screen readers on an article-list row. -->

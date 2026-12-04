@@ -44,18 +44,31 @@ struct ReaderPageView: View {
     /// Makes a rebuild wait only inside a burst of article switches (J/K held down, rapid clicks),
     /// so the burst builds only the article it stops on while a single click builds at once.
     @State private var rebuildThrottle = ReaderRebuildThrottle()
+    /// Whether this page's document is still parsing after a moment (`ArticleWebView.onLoadingChange`).
+    @State private var isLoading = false
 
     var body: some View {
         ArticleWebView(
             html: document.html,
             isDarkTheme: colorScheme == .dark,
             initialScrollFraction: initialScrollFraction,
-            onScroll: onScroll
+            onScroll: onScroll,
+            onLoadingChange: { isLoading = $0 }
         )
             #if os(iOS)
             // Shows through the WebView until its first document paints (see `ArticleWebView`).
             .background(.background)
             #endif
+            // The loading indicator along the reader's top edge, laid over the page so nothing moves
+            // when it comes and goes. Each page has its own, so in the iOS pager only the page on
+            // screen shows its state.
+            .overlay(alignment: .top) {
+                if isLoading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .accessibilityLabel(L("article_loading"))
+                }
+            }
             .task(id: documentKey) {
                 await rebuildDocument()
             }

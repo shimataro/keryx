@@ -407,6 +407,13 @@ const val WINDOW_MIN_WIDTH = 920
  */
 const val READER_HEADER_FIRST_GRACE_MS = 50L
 
+/**
+ * How long the article reader's document may take to parse before the reader shows its loading
+ * indicator — see `presentation/article/ReaderLoadingIndicator`. Short enough that a slow network
+ * gets visible feedback, long enough that an ordinary load never flashes the bar.
+ */
+const val READER_LOADING_INDICATOR_DELAY_MS = 300L
+
 /** Debounce for re-running search as the user types, so every keystroke doesn't trigger an FTS query. */
 const val SEARCH_DEBOUNCE_MS = 250L
 

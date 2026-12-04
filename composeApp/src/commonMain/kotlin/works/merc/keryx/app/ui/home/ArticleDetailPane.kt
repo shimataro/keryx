@@ -21,6 +21,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -96,6 +97,9 @@ private const val COPIED_FEEDBACK_MS = 1500L
 
 /** Semantics test tag on the article reader's container, used to assert its bounds stay fixed across selection changes. */
 internal const val ARTICLE_READER_TEST_TAG = "article-reader"
+
+/** Test tag on the reader's loading indicator ([ReaderLoadingBar]). */
+internal const val READER_LOADING_BAR_TEST_TAG = "reader-loading-bar"
 
 /**
  * Displays the selected article and provides actions for starring it, toggling its read state, opening it in a browser, and copying its URL.
@@ -318,116 +322,131 @@ internal fun ArticleDetailPaneContent(
         onPageSettled = readerPaging?.onPageSettled,
     )
 
-    Column(
-        modifier
-            .background(surface)
-            .fillMaxSize()
-            .paneActivation(onActivated),
-    ) {
-        WindowDragArea(Modifier.fillMaxWidth()) {
-            ArticleDetailToolbar(
-                article = selectedRow,
-                feedName = if (feedInByline) null else feedName,
-                feedFaviconUrl = feedFaviconUrl,
-                showCopied = showCopied,
-                onToggleStar = onToggleStar,
-                unread = shownUnread,
-                onToggleRead = onToggleRead,
-                onCopyUrl = { selectedRow?.let(onCopyUrl) },
-                onOpenInBrowser = { selectedRow?.let(onOpenInBrowser) },
-                onShare = onShare?.let { share -> { selectedRow?.let(share) } },
-                onNavigateUp = onNavigateUp,
-            )
-        }
-        // Two nested boxes: the outer one is the fixed hit area for the swipe gesture (its bounds
-        // never move, so the drag's hit-testing and the off-pane "wait for the commit to land"
-        // phase both stay well-defined) plus the clip that keeps a sliding reader from spilling
-        // into a neighboring pane at PaneLayout.Dual; the inner one carries the actual horizontal
-        // offset and is what ARTICLE_READER_TEST_TAG anchors to, so the existing
-        // readerBoundsAreIdenticalWithAndWithoutASelection test still measures the reader's own
-        // layout bounds (always fillMaxSize, offset is a draw-time translation) rather than the
-        // outer container. When swipeEnabled is false, offset never leaves 0 — same measured
-        // bounds as before this feature existed. The accessibility actions live on this inner box
-        // too, not the outer one: a screen reader focuses the reader's own content node, and that
-        // is also the node ARTICLE_READER_TEST_TAG's tests already query with useUnmergedTree.
-        Box(
-            Modifier.fillMaxSize()
-                // Bottom inset clears the navigation bar on Android's edge-to-edge layout (see
-                // HomeScreen's Scaffold); zero on desktop (WindowInsets.safeDrawing), so it
-                // doesn't change readerBoundsAreIdenticalWithAndWithoutASelection there — both
-                // measurements below still shrink by the same (zero) amount.
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                .clipToBounds()
-                .onSizeChanged { swipeController.widthPx = it.width.toFloat() }
-                .let { if (swipeEnabled) it.articleSwipeNavigation(swipeController) else it },
+    // Whether the reader on screen is still parsing its document, reported by the reader web view
+    // below (see ReaderLoadingReport) and shown as a bar along the toolbar's bottom edge.
+    val loadingReport = remember { ReaderLoadingReport() }
+
+    CompositionLocalProvider(LocalReaderLoadingReport provides loadingReport) {
+        Column(
+            modifier
+                .background(surface)
+                .fillMaxSize()
+                .paneActivation(onActivated),
         ) {
-            val offsetPx = swipeController.offset.value
+            WindowDragArea(Modifier.fillMaxWidth()) {
+                // The bar overlays the toolbar's own bottom edge rather than taking a row of its own, so
+                // the reader beneath never moves when it comes and goes — and it stays out of the reader's
+                // area, which on desktop is a heavyweight native view Compose cannot draw over.
+                Box(Modifier.fillMaxWidth()) {
+                    ArticleDetailToolbar(
+                        article = selectedRow,
+                        feedName = if (feedInByline) null else feedName,
+                        feedFaviconUrl = feedFaviconUrl,
+                        showCopied = showCopied,
+                        onToggleStar = onToggleStar,
+                        unread = shownUnread,
+                        onToggleRead = onToggleRead,
+                        onCopyUrl = { selectedRow?.let(onCopyUrl) },
+                        onOpenInBrowser = { selectedRow?.let(onOpenInBrowser) },
+                        onShare = onShare?.let { share -> { selectedRow?.let(share) } },
+                        onNavigateUp = onNavigateUp,
+                    )
+                    ReaderLoadingBar(
+                        visible = loadingReport.visible,
+                        modifier = Modifier.align(Alignment.BottomStart).testTag(READER_LOADING_BAR_TEST_TAG),
+                    )
+                }
+            }
+            // Two nested boxes: the outer one is the fixed hit area for the swipe gesture (its bounds
+            // never move, so the drag's hit-testing and the off-pane "wait for the commit to land"
+            // phase both stay well-defined) plus the clip that keeps a sliding reader from spilling
+            // into a neighboring pane at PaneLayout.Dual; the inner one carries the actual horizontal
+            // offset and is what ARTICLE_READER_TEST_TAG anchors to, so the existing
+            // readerBoundsAreIdenticalWithAndWithoutASelection test still measures the reader's own
+            // layout bounds (always fillMaxSize, offset is a draw-time translation) rather than the
+            // outer container. When swipeEnabled is false, offset never leaves 0 — same measured
+            // bounds as before this feature existed. The accessibility actions live on this inner box
+            // too, not the outer one: a screen reader focuses the reader's own content node, and that
+            // is also the node ARTICLE_READER_TEST_TAG's tests already query with useUnmergedTree.
             Box(
                 Modifier.fillMaxSize()
-                    .offset { IntOffset(offsetPx.roundToInt(), 0) }
-                    .testTag(ARTICLE_READER_TEST_TAG)
-                    // The pager's own page-change announcement goes away with
-                    // userScrollEnabled = false, and the article body lives in the WebView's own
-                    // subtree, so without this a screen-reader user invoking the next/previous
-                    // action below would get no confirmation that anything happened.
-                    .semantics {
-                        selectedRow?.title?.takeIf { it.isNotBlank() }?.let { contentDescription = it }
-                        liveRegion = LiveRegionMode.Polite
-                    }
-                    .articleSwipeAccessibilityActions(
-                        enabled = swipeEnabled,
-                        canNext = swipeEnabled && swipeNavigation?.canSelectNext?.invoke() == true,
-                        canPrevious = swipeEnabled && swipeNavigation?.canSelectPrevious?.invoke() == true,
-                        onNext = swipeNavigation?.onSelectNext ?: {},
-                        onPrevious = swipeNavigation?.onSelectPrevious ?: {},
-                    ),
+                    // Bottom inset clears the navigation bar on Android's edge-to-edge layout (see
+                    // HomeScreen's Scaffold); zero on desktop (WindowInsets.safeDrawing), so it
+                    // doesn't change readerBoundsAreIdenticalWithAndWithoutASelection there — both
+                    // measurements below still shrink by the same (zero) amount.
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .clipToBounds()
+                    .onSizeChanged { swipeController.widthPx = it.width.toFloat() }
+                    .let { if (swipeEnabled) it.articleSwipeNavigation(swipeController) else it },
             ) {
-                // isTouchPrimary is checked again here, not just by the caller building
-                // readerPaging conditionally: this is the composable that actually decides
-                // whether the heavyweight pager mounts, so the invariant belongs at this level
-                // too, the same way swipeEnabled above already gates on it.
-                if (readerPaging != null && selectedRow != null && isTouchPrimary) {
-                    // Invisible: this Pager exists only to drive scroll physics, snapping, and
-                    // settle detection (pagerState.currentPage / currentPageOffsetFraction /
-                    // settledPage) — see ArticleWebViewCarousel below for why the real content
-                    // (and every WebView) lives outside its lazily-composed item slots.
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                        // Page identity is the article, not the slot it happens to occupy — a sync
-                        // merge or an "unread only" toggle reshuffles the list under the pager.
-                        key = { index -> pages.getOrNull(index)?.id ?: index },
-                        beyondViewportPageCount = 1,
-                        // The pager's own touch handling would fight the WebView, which is an
-                        // interop view and does not take part in Compose's nested scroll. The
-                        // Initial-pass gate in articleSwipeNavigation drives pagerState instead.
-                        // It also disables the pager's own accessibility scroll actions, which
-                        // articleSwipeAccessibilityActions below already replaces.
-                        userScrollEnabled = false,
-                    ) { Box(Modifier.fillMaxSize()) }
+                val offsetPx = swipeController.offset.value
+                Box(
+                    Modifier.fillMaxSize()
+                        .offset { IntOffset(offsetPx.roundToInt(), 0) }
+                        .testTag(ARTICLE_READER_TEST_TAG)
+                        // The pager's own page-change announcement goes away with
+                        // userScrollEnabled = false, and the article body lives in the WebView's own
+                        // subtree, so without this a screen-reader user invoking the next/previous
+                        // action below would get no confirmation that anything happened.
+                        .semantics {
+                            selectedRow?.title?.takeIf { it.isNotBlank() }?.let { contentDescription = it }
+                            liveRegion = LiveRegionMode.Polite
+                        }
+                        .articleSwipeAccessibilityActions(
+                            enabled = swipeEnabled,
+                            canNext = swipeEnabled && swipeNavigation?.canSelectNext?.invoke() == true,
+                            canPrevious = swipeEnabled && swipeNavigation?.canSelectPrevious?.invoke() == true,
+                            onNext = swipeNavigation?.onSelectNext ?: {},
+                            onPrevious = swipeNavigation?.onSelectPrevious ?: {},
+                        ),
+                ) {
+                    // isTouchPrimary is checked again here, not just by the caller building
+                    // readerPaging conditionally: this is the composable that actually decides
+                    // whether the heavyweight pager mounts, so the invariant belongs at this level
+                    // too, the same way swipeEnabled above already gates on it.
+                    if (readerPaging != null && selectedRow != null && isTouchPrimary) {
+                        // Invisible: this Pager exists only to drive scroll physics, snapping, and
+                        // settle detection (pagerState.currentPage / currentPageOffsetFraction /
+                        // settledPage) — see ArticleWebViewCarousel below for why the real content
+                        // (and every WebView) lives outside its lazily-composed item slots.
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            // Page identity is the article, not the slot it happens to occupy — a sync
+                            // merge or an "unread only" toggle reshuffles the list under the pager.
+                            key = { index -> pages.getOrNull(index)?.id ?: index },
+                            beyondViewportPageCount = 1,
+                            // The pager's own touch handling would fight the WebView, which is an
+                            // interop view and does not take part in Compose's nested scroll. The
+                            // Initial-pass gate in articleSwipeNavigation drives pagerState instead.
+                            // It also disables the pager's own accessibility scroll actions, which
+                            // articleSwipeAccessibilityActions below already replaces.
+                            userScrollEnabled = false,
+                        ) { Box(Modifier.fillMaxSize()) }
 
-                    ArticleWebViewCarousel(
-                        pagerState = pagerState,
-                        pages = pages,
-                        contents = readerPaging.contents,
-                        selectedId = selectedId,
-                        bylineFeeds = bylineFeeds,
-                        requestContent = readerPaging.requestContent,
-                        widthPx = { swipeController.widthPx },
-                        theme = theme,
-                        strings = readerStrings,
-                        reader = reader,
-                    )
-                } else {
-                    val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(readerContent.listRow()?.feed_id)
-                    val document = remember(
-                        theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
-                    ) {
-                        singleReaderDocument(
-                            theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                        ArticleWebViewCarousel(
+                            pagerState = pagerState,
+                            pages = pages,
+                            contents = readerPaging.contents,
+                            selectedId = selectedId,
+                            bylineFeeds = bylineFeeds,
+                            requestContent = readerPaging.requestContent,
+                            widthPx = { swipeController.widthPx },
+                            theme = theme,
+                            strings = readerStrings,
+                            reader = reader,
                         )
+                    } else {
+                        val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(readerContent.listRow()?.feed_id)
+                        val document = remember(
+                            theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                        ) {
+                            singleReaderDocument(
+                                theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                            )
+                        }
+                        reader(document.html, document.body, document.articleUrl, true)
                     }
-                    reader(document.html, document.body, document.articleUrl, true)
                 }
             }
         }

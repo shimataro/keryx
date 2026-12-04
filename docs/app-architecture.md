@@ -659,6 +659,36 @@ not yet on screen is pushed again, up to `:shared`'s `READER_DOCUMENT_RELOAD_LIM
 desktop with an article whose script sets `location` every millisecond: the previous article stayed
 on screen under the new selection in 4 of 150 quick switches before, 0 after.
 
+**Reader loading indicator.** Both readers show an indeterminate bar while the document they asked
+for has not parsed yet (external-spec §9, "Reader loading feedback"). The rule is `:shared`'s
+`presentation/article/ReaderLoadingIndicator.kt`: visible only while the current document is unparsed
+— `document.readyState` past `"loading"`, i.e. `DOMContentLoaded`, not the load event, so images still
+loading do not keep it up — and at least `READER_LOADING_INDICATOR_DELAY_MS` (300 ms) after its load
+started, so a fast load never flashes it. Latest wins: each new document gets a token, and a "parsed"
+signal is accepted only under the current one, so a late signal about the previous document can never
+hide the bar for the next. A document the reader gives up on (its reload budget spent, or WebContent
+dying again) is abandoned, which hides the bar too.
+- **Compose (desktop, Android).** `ArticleWebView` polls the page every
+  `READER_DOCUMENT_PARSE_POLL_MS` (100 ms) with `READER_DOCUMENT_STATE_PROBE` — the push's marker (the
+  same `<meta name="keryx-document">` the load check reads) and `readyState` — only until its document
+  has parsed (`trackReaderDocumentParse`); an answer counts only when the marker is the current push's.
+  The pane draws the bar (`ui/home/ReaderLoadingBar.kt`, an M3 `LinearProgressIndicator`) over the
+  bottom edge of the reader's toolbar, inside the toolbar's bounds: the desktop reader is a heavyweight
+  `SwingPanel` that Compose cannot draw over, and a slot of its own would move the reader. The reader
+  web view reports its visibility through `LocalReaderLoadingReport`, and only while it is the page on
+  screen (`active`), so in the narrow layout's carousel a neighbour still loading never shows the bar;
+  a report is owned, so a page leaving the screen cannot clear the report of the page that replaced
+  it. The Linux arm64 fallback (`ArticleContentView`) reports nothing and shows no bar.
+- **SwiftUI (macOS, iOS).** A `WKUserScript` at document start, in the same content world as the
+  reader's other scripts, posts a message on `DOMContentLoaded` (at once if the document is already
+  past `loading`) to a handler held through a weak proxy and removed when the view is torn down. That
+  script runs in every document the view shows, the previous article's included, so
+  `ReaderLoadingProgress` (`appleApp/Keryx/Home/`) accepts a message only after the current load's own
+  navigation has committed, and closes that gate again on every load (a retry included); the
+  navigation's `didFinish` is a fallback for a page that keeps `DOMContentLoaded` from reaching the
+  listener. `ReaderPageView` lays a linear `ProgressView` over the top edge of its page, so in the iOS
+  pager each page shows its own state and only the page on screen is seen.
+
 **The reading position survives Android killing the process in the background.** `ArticleWebView`
 records the native view's vertical scroll position as a fraction of its scrollable height
 (`platform/NativeWebViewScroll.kt`'s `observeNativeWebViewScroll`, through `android.webkit.WebView`'s

@@ -155,7 +155,8 @@ internal fun ArticleWebViewSlot(
     // A page the user has not swiped to is held ready, not shown. It must not be reachable by a
     // screen reader's linear traversal (its WebView is a real view, clipped rather than
     // semantically hidden), and its own document must not be able to send anyone to an external
-    // browser — see ArticleWebView.
+    // browser — see ArticleWebView. Only the page on screen reports its loading indicator to the
+    // toolbar (ReaderLoadingReport), so a neighbour still loading off screen never shows the bar.
     val active = row.id == selectedId
     Box(
         Modifier.fillMaxSize()

@@ -644,6 +644,34 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
 リーダーも同じ規則に従う）。1 ミリ秒ごとに `location` を設定するスクリプトを含む記事でデスクトップ版を実測した
 ところ、素早い切り替え 150 回中、新しい選択の下に前の記事が残ったのは修正前 4 回、修正後 0 回だった。
 
+**リーダーの読み込み表示。** どちらのリーダーも、読み込ませた文書のパースがまだ済んでいない間は不確定の
+バーを表示する（external-spec §9「リーダーの読み込み表示」）。規則は `:shared` の
+`presentation/article/ReaderLoadingIndicator.kt` にある: 表示するのは、現在の文書がまだパースされておらず
+——`document.readyState` が `"loading"` を過ぎた、つまり `DOMContentLoaded` であって load イベントではない
+ので、画像の読み込みが続いていても残らない——その読み込み開始から `READER_LOADING_INDICATOR_DELAY_MS`
+（300 ms）以上たった間だけで、速い読み込みでちらつくことはない。後勝ちで、新しい文書ごとにトークンを
+発行し、「パース済み」の合図は現在のトークンのものだけを受け付けるので、前の文書についての遅れた合図が
+次の文書のバーを消すことはない。リーダーが諦めた文書（読み直しの回数を使い切った、または WebContent が
+再び落ちた）は放棄扱いになり、その場合もバーは消える。
+- **Compose（デスクトップ、Android）。** `ArticleWebView` は文書のパースが済むまでの間だけ、
+  `READER_DOCUMENT_PARSE_POLL_MS`（100 ms）ごとに `READER_DOCUMENT_STATE_PROBE`——読み込みのマーカー（読み込み
+  確認が読むのと同じ `<meta name="keryx-document">`）と `readyState`——でページに問い合わせる
+  （`trackReaderDocumentParse`）。答えはマーカーが現在の読み込みのものであるときだけ数える。バーはペインが
+  リーダーのツールバー下端に重ねて、ツールバーの範囲内に描く（`ui/home/ReaderLoadingBar.kt`、M3 の
+  `LinearProgressIndicator`）。デスクトップのリーダーは Compose が上に描けない重量級の `SwingPanel` であり、
+  専用の行を設けるとリーダーが動いてしまうため。リーダーの Web ビューは表示状態を `LocalReaderLoadingReport`
+  経由で、画面上のページである（`active`）間だけ報告するので、狭いレイアウトのカルーセルでは読み込み中の隣の
+  ページがバーを出すことはない。報告には持ち主があり、画面から外れたページが、入れ替わったページの報告を
+  消すことはない。Linux arm64 のフォールバック（`ArticleContentView`）は何も報告せず、バーも出ない。
+- **SwiftUI（macOS、iOS）。** リーダーのほかのスクリプトと同じコンテンツワールドで文書の開始時に動く
+  `WKUserScript` が、`DOMContentLoaded` で（文書がすでに `loading` を過ぎていればすぐに）メッセージを送る。
+  ハンドラは弱参照のプロキシ経由で保持し、ビューの破棄時に取り除く。このスクリプトは前の記事の文書を含め、
+  ビューが表示するすべての文書で動くので、`ReaderLoadingProgress`（`appleApp/Keryx/Home/`）は現在の読み込み
+  自身の遷移がコミットした後のメッセージだけを受け付け、読み込みのたびに（再試行も含めて）受付を閉じ直す。
+  ページが `DOMContentLoaded` をリスナーに届かせない場合に備え、遷移の `didFinish` も代わりに使う。
+  `ReaderPageView` はページの上端に線形の `ProgressView` を重ねるので、iOS のページャーでは各ページが自分の
+  状態を表示し、見えるのは画面上のページのものだけになる。
+
 **Android がバックグラウンドでプロセスを終了させても、読んでいた位置は残る。** `ArticleWebView` は
 ネイティブビューの縦スクロール位置をスクロール可能な高さに対する割合として記録し
 （`platform/NativeWebViewScroll.kt` の `observeNativeWebViewScroll`。`android.webkit.WebView` 自身のスクロール・
