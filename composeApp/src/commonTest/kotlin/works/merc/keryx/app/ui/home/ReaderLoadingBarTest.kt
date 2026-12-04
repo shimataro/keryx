@@ -32,6 +32,16 @@ class ReaderLoadingBarTest {
         assertFalse(isReaderDocumentParsed("\"$marker|\"", marker))
     }
 
+    /**
+     * The key probe ends in `||''`, and `+` binds tighter than `||`: unparenthesized, a tagged document
+     * answers its marker alone and is never seen as parsed, so the bar never goes (seen on Android).
+     * No JavaScript engine runs in these tests, so the expression's shape is checked instead.
+     */
+    @Test
+    fun theStateProbeAppendsTheReadyStateToTheWholeKeyProbe() {
+        assertEquals("($READER_DOCUMENT_KEY_PROBE)+'|'+document.readyState", READER_DOCUMENT_STATE_PROBE)
+    }
+
     /** The page's answers, in order; the last one repeats. */
     private class FakePage(vararg answers: String) {
         private val answers = answers.toList()

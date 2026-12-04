@@ -392,9 +392,10 @@ internal fun isReaderDocumentOnScreen(probeResult: String, marker: String): Bool
  * Evaluates to the tag [markReaderDocument] put on the document on screen ("" for none), a `|`, and
  * the document's `readyState` — what [trackReaderDocumentParse] reads to tell whether the reader's own
  * document has parsed. Separate from [READER_DOCUMENT_KEY_PROBE], whose answer [verifyReaderDocument]
- * compares whole.
+ * compares whole. The key probe is parenthesized: it ends in `||''`, and `+` binds tighter than `||`,
+ * so without the parentheses a tagged document would answer its marker alone, with no `readyState`.
  */
-internal const val READER_DOCUMENT_STATE_PROBE = "$READER_DOCUMENT_KEY_PROBE+'|'+document.readyState"
+internal const val READER_DOCUMENT_STATE_PROBE = "($READER_DOCUMENT_KEY_PROBE)+'|'+document.readyState"
 
 /**
  * Whether [probeResult] — what [READER_DOCUMENT_STATE_PROBE] evaluated to, JSON-encoded (quoted) by the
