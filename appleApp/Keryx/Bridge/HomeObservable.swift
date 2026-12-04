@@ -90,7 +90,7 @@ final class HomeObservable: ObservableAssignment {
     private(set) var sortedTags: [Tags] = []
 
     private(set) var searchQuery: String = ""
-    /// Whether `searchQuery` has a usable term (`searchTerms`), assigned only when that changes —
+    /// Whether `searchQuery` has a usable term (`parseSearchQuery(...).hasTerms`), assigned only when that changes —
     /// the article list reads this rather than `searchQuery`, which changes with every keystroke.
     private(set) var searchQueryHasTerms = false
     private(set) var searchBarVisible: Bool = false
@@ -607,7 +607,7 @@ final class HomeObservable: ObservableAssignment {
 
     private func assignSearchQuery(_ query: String) {
         guard assignIfChanged(\.searchQuery, query) else { return }
-        assignIfChanged(\.searchQueryHasTerms, !SearchQueryKt.searchTerms(raw: query).isEmpty)
+        assignIfChanged(\.searchQueryHasTerms, SearchQueryKt.parseSearchQuery(raw: query).hasTerms)
     }
 
     /// The search field's presentation write path. Assigns at once, as `setSearchQuery` does: when

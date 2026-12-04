@@ -5254,7 +5254,7 @@ class HomeViewModelTest {
         assertEquals(listOf("a1"), vm.searchResults.value.map { it.article.id })
 
         // Too-short (1-character) query has no usable terms, so it's not "searching" (shows the
-        // too-short hint) — SEARCH_MIN_TERM_LENGTH is 2, so "a" alone is dropped by searchTerms.
+        // too-short hint) — SEARCH_MIN_TERM_LENGTH is 2, so "a" alone is dropped by parseSearchQuery.
         vm.setSearchQuery("a")
         testScheduler.advanceUntilIdle()
         assertFalse(vm.searching.value)

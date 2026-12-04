@@ -62,7 +62,7 @@ import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.encode
-import works.merc.keryx.app.core.searchTerms
+import works.merc.keryx.app.core.parseSearchQuery
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.domain.displayTitle
 import works.merc.keryx.app.platform.NativeCheckMenuItem
@@ -371,10 +371,10 @@ fun ArticleListPane(
         // Rows and their highlights come as one value, so they are always from the same search.
         val display by vm.searchListDisplay.collectAsState()
         val searching by vm.searching.collectAsState()
-        // A query has usable terms once at least one word is 2+ characters (searched via the
-        // trigram index at 3+, or a LIKE fallback at exactly 2 — see FtsSearch). A lone 1-character
-        // word, or "a b" where every word is too short, count as no terms.
-        val hasValidTerms = searchTerms(query).isNotEmpty()
+        // A query has usable terms once at least one term (excluded ones included) is 2+ characters
+        // (searched via the trigram index at 3+, or a LIKE fallback at exactly 2 — see FtsSearch). A
+        // lone 1-character word, or "a b" where every word is too short, count as no terms.
+        val hasValidTerms = parseSearchQuery(query).hasTerms
 
         // Keep the keyboard-selected result in view — on the same rule as ArticleListPaneContent's
         // own effect for the base list: when the user selects (revealRequest) and when results first

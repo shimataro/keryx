@@ -362,7 +362,7 @@ struct ArticleListView: View {
         if home.listBody == .pending { return .blank }
         if home.listBody == .noFeeds { return .noFeeds }
         if home.searchActive {
-            // A query with no 2+-character word (`searchTerms`, shared with the trigram/`LIKE` split
+            // A query with no 2+-character term (`parseSearchQuery`, shared with the trigram/`LIKE` split
             // `FtsSearch` makes — resolved once per query change as `searchQueryHasTerms`) is "too
             // short"; an in-flight search with nothing yet shows nothing at all, rather than flashing
             // "no results" between keystrokes; only a *settled* empty result set is "no results".
