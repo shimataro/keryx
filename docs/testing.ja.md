@@ -317,8 +317,9 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     畳み込まれる場合（フィードの行とリンクは削除され、同一性の辺は残る）。新着記事は、クラウドが本文を持っていれば
     light で、本文の stamp が勝てば内容つきの heavy で送られること。マージと送信の間の書き込みが送られること。
     差分同期以前のファイルをレガシー監視が取り込んでも何も取り除かないこと。プラットフォームのスモークテストは、
-    取り除きの文を `DatabaseMerger.mergeTransport` 経由でシステム／同梱の SQLite 上で実行する（`AppleDatabaseTest`、
-    `DatabaseMergerDeviceTest`）。
+    heavy の記事エントリを light にする文とフィードの raw のフォルダ割り当てとの結合を含め、全テーブルの取り除きの文を `DatabaseMerger.mergeTransport` 経由で
+    システム／同梱の SQLite 上で実行する（`AppleDatabaseTest`、`DatabaseMergerDeviceTest`）。どれも 1 つの共有フィクスチャ
+    （`testing/src/sharedFixture` の `OutboxPruneFixture`）を使い、desktop でも同じものを実行する。
   - 送信の各手順での中断（テストのフックが例外を投げ、同じ DB の上でリポジトリを作り直す）: アップロード前（同じ名前で
     再開）、アップロード後（再開時に確定し、2 つ目のファイルを作らない）、確定後（残った保存ファイルを片付け、何も
     送り直さない）、壊れた保存ファイル（新しい ID になり、変更を送り直す）、失敗したアップロード（試行を残す）。

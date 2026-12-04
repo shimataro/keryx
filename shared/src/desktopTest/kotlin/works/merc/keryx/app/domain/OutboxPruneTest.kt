@@ -6,11 +6,13 @@ import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.OutboxPruneFixture
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertGlobalSetting
 import works.merc.keryx.app.insertTag
+import works.merc.keryx.app.platform.DatabaseMerger
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -436,6 +438,24 @@ class OutboxPruneTest {
         val delta = deltas.single()
         val sent = assertNotNull(cloud.bytesOf(delta))
         assertEquals(listOf(listOf<String?>("a")), SyncFiles.query(sent, "SELECT value FROM global_settings WHERE key = 'k'"))
+    }
+
+    /**
+     * The scenario shared with the Apple and Android platform smoke tests ([OutboxPruneFixture]), run through
+     * [DatabaseMerger.mergeTransport] on a plain local file and a transport file: every table's statement,
+     * the article downgrade and the feed's raw-folder join included.
+     */
+    @Test
+    fun theSharedFixtureLeavesOnlyTheEntriesOfRowsThatStillDiffer() {
+        val local = TransportFixtures.localDb(*OutboxPruneFixture.LOCAL_STATEMENTS.toTypedArray())
+        val transport = TransportFixtures.transportFile(
+            TransportFixtures.deltaName(TransportFixtures.DEV_A, 1),
+            *OutboxPruneFixture.TRANSPORT_STATEMENTS.toTypedArray(),
+        )
+
+        DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+
+        assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY))
     }
 
     private companion object {

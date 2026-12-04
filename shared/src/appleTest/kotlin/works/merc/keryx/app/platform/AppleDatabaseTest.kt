@@ -18,6 +18,7 @@ import works.merc.keryx.app.domain.MergeSql
 import works.merc.keryx.app.domain.OutboxPruneSql
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportMeta
+import works.merc.keryx.app.OutboxPruneFixture
 import works.merc.keryx.app.SCHEMA_V2_STATEMENTS
 import works.merc.keryx.app.tempFilePath
 import kotlin.test.AfterTest
@@ -233,39 +234,23 @@ class AppleDatabaseTest {
     @Test
     fun theOutboxPruneDropsOnlyTheEntriesOfRowsEqualToTheTransportFilesRows() {
         val local = open("main.db")
-        local.execute(null, "INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('f1', 'https://ex.com/f1', 'Feed f1', 1, 1)", 0)
-        for (tag in listOf("t1", "t2")) {
-            local.execute(null, "INSERT INTO tags (id, name, sort_order, updated_at, created_at) VALUES ('$tag', '$tag', 0, 1, 1)", 0)
-            local.execute(null, "INSERT INTO feed_tags (feed_id, tag_id, deleted_at, updated_at) VALUES ('f1', '$tag', NULL, 5)", 0)
-        }
-        local.execute(null, "INSERT INTO global_settings (key, value, updated_at) VALUES ('k1', 'same', 5), ('k2', 'local', 5)", 0)
-        // Whatever the capture triggers recorded, start from exactly one entry per key.
-        local.execute(null, "DELETE FROM sync_outbox", 0)
-        for ((tbl, pk, pk2) in listOf(Triple("global_settings", "k1", null), Triple("global_settings", "k2", null), Triple("feed_tags", "f1", "t1"), Triple("feed_tags", "f1", "t2"))) {
-            local.execute(null, "INSERT INTO sync_outbox (tbl, pk, pk2, heavy) VALUES ('$tbl', '$pk', ${pk2?.let { "'$it'" } ?: "NULL"}, 0)", 0)
-        }
+        OutboxPruneFixture.LOCAL_STATEMENTS.forEach { local.execute(null, it, 0) }
         local.close()
         drivers.clear()
 
-        // The cloud holds the same version of k1 and of the f1/t1 link, and an older one of k2 and the f1/t2 link
-        // (which the local rows win against, so they differ from the cloud's after the merge).
         val transport = path("transport.db")
         TransportFiles.createEmpty(
             transport,
             TransportMeta("0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, "a1b2c3d4-e5f6-4789-8abc-def012345678", 1, 1),
         )
         TransportConnections.open(transport, TransportOpenMode.READ_WRITE).use { c ->
-            c.exec("INSERT INTO global_settings (key, value, updated_at) VALUES ('k1', 'same', 5), ('k2', 'cloud', 3)")
-            c.exec("INSERT INTO feed_tags (feed_id, tag_id, deleted_at, updated_at) VALUES ('f1', 't1', NULL, 5), ('f1', 't2', NULL, 3)")
+            OutboxPruneFixture.TRANSPORT_STATEMENTS.forEach { c.exec(it) }
         }
 
         DatabaseMerger.mergeTransport(path("main.db"), transport, MergeSql.transport + OutboxPruneSql.statements)
 
         RawSqliteConnection.open(path("main.db")).use { db ->
-            assertEquals(
-                listOf("feed_tags|f1|t2", "global_settings|k2|"),
-                db.queryFirstColumnStrict("SELECT tbl || '|' || pk || '|' || COALESCE(pk2, '') FROM sync_outbox ORDER BY 1"),
-            )
+            assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, db.queryFirstColumnStrict(OutboxPruneFixture.OUTBOX_QUERY))
         }
     }
 
