@@ -72,7 +72,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   back and forth between devices. The one exception is a feed identity edge a merge discovers (a URL collision
   between main and the file): it is recorded for sending even inside the merge, since another device may never
   observe it itself (see "Identities of feeds and articles"). An edge is added only once per device, so it does not
-  echo either.
+  echo either. Nor is a local change sent once a merge has made it redundant — overwritten by a newer version, or
+  matched by the same one — since the cloud already carries what it would say (see "Receiving", step 4).
 - **No change is ever unreachable.** Every change is, at every moment, in at least one delta file or base in the
   cloud. Files are deleted only under the garbage-collection rules that keep this true (see "Bases and Garbage
   Collection").
@@ -351,11 +352,28 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    last-write-wins — the same rules as the merge, without its local guards), so the merge runs once however many
    files arrived.
 4. **Merge** with `DatabaseMerger.mergeTransport` in a single transaction (see "Merge"): `INSERT INTO sync_merging` first,
-   then `MergeSql.transport`, then the `sync_applied`/`sync_cursor` updates for every file merged and the
+   then `MergeSql.transport`, then `OutboxPruneSql` (below), then the `sync_applied`/`sync_cursor` updates for every file merged and the
    `ks_search_pending` registrations and `sync_index_pending`, then `DELETE FROM sync_merging`. The names `sync_applied` records include every
    name a merged base lists explicitly, whether listed or not (garbage-collected meanwhile). Merging and recording what was merged
    therefore commit together or not at all — a crash in between re-merges the same files next time, which the
    merge's idempotence makes harmless.
+
+   **Redundant outbox entries are dropped** (`domain/OutboxPruneSql.kt`). For every key with an outbox entry, the
+   merged local row is compared, in the form a send would carry, with the cloud row the merge read for the same id
+   (the canonical-id folds the merge reads; for `feed_tags`, any cloud link mapped onto the key): when every column is
+   equal (`IS`), every entry of the key is deleted. An article with no `heavy` entry goes out as a light row, so its
+   `content` and `summary` are left out of the comparison; with one, `summary` is compared against the cloud row's
+   normalized `summary` (NULL once there is `content`), as the merge writes it. A `heavy` article entry left behind
+   whose body group equals the cloud row's is turned light (`heavy = 0`). Only equality is tested, never a winner: a
+   row equal to one in the cloud does not exceed the join of versions the cloud already carries, and every receiver
+   gets those (see "Design Philosophy"), so sending it would change nothing; a light row never replaces a body. So a
+   local change another device's newer change overwrote is not sent, and when nothing else is left, nothing is
+   uploaded. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
+   body stamp have to reach every device), light when the other's body already won. Identity edge entries are never
+   dropped, and the pre-delta merge (`MergeSql.all`) prunes nothing: `keryx.db.gz` never reaches a device that
+   receives only deltas. The statements run inside the merge transaction, after the identity steps moved the
+   entries onto canonical ids, so no local write interleaves; a write after the commit is recorded under a new
+   `seq` and sent.
 5. Right after the commit: `driver.notifyListeners(...)` for every synced table and `feed_fetch_state` (which the
    feed identity step moves onto a canonical feed) — the merge wrote through its own
    connection, so SQLDelight's flows must be re-triggered for the UI to reflect it, whatever happens next. Then
