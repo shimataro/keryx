@@ -2418,6 +2418,77 @@ class HomeViewModelTest {
         assertEquals("a2", vm.readerArticleId())
     }
 
+    /** Whether [HomeViewModel.readerContent]'s header still waits for its body, or `null` for no header. */
+    private fun HomeViewModel.headerBodyPending(): Boolean? = (readerContent.value as? ReaderContent.Header)?.bodyPending
+
+    /**
+     * A failed body lookup leaves the header standing in for the body, no longer pending — so the
+     * reader's loading indicator goes rather than spinning for a body that is not coming. Choosing the
+     * article again makes it pending again while the retry runs, until the body lands.
+     */
+    @Test
+    fun aFailedBodyLookupLeavesAHeaderNoLongerPendingUntilChosenAgain() = runTest {
+        val holding = HoldingDispatcher()
+        val vm = newViewModelShowing("a1", holding, "a1", "a2")
+
+        lookups.failGetById = true
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        lookups.failGetById = false
+        assertEquals("header:a2", vm.readerArticleId())
+        assertEquals(false, vm.headerBodyPending())
+
+        holding.hold()
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        assertEquals("header:a2", vm.readerArticleId())
+        assertEquals(true, vm.headerBodyPending(), "the retry is on its way")
+
+        holding.release()
+        testScheduler.advanceUntilIdle()
+        assertEquals("a2", vm.readerArticleId())
+    }
+
+    /** A header whose lookup is merely slow (not failed) still waits for its body. */
+    @Test
+    fun aSlowBodyLookupShowsAHeaderStillPending() = runTest {
+        val holding = HoldingDispatcher()
+        val vm = newViewModelShowing("a1", holding, "a1", "a2")
+
+        holding.hold()
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        assertEquals("header:a2", vm.readerArticleId())
+        assertEquals(true, vm.headerBodyPending())
+        holding.release()
+        testScheduler.advanceUntilIdle()
+    }
+
+    /** A filter switch forgets the failure along with the selection: a later header waits for its body. */
+    @Test
+    fun aFilterSwitchForgetsAFailedBodyLookup() = runTest {
+        val holding = HoldingDispatcher()
+        val vm = newViewModelShowing("a1", holding, "a1", "a2")
+
+        lookups.failGetById = true
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        lookups.failGetById = false
+        assertEquals(false, vm.headerBodyPending())
+
+        vm.selectFilter(ArticleFilter.Starred)
+        assertEquals(ReaderContent.None, vm.readerContent.value)
+        vm.selectFilter(ArticleFilter.All)
+        testScheduler.advanceUntilIdle()
+        holding.hold()
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        assertEquals("header:a2", vm.readerArticleId())
+        assertEquals(true, vm.headerBodyPending())
+        holding.release()
+        testScheduler.advanceUntilIdle()
+    }
+
     /**
      * The reader's own "mark as unread" ([HomeViewModel.toggleReadSelected] on a read article) made while a
      * re-selection of the displayed article is still loading wins, just like [HomeViewModel.setRead].

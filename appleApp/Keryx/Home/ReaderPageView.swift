@@ -9,13 +9,22 @@ import UIKit
 /// One reader page: an `ArticleWebView` showing `row`, or — while `row` is `nil` — `header`'s title
 /// and date alone (macOS, a selection whose body is held up past the grace period — see
 /// `HomeViewModel.readerContent`), else a blank themed document on macOS (nothing selected) and just
-/// the reader's background on iOS (a pager page whose body is still loading). Used once by the macOS reader and once per page by the iOS swipe pager
+/// the reader's background on iOS (a pager page whose body is still loading — with the loading
+/// indicator over it while that body is on its way, see `bodyPending`). Used once by the macOS reader and once per page by the iOS swipe pager
 /// (`ArticlePagerView`).
 struct ReaderPageView: View {
     /// The article to render, or `nil` for the blank state.
     let row: ArticleReaderRow?
     /// The article whose header alone to show while `row` is `nil`; only the macOS reader passes one.
     var header: ArticleListRow?
+    /// The article this page is for (the iOS pager's page id), named to the web view while the page has
+    /// no document yet, so the loading indicator knows whose body it waits for.
+    var pageId: String?
+    /// Whether the page's body is still on its way: the macOS reader's `header`
+    /// (`ReaderContent.Header.bodyPending`), or an iOS pager page without its body
+    /// (`readerPageBodyPending`). Keeps the loading indicator up over a document shown without the body
+    /// — or, in the iOS pager, over the page's background while it has no document at all.
+    var bodyPending = false
     /// Identifies the instance `row` came from, so the document is rebuilt only when a new one is
     /// actually published — see `rebuildDocument()`.
     let revision: ObjectIdentifier?
@@ -50,8 +59,13 @@ struct ReaderPageView: View {
     var body: some View {
         ArticleWebView(
             html: document.html,
-            articleId: document.articleId,
+            articleId: document.articleId ?? pageId ?? row?.id ?? header?.id,
             headerHtml: document.headerHtml,
+            // A page without a document yet waits for the body as the page does — and still does while
+            // the body it now has is being built into its first document, so that document keeps the
+            // wait's start. A document says itself whether it stands in for one (an iOS page keeps its
+            // built article when its held copy is dropped, and must not then show the indicator over it).
+            bodyPending: document.html.isEmpty ? (bodyPending || row != nil) : document.bodyPending,
             isDarkTheme: colorScheme == .dark,
             initialScrollFraction: initialScrollFraction,
             onScroll: onScroll,
@@ -102,7 +116,8 @@ struct ReaderPageView: View {
             feedName: feedName,
             feedFaviconUrl: feedFaviconUrl,
             colorScheme: colorScheme,
-            fontScale: readerFontScale
+            fontScale: readerFontScale,
+            bodyPending: bodyPending
         )
     }
 
@@ -144,7 +159,7 @@ struct ReaderPageView: View {
             guard let header else { return ReaderDocumentInputs(theme: theme, content: .placeholder) }
             return ReaderDocumentInputs(theme: theme, content: .header(documentHeader(
                 articleId: header.id, title: header.title, author: nil, publishedAt: header.published_at, url: header.url
-            )))
+            ), bodyPending: bodyPending))
         }
         let header = documentHeader(
             articleId: row.id, title: row.title, author: row.author, publishedAt: row.published_at, url: row.url

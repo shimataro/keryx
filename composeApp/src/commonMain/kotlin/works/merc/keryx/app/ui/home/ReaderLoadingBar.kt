@@ -83,9 +83,10 @@ private const val READER_DOCUMENT_PARSE_PROBE_TIMEOUT_MS = 1_000L
  * an answer only when its marker is [marker] and its `readyState` is past `"loading"`
  * ([isReaderDocumentParsed]) — the previous document, still on screen while this one loads, answers
  * with its own marker. The answer is then handed to [indicator] under [token], which accepts it only
- * while it is still the current document's. Stops once nothing is awaiting a parse any more (parsed,
- * abandoned, or a newer document requested); the caller's effect cancels it when a newer document is
- * pushed.
+ * while it is still the current document's. Stops asking once nothing is awaiting a parse any more
+ * (parsed, abandoned, or a newer document requested); a parsed document that still waits for its body
+ * (`ReaderLoadingIndicator.bodyPendingChanged`) keeps the bar's reveal scheduled, so it still shows once
+ * the delay has passed. The caller's effect cancels it when a newer document is pushed.
  *
  * @param probe evaluates [READER_DOCUMENT_STATE_PROBE] in the page and hands its result to the
  *   callback (the web view's `evaluateJavaScript`).
@@ -115,6 +116,7 @@ internal suspend fun trackReaderDocumentParse(
         }
         delay(READER_DOCUMENT_PARSE_POLL_MS)
     }
-    reveal.cancel()
+    // A document standing in for a body still on its way keeps the bar coming after it has parsed.
+    if (indicator.millisUntilVisible(nowMillis()) == null) reveal.cancel() else reveal.join()
     onVisibilityChanged(indicator.isVisible(nowMillis()))
 }

@@ -668,6 +668,28 @@ started, so a fast load never flashes it. Latest wins: each new document gets a 
 signal is accepted only under the current one, so a late signal about the previous document can never
 hide the bar for the next. A document the reader gives up on (its reload budget spent, or WebContent
 dying again) is abandoned, which hides the bar too.
+- **A body still on its way keeps the indicator up.** A document shown while its article's body has not
+  loaded yet — the header alone over an empty body (Compose's readers and the macOS reader, for
+  `ReaderContent.Header` and a pager page whose body is not held yet), or, in the iOS pager, no document
+  at all (the page shows only the reader's background) — does not end the wait by parsing: the indicator
+  tracks whether the current document has parsed and whether it still waits for its body separately, and
+  shows while either holds, after the same delay. The body's own document, requested for the same
+  article, takes over the load's start time (`documentRequested`'s `articleId` / `bodyPending`), so the
+  delay is not started over when the body lands. The wait ends — and the bar goes once the document has
+  parsed — as soon as the body is known not to come: the selection's lookup failed
+  (`ReaderContent.Header.bodyPending` false, from `HomeViewModel`'s failed-lookup id, cleared when the
+  article is chosen again), or a pager page's held-copy lookup failed or found no visible row
+  (`ArticleContentCache.unavailable`, published as `HomeViewModel.articleContentsUnavailable`). Both
+  pagers decide a page's wait with `:shared`'s `readerPageBodyPending` (`presentation/home/ReaderPaging.kt`),
+  pending from the page's first frame until its body is there or one of those lookups ended without it.
+  When only the wait changes, with the document unchanged, the reader tells the indicator through
+  `bodyPendingChanged` (to true when the article is chosen again after a failed lookup: the delay then
+  starts over); a signal under an older token is ignored. In Compose, `ReaderWebViewHost` does so only
+  for a document already pushed (a later push reads the latest value itself), and
+  `trackReaderDocumentParse` keeps the reveal scheduled past the parse while the body is pending. In
+  SwiftUI, `ArticleWebView.Coordinator` counts an iOS page without a document as a load
+  (`awaitBody`) and abandons it once its body is known not to come — no document will be parsed then —
+  while a page that keeps its built article after its held copy was dropped shows no indicator over it.
 - **Compose (desktop, Android).** `ArticleWebView` polls the page every
   `READER_DOCUMENT_PARSE_POLL_MS` (100 ms) with `READER_DOCUMENT_STATE_PROBE` — the push's marker (the
   same `<meta name="keryx-document">` the load check reads) and `readyState` — only until its document
@@ -1249,7 +1271,12 @@ firing that its selection is still the newest, still the cursor's and still unlo
 once the body lands, by `selectFilter` and by a lookup that finds the article no longer visible; a newer selection made while a header is
 showing takes the header over at once rather than returning the reader to the previously loaded article for
 another grace period. Compose's single reader and the macOS SwiftUI reader both render it; the iOS pager does
-not (a page with no body yet shows only the reader's background, as before).
+not (a page with no body yet shows only the reader's background, as before, with the loading indicator's
+spinner over it while that body is on its way). A body lookup that fails (best effort, see
+[error-design.md](error-design.md)) also publishes `Header`, but with `bodyPending` false: the body is not
+coming until the article is chosen again, so the reader's loading indicator goes rather than staying up for it
+(see "Reader loading indicator" above); every `selectArticle` (choosing it again retries the lookup), the body
+landing, `selectFilter` and a lookup finding the row no longer visible clear the failure.
 
 ### Id re-keys
 

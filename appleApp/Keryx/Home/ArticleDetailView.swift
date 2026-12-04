@@ -54,6 +54,7 @@ struct ArticleDetailView: View {
             ReaderPageView(
                 row: reader.row,
                 header: reader.header,
+                bodyPending: reader.bodyPending,
                 revision: reader.revision,
                 preferences: preferences
             )

@@ -30,8 +30,9 @@ struct ReaderDocumentInputs: Sendable {
     enum Content: Sendable {
         /// No article selected.
         case placeholder
-        /// An article whose body is still loading: its header alone, over an empty body.
-        case header(Header)
+        /// An article whose body is still loading: its header alone, over an empty body. `bodyPending` is
+        /// whether that body is still on its way (`ReaderContent.Header.bodyPending`).
+        case header(Header, bodyPending: Bool)
         /// An article; `build` renders `noContentMessage` in place of the body when the feed
         /// supplied neither `content` nor `summary` (or only whitespace — whose links still count,
         /// as they always have).
@@ -55,6 +56,9 @@ struct ReaderDocumentKey: Hashable {
     /// The resolved reader font scale (`ReaderPageView.readerFontScale`), so a change to either
     /// source — the app setting on macOS, the system text size on iOS — rebuilds the document.
     let fontScale: Float
+    /// Whether the header's body is still on its way: `article` is the header's row instance, which
+    /// stays the same when only this changes (its lookup failed, or it is chosen again).
+    let bodyPending: Bool
 }
 
 /// A reader document ready to load.
@@ -68,6 +72,10 @@ struct ReaderDocument: Sendable {
     /// document that paints at once by itself (the placeholder, a header shown while the body loads,
     /// the "no content" notice).
     var headerHtml: String?
+    /// Whether this is a header shown while its article's body is still on its way, so the loading
+    /// indicator stays up after it has parsed (`ReaderLoadingIndicator`, `:shared`). False for every
+    /// other document.
+    var bodyPending = false
 
     /// Held only until the first build lands (a few milliseconds after the reader appears);
     /// `ArticleWebView` loads nothing for it.
@@ -99,8 +107,8 @@ struct ReaderDocument: Sendable {
         switch inputs.content {
         case .placeholder:
             return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
-        case let .header(header):
-            return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId)
+        case let .header(header, bodyPending):
+            return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId, bodyPending: bodyPending)
         case let .article(header, row, noContentMessage):
             let body = row.readerBody()
             if let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

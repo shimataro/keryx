@@ -162,16 +162,19 @@ fun ArticleDetailPane(
     val readerPaging = if (swipeNavigation != null && isTouchPrimary) {
         val pages by vm.pagerArticles.collectAsState()
         val contents by vm.articleContents.collectAsState()
+        val unavailable by vm.articleContentsUnavailable.collectAsState()
         // Remembered so the pane below can skip recomposition: ArticleReaderPaging holds a List and
         // a Map and is therefore unstable, so a fresh instance every time would make every article
         // write recompose the whole reader.
         val loaded = (readerContent as? ReaderContent.Full)?.article
-        remember(pages, contents, selectedRow, loaded) {
+        remember(pages, contents, selectedRow, loaded, unavailable, readerContent) {
             ArticleReaderPaging(
                 pages = readerPages(pages, selectedRow),
                 contents = readerContents(contents, loaded),
                 requestContent = vm::requestArticleContent,
                 onPageSettled = vm::selectArticle,
+                unavailable = unavailable,
+                readerContent = readerContent,
             )
         }
     } else {
@@ -429,6 +432,8 @@ internal fun ArticleDetailPaneContent(
                             pagerState = pagerState,
                             pages = pages,
                             contents = readerPaging.contents,
+                            unavailable = readerPaging.unavailable,
+                            readerContent = readerPaging.readerContent,
                             selectedId = selectedId,
                             bylineFeeds = bylineFeeds,
                             requestContent = readerPaging.requestContent,
@@ -594,6 +599,9 @@ private fun ArticleDetailToolbar(
  *   given only when [html] has a body: the document the reader loads first when it switches to this
  *   article (see `ReaderHeaderBeforeBody`). `null` for a document that paints at once by itself (the
  *   placeholder, a header shown while the body loads, the "no content" notice).
+ * @property bodyPending Whether this is a header shown while the article's body is still on its way, so
+ *   the reader's loading indicator stays up after it has parsed (`ReaderLoadingIndicator`). Always
+ *   `false` for a document with a body, the "no content" notice and the placeholder.
  */
 internal data class ReaderDocument(
     val html: String,
@@ -601,6 +609,7 @@ internal data class ReaderDocument(
     val articleUrl: String?,
     val articleId: String? = null,
     val headerHtml: String? = null,
+    val bodyPending: Boolean = false,
 )
 
 /**
@@ -627,6 +636,8 @@ internal data class ReaderStrings(
  * @param feedName The owning feed's name to lead the byline with, or `null` where the toolbar
  *   already shows it (desktop — see `feedInByline` in [ArticleDetailPaneContent]).
  * @param feedFaviconUrl The owning feed's favicon, shown before the byline alongside [feedName].
+ * @param bodyPending Whether a body not loaded yet ([full] `null`) is still on its way
+ *   ([ReaderDocument.bodyPending]); ignored once [full] is there.
  */
 internal fun readerDocument(
     theme: ArticleHtmlTheme,
@@ -637,6 +648,7 @@ internal fun readerDocument(
     noTitleText: String,
     noContentText: String,
     openInBrowserTooltip: String,
+    bodyPending: Boolean = false,
 ): ReaderDocument {
     val url = full?.url ?: row.url
     val title = (full?.title ?: row.title).ifBlank { noTitleText }
@@ -654,7 +666,7 @@ internal fun readerDocument(
             articleUrl = url,
             articleId = row.id,
         )
-        body.isNullOrBlank() -> ReaderDocument(wrap(""), body = "", articleUrl = url, articleId = row.id)
+        body.isNullOrBlank() -> ReaderDocument(wrap(""), body = "", articleUrl = url, articleId = row.id, bodyPending = bodyPending)
         else -> ReaderDocument(
             wrap(body),
             body,
@@ -690,6 +702,7 @@ private fun singleReaderDocument(
     ReaderContent.None -> ReaderDocument(articlePlaceholderHtml(theme, placeholderText), body = "", articleUrl = null)
     is ReaderContent.Header -> readerDocument(
         theme, content.row, full = null, feedName, feedFaviconUrl, noTitleText, noContentText, openInBrowserTooltip,
+        bodyPending = content.bodyPending,
     )
     is ReaderContent.Full -> readerDocument(
         theme, content.article.toListRow(), content.article.toReaderRow(), feedName, feedFaviconUrl, noTitleText, noContentText, openInBrowserTooltip,

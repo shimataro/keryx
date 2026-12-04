@@ -21,6 +21,8 @@ import works.merc.keryx.app.data.local.db.Feeds
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.domain.ArticleReaderRow
 import works.merc.keryx.app.presentation.article.ArticleHtmlTheme
+import works.merc.keryx.app.presentation.home.ReaderContent
+import works.merc.keryx.app.presentation.home.readerPageBodyPending
 
 /**
  * How many physical [ArticleWebView] instances the reader keeps alive at a narrow layout — one
@@ -72,6 +74,8 @@ internal fun ArticleWebViewCarousel(
     theme: ArticleHtmlTheme,
     strings: ReaderStrings,
     reader: @Composable (document: ReaderDocument, active: Boolean) -> Unit,
+    unavailable: Set<String> = emptySet(),
+    readerContent: ReaderContent = ReaderContent.None,
 ) {
     for (slot in 0 until ARTICLE_READER_SLOT_COUNT) {
         key(slot) {
@@ -87,6 +91,8 @@ internal fun ArticleWebViewCarousel(
                 theme = theme,
                 strings = strings,
                 reader = reader,
+                unavailable = unavailable,
+                readerContent = readerContent,
             )
         }
     }
@@ -137,6 +143,8 @@ internal fun ArticleWebViewSlot(
     theme: ArticleHtmlTheme,
     strings: ReaderStrings,
     reader: @Composable (document: ReaderDocument, active: Boolean) -> Unit,
+    unavailable: Set<String> = emptySet(),
+    readerContent: ReaderContent = ReaderContent.None,
 ) {
     val index = slotIndex(slot, pagerState.currentPage, pages.size) ?: return
     val row = pages.getOrNull(index) ?: return
@@ -146,10 +154,14 @@ internal fun ArticleWebViewSlot(
     // names its own feed. Keyed by value: a feeds emission that leaves this page's name and favicon
     // alone does not rebuild — and so reload — its document.
     val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(row.feed_id)
-    val document = remember(theme, row, full, bylineFeedName, bylineFaviconUrl, strings) {
+    // A page without its body keeps the loading indicator up until the body lands or its lookup ends
+    // without one (the shared rule both pagers follow).
+    val bodyPending = readerPageBodyPending(row.id, hasBody = full != null, unavailable, readerContent)
+    val document = remember(theme, row, full, bylineFeedName, bylineFaviconUrl, strings, bodyPending) {
         readerDocument(
             theme, row, full, bylineFeedName, bylineFaviconUrl,
             strings.noTitleText, strings.noContentText, strings.openInBrowserTooltip,
+            bodyPending = bodyPending,
         )
     }
     // A page the user has not swiped to is held ready, not shown. It must not be reachable by a

@@ -54,6 +54,7 @@ class ReaderDocumentTest {
         full: ArticleReaderRow?,
         feedName: String? = null,
         feedFaviconUrl: String? = null,
+        bodyPending: Boolean = false,
     ) = readerDocument(
         theme = theme,
         row = row,
@@ -63,7 +64,22 @@ class ReaderDocumentTest {
         noTitleText = "NO-TITLE-TEXT",
         noContentText = "NO-CONTENT-TEXT",
         openInBrowserTooltip = "OPEN-TOOLTIP",
+        bodyPending = bodyPending,
     )
+
+    @Test
+    fun notLoadedFull_waitsForItsBodyAsTold() {
+        assertTrue(build(full = null, bodyPending = true).bodyPending)
+        assertFalse(build(full = null, bodyPending = false).bodyPending)
+        // The same document either way: only the loading indicator tells them apart.
+        assertEquals(build(full = null, bodyPending = true).html, build(full = null, bodyPending = false).html)
+    }
+
+    @Test
+    fun aLoadedArticleNeverWaitsForItsBody() {
+        assertFalse(build(full = full(), bodyPending = true).bodyPending)
+        assertFalse(build(full = full(content = null, summary = null), bodyPending = true).bodyPending, "the no-content notice")
+    }
 
     @Test
     fun notLoadedFull_hasEmptyBodyAndUsesRowUrlAndTitle() {

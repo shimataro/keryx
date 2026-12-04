@@ -199,4 +199,94 @@ class ArticleContentCacheTest {
         assertEquals("<p>after cancel</p>", cache.rows.value["a1"]?.content)
         parent.cancel()
     }
+
+    // unavailable: ids whose lookup ended without a row, so their page stops waiting for a body.
+
+    @Test
+    fun aMissingRowIsUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { null })
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(setOf("a1"), cache.unavailable.value)
+    }
+
+    @Test
+    fun aRowNoLongerVisibleIsUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val cache = cacheReturning(articleRow("a1", "<p>gone</p>", isStarred = 0L, deletedAt = 500L))
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(setOf("a1"), cache.unavailable.value)
+    }
+
+    @Test
+    fun aFailedLookupIsUnavailableUntilItsRowLands() = runTest(UnconfinedTestDispatcher()) {
+        var calls = 0
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = { id ->
+                calls++
+                if (calls == 1) throw IllegalStateException("database is locked")
+                articleRow(id, "<p>retried</p>")
+            },
+        )
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1"), cache.unavailable.value)
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        assertTrue(cache.unavailable.value.isEmpty())
+        assertTrue("a1" in cache.rows.value)
+    }
+
+    @Test
+    fun aLoadedRowIsNotUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val cache = cacheReturning(articleRow("a1", "<p>here</p>"))
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
+
+    @Test
+    fun clearForgetsUnavailableIds() = runTest(UnconfinedTestDispatcher()) {
+        val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { null })
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        cache.clear()
+
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
+
+    // A lookup disowned by clear() that then ends without a row belongs to a reader that is gone: it
+    // must not mark the article unavailable for the reader that comes back.
+    @Test
+    fun aLookupEndingWithoutARowAfterClearMarksNothing() = runTest(UnconfinedTestDispatcher()) {
+        val missing = CompletableDeferred<Articles?>()
+        val failing = CompletableDeferred<Unit>()
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = { id ->
+                if (id == "a1") missing.await() else { failing.await(); throw IllegalStateException("database is locked") }
+            },
+        )
+
+        cache.request("a1")
+        cache.request("a2")
+        cache.clear()
+        missing.complete(null)
+        failing.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
 }

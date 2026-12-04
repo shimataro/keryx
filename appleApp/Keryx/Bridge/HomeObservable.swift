@@ -152,7 +152,8 @@ final class HomeObservable: ObservableAssignment {
     private(set) var selectedArticleRow: ArticleListRow?
     /// `HomeViewModel.readerContent` — what the macOS reader shows: nothing, the selection's header
     /// while its body is held up past the grace period, or the loaded article. The iOS pager reads
-    /// only its loaded article (`loadedArticle`).
+    /// its loaded article (`loadedArticle`), and whether the selection's body lookup failed
+    /// (`readerPageBodyPending`).
     private(set) var readerContent: ReaderContent = ReaderContentNone.shared
     // Narrow facts about the selection for the menu bar (`HomeCommands`) and the article list,
     // assigned only when they change: reading `selectedArticleRow` / `filter` / the feed list there directly
@@ -176,6 +177,8 @@ final class HomeObservable: ObservableAssignment {
     private(set) var selectedFeedName: String?
     private(set) var selectedFeedFaviconUrl: String?
     private(set) var articleContents: [String: ArticleReaderRow] = [:]
+    /// `HomeViewModel.articleContentsUnavailable` — pager pages whose body lookup ended without one.
+    private(set) var articleContentsUnavailable: Set<String> = []
     private(set) var cloudConnected: Bool = false
     /// `HomeViewModel.canSyncNow` — the "Sync now" predicate every route shares.
     private(set) var canSyncNow: Bool = false
@@ -428,6 +431,7 @@ final class HomeObservable: ObservableAssignment {
         async let t26: () = observeSelectedFeedName()
         async let t27: () = observeSelectedFeedFaviconUrl()
         async let t28: () = observeArticleContents()
+        async let t28b: () = observeArticleContentsUnavailable()
         async let t29: () = observeCloudConnected()
         async let t30: () = observeActivity()
         async let t31: () = observeCanSyncNow()
@@ -444,7 +448,7 @@ final class HomeObservable: ObservableAssignment {
         _ = await (
             t1, t1b, t2, t3, t3b, t3c, t4, t5, t6, t7, t8, t9, t10,
             t11, t12, t13, t14, t15, t16, t17, t18, t19, t20,
-            t21, t22, t23, t24, t25, t25b, t25c, t26, t27, t28, t29, t30,
+            t21, t22, t23, t24, t25, t25b, t25c, t26, t27, t28, t28b, t29, t30,
             t31, t32, t33, t34, t35, t37, t38, t39, t4b
         )
         #if os(iOS)
@@ -797,6 +801,10 @@ final class HomeObservable: ObservableAssignment {
 
     private func observeArticleContents() async {
         for await v in viewModel.articleContents { articleContents = v }
+    }
+
+    private func observeArticleContentsUnavailable() async {
+        for await v in viewModel.articleContentsUnavailable { assignIfChanged(\.articleContentsUnavailable, v) }
     }
 
     private func observeCloudConnected() async {

@@ -99,3 +99,29 @@ fun readerContents(
     selected: Articles?,
 ): Map<String, ArticleReaderRow> =
     if (selected == null) cached else cached + (selected.id to selected.toReaderRow())
+
+/**
+ * Whether the pager's page of article [id] still waits for its body — what keeps the reader's loading
+ * indicator up over a page shown without one (`ReaderLoadingIndicator`). The one rule both UIs' pagers
+ * follow.
+ *
+ * Pending from the page's first frame, before any lookup has started, until the body is there
+ * ([hasBody]) or a lookup has ended without one: the held-copy lookup ([unavailable],
+ * `HomeViewModel.articleContentsUnavailable` — failed, or found no visible row), or the selection's own
+ * lookup failing ([readerContent] the page's [ReaderContent.Header] with its body no longer pending —
+ * the iOS pager asks the held copies for the neighbours only, so the selected page's failure shows
+ * there alone).
+ *
+ * @param id The page's article.
+ * @param hasBody Whether the page has its article's body to show.
+ * @param unavailable Articles whose held-copy lookup ended without a row.
+ * @param readerContent `HomeViewModel.readerContent`.
+ */
+fun readerPageBodyPending(
+    id: String,
+    hasBody: Boolean,
+    unavailable: Set<String>,
+    readerContent: ReaderContent,
+): Boolean =
+    !hasBody && id !in unavailable &&
+        !(readerContent is ReaderContent.Header && readerContent.row.id == id && !readerContent.bodyPending)

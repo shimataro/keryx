@@ -692,6 +692,15 @@ class HomeViewModel(
     private val _headerArticleId = MutableStateFlow<String?>(null)
 
     /**
+     * The article whose body lookup failed (best effort, see [applyHydratedSelection]), while its header
+     * stands in for the body: [readerContent]'s [ReaderContent.Header] then no longer says the body is
+     * pending, so the reader's loading indicator goes. Cleared by every [selectArticle] (choosing it again
+     * retries the lookup), by [selectFilter], and when the selection's body lands or its row is found no
+     * longer visible.
+     */
+    private val _bodyLookupFailedId = MutableStateFlow<String?>(null)
+
+    /**
      * The id of the article the user selected, updated the instant [selectArticle] is called — before
      * its body has loaded, unlike [selectedArticle]. What the article list highlights and scrolls to,
      * what the pager follows, and what a URL copy's ✓ is matched against.
@@ -731,8 +740,19 @@ class HomeViewModel(
      * out a sync merge's or an FTS rebuild's write lock) shows the new article's header first.
      */
     val readerContent: StateFlow<ReaderContent> = DerivedStateFlow(
-        { resolveReaderContent(_selectionCursor.value, _selectedArticle.value, _pendingSelectedRow.value, _headerArticleId.value) },
-        combine(_selectionCursor, _selectedArticle, _pendingSelectedRow, _headerArticleId, ::resolveReaderContent),
+        {
+            resolveReaderContent(
+                _selectionCursor.value, _selectedArticle.value, _pendingSelectedRow.value, _headerArticleId.value,
+                _bodyLookupFailedId.value,
+            )
+        },
+        combine(
+            combine(_selectionCursor, _selectedArticle, _pendingSelectedRow, ::Triple),
+            _headerArticleId,
+            _bodyLookupFailedId,
+        ) { (cursor, hydrated, pending), headerId, failedId ->
+            resolveReaderContent(cursor, hydrated, pending, headerId, failedId)
+        },
     )
 
     /**
@@ -1146,6 +1166,7 @@ class HomeViewModel(
         _selectedArticle.value = null
         _pendingSelectedRow.value = null
         _headerArticleId.value = null
+        _bodyLookupFailedId.value = null
         _pinnedReadStates.value = emptyMap()
         _pinnedUnstarredArticles.value = emptyMap()
         // Cancels any selection whose body is still loading: without this, a hydration in flight
@@ -1203,6 +1224,13 @@ class HomeViewModel(
      * a page stay rendered after the selection has moved on to its neighbour.
      */
     val articleContents: StateFlow<Map<String, ArticleReaderRow>> = articleContentCache.rows
+
+    /**
+     * Articles whose [requestArticleContent] lookup ended without a body (it failed, or found the row
+     * missing or no longer visible) — see [ArticleContentCache.unavailable]. What tells the pager a page
+     * no longer waits for its body (`readerPageBodyPending`).
+     */
+    val articleContentsUnavailable: StateFlow<Set<String>> = articleContentCache.unavailable
 
     /**
      * Loads [id]'s body into [articleContents], unless it is already there or already loading.
@@ -1265,6 +1293,9 @@ class HomeViewModel(
         // article before it for a new grace period. Otherwise this selection gets its own grace.
         _headerArticleId.value =
             article.id.takeIf { _headerArticleId.value != null && _selectedArticle.value?.id != it }
+        // A new lookup starts below, so no body is known not to come — choosing an article whose lookup
+        // failed is what tries it again.
+        _bodyLookupFailedId.value = null
         // Selecting reads the article (its write is already enqueued above), so reselecting the one already
         // on screen shows it read at once rather than once its body has reloaded — otherwise the reader
         // toolbar's read/unread button would start out unread and then flip (which iOS animates).
@@ -1372,6 +1403,7 @@ class HomeViewModel(
                 val id = currentArticleId(asked)
                 if (token == latestSelectionToken && selectionCursorId == id) {
                     _headerArticleId.value = id
+                    _bodyLookupFailedId.value = id
                     // It is still the selection on screen, so it is the one the next launch restores. Whether
                     // it is still visible is unknown here, but the launch-time restore filters by visibility itself,
                     // and restores nothing if its own lookup of this article fails again.
@@ -1397,6 +1429,7 @@ class HomeViewModel(
             // standing in for it in the reader and the toolbar.
             if (selectionCursorId == article.id) selectionCursorId = _selectedArticle.value?.id
             if (_headerArticleId.value == article.id) _headerArticleId.value = null
+            if (_bodyLookupFailedId.value == article.id) _bodyLookupFailedId.value = null
             if (_pendingSelectedRow.value?.id == article.id) _pendingSelectedRow.value = null
             return
         }
@@ -1422,6 +1455,7 @@ class HomeViewModel(
         // After the article itself, so the reader goes from the header (if one was showing) straight
         // to the full article, and selectedArticleRow never resolves to nothing in between.
         _headerArticleId.value = null
+        _bodyLookupFailedId.value = null
         _pendingSelectedRow.value = null
         settingsRepository.mutateLocalSettings { it.copy(lastArticleId = article.id) }
     }
@@ -2172,6 +2206,7 @@ class HomeViewModel(
         }
         _pendingSelectedRow.update { row -> row?.moved() }
         _headerArticleId.update { id -> id?.let { applicable[it] ?: it } }
+        _bodyLookupFailedId.update { id -> id?.let { applicable[it] ?: it } }
         // The backing flow directly: the setter would forget the intents counted since the selection.
         _selectionCursor.update { id -> id?.let { applicable[it] ?: it } }
         readIntents.remap(applicable)

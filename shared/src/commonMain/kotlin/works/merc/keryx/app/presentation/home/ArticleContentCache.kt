@@ -60,6 +60,16 @@ class ArticleContentCache(
     private val _rows = MutableStateFlow<Map<String, ArticleReaderRow>>(emptyMap())
     val rows: StateFlow<Map<String, ArticleReaderRow>> = _rows.asStateFlow()
 
+    private val _unavailable = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * Ids whose latest lookup ended without a row — it failed, found nothing, or found the row no
+     * longer visible (deleted and not starred) — so the page showing one no longer waits for a body
+     * that is not coming (`readerPageBodyPending`). An id leaves it once its row lands ([rows]) and on
+     * [clear]; a later [request] that fails again keeps it.
+     */
+    val unavailable: StateFlow<Set<String>> = _unavailable.asStateFlow()
+
     /**
      * Ids whose lookup is running, so a recomposition cannot queue a second one.
      *
@@ -105,6 +115,8 @@ class ArticleContentCache(
                 runCatchingUnlessCancelled { withContext(dispatcher) { load(id) } }
                     .getOrElse { e ->
                         Log.warn(TAG, "Loading a reader page's article body failed", e)
+                        // Not once the cache was cleared: the result belongs to a reader that is gone.
+                        if (generation.value == startedGeneration) _unavailable.update { it + id }
                         return@launch
                     }
             } finally {
@@ -118,13 +130,17 @@ class ArticleContentCache(
             // A sync merge can leave the row no longer visible (deleted and not starred) between the
             // page composing and this returning; rendering it would put deleted content back on screen,
             // the same thing HomeViewModel.selectArticle's own guard prevents for the selection.
-            if (full == null || !full.isVisible) return@launch
+            if (full == null || !full.isVisible) {
+                _unavailable.update { it + id }
+                return@launch
+            }
             _rows.update { trimmedToCacheLimit(it + (id to full.toReaderRow()), limit) }
+            _unavailable.update { it - id }
         }
     }
 
     /**
-     * Forgets every held body, and disowns every lookup still running.
+     * Forgets every held body and every [unavailable] id, and disowns every lookup still running.
      *
      * Called when the reader leaves the composition: nothing is holding these pages open any more,
      * and without this the bodies of every article paged past would stay resident for the
@@ -138,5 +154,6 @@ class ArticleContentCache(
         generation.update { it + 1 }
         inFlight.value = emptySet()
         _rows.value = emptyMap()
+        _unavailable.value = emptySet()
     }
 }

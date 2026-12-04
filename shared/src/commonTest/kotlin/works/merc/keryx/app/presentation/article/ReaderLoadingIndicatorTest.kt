@@ -98,4 +98,114 @@ class ReaderLoadingIndicatorTest {
         assertFalse(isReaderLoadingIndicatorVisible(loadStartedAtMillis = 0, parsed = false, nowMillis = delay - 1))
         assertTrue(isReaderLoadingIndicatorVisible(loadStartedAtMillis = 0, parsed = false, nowMillis = delay))
     }
+
+    // A document standing in for its article's body still on its way.
+
+    @Test
+    fun aDocumentWaitingForItsBodyKeepsTheBarComingAfterItHasParsed() {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        assertTrue(indicator.documentParsed(token))
+        assertFalse(indicator.isAwaitingParse, "parsed still means parsed")
+        assertFalse(indicator.isVisible(nowMillis = delay - 1))
+        assertEquals(delay, indicator.millisUntilVisible(nowMillis = 0))
+        assertTrue(indicator.isVisible(nowMillis = delay))
+    }
+
+    @Test
+    fun theBodysDocumentOfTheSameArticleKeepsTheStartTime() {
+        val indicator = ReaderLoadingIndicator()
+        indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        val body = indicator.documentRequested(nowMillis = 1_000, articleId = "a", bodyPending = false)
+        assertTrue(indicator.isVisible(nowMillis = 1_000), "the delay is not started over")
+        indicator.documentParsed(body)
+        assertFalse(indicator.isVisible(nowMillis = 1_000))
+        assertNull(indicator.millisUntilVisible(nowMillis = 1_000))
+    }
+
+    @Test
+    fun anotherArticlesDocumentStartsTheDelayOver() {
+        val indicator = ReaderLoadingIndicator()
+        indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        indicator.documentRequested(nowMillis = 1_000, articleId = "b", bodyPending = false)
+        assertFalse(indicator.isVisible(nowMillis = 1_000))
+        assertTrue(indicator.isVisible(nowMillis = 1_000 + delay))
+    }
+
+    @Test
+    fun aDocumentNotWaitingForItsBodyHandsNoStartTimeOver() {
+        val indicator = ReaderLoadingIndicator()
+        indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = false)
+        indicator.documentRequested(nowMillis = 1_000, articleId = "a", bodyPending = false)
+        assertFalse(indicator.isVisible(nowMillis = 1_000))
+    }
+
+    @Test
+    fun anAbandonedWaitHandsNoStartTimeOver() {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        indicator.documentAbandoned(token)
+        assertFalse(indicator.isVisible(nowMillis = delay), "abandoned: nothing is loading")
+        indicator.documentRequested(nowMillis = 1_000, articleId = "a", bodyPending = false)
+        assertFalse(indicator.isVisible(nowMillis = 1_000))
+        assertTrue(indicator.isVisible(nowMillis = 1_000 + delay))
+    }
+
+    @Test
+    fun aBodyKnownNotToComeHidesTheBarOnceParsed() {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        indicator.documentParsed(token)
+        assertTrue(indicator.isVisible(nowMillis = delay))
+        indicator.bodyPendingChanged(token, bodyPending = false, nowMillis = delay)
+        assertFalse(indicator.isVisible(nowMillis = delay))
+        assertNull(indicator.millisUntilVisible(nowMillis = delay))
+    }
+
+    @Test
+    fun aBodyKnownNotToComeStillWaitsForTheParse() {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        indicator.bodyPendingChanged(token, bodyPending = false, nowMillis = 10)
+        assertTrue(indicator.isVisible(nowMillis = delay), "the document itself has not parsed")
+    }
+
+    @Test
+    fun aBodyAskedForAgainStartsTheDelayOver() {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = false)
+        indicator.documentParsed(token)
+        indicator.bodyPendingChanged(token, bodyPending = true, nowMillis = 2_000)
+        assertFalse(indicator.isVisible(nowMillis = 2_000 + delay - 1))
+        assertTrue(indicator.isVisible(nowMillis = 2_000 + delay))
+        // Unchanged: the start stays where it is.
+        indicator.bodyPendingChanged(token, bodyPending = true, nowMillis = 5_000)
+        assertTrue(indicator.isVisible(nowMillis = 2_000 + delay))
+    }
+
+    @Test
+    fun aBodyPendingChangeForAPreviousDocumentIsIgnored() {
+        val indicator = ReaderLoadingIndicator()
+        val first = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = true)
+        val second = indicator.documentRequested(nowMillis = 10, articleId = "b", bodyPending = true)
+        indicator.documentParsed(second)
+        indicator.bodyPendingChanged(first, bodyPending = false, nowMillis = 20)
+        assertTrue(indicator.isVisible(nowMillis = 10 + delay))
+    }
+
+    @Test
+    fun aBodyAskedForAgainAfterTheDocumentWasAbandonedShowsNothing() {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(nowMillis = 0, articleId = "a", bodyPending = false)
+        indicator.documentAbandoned(token)
+        indicator.bodyPendingChanged(token, bodyPending = true, nowMillis = 10)
+        assertFalse(indicator.isVisible(nowMillis = 10 + delay))
+    }
+
+    @Test
+    fun thePureRuleKeepsAParsedDocumentWaitingForItsBodyVisible() {
+        assertTrue(isReaderLoadingIndicatorVisible(loadStartedAtMillis = 0, parsed = true, nowMillis = delay, bodyPending = true))
+        assertFalse(isReaderLoadingIndicatorVisible(loadStartedAtMillis = 0, parsed = true, nowMillis = delay - 1, bodyPending = true))
+        assertFalse(isReaderLoadingIndicatorVisible(loadStartedAtMillis = null, parsed = true, nowMillis = delay, bodyPending = true))
+    }
 }

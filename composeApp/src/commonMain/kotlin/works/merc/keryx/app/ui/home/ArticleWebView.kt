@@ -70,6 +70,7 @@ internal fun ArticleWebView(document: ReaderDocument, active: Boolean) {
         active = active,
         articleId = document.articleId,
         headerHtml = document.headerHtml,
+        bodyPending = document.bodyPending,
     )
 }
 
@@ -93,6 +94,10 @@ internal fun ArticleWebView(document: ReaderDocument, active: Boolean) {
  * alone, given only when [html] has a body: switching to another article loads [headerHtml] first and
  * [html] once it has painted (`ReaderHeaderBeforeBody`, `:shared`), so the title shows even while the
  * feed body holds the engine's first paint back.
+ *
+ * [bodyPending] is whether [html] is a header shown while its article's body is still on its way
+ * ([ReaderDocument.bodyPending]): the loading indicator then stays up after [html] has parsed, and the
+ * body's own document takes over its start time (`ReaderLoadingIndicator`, `:shared`).
  */
 @Composable
 internal fun ArticleWebView(
@@ -102,6 +107,7 @@ internal fun ArticleWebView(
     active: Boolean,
     articleId: String? = null,
     headerHtml: String? = null,
+    bodyPending: Boolean = false,
 ) {
     // Some platform/architecture pairs have no native web view binary at all, and letting the
     // library's UnsatisfiedLinkError escape composition freezes the window (see
@@ -152,6 +158,7 @@ internal fun ArticleWebView(
             html = html,
             articleId = articleId,
             headerHtml = headerHtml,
+            bodyPending = bodyPending,
             active = active,
             isActive = isActive,
             knownLinks = knownLinks,
@@ -173,6 +180,7 @@ private fun ReaderWebViewHost(
     html: String,
     articleId: String?,
     headerHtml: String?,
+    bodyPending: Boolean,
     active: Boolean,
     isActive: State<Boolean>,
     knownLinks: State<Set<String>>,
@@ -246,11 +254,14 @@ private fun ReaderWebViewHost(
     DisposableEffect(loadingReport) {
         onDispose { loadingReport?.release(loadingOwner) }
     }
+    // Read by the push below, which is keyed on the document rather than on this.
+    val currentBodyPending by rememberUpdatedState(bodyPending)
     val viewReady = isReaderWebViewReady(webViewState.loadingState, viewCreated = webViewState.webView != null)
     LaunchedEffect(viewReady, webViewState.loadingState, html) {
         if (shouldLoadArticleHtml(viewReady, pusher.requestedHtml, html)) {
-            // The indicator covers the document from here, through a header-only document pushed first.
-            loadingToken = loadingIndicator.documentRequested(readerScrollNowMillis())
+            // The indicator covers the document from here, through a header-only document pushed first;
+            // a header that stood in for this same article's body hands over its start time.
+            loadingToken = loadingIndicator.documentRequested(readerScrollNowMillis(), articleId, currentBodyPending)
             // A view out of sight (a carousel neighbour loaded ahead of a swipe) loads the document
             // directly: its header would never paint there (see readerShowsHeaderBeforeBody).
             pusher.request(html, articleId, headerHtml, onScreen = isActive.value)
@@ -288,6 +299,19 @@ private fun ReaderWebViewHost(
             loadingIndicator.documentAbandoned(token)
             loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
         }
+    }
+    // The body the document on screen waits for is known not to come (its lookup failed, or found no
+    // visible row) or is asked for again, with the document itself unchanged: the indicator is told,
+    // and its visibility followed until it is due. Only for a document already pushed — one pushed
+    // later reads the latest value itself — so whichever of this and the push above runs first when
+    // both change, the indicator ends up the same.
+    LaunchedEffect(bodyPending) {
+        if (pusher.requestedHtml != html) return@LaunchedEffect
+        loadingIndicator.bodyPendingChanged(loadingToken, bodyPending, readerScrollNowMillis())
+        loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
+        val wait = loadingIndicator.millisUntilVisible(readerScrollNowMillis()) ?: return@LaunchedEffect
+        delay(wait)
+        loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
     }
     // Follows the pushed document until it has parsed, for the loading indicator — or, for a
     // header-only document, until it has painted or [READER_HEADER_PAINT_TIMEOUT_MS] has passed, and

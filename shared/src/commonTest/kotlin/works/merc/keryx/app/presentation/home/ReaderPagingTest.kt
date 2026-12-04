@@ -190,4 +190,35 @@ class ReaderPagingTest {
 
         assertEquals(listOf(selected), readerPages(listOf(previous), selected = selected))
     }
+
+    // readerPageBodyPending
+
+    @Test
+    fun aPageWithoutItsBodyWaitsForIt() {
+        assertTrue(readerPageBodyPending("a", hasBody = false, unavailable = emptySet(), readerContent = ReaderContent.None))
+        assertTrue(
+            readerPageBodyPending("a", hasBody = false, unavailable = setOf("b"), readerContent = ReaderContent.Header(rows("a").single())),
+            "a header still waiting for its body",
+        )
+    }
+
+    @Test
+    fun aPageWithItsBodyWaitsForNothing() {
+        assertFalse(readerPageBodyPending("a", hasBody = true, unavailable = emptySet(), readerContent = ReaderContent.None))
+    }
+
+    @Test
+    fun aPageWhoseHeldCopyLookupEndedWithoutARowWaitsForNothing() {
+        assertFalse(readerPageBodyPending("a", hasBody = false, unavailable = setOf("a"), readerContent = ReaderContent.None))
+    }
+
+    @Test
+    fun theSelectedPageWhoseLookupFailedWaitsForNothing() {
+        val failed = ReaderContent.Header(rows("a").single(), bodyPending = false)
+        assertFalse(readerPageBodyPending("a", hasBody = false, unavailable = emptySet(), readerContent = failed))
+        assertTrue(
+            readerPageBodyPending("b", hasBody = false, unavailable = emptySet(), readerContent = failed),
+            "only the failed article's page",
+        )
+    }
 }

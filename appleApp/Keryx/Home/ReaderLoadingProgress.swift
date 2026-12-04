@@ -21,10 +21,22 @@ final class ReaderLoadingProgress {
     private var committed = false
 
     /// A new document starts loading at `nowMillis` (a new article, theme or size, or the same one
-    /// loaded again into a blank view after WebContent died).
-    func documentRequested(nowMillis: Int64) {
-        token = indicator.documentRequested(nowMillis: nowMillis)
+    /// loaded again into a blank view after WebContent died) — or, in the iOS pager, a page without a
+    /// document starts waiting for its body. `articleId` is the article it shows (nil for none), and
+    /// `bodyPending` whether it stands in for that article's body still on its way: the bar then stays
+    /// up after it has parsed, and the body's own document, of the same article, keeps its start time
+    /// (`ReaderLoadingIndicator.documentRequested`).
+    func documentRequested(nowMillis: Int64, articleId: String? = nil, bodyPending: Bool = false) {
+        token = indicator.documentRequested(nowMillis: nowMillis, articleId: articleId, bodyPending: bodyPending)
         committed = false
+    }
+
+    /// Whether the current document still waits for its article's body changed, the document itself
+    /// unchanged: false once the body is known not to come, true when it is asked for again
+    /// (`ReaderLoadingIndicator.bodyPendingChanged`).
+    func bodyPendingChanged(_ bodyPending: Bool, nowMillis: Int64) {
+        guard let token else { return }
+        indicator.bodyPendingChanged(token: token, bodyPending: bodyPending, nowMillis: nowMillis)
     }
 
     /// The current document starts loading again (a retry after its load was lost): until this
@@ -59,7 +71,7 @@ final class ReaderLoadingProgress {
     }
 
     /// How long from `nowMillis` until the bar becomes visible, while the current document is still
-    /// unparsed; nil when nothing is waiting to be parsed.
+    /// unparsed or still waits for its body; nil when nothing is waiting.
     func millisUntilVisible(nowMillis: Int64) -> Int64? {
         indicator.millisUntilVisible(nowMillis: nowMillis)?.int64Value
     }

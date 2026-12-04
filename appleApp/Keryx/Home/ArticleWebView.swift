@@ -22,6 +22,11 @@ struct ArticleWebView {
     /// loads it first and `html` once it has painted (`ReaderHeaderBeforeBody`, `:shared`), so the
     /// title shows even while the feed body holds WebKit's first paint back.
     var headerHtml: String?
+    /// Whether `html` stands in for its article's body still on its way (a header alone) — or, while
+    /// `html` is empty (an iOS pager page with no document yet), whether `articleId`'s body is still on
+    /// its way. The loading indicator then stays up (`ReaderLoadingIndicator`, `:shared`) until the
+    /// body's document, of the same article, takes over its start time, or this turns false.
+    var bodyPending = false
     /// The in-app theme, which picks the iOS scroll indicator (see `ReaderScrollIndicator`).
     let isDarkTheme: Bool
     /// Where to scroll the first document this view loads once it has finished loading (a position
@@ -43,11 +48,18 @@ struct ArticleWebView {
         webView.navigationDelegate = coordinator
         coordinator.onScroll = onScroll
         coordinator.onLoadingChange = onLoadingChange
-        // An empty document is `ReaderDocument.empty`, held only until the first real one is built.
-        guard !html.isEmpty else { return }
+        // An empty document is `ReaderDocument.empty`, held until the first real one is built — for an
+        // iOS pager page, until its body arrives, which the indicator meanwhile waits for.
+        guard !html.isEmpty else {
+            coordinator.awaitBody(of: articleId, bodyPending: bodyPending)
+            return
+        }
         // SwiftUI calls update on every re-evaluation; reloading an unchanged document would reset
-        // the scroll position.
-        guard html != coordinator.loadedHtml else { return }
+        // the scroll position. Only whether it waits for its body may have changed.
+        guard html != coordinator.loadedHtml else {
+            coordinator.documentBodyPendingChanged(bodyPending)
+            return
+        }
         coordinator.reloadedHtml = nil
         coordinator.recovery.documentReplaced()
         let key = Self.documentKey(html)
@@ -57,7 +69,7 @@ struct ArticleWebView {
                 restored: initialScrollFraction.map { SavedReaderScroll(documentKey: key, fraction: $0) }
             )
         }
-        coordinator.show(html, key: key, articleId: articleId, header: headerHtml, in: webView)
+        coordinator.show(html, key: key, articleId: articleId, bodyPending: bodyPending, header: headerHtml, in: webView)
     }
 
     /// The key `ReaderScrollRestoration` tells documents apart by — compared only within this process.
@@ -291,6 +303,12 @@ struct ArticleWebView {
         private(set) var loadedHtml: String?
         /// `loadedHtml`'s `ReaderScrollRestoration` key.
         private var loadedKey: String?
+        /// The article `loadedHtml` shows, and whether it stands in for that article's body still on its
+        /// way — what a reload of it tells the loading indicator again.
+        private var loadedArticleId: String?
+        private var loadedBodyPending = false
+        /// The article whose body the view waits for with no document loaded yet (`awaitBody`), if any.
+        private var awaitingBodyOf: String?
         /// The document actually loading or on screen: the header during a header stage, else
         /// `loadedHtml`. What a lost load or a foreign commit loads again.
         private var loadingHtml: String?
@@ -322,12 +340,18 @@ struct ArticleWebView {
         /// alone, given only when `html` has a body — is loaded first, and `html` once that header has
         /// painted or the reader stops waiting for it (`ReaderHeaderStage`); otherwise `html` loads
         /// directly. The loading indicator covers `html` from here, through the header.
-        func show(_ html: String, key: String, articleId: String?, header: String?, in webView: WKWebView) {
+        func show(
+            _ html: String, key: String, articleId: String?, bodyPending: Bool, header: String?, in webView: WKWebView
+        ) {
             loadedHtml = html
             loadedKey = key
+            loadedArticleId = articleId
+            loadedBodyPending = bodyPending
+            awaitingBodyOf = nil
             headerTimer?.cancel()
             headerTimer = nil
-            loadingProgress.documentRequested(nowMillis: Self.nowMillis())
+            // A wait for this same article's body (a header, or no document at all) hands over its start.
+            loadingProgress.documentRequested(nowMillis: Self.nowMillis(), articleId: articleId, bodyPending: bodyPending)
             // A view out of the window (an iOS pager neighbour kept or built off screen) runs no
             // animation frame, so its header would never paint: it loads the document directly.
             if headerStage.documentRequested(articleId: articleId, hasBody: header != nil, onScreen: webView.window != nil),
@@ -413,8 +437,39 @@ struct ArticleWebView {
         /// - Parameter isNewDocument: Whether the document never started loading before (a header was
         ///   loading ahead of it when WebContent died), so it gets a load budget of its own.
         private func reloadBlankView(_ html: String, in webView: WKWebView, isNewDocument: Bool = false) {
-            loadingProgress.documentRequested(nowMillis: Self.nowMillis())
+            loadingProgress.documentRequested(
+                nowMillis: Self.nowMillis(), articleId: loadedArticleId, bodyPending: loadedBodyPending
+            )
             load(html, in: webView, isNewDocument: isNewDocument)
+        }
+
+        /// The view has no document yet (an iOS pager page whose body has not arrived): while
+        /// `articleId`'s body is on its way the loading indicator counts it as loading, so it shows after
+        /// its delay over the page's background, and the body's document, of the same article, keeps that
+        /// start. Once the body is known not to come, no document will be parsed, so the wait is
+        /// abandoned and the indicator goes.
+        func awaitBody(of articleId: String?, bodyPending: Bool) {
+            // Only before any document: one already loaded stays on screen and says itself what it waits for.
+            guard loadedHtml == nil else { return }
+            if bodyPending, let articleId {
+                guard awaitingBodyOf != articleId else { return }
+                awaitingBodyOf = articleId
+                loadingProgress.documentRequested(nowMillis: Self.nowMillis(), articleId: articleId, bodyPending: true)
+                updateLoadingIndicator()
+            } else if awaitingBodyOf != nil {
+                awaitingBodyOf = nil
+                loadingProgress.documentAbandoned()
+                updateLoadingIndicator()
+            }
+        }
+
+        /// Whether the loaded document still waits for its article's body changed, the document itself
+        /// unchanged (its lookup failed, or the article was chosen again): the indicator is told.
+        func documentBodyPendingChanged(_ bodyPending: Bool) {
+            guard loadedHtml != nil, bodyPending != loadedBodyPending else { return }
+            loadedBodyPending = bodyPending
+            loadingProgress.bodyPendingChanged(bodyPending, nowMillis: Self.nowMillis())
+            updateLoadingIndicator()
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {

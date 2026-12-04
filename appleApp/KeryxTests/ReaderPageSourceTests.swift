@@ -208,10 +208,23 @@ struct ReaderPageSourceTests {
     func aHeaderIsShownAloneKeyedByItsRow() {
         let row = listRow("a")
 
-        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row))
+        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row, bodyPending: true))
 
         #expect(inputs.row == nil)
         #expect(inputs.header === row)
+        #expect(inputs.bodyPending)
+        #expect(inputs.revision == ObjectIdentifier(row))
+    }
+
+    /// A header whose body lookup failed no longer waits for it, so the loading indicator goes; the
+    /// row instance (the revision) is unchanged, which is why `ReaderDocumentKey` keys on this too.
+    @Test
+    func aHeaderWhoseLookupFailedNoLongerWaitsForItsBody() {
+        let row = listRow("a")
+
+        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row, bodyPending: false))
+
+        #expect(!inputs.bodyPending)
         #expect(inputs.revision == ObjectIdentifier(row))
     }
 

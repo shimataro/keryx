@@ -156,6 +156,30 @@ class ReaderLoadingBarTest {
         assertEquals(probes, page.probes)
     }
 
+    /**
+     * A header standing in for a body still on its way parses at once, but the bar must still come
+     * once the delay has passed — the body is what the user is waiting for. Polling still stops at the
+     * parse.
+     */
+    @Test
+    fun aDocumentWaitingForItsBodyShowsTheBarAfterTheDelayEvenOnceParsed() = runTest {
+        val indicator = ReaderLoadingIndicator()
+        val token = indicator.documentRequested(currentTime, articleId = "a1", bodyPending = true)
+        val visibility = mutableListOf<Boolean>()
+        val page = FakePage("\"$marker|complete\"")
+
+        val job = track(indicator, token, page, visibility)
+        runCurrent()
+        assertFalse(indicator.isAwaitingParse)
+        assertFalse(visibility.last())
+        advanceTimeBy(READER_LOADING_INDICATOR_DELAY_MS + 1)
+        runCurrent()
+        assertTrue(visibility.last())
+        job.join()
+        assertTrue(visibility.last())
+        assertEquals(1, page.probes)
+    }
+
     @Test
     fun aPageThatStopsBeingOnScreenCannotClearTheNewPagesReport() {
         val report = ReaderLoadingReport()
