@@ -366,13 +366,12 @@ Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `o
   欠けている行は `prepareSearchIndex()` が補完するので、テーブルの有無はシーンが active になるかどうかに
   左右されない。
 - **並行性。** `DatabaseDriverFactory` で設定する `busy_timeout` により、検索は増分投入や rebuild の
-  短い書き込みロックをエラーにせず待ち抜ける。`FtsSearch.search()` は語の長さで
-分岐する — 3 文字以上の語は `articles_fts MATCH`（ランク順）を実行するが、trigram トークナイザはそれより
-短い語を索引化できないため、2 文字の語は `LIKE` フィルタとして扱う（長い語が1つでもあればマッチ済みの行への
-追加 AND、全語が2文字ならマッチ ID なしの単独 `LIKE` 走査を `published_at DESC` 順・
-`SEARCH_FALLBACK_RESULT_LIMIT` 上限で行う。FTS ランクが存在しないため）。両経路のハイライトマーカーは
-FTS5 の `highlight()` ではなく Kotlin 側（`markTerms`）で生成し、`LIKE` で拾った短い語も FTS 一致と
-同じ見え方でマークされる。正確な文字数の閾値は [db-schema.ja.md](db-schema.ja.md) の `articles_fts` 節を参照。
+  短い書き込みロックをエラーにせず待ち抜ける。`FtsSearch.search()` は検索構文を解析し
+（`parseSearchQuery`）、SQL で一致の上位集合を取り — 3 文字以上の語は `articles_fts MATCH`、trigram トークナイザが
+それより短い語を索引化できないため 2 文字の語は `LIKE` — 候補ごとに Kotlin で正確に判定する
+（`normalizeForSearch` で畳み込んだ文字列への `SearchQuery.matches`）。結果はクエリに 3 文字以上の AND の語があれば
+ランク順、なければ新しい順で、2 文字の語だけのクエリは `SEARCH_FALLBACK_RESULT_LIMIT` 件の一致で打ち切る。
+ハイライトマーカーは FTS5 の `highlight()` ではなく Kotlin 側（`markTerms`）で、一致と同じ畳み込みと単語境界で生成する。正確な文字数の閾値は [db-schema.ja.md](db-schema.ja.md) の `articles_fts` 節を参照。
 
 ### NetworkConditionMonitor（expect / actual）
 

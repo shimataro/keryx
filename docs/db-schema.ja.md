@@ -336,9 +336,37 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 **trigram トークナイザは 3 文字未満の語からトークンを生成しない** — その `MATCH` は無音で 0 件を返す。検索の最小文字数
 （`core/Constants.kt` の `SEARCH_MIN_TERM_LENGTH`、2）は trigram の下限（`TRIGRAM_MIN_TERM_LENGTH`、3）より小さいため、
 2 文字の語は `articles_fts` を使わず、`articles` の title と `search_text` へのバインドパラメータ化・エスケープ済みの
-`LIKE '%語%'` で照合する（`data/local/FtsSearch.kt`）。そうした語のみのクエリはランクを持たないため、結果は
-`published_at DESC` で、`SEARCH_FALLBACK_RESULT_LIMIT`（200）で上限を切る。3 文字以上の語が混在するクエリは
-`articles_fts MATCH`（ランク順）を実行し、短い語は追加の `LIKE` フィルタとして AND で効かせる。
+`LIKE '%語%'` で照合する（`data/local/FtsSearch.kt`）。
+
+**検索構文は 2 段階で評価する。`articles_fts` 自体は変えない。** `core/SearchQuery.kt` の `parseSearchQuery` が
+クエリを `SearchQuery` に変換する — AND でつなぐ `Term` の `OrGroup` と、除外する `Term`。各 `Term` は文字列、
+フレーズかどうか、`title:` だけが対象かどうか、単語単位かどうかを持つ（構文は
+[external-spec.ja.md](external-spec.ja.md) §7 を参照）。`FtsSearch` はそのうえで次のようにする。
+
+1. **SQL で一致の上位集合を取る。** 各語は、取りうる幅のすべての形（`searchVariants`: 全角 ASCII を半角にした形と、
+   ASCII を含む語ではその全角形を入力どおり・小文字・大文字で）の OR として、部分一致で問い合わせる。3 文字以上の語は
+   `a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)` で、各形を引用符付きの FTS5 文字列に
+   する（`title:` の語は `title :` 列フィルターの後ろに置く）ので、ユーザーの入力が FTS5 の構文として読まれることは
+   ない。2 文字の語は `title` / `search_text` へのエスケープ済み `LIKE`。まとまり同士は AND、まとまりの中の語は
+   OR でつなぐ。単語単位の語（`AI`）は単なる部分一致として問い合わせるので、`MAIL` も拾う。除外の語は、単語単位で
+   ないときだけ、しかも実際の列への `NOT (… LIKE …)` でだけ SQL 上で除外する — 索引は日次の再構築まで行の古い本文を
+   持ちうるので索引では除外しない — ので、Kotlin なら残す記事を SQL が落とすことはない。
+2. **候補ごとに Kotlin で正確に判定する。** `SearchQuery.matches` は、候補の `title` と `search_text` を
+   `normalizeForSearch`（全角 ASCII U+FF01–U+FF5E を半角にし、1 文字ずつ小文字にする。長さは変わらない）にかけたもの
+   に対して、単語境界（単語単位の語の前後が ASCII の英数字でないこと）とタイトル限定の語を守って評価する。フレーズが
+   タイトルと本文をまたいで一致することはない。ハイライト（`markTerms`）も肯定の語を同じ方法でマークする。
+
+肯定の 3 文字以上の語 1 つだけのまとまり（AND の語）があれば、それらの語の `MATCH` と JOIN し（最大
+`SEARCH_MAX_RANK_TERMS` 個、64）、FTS ランク順に並べる。なければ `published_at DESC, created_at DESC, id DESC`
+順。肯定の語がすべて 2 文字のクエリは絞り込む索引がないため、`SEARCH_FALLBACK_RESULT_LIMIT`（200）件の一致で
+打ち切る — 件数は Kotlin の判定の後で数え、カーソルはそこまでしか読まない。SQL がバインドする値は最大
+`SEARCH_MAX_BOUND_PARAMETERS`（500）個で、バインドパラメータ数のもっとも低い上限（999）と SQLite の式の深さの
+上限から十分に離している。それを超えるまとまりや除外は SQL から外し（候補は上位集合のまま）、Kotlin だけで判定する。
+
+既知の制約（[external-spec.ja.md](external-spec.ja.md) §7 に記載）: 1 つの語の中で全角と半角が混ざった表記（「ＡI」）
+と半角カナは畳み込まない。2 文字の語は `LIKE` の ASCII だけの大文字小文字の畳み込みのままなので、それ以外の文字
+（全角文字を含む）の大文字小文字は問い合わせる形のどれかと一致する必要がある — SQL がその候補を返さないため、
+Kotlin が一致と判定する機会がない。
 
 **検索は選択中の `ArticleFilter` でスコープされる。** `FtsSearch.search(rawQuery, scope)` は `articleScopeSql` の `WHERE`
 フラグメントを付加し、そのフィルタに対応する `articles.sq` の一覧クエリが表示するのと行単位で同じ集合にする（非対称性も

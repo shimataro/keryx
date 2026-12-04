@@ -165,8 +165,33 @@ automatically merged (imported) during the initial sync.
   user confirms. One shared during first-run Setup waits until Setup is done; one shared while the dialog
   is open replaces what was typed there.
 - Local full-text search with SQLite FTS5, scoped to the currently selected subscription-list item
-  (all feeds, starred, a feed, folder, or tag). Search terms and ranking details are in
-  [db-schema.md](db-schema.md).
+  (all feeds, starred, a feed, folder, or tag), with a small search syntax shared by every UI:
+
+  | Written as | Finds articles that |
+  | --- | --- |
+  | `AI regulation` | contain both (AND) |
+  | `AI OR "machine learning"` | contain either (only upper-case `OR` is an operator) |
+  | `-ads` | do not contain it |
+  | `"large language"` | contain the words in this order (a phrase) |
+  | `title:AI`, `title:"open source"` | contain it in the title |
+
+  - `OR` joins the terms on either side of it, and those groups are ANDed: `a b OR c` means a AND (b OR c).
+    There are no parentheses. `OR` counts only between two terms that are not excluded; anywhere else —
+    first, last, doubled, or next to a `-term` — it is searched as the word "OR".
+  - An excluded `-term` never joins an `OR` group. A query with no term to find (only `-terms`) shows no
+    results.
+  - A term or phrase made only of ASCII letters and digits matches whole words: `AI` finds "AI" and
+    "生成AI" but not "MAIL" (the characters on either side must not be ASCII letters or digits). Any other
+    term — Japanese, or one with punctuation such as `node.js` — matches anywhere in the text.
+  - Matching ignores case, and full-width ASCII letters, digits and symbols (Ａ–Ｚ, ０–９, ！ … ～) match their
+    half-width forms. Not covered: text that mixes the two widths within one term (「ＡI」), half-width
+    katakana, and, for a 2-character term, the case of non-ASCII letters (`É` and `é` are different there),
+    and full-width text that mixes upper and lower case.
+  - Syntax that cannot be read — an unclosed `"`, `title:` with nothing after it, a lone `-` — is searched
+    as the text typed, never reported as an error. A term shorter than 2 characters is ignored, as before.
+  - Only the terms being looked for are highlighted in result titles, never the excluded ones.
+  - Results are ordered by relevance when the query has AND terms of 3 or more characters, otherwise newest
+    first. Implementation details are in [db-schema.md](db-schema.md).
 - Desktop notifications, task tray residence (close minimizes to tray), notification center, and
   unread badge. Background refresh is followed by a cloud sync when connected. On a metered network or under
   Data Saver / Low Data Mode, background sync and refresh follow §4's rule. Android and iOS refresh in the
