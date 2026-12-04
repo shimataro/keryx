@@ -1042,6 +1042,57 @@ event to the native side (a `WKScriptMessageHandler`), and `ReaderNavigationGate
 cost is that actions with no DOM click — iOS's long-press "Open Link", macOS's context-menu "Open
 Link" — must be checked on a device so they are not cancelled too.
 
+## Android: a preloaded neighbour article can delay the article on screen when both load the same script
+
+**Status**: not fixed — part of the cause is external (Chromium serializing requests for one URL),
+and closing it needs the carousel's preloading to be coordinated across its pages, a redesign outside
+the change that found it. Applies to the narrow-layout reader carousel on Android only
+(`ArticleWebViewCarousel`, shown where touch is the primary input); desktop has no carousel, and the
+iOS pager was not observed to do it.
+
+### Symptom
+
+On a slow network, an article whose feed body loads a parser-blocking `<script src>` shows its body
+later than that script takes to arrive when a neighbour article the carousel is preloading loads the
+**same script URL**. While it waits, the reader shows the article's header and the loading bar.
+
+### Diagnosis
+
+The carousel keeps a web view for each neighbour of the article on screen
+(`HorizontalPager`'s `beyondViewportPageCount = 1` in `ArticleDetailPane.kt`), and each loads its
+article's document while out of sight. Since the header is shown before the body
+(`ReaderHeaderBeforeBody`, `:shared`), the page on screen pushes its full document only after its
+header has painted, while an out-of-sight neighbour (`onScreen = false`) pushes its full document at
+once — so a neighbour's requests tend to start about a second ahead of those of the page on screen.
+
+Measured on an Android emulator against a local feed server whose script took 8 s and was sent with
+`Cache-Control: no-store`:
+
+- Several articles sharing `slow.js?d=8`: the article on screen showed its body after about 16 s in
+  one run and about 26 s in another, and the server log recorded the requests for that URL completing
+  one at a time, 8 s apart.
+- Each article with its own URL (`slow.js?d=8&a=5`): the body showed after about 8 s, as the script's
+  delay alone predicts.
+
+That Chromium makes a second request for a URL wait on the first one in flight (its HTTP cache's
+per-URL lock) is an inference from its known behaviour, not something observed inside Chromium. With
+a script that can be cached — a shared embed script such as `https://platform.twitter.com/widgets.js`
+usually is — the waiting request is then answered from the cache, so the delay is at most the rest of
+the neighbour's own download. It roughly doubles only when the script may not be cached.
+
+### Ruled out
+
+- **`verifyReaderDocument` reloading the document.** With temporary logging in its loop, the full
+  document's marker was confirmed on the first probe and no reload was recorded.
+
+### What a real fix would need
+
+Hold a neighbour's full document until the page on screen has pushed its own: the carousel shares,
+across its pages, whether the page on screen has started its full document, and a neighbour waits for
+that — bounded (for example by `READER_HEADER_PAINT_TIMEOUT_MS`), since the page on screen may push no
+full document at all (a placeholder, an article without a body). The cost is that a neighbour swiped to
+right after an article is opened shows a little later.
+
 ## Linux on arm64: the article reader has no native web-view binary, and the window freezes
 
 **Status**: worked around, not fixed — the reader falls back to a Compose-drawn simplified view on
