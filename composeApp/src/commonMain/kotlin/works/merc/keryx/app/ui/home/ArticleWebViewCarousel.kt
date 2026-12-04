@@ -156,7 +156,7 @@ internal fun ArticleWebViewSlot(
     val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(row.feed_id)
     // A page without its body keeps the loading indicator up until the body lands or its lookup ends
     // without one (the shared rule both pagers follow).
-    val bodyPending = readerPageBodyPending(row.id, hasBody = full != null, unavailable, readerContent)
+    val bodyPending = readerPageBodyPending(row.id, hasBody = full != null, unavailable, readerContent, selectedId)
     val document = remember(theme, row, full, bylineFeedName, bylineFaviconUrl, strings, bodyPending) {
         readerDocument(
             theme, row, full, bylineFeedName, bylineFaviconUrl,

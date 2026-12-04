@@ -106,22 +106,34 @@ fun readerContents(
  * follow.
  *
  * Pending from the page's first frame, before any lookup has started, until the body is there
- * ([hasBody]) or a lookup has ended without one: the held-copy lookup ([unavailable],
- * `HomeViewModel.articleContentsUnavailable` — failed, or found no visible row), or the selection's own
- * lookup failing ([readerContent] the page's [ReaderContent.Header] with its body no longer pending —
- * the iOS pager asks the held copies for the neighbours only, so the selected page's failure shows
- * there alone).
+ * ([hasBody]) or the lookup that page follows has ended without one:
+ * - The selected page ([id] == [selectedId]) follows the selection's own lookup alone: it stops waiting
+ *   once that lookup fails ([readerContent] the page's [ReaderContent.Header] with its body no longer
+ *   pending — the iOS pager asks the held copies for the neighbours only, so the selected page's
+ *   failure shows there alone). [unavailable] is ignored for it: an earlier held-copy failure of the
+ *   same article says nothing about the lookup the selection is running now. Should that lookup find no
+ *   visible row, `HomeViewModel.applyHydratedSelection` moves the cursor back, so the page is no longer
+ *   the selected one and the rule below applies.
+ * - Any other page follows its held-copy lookup ([unavailable], `HomeViewModel.articleContentsUnavailable`
+ *   — failed, or found no visible row). [readerContent] does not concern it: a [ReaderContent.Header]
+ *   is only ever the selected article's.
  *
  * @param id The page's article.
  * @param hasBody Whether the page has its article's body to show.
- * @param unavailable Articles whose held-copy lookup ended without a row.
+ * @param unavailable Articles whose held-copy lookup ended without a row; stops only pages that are
+ *   not selected.
  * @param readerContent `HomeViewModel.readerContent`.
+ * @param selectedId The currently selected article, or `null` when nothing is selected.
  */
 fun readerPageBodyPending(
     id: String,
     hasBody: Boolean,
     unavailable: Set<String>,
     readerContent: ReaderContent,
-): Boolean =
-    !hasBody && id !in unavailable &&
+    selectedId: String?,
+): Boolean = when {
+    hasBody -> false
+    id == selectedId ->
         !(readerContent is ReaderContent.Header && readerContent.row.id == id && !readerContent.bodyPending)
+    else -> id !in unavailable
+}

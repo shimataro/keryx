@@ -85,7 +85,8 @@ struct ArticlePagerView: View {
                 id: id,
                 hasBody: source.row != nil,
                 unavailable: home.articleContentsUnavailable,
-                readerContent: home.readerContent
+                readerContent: home.readerContent,
+                selectedId: selectedId
             )
         )
     }

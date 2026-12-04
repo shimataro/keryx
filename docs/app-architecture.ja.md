@@ -664,7 +664,11 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
   消える）、またはページャーのページの控えの読み込みが失敗したか、表示できる行を見つけなかった
   （`ArticleContentCache.unavailable`、`HomeViewModel.articleContentsUnavailable` として公開）とき。両方の
   ページャーはページの待ちを `:shared` の `readerPageBodyPending`（`presentation/home/ReaderPaging.kt`）で決める。
-  ページの最初のフレームから、本文が揃うか、それらの読み込みが本文なしで終わるまで待ち中になる。文書は変わらず
+  ページの最初のフレームから、本文が揃うか、そのページが従う読み込みが本文なしで終わるまで待ち中になる。
+  選択中のページは選択自身の読み込みだけに従うので、同じ記事の控えの読み込みが以前に失敗していても、選択の
+  読み込みが続いている間は待ちを終えない。控えの `unavailable` が止めるのはそれ以外のページだけである（選択の
+  読み込みが表示できる行を見つけなければカーソルが元に戻るので、そのページはもう選択中ではなく、再び控えに
+  従う）。文書は変わらず
   待ちだけが変わったときは、リーダーが `bodyPendingChanged` でインジケーターに伝える（読み込み失敗後に記事を
   選び直して true になったときは、遅延をやり直す）。古いトークンの合図は無視する。Compose では
   `ReaderWebViewHost` がすでに push した文書についてだけそうし（後から push する文書は最新の値を自分で読む）、

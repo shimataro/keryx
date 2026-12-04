@@ -681,7 +681,11 @@ dying again) is abandoned, which hides the bar too.
   article is chosen again), or a pager page's held-copy lookup failed or found no visible row
   (`ArticleContentCache.unavailable`, published as `HomeViewModel.articleContentsUnavailable`). Both
   pagers decide a page's wait with `:shared`'s `readerPageBodyPending` (`presentation/home/ReaderPaging.kt`),
-  pending from the page's first frame until its body is there or one of those lookups ended without it.
+  pending from the page's first frame until its body is there or the lookup it follows ended without it.
+  The selected page follows the selection's own lookup alone, so an earlier held-copy failure of the same
+  article does not end its wait while the selection's lookup is still running; the held-copy
+  `unavailable` stops only the other pages. (A selection whose lookup finds no visible row moves the
+  cursor back, so its page is no longer selected and follows its held copy again.)
   When only the wait changes, with the document unchanged, the reader tells the indicator through
   `bodyPendingChanged` (to true when the article is chosen again after a failed lookup: the delay then
   starts over); a signal under an older token is ignored. In Compose, `ReaderWebViewHost` does so only
