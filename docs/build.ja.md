@@ -721,6 +721,27 @@ variant をビルドする）が、`bundlePlayRelease` はどの集約ライフ�
 — これらは AGP が flavor／buildType 名から導出するものなので、リネームするとリリースタグを打った
 瞬間に初めてワークフローが壊れる。
 
+release variant はすべて **R8** で縮小・最適化・難読化される（`buildTypes.release` の
+`isMinifyEnabled` / `isShrinkResources`、`proguard-android-optimize.txt` と
+`androidApp/proguard-rules.pro`）。Google Play は DEX の最適化がしきい値を下回るアプリに警告を出すうえ、
+R8 で APK はおよそ半分になり、メモリ使用量も下がる。アプリ固有の keep ルールはない。アプリはリフレクションを
+使っておらず、使うライブラリ（kotlinx-serialization、WorkManager のワーカー、同梱 SQLite の JNI、
+Play services）は自前の consumer ルールを同梱しているためである。`proguard-rules.pro` は行番号を残すだけ
+（`SourceFile,LineNumberTable`。ソースファイル名は隠す）。debug ビルドは縮小されないので、release でだけ
+起きる失敗 — logcat の `ClassNotFoundException`・`NoSuchMethodError`・`SerializationException` — は
+release の APK で確かめる必要がある。リフレクションに頼る依存関係を追加したときは特にそうである。
+
+release ビルドのスタックトレースは難読化された名前で出る。それを元に戻すマッピングは R8 が
+`androidApp/build/outputs/mapping/<variant>/mapping.txt` に書き出す。`play` の AAB は自分のマッピング
+（`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`）を含むので、Play Console は
+クラッシュレポートを自分で難読化解除する。`github` と `fdroid` のマッピングは `release.yml` が GitHub
+Release に添付する（「リリース（CD）」参照）。トレースを読むには、同じリリース・同じ flavor のマッピングで
+retrace する:
+
+```bash
+$ANDROID_HOME/cmdline-tools/latest/bin/retrace Keryx-1.2.3-android-universal-mapping.txt trace.txt
+```
+
 `androidApp/build.gradle.kts` の `versionCodeOf` は `appVersion` を Android の単一で単調増加する
 `versionCode` 整数に畳み込む: `MAJOR*1_000_000 + MINOR*10_000 + PATCH*100 + preReleaseOrdinal`。
 `preReleaseOrdinal` は任意の SemVer プレリリースラベル（`-alpha`、`-beta.2`、`-rc.1` など）から
@@ -1565,7 +1586,10 @@ F-Droid のビルドがリリースの APK を再現できるために保たな�
   git の状態）。これらを無効にした状態で、macOS でビルドした `fdroid` APK と、F-Droid の buildserver
   イメージでレシピの編集（`rm androidGms`、`sed` の行）を当ててビルドしたものは、JDK の配布物
   （Debian の OpenJDK と Temurin）やチェックアウトのパスが違っても、署名を除いてバイト単位で一致した。
-  Gradle プラグインや、ビルド時のデータを APK に書き込むものを足したときは、確認し直すこと。
+  R8 を有効にした後もこれは変わらない: R8 の出力（とマッピング）は入力が同じなら決定的で、macOS で
+  ビルドした R8 縮小済みの `fdroid` APK は buildserver イメージでのビルドとバイト単位で一致し、
+  `fdroid scanner` も問題を検出しなかった。Gradle プラグインや、ビルド時のデータを APK に書き込むものを
+  足したとき、また AGP / R8 の更新や `proguard-rules.pro` の変更をしたときは、確認し直すこと。
 
 `fdroid scanner` の検出が、ソースでもビルドした APK でも**ゼロ**であることが、依存グラフの変更が
 守るべき条件である。`androidApp`、`:androidGms`、Android の依存関係を触った後は、F-Droid 自身の
