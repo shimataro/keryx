@@ -15,6 +15,10 @@ import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.IdGenerator
 import works.merc.keryx.app.domain.MergeSql
+import works.merc.keryx.app.domain.OutboxPruneSql
+import works.merc.keryx.app.domain.TransportFileKind
+import works.merc.keryx.app.domain.TransportMeta
+import works.merc.keryx.app.OutboxPruneFixture
 import works.merc.keryx.app.SCHEMA_V2_STATEMENTS
 import works.merc.keryx.app.tempFilePath
 import kotlin.test.AfterTest
@@ -224,6 +228,29 @@ class AppleDatabaseTest {
         RawSqliteConnection.open(path("main.db")).use { db ->
             assertEquals(1, db.queryLong("SELECT count(*) FROM feeds WHERE id = 'cloud-feed'"))
             assertEquals(1, db.queryLong("SELECT count(*) FROM articles WHERE id = 'cloud-article'"))
+        }
+    }
+
+    @Test
+    fun theOutboxPruneDropsOnlyTheEntriesOfRowsEqualToTheTransportFilesRows() {
+        val local = open("main.db")
+        OutboxPruneFixture.LOCAL_STATEMENTS.forEach { local.execute(null, it, 0) }
+        local.close()
+        drivers.clear()
+
+        val transport = path("transport.db")
+        TransportFiles.createEmpty(
+            transport,
+            TransportMeta("0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, "a1b2c3d4-e5f6-4789-8abc-def012345678", 1, 1),
+        )
+        TransportConnections.open(transport, TransportOpenMode.READ_WRITE).use { c ->
+            OutboxPruneFixture.TRANSPORT_STATEMENTS.forEach { c.exec(it) }
+        }
+
+        DatabaseMerger.mergeTransport(path("main.db"), transport, MergeSql.transport + OutboxPruneSql.statements)
+
+        RawSqliteConnection.open(path("main.db")).use { db ->
+            assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, db.queryFirstColumnStrict(OutboxPruneFixture.OUTBOX_QUERY))
         }
     }
 

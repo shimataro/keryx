@@ -358,6 +358,17 @@ object MergeSql {
     // ---- feed_tags / global_settings ----
 
     /**
+     * `cloud.feed_tags` with its feed and tag ids mapped onto canonical ids (columns `feed_id`, `tag_id`,
+     * `deleted_at`, `updated_at`); shared with [OutboxPruneSql], which must read the links as this merge does.
+     */
+    internal val cloudFeedTagsMapped = """
+        SELECT COALESCE((SELECT f.canonical_id FROM $FEED_CANON f WHERE f.id = ft.feed_id), ft.feed_id) AS feed_id,
+               COALESCE((SELECT m.canonical_id FROM $TAG_CANON m WHERE m.id = ft.tag_id), ft.tag_id) AS tag_id,
+               ft.deleted_at, ft.updated_at
+        FROM cloud.feed_tags ft
+    """.trimIndent()
+
+    /**
      * A link is imported only if its feed and its tag exist in main (both by id — a tag's id is
      * name-derived, so the same tag carries the same id on every device; a link whose tag main
      * entirely lacks is an orphan and is skipped). A link to a tag main holds only as a tombstone is
@@ -371,10 +382,7 @@ object MergeSql {
         INSERT INTO main.feed_tags (feed_id, tag_id, deleted_at, updated_at)
         SELECT c.feed_id, c.tag_id, c.deleted_at, c.updated_at
         FROM (
-            SELECT COALESCE((SELECT f.canonical_id FROM $FEED_CANON f WHERE f.id = ft.feed_id), ft.feed_id) AS feed_id,
-                   COALESCE((SELECT m.canonical_id FROM $TAG_CANON m WHERE m.id = ft.tag_id), ft.tag_id) AS tag_id,
-                   ft.deleted_at, ft.updated_at
-            FROM cloud.feed_tags ft
+            ${cloudFeedTagsMapped.replace("\n", "\n            ")}
         ) c
         WHERE EXISTS (SELECT 1 FROM main.feeds mf WHERE mf.id = c.feed_id)
           AND EXISTS (SELECT 1 FROM main.tags mt WHERE mt.id = c.tag_id)
