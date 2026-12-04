@@ -22,10 +22,10 @@ package works.merc.keryx.app.domain
  * compared against [SyncLww.normalizedSummary] of C, since the merge writes `summary` NULL once the article
  * has `content`.
  *
- * **Why this is safe.** R equal to C means R does not exceed the join of versions already in the cloud: C
- * is that join, folded onto canonical ids (or, for `feed_tags`, one of the versions). Merging and folding
+ * **Why this is safe.** R equal to C means R carries nothing the cloud's versions do not already add up to: C
+ * is what they add up to, folded onto canonical ids (or, for `feed_tags`, one of the versions). Merging and folding
  * are idempotent, commutative and associative — every field group's last-write-wins and every `RowFold`
- * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id`) forms a join semilattice
+ * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id`) picks a least upper bound
  * — and every cloud version reaches every receiver ("No change is ever unreachable"), so a receiver ends in
  * the same state whether R is sent or not. A downgraded light row can never erase C's body: the body rank
  * puts any body above none before the stamp ([SyncLww.ARTICLE_BODY]), and the body itself arrives in C's
@@ -44,7 +44,7 @@ package works.merc.keryx.app.domain
  *
  * The cloud sources are the ones the merge reads: [V2IdentitySql.cloudTable] for tags and folders,
  * [FeedIdentitySql.CLOUD_FEEDS], [FeedIdentitySql.cloudArticles], `cloud.feed_tags` mapped onto canonical
- * ids as [MergeSql] maps it, and `cloud.global_settings`. The temp tables are emptied only at the start of
+ * ids ([MergeSql.cloudFeedTagsMapped]), and `cloud.global_settings`. The temp tables are emptied only at the start of
  * their own step, so they still hold the merge's rows here.
  */
 object OutboxPruneSql {
@@ -52,9 +52,6 @@ object OutboxPruneSql {
     private val tables: Map<String, TableSpec> = TransportSchema.SYNCED_TABLES.associateBy { it.name }
 
     private fun columnsOf(name: String): List<String> = tables.getValue(name).columnNames
-
-    /** A feed's folder columns, which a send takes from its raw assignment (`ks_feed_folder_raw`). */
-    private val FEED_FOLDER_COLUMNS = setOf("folder_id", "folder_updated_at")
 
     /** `<R's column> IS <C's column>` for every column but [keys], ANDed. */
     private fun equalOn(
@@ -120,11 +117,21 @@ object OutboxPruneSql {
         localSource = "main.feeds l",
         extraJoin = "LEFT JOIN main.ks_feed_folder_raw r ON r.feed_id = l.id",
         key = "id",
-        condition = equalOn(columnsOf("feeds"), setOf("id"), local = { if (it in FEED_FOLDER_COLUMNS) "r.$it" else "l.$it" }),
+        condition = equalOn(columnsOf("feeds"), setOf("id"), local = { if (it in DeltaExportSql.FEED_FOLDER_COLUMNS) "r.$it" else "l.$it" }),
     )
 
-    /** The article columns a light row leaves NULL ([DeltaExportSql]). */
-    private val LIGHT_NULL_COLUMNS = setOf("content", "summary")
+    /** The keys of the heavy article entries. */
+    private val heavyArticleKeys: String = outboxKeys("articles", heavyOnly = true)
+
+    /** Every article column a light row carries, equal; `summary` of the cloud side as the merge writes it. */
+    private val lightComparableEqual: String = equalOn(
+        columnsOf("articles"),
+        setOf("id") + DeltaExportSql.LIGHT_NULL_COLUMNS,
+        cloud = ::cloudArticleColumn,
+    )
+
+    /** The body columns a heavy row adds, equal. */
+    private val bodyEqual: String = equalOn(DeltaExportSql.LIGHT_NULL_COLUMNS.toList(), emptySet(), cloud = ::cloudArticleColumn)
 
     /**
      * Articles are compared in the form a send would carry: with no heavy entry the key goes out as a
@@ -137,9 +144,10 @@ object OutboxPruneSql {
         cloudSource = FeedIdentitySql.cloudArticles,
         localSource = "main.articles l",
         key = "id",
-        condition = equalOn(columnsOf("articles"), setOf("id") + LIGHT_NULL_COLUMNS, cloud = ::cloudArticleColumn) +
-            " AND (c.id NOT IN (${outboxKeys("articles", heavyOnly = true)}) OR " +
-            equalOn(LIGHT_NULL_COLUMNS.toList(), emptySet(), cloud = ::cloudArticleColumn) + ")",
+        condition = """
+            $lightComparableEqual
+              AND (c.id NOT IN ($heavyArticleKeys) OR $bodyEqual)
+        """.trimIndent(),
     )
 
     /** Step 2 of the object KDoc: heavy article entries whose body the cloud already carries go light. */
@@ -150,7 +158,7 @@ object OutboxPruneSql {
             SELECT c.id
             FROM ${FeedIdentitySql.cloudArticles} c
             JOIN main.articles l ON l.id = c.id
-            WHERE c.id IN (${outboxKeys("articles", heavyOnly = true)})
+            WHERE c.id IN ($heavyArticleKeys)
               AND ${equalOn(SyncLww.ARTICLE_BODY.columns, emptySet(), cloud = ::cloudArticleColumn)}
         )
         """.trimIndent()
@@ -166,10 +174,7 @@ object OutboxPruneSql {
         WHERE tbl = 'feed_tags' AND (pk, pk2) IN (
             SELECT l.feed_id, l.tag_id
             FROM (
-                SELECT COALESCE((SELECT f.canonical_id FROM ${FeedIdentitySql.FEED_CANON} f WHERE f.id = ft.feed_id), ft.feed_id) AS feed_id,
-                       COALESCE((SELECT m.canonical_id FROM ${V2IdentitySql.canonTable(ID_REMAP_KIND_TAG)} m WHERE m.id = ft.tag_id), ft.tag_id) AS tag_id,
-                       ${columnsOf("feed_tags").filterNot { it == "feed_id" || it == "tag_id" }.joinToString(", ") { "ft.$it" }}
-                FROM cloud.feed_tags ft
+                ${MergeSql.cloudFeedTagsMapped.replace("\n", "\n                ")}
             ) c
             JOIN main.feed_tags l ON l.feed_id = c.feed_id AND l.tag_id = c.tag_id
             WHERE ${equalOn(columnsOf("feed_tags"), setOf("feed_id", "tag_id"))}

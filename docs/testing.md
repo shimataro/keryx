@@ -284,6 +284,14 @@ Project-wide, this is on top of the three Android instrumented suites above:
   - Receiving: a delta merged and recorded once (never downloaded again), a gap in the listing stopping the cursor
     while later deltas still merge, duplicate names fetched once, a listed file gone by its download treated as not
     listed yet, someone else's files ignored, the merged articles' `search_text` and index and the listeners' poke.
+  - Redundant outbox entries (`OutboxPruneTest.kt`): after a receive's merge, an entry whose row now equals the cloud's
+    is dropped and one that still wins is kept and sent — for read state, a setting, a feed title, a feed-tag link,
+    tag name / color, folder name, a feed's folder move (the raw assignment), and two feeds of one URL folded onto the
+    canonical id (feed row and link dropped, the identity edge kept); a new article is sent light when the cloud carries
+    its body and heavy, with its content, when its body stamp wins; a write between the merge and the send is sent;
+    a pre-delta file absorbed by the legacy watch prunes nothing. Platform smoke tests run the prune statements
+    through `DatabaseMerger.mergeTransport` on the system / bundled SQLite (`AppleDatabaseTest`,
+    `DatabaseMergerDeviceTest`).
   - Interruptions at every send step (a test hook throws, then the repository is recreated over the same database):
     before the upload (resumed under the same name), after it (committed on resume, no second file), after the commit
     (the stale saved file cleaned up, nothing re-sent), a damaged saved file (a new identity, the changes re-sent), a

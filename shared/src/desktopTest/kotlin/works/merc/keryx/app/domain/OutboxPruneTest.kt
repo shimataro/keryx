@@ -1,11 +1,14 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.db.QueryResult
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
+import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertGlobalSetting
 import works.merc.keryx.app.insertTag
 import kotlin.random.Random
@@ -23,13 +26,17 @@ import kotlin.test.assertTrue
  *
  * Device A always has the local change and receives device B's file; the outbox is read from
  * [SyncDevice]'s `publishIdRemaps` hook, which runs after the merge has committed and before the send.
+ *
+ * The feed identity test covers the canonical-id mapping path (a feed and its `feed_tags` link moved onto the
+ * smaller id); the tag / folder v2 identity path is not repeated here, since it reads its cloud rows through the
+ * same canonical maps ([V2IdentitySql.cloudTable]) and [V2IdentityMergeTest] covers those maps themselves.
  */
 class OutboxPruneTest {
 
     private val devices = mutableListOf<SyncDevice>()
-    private var now = 1_700_000_000_000L
+    private var now = START_MS
     private val clock = Clock { now }
-    private val ids = idSource(Random(4321))
+    private val ids = idSource(Random(ID_SEED))
     private val cloud = FakeCloudStorage()
 
     /** Run on a device after each merge has committed, before it sends. */
@@ -56,10 +63,18 @@ class OutboxPruneTest {
     }
 
     private fun tick() {
-        now += 1_000
+        now += TICK_MS
     }
 
-    private fun KeryxDatabase.insertArticle(id: String, feed: String, at: Long, content: String = "<p>body</p>", summary: String? = "sum") {
+    private fun SyncDevice.column(sql: String): List<String> = driver.executeQuery(null, sql, { c ->
+        QueryResult.Value(buildList { while (c.next().value) add(c.getString(0)!!) })
+    }, 0).value
+
+    private fun SyncDevice.exec(sql: String) {
+        driver.execute(null, sql, 0)
+    }
+
+    private fun KeryxDatabase.insertArticle(id: String, feed: String, at: Long, content: String = DEFAULT_CONTENT, summary: String? = DEFAULT_SUMMARY) {
         articlesQueries.insert(
             id = id, feed_id = feed, guid = "g-$id", url = "https://site/$id", title = "T $id",
             summary = summary, content = content, author = null, published_at = 1, thumbnail_url = null,
@@ -72,13 +87,14 @@ class OutboxPruneTest {
         articlesQueries.updateReadStatus(1, at, at, id)
     }
 
-    /** A and B joined, holding feed `f1`, unread article `a1`, tag `t1` attached to `f1`, setting `k`. */
+    /** A and B joined, holding feed `f1`, unread article `a1`, tag `t1` attached to `f1`, folder `d1`, setting `k`. */
     private suspend fun TestScope.joined(): Pair<SyncDevice, SyncDevice> {
         val a = device("a")
         a.db.insertFeed("f1", now = now)
         a.db.insertArticle("a1", "f1", at = now)
         a.db.insertTag("t1", "Tag", now = now)
         a.db.insertFeedTag("f1", "t1", now = now)
+        a.db.insertFolder("d1", "Dir", now = now)
         a.db.insertGlobalSetting("k", "0", now = now)
         a.syncOk()
         tick()
@@ -158,7 +174,23 @@ class OutboxPruneTest {
         b.syncOk()
         val onB = b.db.articlesQueries.getById("a2").executeAsOne()
         assertEquals(createdOnA, onB.created_at, "the earlier creation still reaches b")
-        assertEquals("<p>body</p>", onB.content, "the light row never erases the body")
+        assertEquals(DEFAULT_CONTENT, onB.content, "the light row never erases the body")
+    }
+
+    @Test
+    fun aNewArticleBothDevicesCreatedIdenticallyWithContentAndSummaryIsNotSent() = slowTest {
+        val (a, b) = joined()
+        // Same id, same stamps, content AND summary on both: a tie, so the merge leaves A's row (summary raw) alone
+        // while the cloud row's summary is already NULL (content exists).
+        a.db.insertArticle("a2", "f1", at = now)
+        b.db.insertArticle("a2", "f1", at = now)
+        b.syncOk()
+        tick()
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(emptyList(), outbox, "a row equal to the cloud's needs no entry")
+        assertEquals(0, creates)
     }
 
     @Test
@@ -214,7 +246,203 @@ class OutboxPruneTest {
     }
 
     @Test
-    fun thePreDeltaMergeDoesNotPrune() {
-        assertTrue(OutboxPruneSql.statements.none { it in MergeSql.all })
+    fun aNewArticleWhoseBodyDiffersAndStampWinsIsSentHeavyWithItsContent() = slowTest {
+        val (a, b) = joined()
+        b.db.insertArticle("a2", "f1", at = now, content = "<p>from b</p>")
+        b.syncOk()
+        tick()
+        a.db.insertArticle("a2", "f1", at = now, content = "<p>from a</p>", summary = null)
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertTrue(outbox.isNotEmpty() && outbox.all { it == "articles|a2||1" }, "a's body must travel: $outbox")
+        assertEquals(1, creates)
+        val sent = assertNotNull(cloud.bytesOf(cloud.written.last()))
+        assertEquals(listOf(listOf<String?>("<p>from a</p>")), SyncFiles.query(sent, "SELECT content FROM articles WHERE id = 'a2'"))
+        b.syncOk()
+        assertEquals("<p>from a</p>", b.db.articlesQueries.getById("a2").executeAsOne().content)
+    }
+
+    @Test
+    fun aTagRenameANewerOneOverwroteIsNotSent() = slowTest {
+        val (a, b) = joined()
+        a.db.tagsQueries.updateName(name = "A name", now = now, id = "t1")
+        tick()
+        b.db.tagsQueries.updateName(name = "B name", now = now, id = "t1")
+        b.syncOk()
+        tick()
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(emptyList(), outbox)
+        assertEquals(0, creates)
+        assertEquals("B name", a.db.tagsQueries.getById("t1").executeAsOne().name)
+    }
+
+    @Test
+    fun aTagRenameThatWinsIsStillSent() = slowTest {
+        val (a, b) = joined()
+        b.db.tagsQueries.updateName(name = "B name", now = now, id = "t1")
+        b.syncOk()
+        tick()
+        a.db.tagsQueries.updateName(name = "A name", now = now, id = "t1")
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(listOf("tags|t1||0"), outbox)
+        assertEquals(1, creates)
+        b.syncOk()
+        assertEquals("A name", b.db.tagsQueries.getById("t1").executeAsOne().name)
+    }
+
+    @Test
+    fun aTagColorChangeANewerOneOverwroteIsNotSent() = slowTest {
+        val (a, b) = joined()
+        a.db.tagsQueries.updateColor(color = "#aaaaaa", now = now, id = "t1")
+        tick()
+        b.db.tagsQueries.updateColor(color = "#bbbbbb", now = now, id = "t1")
+        b.syncOk()
+        tick()
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(emptyList(), outbox)
+        assertEquals(0, creates)
+    }
+
+    @Test
+    fun aTagColorChangeThatWinsIsStillSent() = slowTest {
+        val (a, b) = joined()
+        b.db.tagsQueries.updateColor(color = "#bbbbbb", now = now, id = "t1")
+        b.syncOk()
+        tick()
+        a.db.tagsQueries.updateColor(color = "#aaaaaa", now = now, id = "t1")
+
+        val (outbox, _) = syncObserving(a)
+
+        assertEquals(listOf("tags|t1||0"), outbox)
+        b.syncOk()
+        assertEquals("#aaaaaa", b.db.tagsQueries.getById("t1").executeAsOne().color)
+    }
+
+    @Test
+    fun aFolderRenameANewerOneOverwroteIsNotSent() = slowTest {
+        val (a, b) = joined()
+        a.db.foldersQueries.updateName(name = "A dir", now = now, id = "d1")
+        tick()
+        b.db.foldersQueries.updateName(name = "B dir", now = now, id = "d1")
+        b.syncOk()
+        tick()
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(emptyList(), outbox)
+        assertEquals(0, creates)
+    }
+
+    @Test
+    fun aFolderRenameThatWinsIsStillSent() = slowTest {
+        val (a, b) = joined()
+        b.db.foldersQueries.updateName(name = "B dir", now = now, id = "d1")
+        b.syncOk()
+        tick()
+        a.db.foldersQueries.updateName(name = "A dir", now = now, id = "d1")
+
+        val (outbox, _) = syncObserving(a)
+
+        assertEquals(listOf("folders|d1||0"), outbox)
+        b.syncOk()
+        assertEquals("A dir", b.db.foldersQueries.getById("d1").executeAsOne().name)
+    }
+
+    @Test
+    fun aFeedMoveANewerOneOverwroteIsNotSent() = slowTest {
+        val (a, b) = joined()
+        a.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        tick()
+        b.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        b.syncOk()
+        tick()
+
+        val (outbox, creates) = syncObserving(a)
+
+        // The raw folder assignment (ks_feed_folder_raw) is what the comparison reads for the folder columns.
+        assertEquals(emptyList(), outbox)
+        assertEquals(0, creates)
+    }
+
+    @Test
+    fun aFeedMoveThatWinsIsStillSent() = slowTest {
+        val (a, b) = joined()
+        b.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        b.syncOk()
+        tick()
+        a.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(listOf("feeds|f1||0"), outbox)
+        assertEquals(1, creates)
+    }
+
+    @Test
+    fun feedsOfOneUrlFoldedOntoTheCanonicalIdDropTheirEntriesButNotTheEdge() = slowTest {
+        val (a, b) = joined()
+        val url = "https://same/feed"
+        // The smaller id is canonical: A's feed moves onto B's id.
+        a.db.insertFeed("fb", now = now, url = url)
+        b.db.insertFeed("fa", now = now, url = url)
+        // Same row in every column but its id, so that after the fold it equals the cloud's.
+        a.exec("UPDATE feeds SET title = 'Same title' WHERE id = 'fb'")
+        b.exec("UPDATE feeds SET title = 'Same title' WHERE id = 'fa'")
+        a.db.insertFeedTag("fb", "t1", now = now)
+        b.db.insertFeedTag("fa", "t1", now = now)
+        b.syncOk()
+        tick()
+
+        val (outbox, _) = syncObserving(a)
+
+        assertEquals(listOf("fa"), a.column("SELECT id FROM feeds WHERE url = '$url' AND deleted_at IS NULL"), "A's feed moved onto the canonical id")
+        assertTrue(outbox.none { it.startsWith("feeds|") }, "the feed rows equal the cloud's: $outbox")
+        assertTrue(outbox.none { it.startsWith("feed_tags|") }, "the link, mapped onto the canonical feed, equals the cloud's: $outbox")
+        assertEquals(listOf("feed_edges|fa|fb|0"), outbox.filter { it.startsWith("feed_edges|") }, "the identity edge is sent by design")
+
+        b.syncOk()
+        for (d in listOf(a, b)) {
+            assertEquals(listOf("fa"), d.column("SELECT id FROM feeds WHERE url = '$url' AND deleted_at IS NULL"), "${d.label} holds one live feed for the url")
+        }
+    }
+
+    @Test
+    fun aPreDeltaFileAbsorbedByTheLegacyWatchDoesNotPruneTheOutbox() = slowTest {
+        val (a, _) = joined()
+        a.db.insertGlobalSetting("k", "a", now = now)
+        // An older build writes a full file holding exactly the row a changed locally.
+        cloud.put(
+            CLOUD_DB_GZ_PATH,
+            PreDeltaFiles.database("INSERT INTO global_settings (key, value, updated_at) VALUES ('k', 'a', $now)"),
+            rev = "older-build-1",
+        )
+        tick()
+
+        val writtenBefore = cloud.written.size
+        val (outbox, _) = syncObserving(a)
+
+        // keryx.db.gz never reaches a device that receives only deltas, so a row equal to it must still be sent.
+        assertEquals(listOf("global_settings|k||0"), outbox)
+        // The same sync also writes the legacy watch's own files, so count the deltas among what it wrote.
+        val deltas = cloud.written.drop(writtenBefore).filter { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+        assertEquals(1, deltas.size, "written: ${cloud.written.drop(writtenBefore)}")
+        val delta = deltas.single()
+        val sent = assertNotNull(cloud.bytesOf(delta))
+        assertEquals(listOf(listOf<String?>("a")), SyncFiles.query(sent, "SELECT value FROM global_settings WHERE key = 'k'"))
+    }
+
+    private companion object {
+        const val START_MS = 1_700_000_000_000L
+        const val ID_SEED = 4321
+        const val TICK_MS = 1_000L
+        const val DEFAULT_CONTENT = "<p>body</p>"
+        const val DEFAULT_SUMMARY = "sum"
     }
 }
