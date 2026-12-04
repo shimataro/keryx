@@ -1032,6 +1032,13 @@ Flow:
        F-Droid users share every other channel's signature (see "Publishing to F-Droid" below). The
        in-app updater only ever picks the `-android-universal.apk` asset, so it never offers this
        one to a sideloaded install.
+     - **R8 mappings.** `Keryx-<version>-android-universal-mapping.txt` and
+       `Keryx-<version>-android-fdroid-mapping.txt` are the R8 mappings of those two APKs, attached so a
+       stack trace from either can be retraced (see "Android (APK / AAB)" above). Since F-Droid's build
+       matches the attached `fdroid` APK, its mapping also reads a trace from F-Droid's copy. The step
+       fails if either mapping is missing. The `play` AAB carries its own mapping for Play Console, so
+       none is attached for it. Neither name ends in `-android-universal.apk`, so the in-app updater
+       never picks one.
    - `attach-fdroid-version`, a separate job (needs `package-android`, whose output carries the
      version) that attaches `fdroid-version.json` (`{"versionName":"<version>","versionCode":<n>}`, the
      code taken from `versionCodeOf` through the `printAndroidVersionCodes` probe). F-Droid's update

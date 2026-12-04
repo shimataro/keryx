@@ -1035,6 +1035,13 @@ docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/script
        すれば、こちらを公開する。これにより F-Droid のユーザーも他のチャネルと同じ署名になる（後述の
        「F-Droid への公開」参照）。アプリ内アップデートが選ぶのは `-android-universal.apk` だけなので、
        サイドロード版にこの APK が提示されることはない。
+     - **R8 のマッピング。** `Keryx-<version>-android-universal-mapping.txt` と
+       `Keryx-<version>-android-fdroid-mapping.txt` は上記2つの APK の R8 マッピングで、どちらの
+       スタックトレースも retrace できるように添付する（上記「Android（APK / AAB）」参照）。F-Droid の
+       ビルドは添付した `fdroid` APK と一致するので、F-Droid 版のトレースもこのマッピングで読める。どちらかの
+       マッピングが無ければこのステップは失敗する。`play` の AAB は Play Console 用に自分のマッピングを含むので、
+       そちらは添付しない。どちらの名前も `-android-universal.apk` で終わらないので、アプリ内アップデートが
+       選ぶことはない。
    - `attach-fdroid-version` は独立したジョブで（`package-android` に依存し、その出力からバージョンを
      受け取る）、`fdroid-version.json`（`{"versionName":"<version>","versionCode":<n>}`。versionCode は
      `printAndroidVersionCodes` プローブ経由で `versionCodeOf` から取得）を添付する。F-Droid の更新
