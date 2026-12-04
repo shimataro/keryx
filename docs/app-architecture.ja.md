@@ -625,8 +625,15 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
 まま伝播し、ライブラリの生成リトライタイマが止まらなくなることが、クリック時にアプリ全体がフリーズする
 原因でもあった）。
 
-**文書はビューの準備ができしだい読み込ませ、画面に出るまで確かめる。** `shouldLoadArticleHtml` は、
-ビューが `Initializing` を過ぎていれば `Finished` を待たずに新しい文書を読み込ませる。表示中の記事が自分で
+**文書はビューの準備ができしだい読み込ませ、画面に出るまで確かめる。** 文書の読み込みはこの読み込ませ
+だけである。ライブラリは自分の状態の content にあるものを読み込むため、その状態は content を持たずに作る
+（`newReaderWebViewState`、`WebContent.NavigatorOnly`）。HTML をライブラリにも渡していたときは、どの文書にも
+マーカーのない 2 回目の読み込みが走って 1 回目のサブリソース取得を打ち切り、それが後から終わると下記の確認が
+もう一度読み込ませていた。ビューの準備ができたとみなすのは（`platform/ReaderWebViewReadiness.kt` の
+`isReaderWebViewReady`）、デスクトップではライブラリのポーリングがネイティブビューの準備完了を見たとき
+（`Initializing` を過ぎたとき）、Android ではライブラリが `android.webkit.WebView` を作った時点である。Android の
+読み込み状態はページの読み込みが始まるまで `Initializing` を離れないため。`shouldLoadArticleHtml` は、
+ビューの準備ができていれば `Finished` を待たずに新しい文書を読み込ませる。表示中の記事が自分で
 遷移を始め続けている間（スクリプトが `location` を設定する場合）はネイティブビューが読み込み中のままになり、
 `Finished` を待つ判定では次の文書をまったく読み込ませなかったため。こうした遷移は進行中の文書の読み込みも
 止めるが、ライブラリはそれを何も報告しない（読み込み中のフラグは立ったままで、URL はどちらも `about:blank`）。

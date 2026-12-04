@@ -26,16 +26,18 @@ import io.github.kdroidfilter.webview.request.WebRequest
 import io.github.kdroidfilter.webview.request.WebRequestInterceptResult
 import io.github.kdroidfilter.webview.web.LoadingState
 import io.github.kdroidfilter.webview.web.NativeWebView
+import io.github.kdroidfilter.webview.web.WebContent
 import io.github.kdroidfilter.webview.web.WebView
 import io.github.kdroidfilter.webview.web.WebViewFactoryParam
 import io.github.kdroidfilter.webview.web.WebViewNavigator
+import io.github.kdroidfilter.webview.web.WebViewState
 import io.github.kdroidfilter.webview.web.rememberWebViewNavigator
-import io.github.kdroidfilter.webview.web.rememberWebViewStateWithHTMLData
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.BrowserOpener
 import works.merc.keryx.app.platform.isNativeWebViewScreenReaderActive
 import works.merc.keryx.app.platform.NativeWebViewScrollListener
 import works.merc.keryx.app.platform.isNativeWebViewSupported
+import works.merc.keryx.app.platform.isReaderWebViewReady
 import works.merc.keryx.app.platform.nativeWebViewContentHeight
 import works.merc.keryx.app.platform.observeNativeWebViewScroll
 import works.merc.keryx.app.platform.readerWebViewFactory
@@ -150,7 +152,7 @@ private fun ReaderWebViewHost(
         }
     }
     val navigator = rememberWebViewNavigator(scope, interceptor)
-    val webViewState = rememberWebViewStateWithHTMLData(data = html)
+    val webViewState = remember { newReaderWebViewState() }
 
     // Without an explicit data directory, WebView2 tries to create its own data folder next to
     // the host executable, which fails with HRESULT(0x80070005) Access Denied when that
@@ -165,9 +167,10 @@ private fun ReaderWebViewHost(
         webViewState.webSettings.desktopWebSettings.dataDirectory = webViewDataDirectory(AppDirs.cacheDir())
     }
 
-    // Workaround: this (beta) library's rememberWebViewStateWithHTMLData doesn't reliably
-    // navigate past its initial "about:blank" on desktop — confirmed during the spike. Push
-    // the HTML manually once the WebView is ready (see shouldLoadArticleHtml). Guarded on the rendered *document*
+    // The app's push below is the only load of a document (see newReaderWebViewState): this (beta)
+    // library's own HTML-data state doesn't reliably navigate past its initial "about:blank" on
+    // desktop — confirmed during the spike — so the HTML is pushed through the navigator once the
+    // WebView is ready (see isReaderWebViewReady and shouldLoadArticleHtml). Guarded on the rendered *document*
     // rather than an article id: this one WebView also renders the "no article selected"
     // placeholder and the "no content" notice, which have no article id, and comparing the HTML
     // also picks up a theme/font-scale change for an otherwise-unchanged article.
@@ -178,8 +181,9 @@ private fun ReaderWebViewHost(
     // anything — see ReaderDocumentLoad (`:shared`) and verifyReaderDocument.
     val documentLoad = remember { ReaderDocumentLoad() }
     var pushGeneration by remember { mutableIntStateOf(0) }
-    LaunchedEffect(webViewState.loadingState, html) {
-        if (shouldLoadArticleHtml(webViewState.loadingState, loadedHtml.value, html)) {
+    val viewReady = isReaderWebViewReady(webViewState.loadingState, viewCreated = webViewState.webView != null)
+    LaunchedEffect(viewReady, webViewState.loadingState, html) {
+        if (shouldLoadArticleHtml(viewReady, loadedHtml.value, html)) {
             scrollRestoration.documentReplaced(readerDocumentKey(html))
             loadedHtml.value = html
             documentLoad.documentRequested()
@@ -285,8 +289,19 @@ private suspend fun restoreReaderScroll(webView: NativeWebView, restoration: Rea
 }
 
 /**
+ * The library state the reader's WebView is created with. It carries no document
+ * ([WebContent.NavigatorOnly]), so the library itself never loads one: the library loads whatever
+ * the state's content holds each time it changes, and handing it the article HTML as well as pushing
+ * the tagged document through the navigator started two loads of every document — the later one
+ * cancelling the earlier one's subresource fetches, and, when the untagged one landed last,
+ * [verifyReaderDocument] reloading the document again a second later.
+ */
+internal fun newReaderWebViewState(): WebViewState = WebViewState(WebContent.NavigatorOnly)
+
+/**
  * Whether the pending [html] document still needs to be pushed to the WebView, given the last
- * document pushed ([loadedHtml]) and the view's [loadingState]. Compared by document rather than
+ * document pushed ([loadedHtml]) and whether the view can take one ([viewReady], from
+ * [isReaderWebViewReady]). Compared by document rather than
  * by article id: the placeholder and the "no content" notice share the same WebView, and a
  * theme or font-scale change produces a new document for an otherwise-unchanged article.
  *
@@ -295,8 +310,8 @@ private suspend fun restoreReaderScroll(webView: NativeWebView, restoration: Rea
  * while the article on screen kept starting navigations of its own (its script setting `location`
  * keeps the native view loading), leaving that article on screen under the new selection.
  */
-internal fun shouldLoadArticleHtml(loadingState: LoadingState, loadedHtml: String?, html: String): Boolean =
-    loadingState !is LoadingState.Initializing && loadedHtml != html
+internal fun shouldLoadArticleHtml(viewReady: Boolean, loadedHtml: String?, html: String): Boolean =
+    viewReady && loadedHtml != html
 
 /** How long after pushing a document, and between checks, [verifyReaderDocument] looks for it. */
 private const val READER_DOCUMENT_CHECK_INTERVAL_MS = 1_000L

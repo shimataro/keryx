@@ -639,8 +639,15 @@ running forever, which was the cause of an
 app-wide freeze on click).
 
 **A pushed document is pushed as soon as the view is ready, and checked until it is on screen.**
-`shouldLoadArticleHtml` pushes a new document whenever the view is past `Initializing`, without
-waiting for `Finished`: while the article on screen keeps starting navigations of its own (its script
+That push is the only load of a document: the library's state is created with no content of its own
+(`newReaderWebViewState`, `WebContent.NavigatorOnly`), since the library loads whatever that content
+holds, and handing it the HTML as well started a second, untagged load of every document that
+cancelled the first one's subresource fetches and, landing last, made the check below load it once
+more. The view is ready (`platform/ReaderWebViewReadiness.kt`'s `isReaderWebViewReady`) once the
+library's poll has seen the native view report ready on desktop (past `Initializing`), and as soon as
+the library has created its `android.webkit.WebView` on Android, whose loading state leaves
+`Initializing` only when a page starts loading. `shouldLoadArticleHtml` pushes a new document
+whenever the view is ready, without waiting for `Finished`: while the article on screen keeps starting navigations of its own (its script
 setting `location`), the native view stays loading and a guard that waited for `Finished` never
 pushed the next document at all. Such a navigation also drops a document load still in flight, and
 the library reports nothing about it — the loading flag stays set and the URL is `about:blank`
