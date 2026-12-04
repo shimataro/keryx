@@ -359,12 +359,12 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    merge's idempotence makes harmless.
 
    **Redundant outbox entries are dropped** (`domain/OutboxPruneSql.kt`). For every key with an outbox entry, the
-   merged local row is compared, in the form a send would carry, with the cloud row the merge read for the same id
-   the cloud row the merge read for the same id, after the identity steps folded its aliases onto the canonical id (for `feed_tags`, any cloud link that maps onto the key): when every column is
-   equal (`IS`), every entry of the key is deleted. An article with no `heavy` entry goes out as a light row, so its
-   `content` and `summary` are left out of the comparison; with one, `summary` is compared against the cloud row's
-   normalized `summary` (NULL once there is `content`), as the merge writes it. A `heavy` article entry left behind
-   whose body group equals the cloud row's is turned light (`heavy = 0`). Only equality is tested, never a winner: a
+   merged local row is compared, in the form a send would carry, with the cloud row the merge read for the same id,
+   after the identity steps folded its aliases onto the canonical id (for `feed_tags`, any cloud link that maps onto
+   the key): when every column is equal (`IS`), every entry of the key is deleted. An article with no `heavy` entry
+   goes out as a light row, so its `content` and `summary` are left out of the comparison; with one, `summary` is
+   compared against the cloud row's normalized `summary` (NULL once there is `content`), as the merge writes it. A
+   `heavy` article entry left behind whose body group equals the cloud row's is turned light (`heavy = 0`). Only equality is tested, never a winner: a
    row equal to one in the cloud carries nothing the cloud's versions do not already add up to, and every receiver
    gets those (see "Design Philosophy"), so sending it would change nothing; a light row never replaces a body. So a
    local change another device's newer change overwrote is not sent, and when nothing else is left, nothing is
