@@ -1228,7 +1228,8 @@ class HomeViewModel(
     /**
      * Articles whose [requestArticleContent] lookup ended without a body (it failed, or found the row
      * missing or no longer visible) — see [ArticleContentCache.unavailable]. What tells the pager a page
-     * no longer waits for its body (`readerPageBodyPending`).
+     * no longer waits for its body (`readerPageBodyPending`). An article leaves it as soon as a later
+     * [requestArticleContent] starts a new lookup for it, so its page waits again while that runs.
      */
     val articleContentsUnavailable: StateFlow<Set<String>> = articleContentCache.unavailable
 

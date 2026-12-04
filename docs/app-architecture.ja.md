@@ -662,7 +662,8 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
   本文が来ないと分かった時点で待ちは終わり、文書のパースが済んでいればバーは消える: 選択の読み込みが失敗した
   （`ReaderContent.Header.bodyPending` が false。`HomeViewModel` の失敗した記事 id から決まり、記事を選び直すと
   消える）、またはページャーのページの控えの読み込みが失敗したか、表示できる行を見つけなかった
-  （`ArticleContentCache.unavailable`、`HomeViewModel.articleContentsUnavailable` として公開）とき。両方の
+  （`ArticleContentCache.unavailable`、`HomeViewModel.articleContentsUnavailable` として公開。そのページの
+  本文が再び要求されると記事はそこから外れ、ページはその新しい読み込みを待つ）とき。両方の
   ページャーはページの待ちを `:shared` の `readerPageBodyPending`（`presentation/home/ReaderPaging.kt`）で決める。
   ページの最初のフレームから、本文が揃うか、そのページが従う読み込みが本文なしで終わるまで待ち中になる。
   選択中のページは選択自身の読み込みだけに従うので、同じ記事の控えの読み込みが以前に失敗していても、選択の

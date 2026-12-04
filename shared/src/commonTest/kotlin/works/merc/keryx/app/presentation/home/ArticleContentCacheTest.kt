@@ -245,6 +245,48 @@ class ArticleContentCacheTest {
         assertTrue("a1" in cache.rows.value)
     }
 
+    // A retried lookup takes the id out of unavailable as it starts, so the page waits again for the
+    // lookup now running instead of staying stopped on the earlier failure; a duplicate request while
+    // it runs starts nothing; and the retry ending without a row puts the id back.
+    @Test
+    fun aRetriedLookupClearsUnavailableWhileItRuns() = runTest(UnconfinedTestDispatcher()) {
+        var calls = 0
+        val gate = CompletableDeferred<Unit>()
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = {
+                calls++
+                if (calls == 2) gate.await()
+                throw IllegalStateException("database is locked")
+            },
+        )
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1"), cache.unavailable.value)
+
+        cache.request("a1")
+        assertTrue(cache.unavailable.value.isEmpty())
+        assertTrue(
+            readerPageBodyPending(
+                id = "a1",
+                hasBody = false,
+                unavailable = cache.unavailable.value,
+                readerContent = ReaderContent.None,
+                selectedId = null,
+            ),
+        )
+
+        cache.request("a1")
+        assertEquals(2, calls)
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1"), cache.unavailable.value)
+        assertEquals(2, calls)
+    }
+
     @Test
     fun aLoadedRowIsNotUnavailable() = runTest(UnconfinedTestDispatcher()) {
         val cache = cacheReturning(articleRow("a1", "<p>here</p>"))

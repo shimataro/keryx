@@ -64,9 +64,11 @@ class ArticleContentCache(
 
     /**
      * Ids whose latest lookup ended without a row — it failed, found nothing, or found the row no
-     * longer visible (deleted and not starred) — so the page showing one no longer waits for a body
-     * that is not coming (`readerPageBodyPending`). An id leaves it once its row lands ([rows]) and on
-     * [clear]; a later [request] that fails again keeps it.
+     * longer visible (deleted and not starred) — and for which no new lookup has started since, so the
+     * page showing one no longer waits for a body that is not coming (`readerPageBodyPending`). An id
+     * leaves it when a [request] starts a new lookup for it (the page waits again while that runs),
+     * once its row lands ([rows]), and on [clear]; it is added back if that new lookup also ends
+     * without a row.
      */
     val unavailable: StateFlow<Set<String>> = _unavailable.asStateFlow()
 
@@ -93,8 +95,11 @@ class ArticleContentCache(
     /**
      * Loads [id]'s body, unless it is already held or already loading.
      *
-     * A lookup that fails is logged and adds no row; its id leaves [inFlight] all the same, so the
-     * next call for it tries again.
+     * Starting a new lookup takes [id] out of [unavailable] before it runs, so a page whose earlier
+     * lookup ended without a row waits for this one; a call that starts nothing (the body already
+     * held or already loading) leaves [unavailable] alone. A lookup that fails is logged and adds no
+     * row, and puts [id] back into [unavailable]; its id leaves [inFlight] all the same, so the next
+     * call for it tries again.
      *
      * @param id The article to hydrate.
      */
@@ -106,6 +111,11 @@ class ArticleContentCache(
             if (id in current) current else { started = true; current + id }
         }
         if (!started) return
+        // Synchronously, before the lookup runs: the page waits for this lookup from now on. inFlight
+        // admits one lookup per id within a generation, so this removal is always followed by this
+        // lookup's own result (which re-adds the id if it ends without a row), never by an older one's;
+        // a lookup clear() disowned no longer matches the generation and re-adds nothing.
+        _unavailable.update { it - id }
         scope.launch {
             // Best effort (docs/error-design.md): a failed lookup — its connection waited out the whole
             // busy_timeout, say — leaves the page without its body, and the next request for it (the page

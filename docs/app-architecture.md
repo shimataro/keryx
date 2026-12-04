@@ -679,7 +679,8 @@ dying again) is abandoned, which hides the bar too.
   parsed — as soon as the body is known not to come: the selection's lookup failed
   (`ReaderContent.Header.bodyPending` false, from `HomeViewModel`'s failed-lookup id, cleared when the
   article is chosen again), or a pager page's held-copy lookup failed or found no visible row
-  (`ArticleContentCache.unavailable`, published as `HomeViewModel.articleContentsUnavailable`). Both
+  (`ArticleContentCache.unavailable`, published as `HomeViewModel.articleContentsUnavailable`; an article
+  leaves it as soon as its page's body is requested again, so the page waits for that new lookup). Both
   pagers decide a page's wait with `:shared`'s `readerPageBodyPending` (`presentation/home/ReaderPaging.kt`),
   pending from the page's first frame until its body is there or the lookup it follows ended without it.
   The selected page follows the selection's own lookup alone, so an earlier held-copy failure of the same
