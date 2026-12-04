@@ -4,7 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -125,5 +128,75 @@ class ArticleContentCacheTest {
         testScheduler.advanceUntilIdle()
 
         assertFalse("a1" in cache.rows.value)
+    }
+
+    // A failed lookup is best effort (docs/error-design.md): the exception must not escape the
+    // lookup's coroutine — runTest would fail on it here, as viewModelScope would end the app on
+    // Android and Apple — and it must leave no row and no stale inFlight entry, so the next request
+    // for the same article runs the lookup again.
+    @Test
+    fun aFailedLookupAddsNoRowAndTheNextRequestRetries() = runTest(UnconfinedTestDispatcher()) {
+        var calls = 0
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = { id ->
+                calls++
+                if (calls == 1) throw IllegalStateException("database is locked")
+                articleRow(id, "<p>retried</p>")
+            },
+        )
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, calls)
+        assertFalse("a1" in cache.rows.value)
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, calls)
+        assertEquals("<p>retried</p>", cache.rows.value["a1"]?.content)
+    }
+
+    // A CancellationException from the lookup is cancellation, not a failure to log and carry on
+    // from: the lookup's coroutine must end cancelled. Its id is still released, so a later request
+    // for the same article is not refused.
+    @Test
+    fun aCancelledLookupPropagatesCancellation() = runTest(UnconfinedTestDispatcher()) {
+        // A parent of its own, so the lookup's coroutine can be inspected and its cancellation does
+        // not reach the test's own job.
+        val parent = Job(coroutineContext[Job])
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val cache = ArticleContentCache(
+            scope = CoroutineScope(coroutineContext + parent),
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            load = { id ->
+                calls++
+                if (calls == 1) {
+                    gate.await()
+                    throw CancellationException("lookup cancelled")
+                }
+                articleRow(id, "<p>after cancel</p>")
+            },
+        )
+
+        cache.request("a1")
+        val lookup = parent.children.single()
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        // Swallowed as a failure, the coroutine would have completed normally instead.
+        assertTrue(lookup.isCancelled)
+        assertFalse("a1" in cache.rows.value)
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, calls)
+        assertEquals("<p>after cancel</p>", cache.rows.value["a1"]?.content)
+        parent.cancel()
     }
 }

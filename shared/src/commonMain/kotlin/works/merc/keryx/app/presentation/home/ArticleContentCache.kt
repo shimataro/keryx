@@ -9,10 +9,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.ARTICLE_CONTENT_CACHE_LIMIT
+import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.data.local.isVisible
 import works.merc.keryx.app.domain.ArticleReaderRow
 import works.merc.keryx.app.domain.toReaderRow
+
+private const val TAG = "ArticleContentCache"
 
 /**
  * Drops the oldest entries until [rows] is back within [limit], keeping insertion order.
@@ -44,7 +48,8 @@ internal fun trimmedToCacheLimit(
  *   is what lets [inFlight] and [rows] be read and written without further synchronization.
  * @param dispatcher Where the (blocking) DB read itself runs — never [scope]'s own dispatcher.
  * @param limit How many bodies to keep; see [trimmedToCacheLimit].
- * @param load Reads one article by id, or returns `null` when it no longer exists.
+ * @param load Reads one article by id, or returns `null` when it no longer exists. A failure is
+ *   logged and leaves no row, so the next [request] for the id retries; see [request].
  */
 class ArticleContentCache(
     private val scope: CoroutineScope,
@@ -78,6 +83,9 @@ class ArticleContentCache(
     /**
      * Loads [id]'s body, unless it is already held or already loading.
      *
+     * A lookup that fails is logged and adds no row; its id leaves [inFlight] all the same, so the
+     * next call for it tries again.
+     *
      * @param id The article to hydrate.
      */
     fun request(id: String) {
@@ -89,8 +97,16 @@ class ArticleContentCache(
         }
         if (!started) return
         scope.launch {
+            // Best effort (docs/error-design.md): a failed lookup — its connection waited out the whole
+            // busy_timeout, say — leaves the page without its body, and the next request for it (the page
+            // shown again, the selection moving) retries. Let through, it would escape this launch and end
+            // the app on Android and Apple. Cancellation still propagates.
             val full = try {
-                withContext(dispatcher) { load(id) }
+                runCatchingUnlessCancelled { withContext(dispatcher) { load(id) } }
+                    .getOrElse { e ->
+                        Log.warn(TAG, "Loading a reader page's article body failed", e)
+                        return@launch
+                    }
             } finally {
                 // A clear() has already emptied the whole set; removing this id would take out a
                 // lookup the returning reader has since started for the very same article.
