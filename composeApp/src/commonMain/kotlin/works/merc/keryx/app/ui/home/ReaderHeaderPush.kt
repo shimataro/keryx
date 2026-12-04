@@ -9,7 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import works.merc.keryx.app.core.READER_HEADER_PARSE_TIMEOUT_MS
+import works.merc.keryx.app.core.READER_HEADER_PAINT_TIMEOUT_MS
 import works.merc.keryx.app.presentation.article.ReaderDocumentLoad
 import works.merc.keryx.app.presentation.article.ReaderHeaderBeforeBody
 import works.merc.keryx.app.presentation.article.ReaderLoadingIndicator
@@ -50,17 +50,18 @@ internal class ReaderDocumentPusher(
 
     /**
      * The reader is given [html], the document of [articleId] (`null` for none); [headerHtml] is the
-     * same article's header-only document, given only when [html] has a body.
+     * same article's header-only document, given only when [html] has a body. [onScreen] is whether
+     * the web view is the one on screen rather than a neighbour loaded out of sight.
      */
-    fun request(html: String, articleId: String?, headerHtml: String?) {
+    fun request(html: String, articleId: String?, headerHtml: String?, onScreen: Boolean) {
         requestedHtml = html
-        val headerToken = headerBeforeBody.documentRequested(articleId, hasBody = headerHtml != null)
+        val headerToken = headerBeforeBody.documentRequested(articleId, hasBody = headerHtml != null, onScreen = onScreen)
         if (headerToken != null && headerHtml != null) push(headerHtml, headerToken) else pushRequested()
     }
 
     /**
-     * The header stage of [headerToken] is over — its header parsed, or the reader stopped waiting
-     * for it (it did not parse in time, its load was given up on): the requested document follows,
+     * The header stage of [headerToken] is over — its header painted, or the reader stopped waiting
+     * for it (it did not paint in time, its load was given up on): the requested document follows,
      * once, and only while that stage is still the current one.
      */
     fun headerFinished(headerToken: Long) {
@@ -93,21 +94,26 @@ internal class ReaderDocumentPusher(
 }
 
 /**
- * Waits until the header-only document tagged [marker] has parsed — at most
- * [READER_HEADER_PARSE_TIMEOUT_MS], so the article's own document is never left waiting on a header
- * that does not report (a lost load, a stalled web view) — and returns; the caller then pushes the
- * document itself. Asks the page every [READER_DOCUMENT_PARSE_POLL_MS] with
- * [READER_DOCUMENT_STATE_PROBE], accepting only an answer carrying [marker] ([isReaderDocumentParsed]),
- * exactly as [trackReaderDocumentParse] does for the document itself.
+ * Waits until the header-only document tagged [marker] has painted — at most
+ * [READER_HEADER_PAINT_TIMEOUT_MS], so the article's own document is never left waiting on a header
+ * that does not report (a lost load, a stalled web view, a view that went out of sight, where no
+ * animation frame runs) — and returns; the caller then pushes the document itself.
  *
- * The header's parse is not the document's: it never tells [indicator] anything. Meanwhile, though,
- * the indicator — whose delay started when the header was pushed — is revealed through
+ * Painted, not merely parsed: the engine keeps the last painted page on screen until the next
+ * document paints, so the article's own document — whose feed body can hold its first paint back —
+ * pushed before the header has painted would leave the reader blank instead of showing the header.
+ * The header's own script marks it painted (`wrapArticleHeaderHtml`, `:shared`); this asks the page
+ * every [READER_DOCUMENT_PARSE_POLL_MS] with [READER_DOCUMENT_PAINT_PROBE], accepting only an answer
+ * carrying [marker] ([isReaderDocumentPainted]), so a mark left by an older document never counts.
+ *
+ * The header is not the document: it never tells [indicator] anything. Meanwhile, though, the
+ * indicator — whose delay started when the header was pushed — is revealed through
  * [onVisibilityChanged] once that delay has passed, so a slow header still shows it.
  *
- * @param probe evaluates [READER_DOCUMENT_STATE_PROBE] in the page and hands its result to the
+ * @param probe evaluates [READER_DOCUMENT_PAINT_PROBE] in the page and hands its result to the
  *   callback (the web view's `evaluateJavaScript`).
  */
-internal suspend fun awaitReaderHeaderParse(
+internal suspend fun awaitReaderHeaderPaint(
     marker: String,
     indicator: ReaderLoadingIndicator,
     probe: (onResult: (String) -> Unit) -> Unit,
@@ -120,11 +126,11 @@ internal suspend fun awaitReaderHeaderParse(
         delay(wait)
         onVisibilityChanged(indicator.isVisible(nowMillis()))
     }
-    withTimeoutOrNull(READER_HEADER_PARSE_TIMEOUT_MS) {
+    withTimeoutOrNull(READER_HEADER_PAINT_TIMEOUT_MS) {
         while (true) {
             val probed = CompletableDeferred<String>()
             probe { probed.complete(it) }
-            if (isReaderDocumentParsed(probed.await(), marker)) break
+            if (isReaderDocumentPainted(probed.await(), marker)) break
             delay(READER_DOCUMENT_PARSE_POLL_MS)
         }
     }

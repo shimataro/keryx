@@ -50,6 +50,7 @@ import works.merc.keryx.app.platform.setNativeWebViewVisible
 import works.merc.keryx.app.presentation.home.isHttpOrHttpsUrl
 import works.merc.keryx.app.ui.article.ArticleContentView
 import works.merc.keryx.app.presentation.article.ReaderDocumentLoad
+import works.merc.keryx.app.presentation.article.READER_PAINTED_ATTRIBUTE
 import works.merc.keryx.app.presentation.article.ReaderHeaderBeforeBody
 import works.merc.keryx.app.presentation.article.ReaderLoadingIndicator
 import works.merc.keryx.app.presentation.article.ReaderScrollRestoration
@@ -90,7 +91,7 @@ internal fun ArticleWebView(document: ReaderDocument, active: Boolean) {
  *
  * [articleId] is the article [html] shows (`null` for none), and [headerHtml] that article's header
  * alone, given only when [html] has a body: switching to another article loads [headerHtml] first and
- * [html] once it has parsed (`ReaderHeaderBeforeBody`, `:shared`), so the title shows even while the
+ * [html] once it has painted (`ReaderHeaderBeforeBody`, `:shared`), so the title shows even while the
  * feed body holds the engine's first paint back.
  */
 @Composable
@@ -250,7 +251,9 @@ private fun ReaderWebViewHost(
         if (shouldLoadArticleHtml(viewReady, pusher.requestedHtml, html)) {
             // The indicator covers the document from here, through a header-only document pushed first.
             loadingToken = loadingIndicator.documentRequested(readerScrollNowMillis())
-            pusher.request(html, articleId, headerHtml)
+            // A view out of sight (a carousel neighbour loaded ahead of a swipe) loads the document
+            // directly: its header would never paint there (see readerShowsHeaderBeforeBody).
+            pusher.request(html, articleId, headerHtml, onScreen = isActive.value)
         } else if (
             webViewState.loadingState is LoadingState.Finished && pusher.requestedHtml == html &&
             pusher.isDocument(pusher.generation)
@@ -287,31 +290,30 @@ private fun ReaderWebViewHost(
         }
     }
     // Follows the pushed document until it has parsed, for the loading indicator — or, for a
-    // header-only document, until it has parsed or [READER_HEADER_PARSE_TIMEOUT_MS] has passed, and
-    // then pushes the document itself (its parse never hides the bar). Keyed like the check above, so
-    // a newer push cancels it; a late answer about an older document is refused by its marker and by
-    // the indicator's (or the header stage's) token.
+    // header-only document, until it has painted or [READER_HEADER_PAINT_TIMEOUT_MS] has passed, and
+    // then pushes the document itself (the header never hides the bar). Keyed like the check above,
+    // so a newer push cancels it; a late answer about an older document is refused by its marker and
+    // by the indicator's (or the header stage's) token.
     LaunchedEffect(pushGeneration) {
         val generation = pushGeneration
         if (generation == 0) return@LaunchedEffect
-        val probe: (onResult: (String) -> Unit) -> Unit =
-            { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_STATE_PROBE, onResult) }
         val headerToken = pusher.headerToken(generation)
         if (headerToken != null) {
-            awaitReaderHeaderParse(
+            awaitReaderHeaderPaint(
                 marker = readerDocumentMarker(generation),
                 indicator = loadingIndicator,
-                probe = probe,
+                probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_PAINT_PROBE, onResult) },
                 nowMillis = ::readerScrollNowMillis,
                 onVisibilityChanged = { loadingVisible = it },
             )
+            // Only while this header's stage is still the current one (the pusher checks the token).
             pusher.headerFinished(headerToken)
         } else {
             trackReaderDocumentParse(
                 token = loadingToken,
                 marker = readerDocumentMarker(generation),
                 indicator = loadingIndicator,
-                probe = probe,
+                probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_STATE_PROBE, onResult) },
                 nowMillis = ::readerScrollNowMillis,
                 onVisibilityChanged = { loadingVisible = it },
             )
@@ -485,6 +487,23 @@ internal fun isReaderDocumentParsed(probeResult: String, marker: String): Boolea
     val readyState = answer.substring(separator + 1)
     return answer.substring(0, separator) == marker && readyState.isNotEmpty() && readyState != "loading"
 }
+
+/**
+ * Evaluates to the tag [markReaderDocument] put on the document on screen ("" for none), a `|`, and
+ * whether a header-only document has painted — `painted` once its own script has set
+ * [READER_PAINTED_ATTRIBUTE] (`wrapArticleHeaderHtml`, `:shared`), else "". What [awaitReaderHeaderPaint]
+ * reads to end the header stage. The key probe is parenthesized for the reason given at
+ * [READER_DOCUMENT_STATE_PROBE].
+ */
+internal const val READER_DOCUMENT_PAINT_PROBE =
+    "($READER_DOCUMENT_KEY_PROBE)+'|'+(document.documentElement.hasAttribute('$READER_PAINTED_ATTRIBUTE')?'painted':'')"
+
+/**
+ * Whether [probeResult] — what [READER_DOCUMENT_PAINT_PROBE] evaluated to, JSON-encoded (quoted) by the
+ * platforms — says the document tagged with [marker] is on screen and has painted.
+ */
+internal fun isReaderDocumentPainted(probeResult: String, marker: String): Boolean =
+    probeResult.trim().removeSurrounding("\"") == "$marker|painted"
 
 /**
  * Checks, every [READER_DOCUMENT_CHECK_INTERVAL_MS], that the document tagged with [marker] is the

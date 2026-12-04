@@ -166,6 +166,9 @@ class ReaderDocumentTest {
         assertTrue(header.contains("FULL-TITLE"))
         assertFalse(header.contains("FULL-BODY"))
         assertTrue(doc.html.contains("FULL-BODY"))
+        // The header marks itself painted, which ends the header stage; the article's own document does not.
+        assertTrue(header.contains(works.merc.keryx.app.presentation.article.READER_PAINTED_ATTRIBUTE))
+        assertFalse(doc.html.contains(works.merc.keryx.app.presentation.article.READER_PAINTED_ATTRIBUTE))
     }
 
     @Test

@@ -85,6 +85,7 @@ import works.merc.keryx.app.resources.home_no_article_selected
 import works.merc.keryx.app.presentation.article.ArticleHtmlTheme
 import works.merc.keryx.app.presentation.article.articleNoContentHtml
 import works.merc.keryx.app.presentation.article.articlePlaceholderHtml
+import works.merc.keryx.app.presentation.article.wrapArticleHeaderHtml
 import works.merc.keryx.app.presentation.article.wrapArticleHtml
 import works.merc.keryx.app.ui.common.KeryxIcon
 import works.merc.keryx.app.ui.common.KeryxIcons
@@ -654,7 +655,15 @@ internal fun readerDocument(
             articleId = row.id,
         )
         body.isNullOrBlank() -> ReaderDocument(wrap(""), body = "", articleUrl = url, articleId = row.id)
-        else -> ReaderDocument(wrap(body), body, url, articleId = row.id, headerHtml = wrap(""))
+        else -> ReaderDocument(
+            wrap(body),
+            body,
+            url,
+            articleId = row.id,
+            headerHtml = wrapArticleHeaderHtml(
+                theme, title, meta, baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl,
+            ),
+        )
     }
 }
 

@@ -11,15 +11,16 @@ import WebKit
 /// position (`scrollReporter`), so a document loaded again after WebContent died returns to where the
 /// user was (`ReaderScrollRestoration`, the rule `:shared` holds for both UIs). The page also reports
 /// when its document has parsed (`parseReporter`), which drives the reader's loading indicator
-/// (`ReaderLoadingProgress`) and, when the view switches to another article, the load of that
-/// article's header alone ahead of its full document (`ReaderHeaderStage`).
+/// (`ReaderLoadingProgress`), and when it has painted, which, when the view switches to another
+/// article, ends the load of that article's header alone ahead of its full document
+/// (`ReaderHeaderStage`).
 struct ArticleWebView {
     let html: String
     /// The article `html` shows, or nil for none.
     var articleId: String?
     /// That article's header alone, given only when `html` has a body: switching to another article
-    /// loads it first and `html` once it has parsed (`ReaderHeaderBeforeBody`, `:shared`), so the title
-    /// shows even while the feed body holds WebKit's first paint back.
+    /// loads it first and `html` once it has painted (`ReaderHeaderBeforeBody`, `:shared`), so the
+    /// title shows even while the feed body holds WebKit's first paint back.
     var headerHtml: String?
     /// The in-app theme, which picks the iOS scroll indicator (see `ReaderScrollIndicator`).
     let isDarkTheme: Bool
@@ -157,26 +158,47 @@ struct ArticleWebView {
         in: .defaultClient
     )
 
-    /// The name the page posts its "document parsed" message under (`parseReporter`).
+    /// The name the page posts its "document parsed" and "document painted" messages under
+    /// (`parseReporter`).
     private static let parseMessageName = "keryxReaderParsed"
+
+    /// The kinds of message `parseReporter` posts — the one definition its script and
+    /// `Coordinator.didReceiveParseMessage` both use.
+    fileprivate enum ParseMessageKind: String {
+        /// The document has parsed (`DOMContentLoaded`): what the loading indicator waits for.
+        case parsed
+        /// The document has painted (parsed, then two animation frames): what ends a header stage.
+        case painted
+    }
+
+    /// `parseReporter`'s "painted" half: the one definition of "painted" (`readerAfterPaintScript`,
+    /// `:shared`), which the Compose reader's header-only document runs too.
+    private static let paintReporterSource = ArticleWebViewHtmlKt.readerAfterPaintScript(
+        callback: "window.webkit.messageHandlers.\(parseMessageName).postMessage('\(ParseMessageKind.painted.rawValue)')"
+    )
 
     /// Tells `Coordinator` once the main frame's document has parsed (`DOMContentLoaded`, or at once
     /// if it is already past `loading`) — images may still be loading, which the loading indicator
-    /// deliberately does not wait for. It runs in every document the view shows, the previous one
-    /// included, so `ReaderLoadingProgress` decides which message is the current document's. Its
-    /// handler is in the same content world, so the page's own scripts cannot post to it; the
+    /// deliberately does not wait for — and once it has painted (`readerAfterPaintScript`, `:shared`:
+    /// two animation frames after that), which a header loaded ahead of its article's document waits
+    /// for, since WebKit keeps the last painted page on screen until the next document paints. No
+    /// animation frame runs while the view is out of sight, so a page that is not seen reports no
+    /// paint until it is. It runs in every document the view shows, the previous one included, so
+    /// `ReaderLoadingProgress` and `ReaderHeaderStage` decide which message is the current document's.
+    /// Its handler is in the same content world, so the page's own scripts cannot post to it; the
     /// document's CSP does not apply to a user script.
     @MainActor
     private static let parseReporter = WKUserScript(
         source: """
             (() => {
-              const post = () => window.webkit.messageHandlers.\(parseMessageName).postMessage(true);
+              const post = () => window.webkit.messageHandlers.\(parseMessageName).postMessage('\(ParseMessageKind.parsed.rawValue)');
               if (document.readyState !== 'loading') {
                 post();
               } else {
                 document.addEventListener('DOMContentLoaded', post, { once: true });
               }
             })();
+            \(paintReporterSource)
             """,
         injectionTime: .atDocumentStart,
         forMainFrameOnly: true,
@@ -205,7 +227,8 @@ struct ArticleWebView {
         coordinator.tearDown()
     }
 
-    /// Forwards the page's "document parsed" messages to the coordinator without retaining it.
+    /// Forwards the page's "document parsed" / "document painted" messages to the coordinator without
+    /// retaining it.
     @MainActor
     private final class ParseMessageProxy: NSObject, WKScriptMessageHandler {
         private weak var coordinator: Coordinator?
@@ -215,8 +238,9 @@ struct ArticleWebView {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame else { return }
-            coordinator?.didReceiveParseMessage()
+            guard message.frameInfo.isMainFrame,
+                  let kind = (message.body as? String).flatMap(ParseMessageKind.init(rawValue:)) else { return }
+            coordinator?.didReceiveParseMessage(kind)
         }
     }
 
@@ -248,7 +272,7 @@ struct ArticleWebView {
         /// Whether the article's header is loading ahead of its full document, and which signals end
         /// that — see `ReaderHeaderStage`.
         let headerStage = ReaderHeaderStage()
-        /// Ends a header stage whose header has not reported within `READER_HEADER_PARSE_TIMEOUT_MS`.
+        /// Ends a header stage whose header has not painted within `READER_HEADER_PAINT_TIMEOUT_MS`.
         private var headerTimer: Task<Void, Never>?
         var onLoadingChange: ((Bool) -> Void)?
         /// The visibility last told to `onLoadingChange`.
@@ -296,7 +320,7 @@ struct ArticleWebView {
         /// Shows `html`, the document of `articleId` (nil for none), as a new document (a new article,
         /// theme or size). For a switch to another article, `header` — the same article's header
         /// alone, given only when `html` has a body — is loaded first, and `html` once that header has
-        /// parsed or the reader stops waiting for it (`ReaderHeaderStage`); otherwise `html` loads
+        /// painted or the reader stops waiting for it (`ReaderHeaderStage`); otherwise `html` loads
         /// directly. The loading indicator covers `html` from here, through the header.
         func show(_ html: String, key: String, articleId: String?, header: String?, in webView: WKWebView) {
             loadedHtml = html
@@ -304,7 +328,9 @@ struct ArticleWebView {
             headerTimer?.cancel()
             headerTimer = nil
             loadingProgress.documentRequested(nowMillis: Self.nowMillis())
-            if headerStage.documentRequested(articleId: articleId, hasBody: header != nil),
+            // A view out of the window (an iOS pager neighbour kept or built off screen) runs no
+            // animation frame, so its header would never paint: it loads the document directly.
+            if headerStage.documentRequested(articleId: articleId, hasBody: header != nil, onScreen: webView.window != nil),
                let header, let token = headerStage.token {
                 load(header, in: webView, isNewDocument: true)
                 startHeaderTimer(token: token)
@@ -323,17 +349,18 @@ struct ArticleWebView {
             load(html, in: webView, isNewDocument: true)
         }
 
-        /// Gives the header of `token` `READER_HEADER_PARSE_TIMEOUT_MS` to report that it has parsed.
+        /// Gives the header of `token` `READER_HEADER_PAINT_TIMEOUT_MS` to report that it has painted —
+        /// what ends the stage for a header that never does (a lost load, a view that left the window).
         private func startHeaderTimer(token: Int64) {
             headerTimer = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(ConstantsKt.READER_HEADER_PARSE_TIMEOUT_MS))
+                try? await Task.sleep(for: .milliseconds(ConstantsKt.READER_HEADER_PAINT_TIMEOUT_MS))
                 guard let self, !Task.isCancelled else { return }
                 headerTimer = nil
                 stopWaitingForHeader(token: token)
             }
         }
 
-        /// The reader stops waiting for the header of `token` (it did not parse in time, or its load
+        /// The reader stops waiting for the header of `token` (it did not paint in time, or its load
         /// was given up on): the document follows, unless that stage already ended or a newer document
         /// was given since.
         private func stopWaitingForHeader(token: Int64) {
@@ -400,8 +427,8 @@ struct ArticleWebView {
             }
             if navigation === documentNavigation {
                 documentLoad.documentConfirmed()
-                // From here on the page on screen is this load's document, so its "parsed" message
-                // counts — a header's for its stage, never for the indicator.
+                // From here on the page on screen is this load's document, so its messages count — a
+                // header's "painted" for its stage, never anything of the header's for the indicator.
                 if headerStage.isLoadingHeader {
                     headerStage.headerCommitted()
                 } else {
@@ -517,14 +544,17 @@ struct ArticleWebView {
         }
 
         /// Handles a message from `parseReporter`.
-        fileprivate func didReceiveParseMessage() {
+        fileprivate func didReceiveParseMessage(_ kind: ParseMessageKind) {
             if headerStage.isLoadingHeader {
-                // The header has parsed: the document follows. Never the indicator's signal.
-                guard headerStage.headerParsed(), let webView else { return }
+                // Only the header's paint ends its stage (its parse alone would load the document before
+                // WebKit ever painted the header), and nothing of the header's is the indicator's signal.
+                // The stage accepts it only from the current header, after its commit: a paint of a
+                // header no longer current (another article was selected since) loads nothing.
+                guard kind == .painted, headerStage.headerPainted(), let webView else { return }
                 loadDocument(in: webView)
                 return
             }
-            guard loadingProgress.documentParsed() else { return }
+            guard kind == .parsed, loadingProgress.documentParsed() else { return }
             updateLoadingIndicator()
         }
 
@@ -573,8 +603,8 @@ struct ArticleWebView {
                 return
             }
             if headerStage.isLoadingHeader {
-                // The header has loaded, so it has certainly parsed: the document follows.
-                if headerStage.headerParsed() { loadDocument(in: webView) }
+                // A header that has loaded has not necessarily painted (no animation frame runs while
+                // the view is out of sight): its stage ends on its paint or the timeout, not here.
                 return
             }
             // The document has loaded, so it has certainly parsed — a fallback for a `DOMContentLoaded`
