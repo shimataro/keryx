@@ -252,7 +252,7 @@ SwiftUI アプリは String Catalog で。唯一の例外は新着記事の OS �
   - **デスクトップ（Compose アプリ）:** ✓ が確認で、それ以外は何も出さない。コンテキストメニューは開くときに行を選択するので、
     コピーした記事はリーダーに表示中の記事である。
   - **Android:** API 33 未満では、どのコピーでも M3 の `Snackbar`（「URL をコピーしました」）も表示する。コピー 1 回につき 1 つで、
-    表示時間は M3 の標準（Short）。上記の「スナックバーが無い」に対するプラットフォーム固有の唯一の例外である。API 33 以降は
+    表示時間は M3 の標準（Short）。上記の「スナックバーが無い」に対するプラットフォーム固有の例外の一つである（もう一つは後述の `ForegroundAlertSnackbar`）。API 33 以降は
     OS 側がクリップボードコピーの確認を表示するため、Snackbar を出すとそれと重複してしまう（`platform/PlatformOs.kt` の
     `platformShowsOwnCopyConfirmation`）。
   - **iOS（SwiftUI アプリ）:** iOS はクリップボードコピーの確認を OS 側で表示せず、リーダーの ✓ も画面に無いことが多い

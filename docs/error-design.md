@@ -263,7 +263,8 @@ Status labels that are not messages (a notification's level, such as "Error") ar
   - **Desktop (the Compose app):** the ✓ is the confirmation, and nothing else is shown. Its context menu selects
     its row as it opens, so the copied article is the one the reader displays.
   - **Android:** below API 33, every copy also shows an M3 `Snackbar` ("URL copied"), one per copy at M3's default
-    (short) duration — the one platform-specific exception to the no-snackbar rule above. From API 33 onward the
+    (short) duration — one platform-specific exception to the no-snackbar rule above (the other is
+    `ForegroundAlertSnackbar`, below). From API 33 onward the
     OS shows its own clipboard-copy confirmation, which a Snackbar would just duplicate (`platform/PlatformOs.kt`'s
     `platformShowsOwnCopyConfirmation`).
   - **iOS (the SwiftUI app):** iOS shows no clipboard confirmation of its own, and the reader's ✓ is often not on

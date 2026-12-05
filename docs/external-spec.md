@@ -37,7 +37,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   shared with desktop. See "Google Drive on Android" in [sync-architecture.md](sync-architecture.md).
 - **Nextcloud** is reached at a server address the user enters, over **HTTPS only** (a `http://`
   address is refused) with a certificate the operating system trusts. The address is checked before
-  sign-in; the user then signs in on the server's own page in the browser, which issues Keryx an app
+  sign-in; the user then signs in on the server's own page in the browser (two-factor authentication and
+  single sign-on included), which issues Keryx an app
   password. That app password can reach the **whole Nextcloud account**, unlike the other providers'
   app-only folders — the connect dialog says so and how to revoke or limit it — though Keryx only reads
   and writes the `Keryx` folder. Disconnecting asks the server to revoke the app password, best-effort:
@@ -122,7 +123,8 @@ automatically merged (imported) during the initial sync.
   download and install is an explicit user action; downloaded files are verified against the GitHub
   release's SHA-256 digest (EdDSA signature on macOS) before installation. Install forms the app
   cannot update in-place (deb/rpm/Snap on Linux, Google Play or F-Droid builds on Android) open the
-  release page instead, and the in-app "check for update" is hidden on Android's Google Play build. The
+  release page instead, and the in-app "check for update" is hidden when an app store (Google Play or an
+  F-Droid client) installed the app. The
   F-Droid build omits the feature altogether. See [background-update.md](background-update.md) and
   [SECURITY.md](../SECURITY.md).
 - Article list / article view (reader view). **Articles are marked as read the instant they are selected**. Marking unread is available; the reader toolbar's button is a read/unread toggle showing the article's state (a filled dot while unread), so a tap is visibly acknowledged even with the list out of sight. Where the reader is swiped between articles (§9), "selected" means the swipe comes to rest on an article; the neighbours the reader keeps ready stay unread until swiped to.
@@ -152,8 +154,9 @@ automatically merged (imported) during the initial sync.
   action stays visible but disabled on every route (toolbar, menu bar, shortcut, context menu), while "Copy URL"
   still works for any non-empty link. An article's link comes from the feed unvalidated, so this keeps a
   `file:`, `javascript:` or custom-scheme link from launching another application.
-  On Android, such a link opens in a Custom Tab (the default browser's in-app tab, so Back returns
-  straight to the app), or in the default browser where none supports Custom Tabs.
+  On Android, such a link opens in a Custom Tab (the default browser's in-app tab, themed to the app's
+  light/dark setting and offering the browser's share action, so Back returns straight to the app), or in
+  the default browser where none supports Custom Tabs.
 - **Sharing links (Android only).** An article's link can be sent through the system share sheet from the
   reader's toolbar or the row's long-press menu, enabled like "Copy URL", with the article's title as the
   subject; desktop has no share action. A link shared *to* Keryx opens the "Add feed" dialog with the first
@@ -205,7 +208,9 @@ narrower widths (see below).
 themselves — selection, highlights, drop indicators, focus rings, cursors, colors, spacing and
 materials — rather than drawing a look-alike, so it follows the OS's design changes and the user's
 system settings (contrast, transparency, text size) with no work in the app. Where a standard component
-misbehaves, fix its behavior (what it is told), not its drawing.
+misbehaves, fix its behavior (what it is told), not its drawing. The exceptions — Windows and Linux among
+them, where Compose has no native components — are listed in the `ui-guidelines` skill ("Standard
+components over custom drawing").
 
 ### Least surprise
 
