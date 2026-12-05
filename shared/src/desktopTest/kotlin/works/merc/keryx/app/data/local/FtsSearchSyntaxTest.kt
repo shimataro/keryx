@@ -214,6 +214,16 @@ class FtsSearchSyntaxTest {
     }
 
     @Test
+    fun aTwoCharacterTermOutsideTheBmpIsFound() = withDb { driver, db ->
+        db.insertFoldedArticle("a1", "f1", "Other", "<p>x😀😀y</p>")
+        db.insertArticle("a2", "f1", "😀😀😀 party", "")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1", "a2"), driver.ids("😀😀").sorted())
+        assertEquals(listOf("a2"), driver.ids("😀😀😀"))
+    }
+
+    @Test
     fun matchingIgnoresCase() = withDb { driver, db ->
         db.insertArticle("a1", "f1", "KOTLIN Weekly", "")
         db.insertArticle("a2", "f1", "Other", "kotlin in the body")

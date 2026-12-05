@@ -4,6 +4,7 @@ import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.SearchQuery
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -146,6 +147,18 @@ class FtsSearchQueryHelpersTest {
         // Nothing to vary: one form.
         assertEquals(listOf("日本"), shortTermBodyForms(SearchQuery.Term("日本")))
         assertTrue(shortTermBodyForms(SearchQuery.Term("ΣΣ")).size <= 16)
+    }
+
+    @Test
+    fun termsAreRoutedByCodePointsNotUtf16Units() {
+        assertFalse(SearchQuery.Term("😀😀").usesTrigramIndex)
+        assertFalse(SearchQuery.Term("😀a").usesTrigramIndex)
+        assertTrue(SearchQuery.Term("😀😀😀").usesTrigramIndex)
+        assertTrue(SearchQuery.Term("abc").usesTrigramIndex)
+        assertFalse(SearchQuery.Term("ab").usesTrigramIndex)
+        assertEquals(2, codePointCount("😀😀"))
+        // A lone surrogate still counts as one.
+        assertEquals(2, codePointCount("\uDC00\uD83D"))
     }
 
     @Test

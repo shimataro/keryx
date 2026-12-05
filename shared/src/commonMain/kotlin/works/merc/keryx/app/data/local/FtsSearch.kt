@@ -173,8 +173,16 @@ internal const val SEARCH_MAX_BOUND_PARAMETERS = 500
  */
 internal const val SEARCH_MAX_RANK_TERMS = 64
 
-/** Whether [this] term is long enough for the trigram index, rather than the `LIKE` fallback. */
-internal val SearchQuery.Term.usesTrigramIndex: Boolean get() = text.length >= TRIGRAM_MIN_TERM_LENGTH
+/**
+ * Whether [this] term is long enough for the trigram index, rather than the `LIKE` fallback: at least
+ * [TRIGRAM_MIN_TERM_LENGTH] code points, as FTS5's trigram tokenizer counts — not UTF-16 units, or a 2-character term
+ * outside the BMP (`😀😀`, four units) would be asked of an index that holds no token for it and find nothing.
+ */
+internal val SearchQuery.Term.usesTrigramIndex: Boolean get() = codePointCount(text) >= TRIGRAM_MIN_TERM_LENGTH
+
+/** The number of Unicode code points in [text]: a low surrogate counts only when it does not follow a high one. */
+internal fun codePointCount(text: String): Int =
+    text.indices.count { i -> !(text[i].isLowSurrogate() && i > 0 && text[i - 1].isHighSurrogate()) }
 
 /**
  * Builds the SQL that selects `id`, `title` and `search_text` of every visible article in [scope] that could match
