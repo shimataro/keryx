@@ -153,15 +153,19 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 - `content` is displayed in preference to `summary`. If both are NULL, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically.
 - `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), folded for search by `normalizeForSearch` (full-width ASCII made half-width, then every character case-folded on its own — upper-cased, then lower-cased, so `ς` and `σ` or `ſ` and `s` fold together as in FTS5's case folding; the dotless `ı` stays as it is), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toSearchText`, which `FtsManager`'s recompute uses too). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
   - **Rows stored unfolded.** Builds before this one stored the plain text unfolded. Such a row is recognized from the
-    row itself: the fold leaves no ASCII capital and no full-width ASCII character, so a `search_text` matching
-    `GLOB '*[A-Z！-～]*'` (`FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB`) is unfolded. No marker records that the
-    migration is done. The daily `rebuildIndex()` folds every such row in a pass of its own, after it recomputes the
+    row itself: the fold leaves no ASCII capital, no full-width ASCII character, and none of the characters it turns
+    into a letter whose case forms do not give them back — the Kelvin sign (into `k`), `ſ` (into `s`), `ς`, `İ` and a
+    few more (the full set is `FtsManager.UNNORMALIZED_SEARCH_TEXT_CHARS`, derived from the fold) — so a
+    `search_text` matching `GLOB '*[A-Z！-～…]*'` (`FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB`, whose character class
+    also lists those characters) is unfolded. Those characters are recognized because neither a 2-character term's
+    `LIKE` forms nor FTS5's folding reach them from what the user types. No marker records that the migration is
+    done. The daily `rebuildIndex()` folds every such row in a pass of its own, after it recomputes the
     pending rows; that pass never registers a row in `ks_search_pending`, so it never takes a row out of the index (a
     row it cannot fold — its body changed meanwhile, or its conversion failed — keeps its value, stays indexed and is
     tried again by the next rebuild). The first rebuild after the upgrade therefore recomputes every article once,
     and the search narrows the body fully once it has run (up to 24 hours after the upgrade); until then such a row stays a search candidate
-    whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals
-    (Cyrillic, say) is not recognized; it keeps its earlier value until its body changes, and the search still finds
+    whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals,
+    whose case forms do reach them (Cyrillic or `É`, say), is not recognized; it keeps its earlier value until its body changes, and the search still finds
     it, whatever case the term is typed in (see "articles_fts" below).
   - **Downgrade.** The earlier (released) build asks for every term as typed, without folding its width; its `LIKE`
     and trigram index ignore ASCII case (the trigram index the case of other letters too). So after a downgrade a
@@ -350,7 +354,8 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
    - **Body (`search_text`)**: the `LIKE` and the `GLOB` ask for the folded term alone (a 2-character `LIKE` also for
      every mix of each character's cases — as typed, lower, upper — with its width folded, one of which a row the
      unfolded check misses spells), each
-     ORed with `search_text GLOB '*[A-Z！-～]*'`, so a row stored unfolded stays a candidate.
+     ORed with `search_text GLOB '*[A-Z！-～…]*'` (the unfolded-row check above, which also lists the characters the
+     case forms cannot reach), so a row stored unfolded stays a candidate.
    - The `MATCH` asks every width form either way, and the folded term too, since the tokenizer folds a few letters
      differently from the fold the body is stored in (`İ`). An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
    …)` on the live columns — never through the index, which can still hold a row's earlier text until the daily
@@ -377,7 +382,7 @@ so a folded term finds it): text mixing widths within one term (「ＡI」) is n
 `LIKE`'s ASCII-only case folding (so the case of other letters, full-width ones included, must match one of the asked
 forms) — SQL would not return those candidates for Kotlin to accept. Half-width katakana is not folded anywhere. A body
 an earlier build stored unfolded can still miss a 3+-character term written there in mixed widths, since the `MATCH`
-asks only whole width forms, until the daily rebuild folds it.
+asks only whole width forms, or written with `İ`, which the tokenizer does not fold, until the daily rebuild folds it.
 
 **Search is scoped to the selected `ArticleFilter`.** `FtsSearch.search(rawQuery, scope)` appends
 `articleScopeSql`'s `WHERE` fragment, matching row for row what the corresponding `articles.sq` list query shows

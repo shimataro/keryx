@@ -594,6 +594,41 @@ class FtsManagerTest {
     }
 
     /**
+     * The daily rebuild also folds a row whose only unfolded characters fold into a letter whose case forms do not
+     * give them back (the Kelvin sign, `ſ`, `İ`) and that holds no ASCII capital, and the search finds it before and
+     * after: a 2-character term through the unfolded-row check, then through its folded text; a 3+-character term
+     * through the index, which holds the folded text once the rebuild has run.
+     */
+    @Test
+    fun rebuildIndexFoldsRowsWhoseLettersTheCaseFormsCannotReach() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("kelvin", "f1", "<p>Ka note</p>", "Ka note")
+            db.insertArticleWithSearchText("longs", "f1", "<p>ſa note</p>", "ſa note")
+            db.insertArticleWithSearchText("dotted", "f1", "<p>İstanbul trip</p>", "İstanbul trip")
+            val manager = ftsManager(driver)
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            val search = FtsSearch(driver)
+            assertEquals(listOf("kelvin"), search.search("ka", ArticleFilter.All).map { it.id })
+            assertEquals(listOf("longs"), search.search("sa", ArticleFilter.All).map { it.id })
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals("ka note", driver.searchTextOf("kelvin"))
+            assertEquals("sa note", driver.searchTextOf("longs"))
+            assertEquals("istanbul trip", driver.searchTextOf("dotted"))
+            assertEquals(listOf("kelvin"), search.search("ka", ArticleFilter.All).map { it.id })
+            assertEquals(listOf("longs"), search.search("sa", ArticleFilter.All).map { it.id })
+            assertEquals(listOf("dotted"), search.search("istanbul", ArticleFilter.All).map { it.id })
+            assertEquals(0L, driver.countOf("SELECT COUNT(*) FROM ks_search_pending"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
      * A row stored unfolded whose body changes between the fold pass's read and its write keeps its
      * unfolded text — and stays in the index: the pass never registers it in `ks_search_pending`, so the
      * rebuild's `'delete'` of rows still pending cannot take it out. Runs on a file DB, so the concurrent

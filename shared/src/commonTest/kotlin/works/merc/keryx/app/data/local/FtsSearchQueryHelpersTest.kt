@@ -2,6 +2,7 @@ package works.merc.keryx.app.data.local
 
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.SearchQuery
+import works.merc.keryx.app.core.normalizeForSearch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -171,6 +172,43 @@ class FtsSearchQueryHelpersTest {
         assertTrue(chars.none { it.code < 0x80 || it in '\uFF01'..'\uFF5E' })
         // Nothing that would change the meaning of a GLOB character class.
         assertTrue(chars.none { it in "]^-[*?" })
+    }
+
+    /**
+     * The fold never leaves a character the unfolded-row check looks for, so a folded `search_text` never matches
+     * [FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB].
+     */
+    @Test
+    fun noFoldedCharacterMatchesTheUnnormalizedCheck() {
+        val chars = FtsManager.UNNORMALIZED_SEARCH_TEXT_CHARS.toSet()
+        for (code in 0..0xFFFF) {
+            val c = code.toChar()
+            if (c.isSurrogate()) continue
+            val folded = normalizeForSearch(c.toString()).single()
+            assertFalse(folded in chars, "U+${code.toString(16)} folds into U+${folded.code.toString(16)}, which the check holds")
+            assertFalse(folded in 'A'..'Z' || folded in '！'..'～', "U+${code.toString(16)} folds into an ASCII capital or full-width ASCII")
+        }
+    }
+
+    /**
+     * The unfolded-row check holds the characters a short term's case forms cannot reach, and none that they already do
+     * (an ordinary capital) — those rows stay found through the `LIKE` forms instead of becoming candidates regardless.
+     */
+    @Test
+    fun unnormalizedSearchTextCharsAreTheOnesTheCaseFormsCannotReach() {
+        val chars = FtsManager.UNNORMALIZED_SEARCH_TEXT_CHARS
+        assertTrue('K' in chars, "the Kelvin sign")
+        assertTrue('ſ' in chars, "ſ")
+        assertTrue('ς' in chars, "ς")
+        assertTrue('µ' in chars, "µ")
+        assertTrue('İ' in chars, "İ")
+        assertFalse('É' in chars, "É")
+        assertFalse('Ж' in chars, "Ж")
+        assertFalse('ı' in chars, "the dotless ı is left as it is by the fold")
+        assertTrue(chars.none { it in 'A'..'Z' || it in '！'..'～' })
+        // Nothing ASCII, so nothing that would change the meaning of a GLOB character class or end the SQL literal.
+        assertTrue(chars.none { it.code < 0x80 })
+        assertTrue(FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB.endsWith("$chars]*"))
     }
 
     @Test

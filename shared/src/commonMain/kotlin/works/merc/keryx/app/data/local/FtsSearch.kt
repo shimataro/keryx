@@ -260,7 +260,7 @@ private fun termPredicate(term: SearchQuery.Term): SearchSql = when {
  * ([FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB]) a candidate whatever its body says: the predicates on the body ask for
  * the folded term alone, which such a row may not spell. The daily rebuild folds it.
  */
-private const val UNNORMALIZED_BODY_SQL = "a.search_text GLOB '${FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB}'"
+private val UNNORMALIZED_BODY_SQL: String by lazy { "a.search_text GLOB '${FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB}'" }
 
 /**
  * For a word-bounded [term] (ASCII letters, digits and single spaces only), a predicate that holds for every article
@@ -337,10 +337,12 @@ private fun shortTermPredicate(term: SearchQuery.Term): SearchSql {
  * its width folded, of the character as typed, its lower case, its upper case and its folded form
  * ([works.merc.keryx.app.core.normalizeForSearch]) — distinct. The folded term (how the body is stored,
  * [works.merc.keryx.app.core.HtmlText.toSearchText]) is one of them. The others are for a row an earlier build stored
- * unfolded that [UNNORMALIZED_BODY_SQL] does not recognize: that check sees ASCII capitals and full-width ASCII only,
- * so a row whose only unfolded characters are other capitals (Cyrillic, `É`) keeps its earlier value, and `LIKE` folds
- * the case of ASCII letters only. Asking every case of each position finds such a row whatever case the term is typed
- * in. A short term has at most two code points, so this stays at most 16 forms.
+ * unfolded that [UNNORMALIZED_BODY_SQL] does not recognize: that check sees ASCII capitals, full-width ASCII and the
+ * characters these case forms cannot reach ([FtsManager.UNNORMALIZED_SEARCH_TEXT_CHARS]: the Kelvin sign, `ſ`, `İ`, …),
+ * so the rows it leaves are those whose only unfolded characters are capitals the case forms do reach (Cyrillic, `É`),
+ * which keep their earlier value, and `LIKE` folds the case of ASCII letters only. Asking every case of each position
+ * finds such a row whatever case the term is typed in. A short term has at most two code points, so this stays at most
+ * 16 forms.
  */
 internal fun shortTermBodyForms(term: SearchQuery.Term): List<String> {
     val half = term.text.map(::toHalfwidthAscii)

@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import works.merc.keryx.app.core.HtmlText
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.normalizeForSearch
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 
 /**
@@ -589,13 +590,42 @@ class FtsManager internal constructor(
         private const val TAG = "FtsManager"
 
         /**
-         * A `GLOB` pattern (no characters to escape, so it is spliced into SQL as a literal) that holds for a
-         * `search_text` not folded by [HtmlText.toSearchText]: one with an ASCII upper-case letter or a full-width
-         * ASCII character (U+FF01–U+FF5E), neither of which [works.merc.keryx.app.core.normalizeForSearch] leaves.
-         * Only an earlier build writes such a value. The search keeps such a row a candidate whatever its body says
-         * (`FtsSearch`), and [rebuildIndex] folds it ([foldUnnormalizedSearchText]).
+         * The characters of the Basic Multilingual Plane, other than A–Z and full-width ASCII, that
+         * [works.merc.keryx.app.core.normalizeForSearch] changes into a character whose upper case is not the
+         * original — the Kelvin sign (U+212A, folds to `k`), `ſ` (U+017F, to `s`), `ς` (U+03C2), `µ` (U+00B5),
+         * `İ` (U+0130, to `i`), …. Neither a short term's body `LIKE` forms (`FtsSearch.shortTermBodyForms`: the
+         * term as typed, lower, upper and folded, while `LIKE` folds ASCII case only) nor FTS5's case folding
+         * (which leaves `İ`) reach such a character from what the user types, so a row an earlier build stored
+         * holding one must be recognized as unfolded ([UNNORMALIZED_SEARCH_TEXT_GLOB]). An ordinary capital
+         * (`É`, `Ж`) is not one: its folded form upper-cases back to it, so the case forms already reach it.
+         * Derived from the fold itself, once, so it can never fall out of step with it or with the platform's
+         * case mapping. None of them is ASCII, so none is a `GLOB` metacharacter or a quote.
          */
-        const val UNNORMALIZED_SEARCH_TEXT_GLOB = "*[A-Z\uFF01-\uFF5E]*"
+        val UNNORMALIZED_SEARCH_TEXT_CHARS: String by lazy {
+            buildString {
+                for (code in 0..0xFFFF) {
+                    val c = code.toChar()
+                    if (c.isSurrogate() || c in 'A'..'Z' || c in '\uFF01'..'\uFF5E') continue
+                    val folded = normalizeForSearch(c.toString()).single()
+                    if (folded != c && folded.uppercaseChar() != c) append(c)
+                }
+            }
+        }
+
+        /**
+         * A `GLOB` pattern (no characters to escape, so it is spliced into SQL as a literal) that holds for a
+         * `search_text` not folded by [HtmlText.toSearchText]: one with an ASCII upper-case letter, a full-width
+         * ASCII character (U+FF01–U+FF5E), or one of [UNNORMALIZED_SEARCH_TEXT_CHARS] — a character
+         * [works.merc.keryx.app.core.normalizeForSearch] changes into a letter whose case forms do not give it
+         * back (the Kelvin sign, `ſ`, `ς`, `µ`, `İ`, …), which neither the 2-character body `LIKE` forms nor
+         * FTS5's folding reach. [works.merc.keryx.app.core.normalizeForSearch] is idempotent and leaves none of
+         * them, so a folded value never matches; only an earlier build writes such a value. The search keeps such
+         * a row a candidate whatever its body says (`FtsSearch`), and [rebuildIndex] folds it
+         * ([foldUnnormalizedSearchText]).
+         */
+        val UNNORMALIZED_SEARCH_TEXT_GLOB: String by lazy {
+            "*[A-Z\uFF01-\uFF5E$UNNORMALIZED_SEARCH_TEXT_CHARS]*"
+        }
 
         /** Most pending rows read, converted and written per transaction by [recomputePendingSearchText]. */
         private const val PENDING_BATCH_SIZE = 200
