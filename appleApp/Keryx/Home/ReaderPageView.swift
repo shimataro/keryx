@@ -9,13 +9,22 @@ import UIKit
 /// One reader page: an `ArticleWebView` showing `row`, or — while `row` is `nil` — `header`'s title
 /// and date alone (macOS, a selection whose body is held up past the grace period — see
 /// `HomeViewModel.readerContent`), else a blank themed document on macOS (nothing selected) and just
-/// the reader's background on iOS (a pager page whose body is still loading). Used once by the macOS reader and once per page by the iOS swipe pager
+/// the reader's background on iOS (a pager page whose body is still loading — with the loading
+/// indicator over it while that body is on its way, see `bodyPending`). Used once by the macOS reader and once per page by the iOS swipe pager
 /// (`ArticlePagerView`).
 struct ReaderPageView: View {
     /// The article to render, or `nil` for the blank state.
     let row: ArticleReaderRow?
     /// The article whose header alone to show while `row` is `nil`; only the macOS reader passes one.
     var header: ArticleListRow?
+    /// The article this page is for (the iOS pager's page id), named to the web view while the page has
+    /// no document yet, so the loading indicator knows whose body it waits for.
+    var pageId: String?
+    /// Whether the page's body is still on its way: the macOS reader's `header`
+    /// (`ReaderContent.Header.bodyPending`), or an iOS pager page without its body
+    /// (`readerPageBodyPending`). Keeps the loading indicator up over a document shown without the body
+    /// — or, in the iOS pager, over the page's background while it has no document at all.
+    var bodyPending = false
     /// Identifies the instance `row` came from, so the document is rebuilt only when a new one is
     /// actually published — see `rebuildDocument()`.
     let revision: ObjectIdentifier?
@@ -44,22 +53,59 @@ struct ReaderPageView: View {
     /// Makes a rebuild wait only inside a burst of article switches (J/K held down, rapid clicks),
     /// so the burst builds only the article it stops on while a single click builds at once.
     @State private var rebuildThrottle = ReaderRebuildThrottle()
+    /// Whether this page's document is still parsing after a moment (`ArticleWebView.onLoadingChange`).
+    @State private var isLoading = false
 
     var body: some View {
         ArticleWebView(
             html: document.html,
+            articleId: document.articleId ?? pageId ?? row?.id ?? header?.id,
+            headerHtml: document.headerHtml,
+            // A page without a document yet waits for the body as the page does — and still does while
+            // the body it now has is being built into its first document, so that document keeps the
+            // wait's start. A document says itself whether it stands in for one (an iOS page keeps its
+            // built article when its held copy is dropped, and must not then show the indicator over it).
+            bodyPending: document.html.isEmpty ? (bodyPending || row != nil) : document.bodyPending,
             isDarkTheme: colorScheme == .dark,
             initialScrollFraction: initialScrollFraction,
-            onScroll: onScroll
+            onScroll: onScroll,
+            onLoadingChange: { isLoading = $0 }
         )
             #if os(iOS)
             // Shows through the WebView until its first document paints (see `ArticleWebView`).
             .background(.background)
             #endif
+            // The loading indicator, laid over the page so nothing moves when it comes and goes. Each
+            // page has its own, so in the iOS pager only the page on screen shows its state.
+            .overlay(alignment: .top) {
+                if isLoading {
+                    loadingIndicator
+                        .accessibilityLabel(L("article_loading"))
+                }
+            }
             .task(id: documentKey) {
                 await rebuildDocument()
             }
     }
+
+    /// The platform's own loading indicator. macOS: a linear bar along the reader's top edge. iOS: a
+    /// spinner near the top centre, just below the toolbar — iOS's indeterminate linear
+    /// `ProgressView` does not animate (it draws a static track nobody reads as loading).
+    @ViewBuilder
+    private var loadingIndicator: some View {
+        #if os(iOS)
+        ProgressView()
+            .padding(.top, Self.loadingSpinnerTopPadding)
+        #else
+        ProgressView()
+            .progressViewStyle(.linear)
+        #endif
+    }
+
+    #if os(iOS)
+    /// The spinner's gap below the reader's top edge (the toolbar's bottom).
+    private static let loadingSpinnerTopPadding: CGFloat = 16
+    #endif
 
     /// What the document depends on. The article is keyed by instance identity rather than by
     /// content: a new instance only arrives when `HomeViewModel` actually publishes one, and an
@@ -70,7 +116,8 @@ struct ReaderPageView: View {
             feedName: feedName,
             feedFaviconUrl: feedFaviconUrl,
             colorScheme: colorScheme,
-            fontScale: readerFontScale
+            fontScale: readerFontScale,
+            bodyPending: bodyPending
         )
     }
 
@@ -111,18 +158,23 @@ struct ReaderPageView: View {
         guard let row else {
             guard let header else { return ReaderDocumentInputs(theme: theme, content: .placeholder) }
             return ReaderDocumentInputs(theme: theme, content: .header(documentHeader(
-                title: header.title, author: nil, publishedAt: header.published_at, url: header.url
-            )))
+                articleId: header.id, title: header.title, author: nil, publishedAt: header.published_at, url: header.url
+            ), bodyPending: bodyPending))
         }
-        let header = documentHeader(title: row.title, author: row.author, publishedAt: row.published_at, url: row.url)
+        let header = documentHeader(
+            articleId: row.id, title: row.title, author: row.author, publishedAt: row.published_at, url: row.url
+        )
         return ReaderDocumentInputs(
             theme: theme,
             content: .article(header, row: row, noContentMessage: L("article_no_content"))
         )
     }
 
-    private func documentHeader(title: String, author: String?, publishedAt: KotlinLong?, url: String) -> ReaderDocumentInputs.Header {
+    private func documentHeader(
+        articleId: String, title: String, author: String?, publishedAt: KotlinLong?, url: String
+    ) -> ReaderDocumentInputs.Header {
         ReaderDocumentInputs.Header(
+            articleId: articleId,
             title: title.isEmpty ? L("article_no_title") : title,
             meta: FormattingKt.articleMetaText(author: author, publishedAt: publishedAt, feedName: feedName),
             metaIconUrl: feedFaviconUrl,

@@ -407,6 +407,22 @@ const val WINDOW_MIN_WIDTH = 920
  */
 const val READER_HEADER_FIRST_GRACE_MS = 50L
 
+/**
+ * How long the article reader's document may take to parse before the reader shows its loading
+ * indicator — see `presentation/article/ReaderLoadingIndicator`. Short enough that a slow network
+ * gets visible feedback, long enough that an ordinary load never flashes the bar.
+ */
+const val READER_LOADING_INDICATOR_DELAY_MS = 300L
+
+/**
+ * How long the article reader waits for an article's header-only document to paint before it loads
+ * the full document anyway — see `presentation/article/ReaderHeaderBeforeBody`. The header has no
+ * feed content, so it normally paints within a few frames; this only bounds a header that never
+ * reports (a lost load, a stalled web view, a view that went out of sight, where no animation frame
+ * runs), so the article itself is never held back for long.
+ */
+const val READER_HEADER_PAINT_TIMEOUT_MS = 2_000L
+
 /** Debounce for re-running search as the user types, so every keystroke doesn't trigger an FTS query. */
 const val SEARCH_DEBOUNCE_MS = 250L
 

@@ -45,6 +45,11 @@ and lose more than the access itself is worth. The accesses that are, today:
   (`ReaderContent.Header`) without its body, so the article list, the toolbar and the reader all stay
   on the selection, and choosing it again retries the lookup. Propagating it would end the app on
   Android and Apple, and on desktop leave the previous article in the reader under the new selection.
+- The reader pager's body lookup for a page (`ArticleContentCache.request`), which loads the bodies of the
+  pages either side of the one on screen. A failure — the lookup's connection waited out the whole
+  `busy_timeout`, say — leaves that page without its body, and the next request for it (the page shown
+  again, the selection moving) retries the lookup. Propagating it would escape the lookup's coroutine and
+  end the app on Android and Apple.
 - The launch-time restore of the previously selected article (`HomeViewModel`'s construction). A failure
   restores no article, as if none had been saved. A selection whose body lookup failed is saved for the
   next launch too, so a lookup that fails every time (a row too large for Android's `CursorWindow`, say)

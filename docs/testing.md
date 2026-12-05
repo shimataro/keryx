@@ -251,7 +251,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - the feed-list drag-and-drop rewrite (`parseFeedListDragSourceKey` in `HomeCommonTest.kt` for the pure key-parsing logic; `FeedListDragTest.kt` for the real end-to-end gesture via `performMouseInput`/`performKeyInput` against actual rendered composables — dragging a feed above another and asserting the persisted order, the sub-threshold-move-still-selects case, dropping onto a folder header / a tag row, a right-click landing mid-drag not opening the context menu or aborting the drag, the ghost overlay's appear/disappear lifecycle, Escape-cancel, folder-onto-folder reordering, and a drag pushed out past the pane's horizontal bounds never resolving to a valid target or applying a drop even when it lines up with a row's height)
 - the feed list's in-row rename editor (`InlineRenameValidationTest` in `commonTest` for the shared blank-is-not-an-error validation rule and `toInlineEditTarget` in `HomeCommonTest.kt`; `FeedListInlineRenameTest.kt` for the real end-to-end flow against rendered composables — F2 opening the editor and Enter committing, Escape and the "×" icon cancelling, blur committing a valid name, a duplicate folder name blocking Enter and reverting silently on blur, a blank folder name simply not committing, a blank feed title resetting `custom_title` with the feed's own title shown as the placeholder, renaming a tag leaving its color alone, the tag color dot's popover applying a color immediately both outside and during a rename, and the Feed-menu `RenameFeed` command opening the editor for the current selection)
 - the metadata lines that pair a name with a timestamp (`ArticleRowMetadataTest`: a long feed title ellipsizes without eating the article card's timestamp, which stays at its full width pinned to the trailing edge; `ArticleMetaTextTest`: `articleMetaText`'s join of author and timestamp and its dropping of a null or blank author so no leading separator dangles)
-- the article reader's native WebView (`ArticleWebViewHtmlTest` for `extractLinks` and the three document builders `wrapArticleHtml`/`articleNoContentHtml`/`articlePlaceholderHtml` — including every document sharing one `<style>` block and painting the theme's colors/font scale so none of them can flash a default page, the shared document's `color-scheme` declaration choosing light/dark from `ArticleHtmlTheme.surface`'s relative luminance rather than a raw channel value (with the boundary pinned on both sides, applying to the placeholder too), and no `::-webkit-scrollbar`/`scrollbar-width`/`scrollbar-color` rule ever being emitted; `ArticleDetailLoadGuardTest` for `shouldLoadArticleHtml`'s reload decision, keyed on the rendered document string rather than an article id since the placeholder/no-content states share the WebView with real articles; `ArticleDetailPaneTest` for the reader staying composed and its measured bounds staying fixed across a selection change, plus the toolbar's disabled-rather-than-hidden treatment when nothing is selected or the selected article has no URL)
+- the article reader's native WebView (`ArticleWebViewHtmlTest` for `extractLinks` and the three document builders `wrapArticleHtml`/`articleNoContentHtml`/`articlePlaceholderHtml` — including every document sharing one `<style>` block and painting the theme's colors/font scale so none of them can flash a default page, the shared document's `color-scheme` declaration choosing light/dark from `ArticleHtmlTheme.surface`'s relative luminance rather than a raw channel value (with the boundary pinned on both sides, applying to the placeholder too), and no `::-webkit-scrollbar`/`scrollbar-width`/`scrollbar-color` rule ever being emitted; `ArticleDetailLoadGuardTest` for `shouldLoadArticleHtml`'s reload decision, keyed on the rendered document string rather than an article id since the placeholder/no-content states share the WebView with real articles, and for `newReaderWebViewState` handing the library no document of its own, so the reader's push is each document's only load; `ReaderWebViewReadinessTest` (desktopTest) for desktop's `isReaderWebViewReady`; `ArticleDetailPaneTest` for the reader staying composed and its measured bounds staying fixed across a selection change, plus the toolbar's disabled-rather-than-hidden treatment when nothing is selected or the selected article has no URL)
 - the Android scroll indicator's pure thumb-fraction math (`ScrollIndicatorGeometryTest`: `scrollIndicatorLengthFraction`/`scrollIndicatorStartFraction` for the top/bottom/clamped-minimum-length invariants and the `Int.MAX_VALUE` "not measured yet" sentinel `ScrollIndicatorState` documents, plus `minLengthFraction`'s track-length guard) and the composable itself (`ScrollIndicatorOverlayTest`: hidden-until-scrolling then visible, the fade effect following a `ScrollableState` swap made mid-composition, and adding no node that carries semantics properties of its own — the fade-*out* timing and touch-input behavior can only be confirmed on a device or emulator, see the manual-QA section below)
 - AppFont (Pango font-description parsing for the Linux UI font)
 - custom URI scheme registration (`UriSchemeRegistration`'s per-OS dispatch and packaged-launcher gate, `LinuxUriSchemeRegistrar`'s desktop-entry generation including the `%u` field code, non-destructive `mimeapps.list` merge, and idempotency)
@@ -1476,6 +1476,48 @@ body is several screens long and contains images:
   not crash, and the article is shown again at the position it was at.
 - With TalkBack on, repeat the first step, then scroll the restored article with TalkBack's two-finger swipe
   before its images finish loading: the page is not pulled back to the restored position.
+
+### The reader's loading indicator
+
+`ReaderLoadingIndicatorTest` (`:shared`) covers the rule, `ReaderLoadingBarTest` and
+`ArticleDetailPaneTest` the Compose side, and `ReaderLoadingProgressTests` (`KeryxTests`) which
+messages the SwiftUI reader accepts; the network itself needs a manual check. Throttle the network
+(Network Link Conditioner on a Mac, the emulator's network speed setting on Android) and open an article:
+
+- After a moment a thin bar appears along the bottom edge of the reader's toolbar (Android, Windows,
+  Linux) or the top edge of the reader (macOS), or a spinning indicator near the top centre of the reader
+  just below its toolbar (iOS), and goes once the text shows, even while images are still arriving. Nothing in the reader or the toolbar moves when it comes and goes.
+- Without throttling, opening articles shows no bar at all.
+- Switch quickly from a slow article to another: the bar follows the new article; on Android and iOS,
+  swiping to a neighbour that has already loaded shows no bar.
+- With TalkBack or VoiceOver, the bar is read as "Loading article" when focused, and nothing is
+  announced when it appears.
+
+### The reader shows the header before the body
+
+`ReaderHeaderBeforeBodyTest` (`:shared`) covers when the header goes first, `ReaderHeaderPushTest`,
+`ReaderDocumentTest` and `ArticleDetailPaneTest` the Compose side's order of pushes and its fallbacks,
+and `ReaderHeaderStageTests` (`KeryxTests`) which signals end the SwiftUI reader's header stage — the
+header's paint, never its parse, a stale paint after an article switch, the timeout when no paint
+comes, and a view out of sight loading its document directly; `ArticleWebViewHtmlTest` covers the
+shared paint script and header-only document. Whether the engine paints the header and keeps it
+painted needs a manual check. Serve a feed (a local server will do) whose
+item's body starts with `<script src="…/slow.js"></script>`, a script the server answers only after
+several seconds, and open it on each platform — macOS and iOS (WebKit) above all:
+
+- Switching to that article from another one shows its title, feed name and date at once, while the
+  loading indicator stays up; the body follows once the script has run. The header stays on screen for
+  the whole wait; a reader that goes blank means the full document was loaded before the header had
+  painted.
+- Switch to another article while the slow one's header is showing: the other article shows, and the
+  slow one's body never replaces it.
+- Change the theme (or text size) while an ordinary article is on screen: it redraws in place, with no
+  header-only step.
+- On Android and iOS, swipe to a neighbour the reader has kept ready: it already shows its whole
+  article (a view out of sight loads its document directly, with no header stage), and swiping back
+  keeps the previous article's scroll position.
+- With a reading position restored after the process was killed in the background (see "(Android)
+  Restoring the reader after the process dies" above), the article comes back at that position, not at the top.
 
 ### (iOS) The sidebar
 

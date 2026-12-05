@@ -148,6 +148,7 @@
     <string name="article_open_in_browser">ブラウザーで開く</string>
     <string name="article_star">スター</string>
     <string name="article_unstar">スターを外す</string>
+    <string name="article_loading">記事を読み込み中</string>
     <string name="article_no_content">本文がありません</string>
     <string name="article_no_title">タイトルなし</string>
     <!-- Article states announced by screen readers on an article-list row. -->

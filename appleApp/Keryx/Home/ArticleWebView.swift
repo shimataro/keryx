@@ -9,9 +9,24 @@ import WebKit
 /// embed's own navigation inside an iframe loads in place (see `ReaderNavigationGate`). A click a
 /// script synthesizes is cancelled in the page (`syntheticClickGuard`). The page reports its scroll
 /// position (`scrollReporter`), so a document loaded again after WebContent died returns to where the
-/// user was (`ReaderScrollRestoration`, the rule `:shared` holds for both UIs).
+/// user was (`ReaderScrollRestoration`, the rule `:shared` holds for both UIs). The page also reports
+/// when its document has parsed (`parseReporter`), which drives the reader's loading indicator
+/// (`ReaderLoadingProgress`), and when it has painted, which, when the view switches to another
+/// article, ends the load of that article's header alone ahead of its full document
+/// (`ReaderHeaderStage`).
 struct ArticleWebView {
     let html: String
+    /// The article `html` shows, or nil for none.
+    var articleId: String?
+    /// That article's header alone, given only when `html` has a body: switching to another article
+    /// loads it first and `html` once it has painted (`ReaderHeaderBeforeBody`, `:shared`), so the
+    /// title shows even while the feed body holds WebKit's first paint back.
+    var headerHtml: String?
+    /// Whether `html` stands in for its article's body still on its way (a header alone) — or, while
+    /// `html` is empty (an iOS pager page with no document yet), whether `articleId`'s body is still on
+    /// its way. The loading indicator then stays up (`ReaderLoadingIndicator`, `:shared`) until the
+    /// body's document, of the same article, takes over its start time, or this turns false.
+    var bodyPending = false
     /// The in-app theme, which picks the iOS scroll indicator (see `ReaderScrollIndicator`).
     let isDarkTheme: Bool
     /// Where to scroll the first document this view loads once it has finished loading (a position
@@ -19,6 +34,9 @@ struct ArticleWebView {
     var initialScrollFraction: Double?
     /// Told each position the user scrolls the document to, as a fraction of its scrollable height.
     var onScroll: ((Double) -> Void)?
+    /// Told whenever the loading indicator should appear or go (`ReaderLoadingIndicator`, `:shared`):
+    /// the document has not parsed yet and has been loading for a moment.
+    var onLoadingChange: ((Bool) -> Void)?
 
     @MainActor
     func makeCoordinator() -> Coordinator {
@@ -29,11 +47,19 @@ struct ArticleWebView {
     private func configure(_ webView: WKWebView, coordinator: Coordinator) {
         webView.navigationDelegate = coordinator
         coordinator.onScroll = onScroll
-        // An empty document is `ReaderDocument.empty`, held only until the first real one is built.
-        guard !html.isEmpty else { return }
+        coordinator.onLoadingChange = onLoadingChange
+        // An empty document is `ReaderDocument.empty`, held until the first real one is built — for an
+        // iOS pager page, until its body arrives, which the indicator meanwhile waits for.
+        guard !html.isEmpty else {
+            coordinator.awaitBody(of: articleId, bodyPending: bodyPending)
+            return
+        }
         // SwiftUI calls update on every re-evaluation; reloading an unchanged document would reset
-        // the scroll position.
-        guard html != coordinator.loadedHtml else { return }
+        // the scroll position. Only whether it waits for its body may have changed.
+        guard html != coordinator.loadedHtml else {
+            coordinator.documentBodyPendingChanged(bodyPending)
+            return
+        }
         coordinator.reloadedHtml = nil
         coordinator.recovery.documentReplaced()
         let key = Self.documentKey(html)
@@ -43,8 +69,7 @@ struct ArticleWebView {
                 restored: initialScrollFraction.map { SavedReaderScroll(documentKey: key, fraction: $0) }
             )
         }
-        coordinator.scrollRestoration.documentReplaced(key: key)
-        coordinator.load(html, in: webView, isNewDocument: true)
+        coordinator.show(html, key: key, articleId: articleId, bodyPending: bodyPending, header: headerHtml, in: webView)
     }
 
     /// The key `ReaderScrollRestoration` tells documents apart by — compared only within this process.
@@ -145,14 +170,90 @@ struct ArticleWebView {
         in: .defaultClient
     )
 
+    /// The name the page posts its "document parsed" and "document painted" messages under
+    /// (`parseReporter`).
+    private static let parseMessageName = "keryxReaderParsed"
+
+    /// The kinds of message `parseReporter` posts — the one definition its script and
+    /// `Coordinator.didReceiveParseMessage` both use.
+    fileprivate enum ParseMessageKind: String {
+        /// The document has parsed (`DOMContentLoaded`): what the loading indicator waits for.
+        case parsed
+        /// The document has painted (parsed, then two animation frames): what ends a header stage.
+        case painted
+    }
+
+    /// `parseReporter`'s "painted" half: the one definition of "painted" (`readerAfterPaintScript`,
+    /// `:shared`), which the Compose reader's header-only document runs too.
+    private static let paintReporterSource = ArticleWebViewHtmlKt.readerAfterPaintScript(
+        callback: "window.webkit.messageHandlers.\(parseMessageName).postMessage('\(ParseMessageKind.painted.rawValue)')"
+    )
+
+    /// Tells `Coordinator` once the main frame's document has parsed (`DOMContentLoaded`, or at once
+    /// if it is already past `loading`) — images may still be loading, which the loading indicator
+    /// deliberately does not wait for — and once it has painted (`readerAfterPaintScript`, `:shared`:
+    /// two animation frames after that), which a header loaded ahead of its article's document waits
+    /// for, since WebKit keeps the last painted page on screen until the next document paints. No
+    /// animation frame runs while the view is out of sight, so a page that is not seen reports no
+    /// paint until it is. It runs in every document the view shows, the previous one included, so
+    /// `ReaderLoadingProgress` and `ReaderHeaderStage` decide which message is the current document's.
+    /// Its handler is in the same content world, so the page's own scripts cannot post to it; the
+    /// document's CSP does not apply to a user script.
+    @MainActor
+    private static let parseReporter = WKUserScript(
+        source: """
+            (() => {
+              const post = () => window.webkit.messageHandlers.\(parseMessageName).postMessage('\(ParseMessageKind.parsed.rawValue)');
+              if (document.readyState !== 'loading') {
+                post();
+              } else {
+                document.addEventListener('DOMContentLoaded', post, { once: true });
+              }
+            })();
+            \(paintReporterSource)
+            """,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true,
+        in: .defaultClient
+    )
+
     @MainActor
     private static func installUserScripts(on webView: WKWebView, coordinator: Coordinator) {
         let controller = webView.configuration.userContentController
         controller.addUserScript(syntheticClickGuard)
         controller.addUserScript(scrollReporter)
-        // The controller retains its handlers for as long as the view lives; the weak proxy keeps it
+        controller.addUserScript(parseReporter)
+        // The controller retains its handlers for as long as the view lives; the weak proxies keep it
         // from also keeping the coordinator alive.
         controller.add(ScrollMessageProxy(coordinator), contentWorld: .defaultClient, name: scrollMessageName)
+        controller.add(ParseMessageProxy(coordinator), contentWorld: .defaultClient, name: parseMessageName)
+    }
+
+    /// Removes the handlers `installUserScripts` added, and stops the coordinator's pending work, when
+    /// SwiftUI tears the view down.
+    @MainActor
+    private static func uninstall(from webView: WKWebView, coordinator: Coordinator) {
+        let controller = webView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: scrollMessageName, contentWorld: .defaultClient)
+        controller.removeScriptMessageHandler(forName: parseMessageName, contentWorld: .defaultClient)
+        coordinator.tearDown()
+    }
+
+    /// Forwards the page's "document parsed" / "document painted" messages to the coordinator without
+    /// retaining it.
+    @MainActor
+    private final class ParseMessageProxy: NSObject, WKScriptMessageHandler {
+        private weak var coordinator: Coordinator?
+
+        init(_ coordinator: Coordinator) {
+            self.coordinator = coordinator
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame,
+                  let kind = (message.body as? String).flatMap(ParseMessageKind.init(rawValue:)) else { return }
+            coordinator?.didReceiveParseMessage(kind)
+        }
     }
 
     /// Forwards the page's scroll messages to the coordinator without retaining it.
@@ -177,11 +278,40 @@ struct ArticleWebView {
         /// Tracks the document's own load until it commits, and decides when a load lost to another
         /// top-level navigation is loaded again — see `ReaderDocumentLoad` (`:shared`).
         let documentLoad = ReaderDocumentLoad()
+        /// Which document's "parsed" messages count, and when the loading indicator shows — see
+        /// `ReaderLoadingProgress`.
+        let loadingProgress = ReaderLoadingProgress()
+        /// Whether the article's header is loading ahead of its full document, and which signals end
+        /// that — see `ReaderHeaderStage`.
+        let headerStage = ReaderHeaderStage()
+        /// Ends a header stage whose header has not painted within `READER_HEADER_PAINT_TIMEOUT_MS`.
+        private var headerTimer: Task<Void, Never>?
+        var onLoadingChange: ((Bool) -> Void)?
+        /// The visibility last told to `onLoadingChange`.
+        private var publishedLoading = false
+        /// Shows the indicator once its delay has passed; replaced on every change.
+        private var loadingTimer: Task<Void, Never>?
+        /// The current document's own navigation once it has committed, so its `didFinish` / `didFail`
+        /// can end the indicator too (a page that keeps `DOMContentLoaded` from reaching the
+        /// listener still finishes loading).
+        private var committedNavigation: WKNavigation?
         /// The reload of a lost document load already on its way (`reloadIfDocumentLoadLost`), if any.
         /// Any `load` cancels it: whatever that load starts replaces the document it would have reloaded.
         private var pendingReload: Task<Void, Never>?
         var scrollRestoration = ReaderScrollRestoration(restored: nil)
-        var loadedHtml: String?
+        /// The document the view was last given — the article's own, even while its header loads first.
+        private(set) var loadedHtml: String?
+        /// `loadedHtml`'s `ReaderScrollRestoration` key.
+        private var loadedKey: String?
+        /// The article `loadedHtml` shows, and whether it stands in for that article's body still on its
+        /// way — what a reload of it tells the loading indicator again.
+        private var loadedArticleId: String?
+        private var loadedBodyPending = false
+        /// The article whose body the view waits for with no document loaded yet (`awaitBody`), if any.
+        private var awaitingBodyOf: String?
+        /// The document actually loading or on screen: the header during a header stage, else
+        /// `loadedHtml`. What a lost load or a foreign commit loads again.
+        private var loadingHtml: String?
         var onScroll: ((Double) -> Void)?
         /// The document `load` last retried after a foreign commit replaced it, so a page that keeps
         /// replacing itself is retried once rather than forever.
@@ -205,12 +335,70 @@ struct ArticleWebView {
             )
         }
 
-        /// Loads `html` as the reader's document. The gate cannot tell a previous article's script
-        /// navigating to `about:blank` from this load while it is in flight, so `didCommit` reloads
-        /// the document if such a navigation replaced it.
+        /// Shows `html`, the document of `articleId` (nil for none), as a new document (a new article,
+        /// theme or size). For a switch to another article, `header` — the same article's header
+        /// alone, given only when `html` has a body — is loaded first, and `html` once that header has
+        /// painted or the reader stops waiting for it (`ReaderHeaderStage`); otherwise `html` loads
+        /// directly. The loading indicator covers `html` from here, through the header.
+        func show(
+            _ html: String, key: String, articleId: String?, bodyPending: Bool, header: String?, in webView: WKWebView
+        ) {
+            loadedHtml = html
+            loadedKey = key
+            loadedArticleId = articleId
+            loadedBodyPending = bodyPending
+            awaitingBodyOf = nil
+            headerTimer?.cancel()
+            headerTimer = nil
+            // A wait for this same article's body (a header, or no document at all) hands over its start.
+            loadingProgress.documentRequested(nowMillis: Self.nowMillis(), articleId: articleId, bodyPending: bodyPending)
+            // A view out of the window (an iOS pager neighbour kept or built off screen) runs no
+            // animation frame, so its header would never paint: it loads the document directly.
+            if headerStage.documentRequested(articleId: articleId, hasBody: header != nil, onScreen: webView.window != nil),
+               let header, let token = headerStage.token {
+                load(header, in: webView, isNewDocument: true)
+                startHeaderTimer(token: token)
+            } else {
+                loadDocument(in: webView)
+            }
+        }
+
+        /// Loads `loadedHtml` itself, as a new document: its scroll position (`ReaderScrollRestoration`)
+        /// starts here, never at a header loaded ahead of it.
+        private func loadDocument(in webView: WKWebView) {
+            headerTimer?.cancel()
+            headerTimer = nil
+            guard let html = loadedHtml, let key = loadedKey else { return }
+            scrollRestoration.documentReplaced(key: key)
+            load(html, in: webView, isNewDocument: true)
+        }
+
+        /// Gives the header of `token` `READER_HEADER_PAINT_TIMEOUT_MS` to report that it has painted —
+        /// what ends the stage for a header that never does (a lost load, a view that left the window).
+        private func startHeaderTimer(token: Int64) {
+            headerTimer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(ConstantsKt.READER_HEADER_PAINT_TIMEOUT_MS))
+                guard let self, !Task.isCancelled else { return }
+                headerTimer = nil
+                stopWaitingForHeader(token: token)
+            }
+        }
+
+        /// The reader stops waiting for the header of `token` (it did not paint in time, or its load
+        /// was given up on): the document follows, unless that stage already ended or a newer document
+        /// was given since.
+        private func stopWaitingForHeader(token: Int64) {
+            guard headerStage.stopWaiting(token: token), let webView else { return }
+            loadDocument(in: webView)
+        }
+
+        /// Loads `html` into the view: the header of a header stage, or the reader's document. The gate
+        /// cannot tell a previous article's script navigating to `about:blank` from this load while it
+        /// is in flight, so `didCommit` reloads the document if such a navigation replaced it.
         ///
-        /// - Parameter isNewDocument: Whether `html` replaces the document (a new article, theme or
-        ///   size), rather than loading the same one again (a retry or a recovery).
+        /// - Parameter isNewDocument: Whether `html` is a document not loaded before (a header, or the
+        ///   document after it, a new article, theme or size), rather than the same one loaded again
+        ///   (a retry or a recovery).
         func load(_ html: String, in webView: WKWebView, isNewDocument: Bool = false) {
             // A reload scheduled for the previous document must not hold back this one's own recovery.
             pendingReload?.cancel()
@@ -220,24 +408,102 @@ struct ArticleWebView {
             } else {
                 documentLoad.retryStarted()
             }
-            loadedHtml = html
+            // Until this load commits, the page on screen is not its document.
+            loadingProgress.loadStarted()
+            if headerStage.isLoadingHeader {
+                headerStage.loadStarted()
+            }
+            committedNavigation = nil
+            loadingHtml = html
             self.webView = webView
             gate.beginDocumentLoad()
             documentNavigation = webView.loadHTMLString(html, baseURL: ReaderNavigationGate.documentBaseURL)
             // No navigation was started, so nothing will ever end the wait.
-            if documentNavigation == nil { gate.endDocumentLoad() }
+            if documentNavigation == nil {
+                gate.endDocumentLoad()
+                if let token = headerStage.token {
+                    // The header will not come: the document must not wait for it.
+                    stopWaitingForHeader(token: token)
+                    return
+                }
+                loadingProgress.documentAbandoned()
+            }
+            updateLoadingIndicator()
+        }
+
+        /// Loads the held document again into a view WebContent left blank: the indicator starts
+        /// over, since nothing of the document is on screen.
+        ///
+        /// - Parameter isNewDocument: Whether the document never started loading before (a header was
+        ///   loading ahead of it when WebContent died), so it gets a load budget of its own.
+        private func reloadBlankView(_ html: String, in webView: WKWebView, isNewDocument: Bool = false) {
+            loadingProgress.documentRequested(
+                nowMillis: Self.nowMillis(), articleId: loadedArticleId, bodyPending: loadedBodyPending
+            )
+            load(html, in: webView, isNewDocument: isNewDocument)
+        }
+
+        /// The view has no document yet (an iOS pager page whose body has not arrived): while
+        /// `articleId`'s body is on its way the loading indicator counts it as loading, so it shows after
+        /// its delay over the page's background, and the body's document, of the same article, keeps that
+        /// start. Once the body is known not to come, no document will be parsed, so the wait is
+        /// abandoned and the indicator goes.
+        func awaitBody(of articleId: String?, bodyPending: Bool) {
+            // Only before any document: one already loaded stays on screen and says itself what it waits for.
+            guard loadedHtml == nil else { return }
+            if bodyPending, let articleId {
+                guard awaitingBodyOf != articleId else { return }
+                awaitingBodyOf = articleId
+                loadingProgress.documentRequested(nowMillis: Self.nowMillis(), articleId: articleId, bodyPending: true)
+                updateLoadingIndicator()
+            } else if awaitingBodyOf != nil {
+                awaitingBodyOf = nil
+                loadingProgress.documentAbandoned()
+                updateLoadingIndicator()
+            }
+        }
+
+        /// Whether the loaded document still waits for its article's body changed, the document itself
+        /// unchanged (its lookup failed, or the article was chosen again): the indicator is told.
+        func documentBodyPendingChanged(_ bodyPending: Bool) {
+            guard loadedHtml != nil, bodyPending != loadedBodyPending else { return }
+            loadedBodyPending = bodyPending
+            loadingProgress.bodyPendingChanged(bodyPending, nowMillis: Self.nowMillis())
+            updateLoadingIndicator()
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-            if navigation !== documentNavigation, let html = loadedHtml, reloadedHtml != html {
+            if navigation !== documentNavigation, let html = loadingHtml, reloadedHtml != html {
                 // Something other than our document committed (a script's `about:blank` slipped
                 // through while the load was in flight), so the article is gone: put it back.
                 reloadedHtml = html
                 load(html, in: webView)
                 return
             }
-            if navigation === documentNavigation { documentLoad.documentConfirmed() }
+            if navigation === documentNavigation {
+                documentLoad.documentConfirmed()
+                // From here on the page on screen is this load's document, so its messages count — a
+                // header's "painted" for its stage, never anything of the header's for the indicator.
+                if headerStage.isLoadingHeader {
+                    headerStage.headerCommitted()
+                } else {
+                    loadingProgress.documentCommitted()
+                }
+                committedNavigation = navigation
+            }
             endDocumentLoad(of: navigation)
+        }
+
+        /// A committed document that stopped loading will not report anything more.
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            guard let navigation, navigation === committedNavigation else { return }
+            if let token = headerStage.token {
+                // A header that stopped loading reports nothing more: the document must not wait for it.
+                stopWaitingForHeader(token: token)
+                return
+            }
+            loadingProgress.documentAbandoned()
+            updateLoadingIndicator()
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -254,13 +520,32 @@ struct ArticleWebView {
         /// again (outside the navigation callback) while `documentLoad` allows it.
         /// Refusals arrive in bursts (a page retrying its navigation); one reload answers them all.
         private func reloadIfDocumentLoadLost(in webView: WKWebView) {
-            guard pendingReload == nil, documentLoad.documentMayBeLost(), let html = loadedHtml else { return }
+            guard pendingReload == nil else { return }
+            let wasPending = documentLoad.isPending
+            guard documentLoad.documentMayBeLost() else {
+                guard wasPending else { return }
+                if let token = headerStage.token {
+                    // The header's reload budget is spent: the document must not wait for it. Loaded
+                    // outside the navigation callback, like a reload.
+                    pendingReload = Task { @MainActor [weak self] in
+                        guard let self, !Task.isCancelled else { return }
+                        pendingReload = nil
+                        stopWaitingForHeader(token: token)
+                    }
+                    return
+                }
+                // The reload budget is spent: the reader stops waiting, and so does the indicator.
+                loadingProgress.documentAbandoned()
+                updateLoadingIndicator()
+                return
+            }
+            guard let html = loadingHtml else { return }
             pendingReload = Task { @MainActor [weak self, weak webView] in
                 // Cancelled by a later `load`, which may already have scheduled a reload of its own.
                 guard let self, !Task.isCancelled else { return }
                 pendingReload = nil
                 // The load may have committed after all since this was scheduled: leave it alone.
-                guard let webView, documentLoad.isPending, loadedHtml == html else { return }
+                guard let webView, documentLoad.isPending, loadingHtml == html else { return }
                 load(html, in: webView)
             }
         }
@@ -283,15 +568,25 @@ struct ArticleWebView {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             abandonDocumentLoad()
             reloadedHtml = nil
+            // A header loading ahead of the document went with the page: what comes back is the
+            // document itself, which therefore starts its scroll position here.
+            var headerEnded = false
+            if let token = headerStage.token, headerStage.stopWaiting(token: token) {
+                headerEnded = true
+                headerTimer?.cancel()
+                headerTimer = nil
+                if let loadedKey { scrollRestoration.documentReplaced(key: loadedKey) }
+            }
             guard let html = loadedHtml else { return }
             switch recovery.processTerminated() {
             case .reload:
                 scrollRestoration.reloadStarted()
-                load(html, in: webView)
+                reloadBlankView(html, in: webView, isNewDocument: headerEnded)
             case .giveUp:
                 // It went down again after its one reload: stop here. `loadedHtml` is kept, so an
                 // update with the same document still skips it; `appDidBecomeActive` tries once more.
-                break
+                loadingProgress.documentAbandoned()
+                updateLoadingIndicator()
             }
         }
 
@@ -300,7 +595,56 @@ struct ArticleWebView {
         @objc private func appDidBecomeActive() {
             guard recovery.appBecameActive(), let html = loadedHtml, let webView else { return }
             scrollRestoration.reloadStarted()
-            load(html, in: webView)
+            reloadBlankView(html, in: webView)
+        }
+
+        /// Handles a message from `parseReporter`.
+        fileprivate func didReceiveParseMessage(_ kind: ParseMessageKind) {
+            if headerStage.isLoadingHeader {
+                // Only the header's paint ends its stage (its parse alone would load the document before
+                // WebKit ever painted the header), and nothing of the header's is the indicator's signal.
+                // The stage accepts it only from the current header, after its commit: a paint of a
+                // header no longer current (another article was selected since) loads nothing.
+                guard kind == .painted, headerStage.headerPainted(), let webView else { return }
+                loadDocument(in: webView)
+                return
+            }
+            guard kind == .parsed, loadingProgress.documentParsed() else { return }
+            updateLoadingIndicator()
+        }
+
+        /// Tells `onLoadingChange` the indicator's visibility now, and schedules the check that shows
+        /// it once its delay has passed. Told on the next main-actor turn: a load starts inside
+        /// SwiftUI's view update, which must not change view state.
+        private func updateLoadingIndicator() {
+            loadingTimer?.cancel()
+            loadingTimer = nil
+            Task { @MainActor [weak self] in self?.publishLoading() }
+            guard let wait = loadingProgress.millisUntilVisible(nowMillis: Self.nowMillis()), wait > 0 else { return }
+            loadingTimer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled else { return }
+                // Checks again rather than assuming it is due: a sleep may end a little early.
+                self?.updateLoadingIndicator()
+            }
+        }
+
+        private func publishLoading() {
+            let visible = loadingProgress.isVisible(nowMillis: Self.nowMillis())
+            guard visible != publishedLoading else { return }
+            publishedLoading = visible
+            onLoadingChange?(visible)
+        }
+
+        /// Stops the work still scheduled for a view SwiftUI has torn down.
+        func tearDown() {
+            loadingTimer?.cancel()
+            loadingTimer = nil
+            headerTimer?.cancel()
+            headerTimer = nil
+            pendingReload?.cancel()
+            pendingReload = nil
+            onLoadingChange = nil
         }
 
         /// A document loaded to restore a position (`ReaderScrollRestoration`) is scrolled there once
@@ -308,6 +652,21 @@ struct ArticleWebView {
         /// While VoiceOver runs it is applied once only: its scrolling inside the page cannot be told
         /// apart from the reader's own, so re-applying on growth could pull the page back from it.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard let navigation, navigation === committedNavigation else {
+                // Not the current load's own document — a header whose document has started loading
+                // since, say: nothing to report, and no position to restore on it.
+                return
+            }
+            if headerStage.isLoadingHeader {
+                // A header that has loaded has not necessarily painted (no animation frame runs while
+                // the view is out of sight): its stage ends on its paint or the timeout, not here.
+                return
+            }
+            // The document has loaded, so it has certainly parsed — a fallback for a `DOMContentLoaded`
+            // the page kept from reaching `parseReporter`.
+            if loadingProgress.documentParsed() {
+                updateLoadingIndicator()
+            }
             guard let fraction = scrollRestoration.documentFinished(
                 nowMillis: Self.nowMillis(), reapplyOnGrowth: !Self.isVoiceOverRunning
             ) else { return }
@@ -389,6 +748,10 @@ extension ArticleWebView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         configure(webView, coordinator: context.coordinator)
     }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        uninstall(from: webView, coordinator: coordinator)
+    }
 }
 #else
 extension ArticleWebView: UIViewRepresentable {
@@ -410,6 +773,10 @@ extension ArticleWebView: UIViewRepresentable {
         case .light: .white
         }
         configure(webView, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        uninstall(from: webView, coordinator: coordinator)
     }
 }
 

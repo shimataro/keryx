@@ -17,6 +17,8 @@ struct ReaderThemeColors: Sendable {
 /// actor (a whole article body is the one large string here).
 struct ReaderDocumentInputs: Sendable {
     struct Header: Sendable {
+        /// The article the document shows.
+        let articleId: String
         let title: String
         let meta: String
         /// The feed's favicon URL, shown before `meta` (nil where the toolbar names the feed).
@@ -28,8 +30,9 @@ struct ReaderDocumentInputs: Sendable {
     enum Content: Sendable {
         /// No article selected.
         case placeholder
-        /// An article whose body is still loading: its header alone, over an empty body.
-        case header(Header)
+        /// An article whose body is still loading: its header alone, over an empty body. `bodyPending` is
+        /// whether that body is still on its way (`ReaderContent.Header.bodyPending`).
+        case header(Header, bodyPending: Bool)
         /// An article; `build` renders `noContentMessage` in place of the body when the feed
         /// supplied neither `content` nor `summary` (or only whitespace — whose links still count,
         /// as they always have).
@@ -53,11 +56,26 @@ struct ReaderDocumentKey: Hashable {
     /// The resolved reader font scale (`ReaderPageView.readerFontScale`), so a change to either
     /// source — the app setting on macOS, the system text size on iOS — rebuilds the document.
     let fontScale: Float
+    /// Whether the header's body is still on its way: `article` is the header's row instance, which
+    /// stays the same when only this changes (its lookup failed, or it is chosen again).
+    let bodyPending: Bool
 }
 
 /// A reader document ready to load.
 struct ReaderDocument: Sendable {
     let html: String
+    /// The article the document shows, or nil for the placeholder — what `ReaderHeaderBeforeBody`
+    /// (`:shared`) compares to tell another article from a re-render of the same one.
+    var articleId: String?
+    /// The same article's header alone (title, byline, date) over an empty body, given only when `html`
+    /// has a body: what `ArticleWebView` loads first when it switches to this article. Nil for a
+    /// document that paints at once by itself (the placeholder, a header shown while the body loads,
+    /// the "no content" notice).
+    var headerHtml: String?
+    /// Whether this is a header shown while its article's body is still on its way, so the loading
+    /// indicator stays up after it has parsed (`ReaderLoadingIndicator`, `:shared`). False for every
+    /// other document.
+    var bodyPending = false
 
     /// Held only until the first build lands (a few milliseconds after the reader appears);
     /// `ArticleWebView` loads nothing for it.
@@ -74,33 +92,31 @@ struct ReaderDocument: Sendable {
             mutedColor: colors.mutedColor,
             fontScale: colors.fontScale
         )
-        switch inputs.content {
-        case .placeholder:
-            return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
-        case let .header(header):
-            return ReaderDocument(html: ArticleWebViewHtmlKt.wrapArticleHtml(
+        func wrap(_ header: ReaderDocumentInputs.Header, body: String) -> String {
+            ArticleWebViewHtmlKt.wrapArticleHtml(
                 theme: theme,
                 title: header.title,
                 meta: header.meta,
-                body: "",
+                body: body,
                 baseUrl: header.url,
                 titleUrl: header.url,
                 titleTooltip: header.openInBrowserTooltip,
                 metaIconUrl: header.metaIconUrl
-            ))
+            )
+        }
+        switch inputs.content {
+        case .placeholder:
+            return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
+        case let .header(header, bodyPending):
+            return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId, bodyPending: bodyPending)
         case let .article(header, row, noContentMessage):
             let body = row.readerBody()
             if let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return ReaderDocument(html: ArticleWebViewHtmlKt.wrapArticleHtml(
-                    theme: theme,
-                    title: header.title,
-                    meta: header.meta,
-                    body: body,
-                    baseUrl: header.url,
-                    titleUrl: header.url,
-                    titleTooltip: header.openInBrowserTooltip,
-                    metaIconUrl: header.metaIconUrl
-                ))
+                return ReaderDocument(
+                    html: wrap(header, body: body),
+                    articleId: header.articleId,
+                    headerHtml: wrap(header, body: "")
+                )
             }
             return ReaderDocument(html: ArticleWebViewHtmlKt.articleNoContentHtml(
                 theme: theme,
@@ -110,7 +126,7 @@ struct ReaderDocument: Sendable {
                 titleUrl: header.url,
                 titleTooltip: header.openInBrowserTooltip,
                 metaIconUrl: header.metaIconUrl
-            ))
+            ), articleId: header.articleId)
         }
     }
 }

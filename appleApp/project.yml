@@ -231,6 +231,8 @@ targets:
       - path: Keryx/Home/ArticleListTopReset.swift
       - path: Keryx/Home/ArticleListScrollRequest.swift
       - path: Keryx/Home/ReaderProcessRecovery.swift
+      - path: Keryx/Home/ReaderLoadingProgress.swift
+      - path: Keryx/Home/ReaderHeaderStage.swift
       - path: Keryx/Home/ReaderScrollPosition.swift
       - path: Keryx/Home/ReaderScrollIndicator.swift
       - path: Keryx/Home/FeedListSelectionEquality.swift

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -32,6 +33,7 @@ import works.merc.keryx.app.presentation.home.ReaderContent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertContains
+import kotlin.test.assertNotNull
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -56,7 +58,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -69,13 +71,49 @@ class ArticleDetailPaneTest {
         assertEquals(emptyBounds, selectedBounds)
     }
 
+    /**
+     * The reader on screen reports that its document is still loading: the toolbar shows the labelled
+     * bar, and the reader beneath it does not move when the bar comes and goes.
+     */
+    @Test
+    fun theLoadingBarShowsWhileTheReaderReportsItWithoutMovingTheReader() = runDesktopComposeUiTest {
+        var loading by mutableStateOf(false)
+        val owner = Any()
+
+        setContent {
+            ArticleDetailPaneContent(
+                readerContent = readerContentOf(testArticle()),
+                modifier = Modifier.size(PANE_TEST_SIZE),
+                reader = { _, _ ->
+                    val report = LocalReaderLoadingReport.current
+                    LaunchedEffect(loading) { report?.report(owner, loading) }
+                    Box(Modifier.fillMaxSize())
+                },
+            )
+        }
+        waitForIdle()
+        onNodeWithTag(READER_LOADING_BAR_TEST_TAG).assertDoesNotExist()
+        val idleBounds = onNodeWithTag(ARTICLE_READER_TEST_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+        loading = true
+        waitForIdle()
+        onNodeWithTag(READER_LOADING_BAR_TEST_TAG).assertExists()
+        onNodeWithContentDescription("記事を読み込み中").assertExists()
+        val loadingBounds = onNodeWithTag(ARTICLE_READER_TEST_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(idleBounds, loadingBounds)
+
+        loading = false
+        waitForIdle()
+        onNodeWithTag(READER_LOADING_BAR_TEST_TAG).assertDoesNotExist()
+    }
+
     @Test
     fun readerStaysComposedWithNoArticleSelected() = runDesktopComposeUiTest {
         setContent {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(null),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -91,7 +129,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -114,7 +152,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 onToggleRead = { toggles++ },
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -142,7 +180,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(testArticle(isRead = 0L)),
                 shownUnread = false,
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -161,7 +199,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(testArticle(isRead = 1L)),
                 shownUnread = unread,
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -180,7 +218,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(testArticle(url = "")),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -195,7 +233,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(testArticle(url = "file:///etc/passwd")),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -213,7 +251,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 onOpenInBrowser = { opened += it },
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -230,7 +268,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(null),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -247,7 +285,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(testArticle(content = "   ", summary = "fallback summary")),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, body, _, _ -> capturedBody = body; Box(Modifier.fillMaxSize()) },
+                reader = { (_, body, _), _ -> capturedBody = body; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -264,7 +302,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, articleUrl, _ -> capturedArticleUrl = articleUrl; Box(Modifier.fillMaxSize()) },
+                reader = { (_, _, articleUrl), _ -> capturedArticleUrl = articleUrl; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -280,7 +318,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(null),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, articleUrl, _ -> capturedArticleUrl = articleUrl; Box(Modifier.fillMaxSize()) },
+                reader = { (_, _, articleUrl), _ -> capturedArticleUrl = articleUrl; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -297,7 +335,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 onCopyUrl = { copied += it },
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -315,7 +353,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(testArticle()),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -332,7 +370,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 onShare = { shared += it },
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -351,7 +389,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(article),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 onShare = {},
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -372,7 +410,7 @@ class ArticleDetailPaneTest {
                 ArticleDetailPaneContent(
                     readerContent = readerContentOf(testArticle()),
                     modifier = Modifier.size(PANE_TEST_SIZE),
-                    reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                    reader = { _, _ -> Box(Modifier.fillMaxSize()) },
                 )
             }
         }
@@ -395,7 +433,7 @@ class ArticleDetailPaneTest {
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 copyPulse = copyPulse,
                 onCopyUrl = { copyPulse++ },
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -417,7 +455,7 @@ class ArticleDetailPaneTest {
                     readerContent = readerContentOf(testArticle()),
                     modifier = Modifier.size(PANE_TEST_SIZE),
                     copyPulse = 5,
-                    reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                    reader = { _, _ -> Box(Modifier.fillMaxSize()) },
                 )
             }
         }
@@ -435,7 +473,7 @@ class ArticleDetailPaneTest {
                 readerContent = readerContentOf(testArticle()),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 copyPulse = copyPulse,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -458,7 +496,7 @@ class ArticleDetailPaneTest {
                         readerContent = readerContentOf(testArticle()),
                         modifier = Modifier.size(PANE_TEST_SIZE),
                         copyPulse = copyPulse,
-                        reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                        reader = { _, _ -> Box(Modifier.fillMaxSize()) },
                     )
                 }
             }
@@ -495,7 +533,7 @@ class ArticleDetailPaneTest {
                 onNavigateUp = {},
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { true }, { true }),
                 isTouchPrimary = true,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -512,7 +550,7 @@ class ArticleDetailPaneTest {
                 onNavigateUp = {},
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { true }, { true }),
                 isTouchPrimary = false,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -533,7 +571,7 @@ class ArticleDetailPaneTest {
                 onNavigateUp = {},
                 swipeNavigation = null,
                 isTouchPrimary = true,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -555,7 +593,7 @@ class ArticleDetailPaneTest {
                 onNavigateUp = null,
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { true }, { true }),
                 isTouchPrimary = true,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -572,7 +610,7 @@ class ArticleDetailPaneTest {
                 onNavigateUp = {},
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { false }, { true }),
                 isTouchPrimary = true,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -590,7 +628,7 @@ class ArticleDetailPaneTest {
                 onNavigateUp = {},
                 swipeNavigation = ArticleSwipeNavigation({ invoked = true }, {}, { true }, { true }),
                 isTouchPrimary = true,
-                reader = { _, _, _, _ -> Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -617,7 +655,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = ReaderContent.Header(row),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { h, _, u, _ -> html = h; url = u; Box(Modifier.fillMaxSize()) },
+                reader = { (h, _, u), _ -> html = h; url = u; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -627,6 +665,39 @@ class ArticleDetailPaneTest {
         assertFalse("本文がありません" in html)
         assertEquals(row.url, url)
         onNodeWithContentDescription("スター").assertIsEnabled()
+    }
+
+    /**
+     * The single reader hands its web view the article id and, for an article with a body, its header
+     * alone — what the web view needs to show the header before the body (`ReaderHeaderBeforeBody`).
+     * A header shown while the body loads is itself bodyless and carries none.
+     */
+    @Test
+    fun theSingleReaderPassesTheArticleAndItsHeaderToTheWebView() = runDesktopComposeUiTest {
+        var content: ReaderContent by mutableStateOf(ReaderContent.Header(testArticle("a2", title = "Header title").toListRow()))
+        var document: ReaderDocument? = null
+        setContent {
+            ArticleDetailPaneContent(
+                readerContent = content,
+                modifier = Modifier.size(PANE_TEST_SIZE),
+                reader = { doc, _ -> document = doc; Box(Modifier.fillMaxSize()) },
+            )
+        }
+        waitForIdle()
+        assertEquals("a2", document?.articleId)
+        assertEquals(null, document?.headerHtml)
+
+        content = ReaderContent.Full(testArticle("a2", title = "Header title"))
+        waitForIdle()
+        assertEquals("a2", document?.articleId)
+        val header = assertNotNull(document?.headerHtml)
+        assertContains(header, "Header title")
+        assertFalse("<p>content</p>" in header)
+
+        content = ReaderContent.None
+        waitForIdle()
+        assertEquals(null, document?.articleId)
+        assertEquals(null, document?.headerHtml)
     }
 
     /**
@@ -645,7 +716,7 @@ class ArticleDetailPaneTest {
                 selectedRow = selected,
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 onCopyUrl = { copied += it },
-                reader = { h, _, _, _ -> html = h; Box(Modifier.fillMaxSize()) },
+                reader = { (h, _, _), _ -> html = h; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -676,7 +747,7 @@ class ArticleDetailPaneTest {
                 isTouchPrimary = true,
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { true }, { true }),
                 readerPaging = pagingFor(articles, selected = articles[1]),
-                reader = { _, _, url, _ -> url?.let { rendered += it }; Box(Modifier.fillMaxSize()) },
+                reader = { (_, _, url), _ -> url?.let { rendered += it }; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -704,7 +775,7 @@ class ArticleDetailPaneTest {
                 // Only the selected article's own body is supplied, mirroring the moment a page
                 // composes and HomeViewModel.requestArticleContent has not returned yet.
                 readerPaging = pagingFor(listOf(selected, neighbour), selected = selected),
-                reader = { html, _, url, _ -> htmlByUrl[url] = html; Box(Modifier.fillMaxSize()) },
+                reader = { (html, _, url), _ -> htmlByUrl[url] = html; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -727,7 +798,7 @@ class ArticleDetailPaneTest {
             ArticleDetailPaneContent(
                 readerContent = readerContentOf(testArticle("a1")),
                 modifier = Modifier.size(PANE_TEST_SIZE),
-                reader = { _, _, _, _ -> readerCalls++; Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> readerCalls++; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -754,7 +825,7 @@ class ArticleDetailPaneTest {
                 isTouchPrimary = false,
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { true }, { true }),
                 readerPaging = pagingFor(articles, selected = articles[0]),
-                reader = { _, _, _, _ -> readerCalls++; Box(Modifier.fillMaxSize()) },
+                reader = { _, _ -> readerCalls++; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -777,7 +848,7 @@ class ArticleDetailPaneTest {
                 feedsById = mapOf("f1" to testFeed("f1", faviconUrl = "https://example.com/icon.png")),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 isTouchPrimary = true,
-                reader = { h, _, _, _ -> html = h; Box(Modifier.fillMaxSize()) },
+                reader = { (h, _, _), _ -> html = h; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -797,7 +868,7 @@ class ArticleDetailPaneTest {
                 feedsById = mapOf("f1" to testFeed("f1", faviconUrl = "https://example.com/icon.png")),
                 modifier = Modifier.size(PANE_TEST_SIZE),
                 isTouchPrimary = false,
-                reader = { h, _, _, _ -> html = h; Box(Modifier.fillMaxSize()) },
+                reader = { (h, _, _), _ -> html = h; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()
@@ -822,7 +893,7 @@ class ArticleDetailPaneTest {
                 isTouchPrimary = true,
                 swipeNavigation = ArticleSwipeNavigation({}, {}, { true }, { true }),
                 readerPaging = pagingFor(listOf(first, second), selected = first, hydrated = listOf(first, second)),
-                reader = { h, _, url, _ -> htmlByUrl[url] = h; Box(Modifier.fillMaxSize()) },
+                reader = { (h, _, url), _ -> htmlByUrl[url] = h; Box(Modifier.fillMaxSize()) },
             )
         }
         waitForIdle()

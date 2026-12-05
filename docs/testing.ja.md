@@ -278,7 +278,7 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
 - フィード一覧のドラッグ&ドロップの書き直し（`HomeCommonTest.kt` の `parseFeedListDragSourceKey` で純粋なキー解析ロジックを、`FeedListDragTest.kt` で実際にレンダリングしたコンポーザブルに対して `performMouseInput`/`performKeyInput` を使う実際のエンドツーエンドのジェスチャーをカバー——フィードを別のフィードの上にドラッグして永続化された順序を検証、しきい値未満の移動でも選択は効くケース、フォルダーヘッダー/タグ行へのドロップ、ドラッグ中に右クリックが来てもコンテキストメニューが開かずドラッグも中断されないこと、ゴーストオーバーレイの表示/非表示のライフサイクル、Escape によるキャンセル、フォルダー同士の並べ替え、ペインの水平方向の範囲を越えて押し出されたドラッグが行の高さと一致していても有効なドロップ先と判定されずドロップも適用されないこと）
 - フィード一覧の行内リネーム編集（`commonTest` の `InlineRenameValidationTest` で「空欄はエラーではないが確定もできない」という共有バリデーション規則を、`HomeCommonTest.kt` で `toInlineEditTarget` を、`FeedListInlineRenameTest.kt` で実際にレンダリングしたコンポーザブルに対するエンドツーエンドの挙動をカバー——F2 で編集を開始し Enter で確定、Escape と「×」アイコンでのキャンセル、blur による確定、フォルダー名の重複が Enter をブロックし blur では静かに元へ戻ること、フォルダー名の空欄が単に確定不可であること、フィード名を空欄で確定すると `custom_title` がリセットされフィード自身のタイトルが `placeholder` に出ること、タグのリネームが色に触れないこと、タグの色ドットのポップオーバーがリネーム中かどうかに関わらず即座に色を反映すること、Feed メニューの `RenameFeed` コマンドが現在の選択に対して編集を開始すること）
 - 名前とタイムスタンプを並べるメタ行（`ArticleRowMetadataTest`：フィードタイトルが長くても省略されるのはタイトル側だけで、記事カードのタイムスタンプは幅を奪われず行の右端に揃ったまま表示される。`ArticleMetaTextTest`：`articleMetaText` が著者とタイムスタンプを結合すること、および null または空白のみの著者名を除去し先頭に区切りが残らないこと）
-- 記事リーダーのネイティブ WebView（`ArticleWebViewHtmlTest`：`extractLinks`、および 3 つの文書ビルダー `wrapArticleHtml`／`articleNoContentHtml`／`articlePlaceholderHtml`——すべての文書が同じ `<style>` ブロックを共有し、テーマの色・フォントスケールで塗られるためどれもデフォルトの白いページを一瞬出せないこと、共有 `<style>` ブロックが宣言する `color-scheme` が生のチャンネル値ではなく `ArticleHtmlTheme.surface` の相対輝度でライト/ダークを選ぶこと（閾値を両側から挟んで固定し、プレースホルダーにも適用されること）、`::-webkit-scrollbar`／`scrollbar-width`／`scrollbar-color` のルールが一切出力されないこと、を含む。`ArticleDetailLoadGuardTest`：`shouldLoadArticleHtml` のリロード判定——プレースホルダー／本文なし状態が実記事と WebView を共有するため、記事 ID ではなく描画された文書の文字列をキーにしていること。`ArticleDetailPaneTest`：リーダーが常にコンポーズされたままであること、選択状態が変わってもその計測済みバウンズが動かないこと、および未選択時、または選択中の記事に URL が無い場合にツールバーが非表示ではなく無効化されること）
+- 記事リーダーのネイティブ WebView（`ArticleWebViewHtmlTest`：`extractLinks`、および 3 つの文書ビルダー `wrapArticleHtml`／`articleNoContentHtml`／`articlePlaceholderHtml`——すべての文書が同じ `<style>` ブロックを共有し、テーマの色・フォントスケールで塗られるためどれもデフォルトの白いページを一瞬出せないこと、共有 `<style>` ブロックが宣言する `color-scheme` が生のチャンネル値ではなく `ArticleHtmlTheme.surface` の相対輝度でライト/ダークを選ぶこと（閾値を両側から挟んで固定し、プレースホルダーにも適用されること）、`::-webkit-scrollbar`／`scrollbar-width`／`scrollbar-color` のルールが一切出力されないこと、を含む。`ArticleDetailLoadGuardTest`：`shouldLoadArticleHtml` のリロード判定——プレースホルダー／本文なし状態が実記事と WebView を共有するため、記事 ID ではなく描画された文書の文字列をキーにしていること、および `newReaderWebViewState` がライブラリに文書を渡さず、リーダーの読み込ませが各文書の唯一の読み込みになること。`ReaderWebViewReadinessTest`（desktopTest）：デスクトップの `isReaderWebViewReady`。`ArticleDetailPaneTest`：リーダーが常にコンポーズされたままであること、選択状態が変わってもその計測済みバウンズが動かないこと、および未選択時、または選択中の記事に URL が無い場合にツールバーが非表示ではなく無効化されること）
 - Android のスクロールインジケーターの純粋な thumb 比率計算（`ScrollIndicatorGeometryTest`：`scrollIndicatorLengthFraction`／`scrollIndicatorStartFraction` の先頭・末尾・最小長クランプの不変条件、および `ScrollIndicatorState` が文書化する「未計測」センチネル `Int.MAX_VALUE`、加えて `minLengthFraction` のトラック長ガード）と composable 自体（`ScrollIndicatorOverlayTest`：スクロール開始前は非表示で開始と同時に表示されること、コンポジション途中での `ScrollableState` の差し替えにフェードエフェクトが追従すること、セマンティクスプロパティを持つノードを増やさないこと——フェード**アウト**のタイミングとタッチ入力の挙動は実機かエミュレーターでしか確認できない。下記の手動 QA 節を参照）
 - AppFont（Linux の UI フォント用 Pango フォント記述のパース）
 - カスタム URI スキーム登録（`UriSchemeRegistration` の OS 別ディスパッチとパッケージ版ランチャー判定、`LinuxUriSchemeRegistrar` の `.desktop` 生成——`%u` フィールドコードを含む——、`mimeapps.list` の非破壊マージ、冪等性）
@@ -1537,6 +1537,45 @@ thumb の比率計算そのものは `ScrollIndicatorGeometryTest.kt` が単体�
   Keryx は落ちず、記事がもとの位置で表示し直される。
 - TalkBack をオンにして 1 つ目の手順を繰り返し、画像の読み込みが終わる前に TalkBack の 2 本指スワイプで
   復元された記事をスクロールする: 復元した位置へ引き戻されない。
+
+### リーダーの読み込み表示
+
+規則は `ReaderLoadingIndicatorTest`（`:shared`）が、Compose 側は `ReaderLoadingBarTest` と
+`ArticleDetailPaneTest` が、SwiftUI のリーダーが受け付けるメッセージは `ReaderLoadingProgressTests`
+（`KeryxTests`）がカバーしているが、ネットワークそのものは手動で確認する。ネットワークを遅くして（Mac では
+Network Link Conditioner、Android ではエミュレータのネットワーク速度設定）記事を開く:
+
+- 少したつとリーダーのツールバーの下端（Android、Windows、Linux）またはリーダーの上端（macOS）に細い
+  バーが、あるいはリーダーの上部中央、ツールバーのすぐ下（iOS）に回転するスピナーが現れ、本文が表示されると、画像の読み込みが続いていても消える。現れたり消えたりしても、リーダーや
+  ツールバーの中は何も動かない。
+- ネットワークを遅くしなければ、記事を開いてもバーはまったく出ない。
+- 遅い記事から別の記事へ素早く切り替える: バーは新しい記事に従う。Android と iOS では、読み込み済みの隣の
+  記事へスワイプしてもバーは出ない。
+- TalkBack や VoiceOver では、バーにフォーカスすると「記事を読み込み中」と読み上げられ、現れたときに
+  アナウンスはされない。
+
+### リーダーは本文より先にヘッダーを表示する
+
+ヘッダーを先に出すかどうかは `ReaderHeaderBeforeBodyTest`（`:shared`）が、Compose 側のプッシュの順序と
+代替の経路は `ReaderHeaderPushTest`・`ReaderDocumentTest`・`ArticleDetailPaneTest` が、SwiftUI のリーダーで
+ヘッダー段階を終える合図——パースではなくヘッダーの描画、記事を切り替えた後の古い描画、描画が来ないときの
+タイムアウト、画面外のビューが文書を直接読み込むこと——は `ReaderHeaderStageTests`（`KeryxTests`）が、
+共有の描画スクリプトとヘッダーだけの文書は `ArticleWebViewHtmlTest` がカバーしているが、エンジンがヘッダーを
+描き、描いたまま保つかどうかは手動で確認する。本文の先頭が `<script src="…/slow.js"></script>` で、そのスクリプトを
+サーバーが数秒たってから返すような項目を持つフィードを（ローカルサーバーでよい）用意し、各プラットフォーム——
+とりわけ macOS と iOS（WebKit）——で開く:
+
+- 別の記事からその記事に切り替えると、タイトル・フィード名・日付がすぐに表示され、読み込み表示は出たままに
+  なる。本文はスクリプトの実行後に表示される。待っている間ずっとヘッダーが画面に残る。リーダーが空白に
+  なるなら、ヘッダーが描かれる前に記事全体の文書を読み込んでいる。
+- 遅い記事のヘッダーが表示されている間に別の記事へ切り替える: 別の記事が表示され、遅い記事の本文がそれを
+  置き換えることはない。
+- ふつうの記事を表示中にテーマ（または文字サイズ）を変える: ヘッダーだけの段階を挟まず、その場で描き直される。
+- Android と iOS で、リーダーが用意している隣の記事へスワイプする: その記事はすでに全体が表示されており
+  （画面外のビューはヘッダー段階を挟まず文書を直接読み込む）、スワイプして戻ると前の記事のスクロール位置は
+  保たれている。
+- バックグラウンドでプロセスが終了させられた後に読んでいた位置を復元するとき（上の「（Android）プロセス終了後の
+  リーダーの復元」を参照）、記事は先頭ではなくその位置に戻る。
 
 ### （iOS）サイドバー
 

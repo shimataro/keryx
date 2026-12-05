@@ -54,6 +54,7 @@ class ReaderDocumentTest {
         full: ArticleReaderRow?,
         feedName: String? = null,
         feedFaviconUrl: String? = null,
+        bodyPending: Boolean = false,
     ) = readerDocument(
         theme = theme,
         row = row,
@@ -63,7 +64,22 @@ class ReaderDocumentTest {
         noTitleText = "NO-TITLE-TEXT",
         noContentText = "NO-CONTENT-TEXT",
         openInBrowserTooltip = "OPEN-TOOLTIP",
+        bodyPending = bodyPending,
     )
+
+    @Test
+    fun notLoadedFull_waitsForItsBodyAsTold() {
+        assertTrue(build(full = null, bodyPending = true).bodyPending)
+        assertFalse(build(full = null, bodyPending = false).bodyPending)
+        // The same document either way: only the loading indicator tells them apart.
+        assertEquals(build(full = null, bodyPending = true).html, build(full = null, bodyPending = false).html)
+    }
+
+    @Test
+    fun aLoadedArticleNeverWaitsForItsBody() {
+        assertFalse(build(full = full(), bodyPending = true).bodyPending)
+        assertFalse(build(full = full(content = null, summary = null), bodyPending = true).bodyPending, "the no-content notice")
+    }
 
     @Test
     fun notLoadedFull_hasEmptyBodyAndUsesRowUrlAndTitle() {
@@ -154,5 +170,30 @@ class ReaderDocumentTest {
 
     private companion object {
         const val FAVICON = "https://favicon.example/icon.png"
+    }
+
+    @Test
+    fun anArticleWithABodyCarriesItsHeaderAloneForTheHeaderStage() {
+        val doc = build(full = full())
+
+        assertEquals("a1", doc.articleId)
+        val header = doc.headerHtml
+        kotlin.test.assertNotNull(header)
+        assertTrue(header.contains("FULL-TITLE"))
+        assertFalse(header.contains("FULL-BODY"))
+        assertTrue(doc.html.contains("FULL-BODY"))
+        // The header marks itself painted, which ends the header stage; the article's own document does not.
+        assertTrue(header.contains(works.merc.keryx.app.presentation.article.READER_PAINTED_ATTRIBUTE))
+        assertFalse(doc.html.contains(works.merc.keryx.app.presentation.article.READER_PAINTED_ATTRIBUTE))
+    }
+
+    @Test
+    fun aDocumentThatPaintsAtOnceHasNoHeaderStage() {
+        // The body still loading: the document is the header itself.
+        assertEquals(null, build(full = null).headerHtml)
+        assertEquals("a1", build(full = null).articleId)
+        // The "no content" notice.
+        assertEquals(null, build(full = full(content = null, summary = null)).headerHtml)
+        assertEquals(null, build(full = full(content = "  ", summary = null)).headerHtml)
     }
 }

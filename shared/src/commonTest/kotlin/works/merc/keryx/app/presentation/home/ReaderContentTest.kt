@@ -79,4 +79,32 @@ class ReaderContentTest {
         assertEquals(row("a2"), ReaderContent.Header(row("a2")).listRow())
         assertEquals(loaded.toListRow(), ReaderContent.Full(loaded).listRow())
     }
+
+    @Test
+    fun aHeaderWaitsForItsBodyUnlessItsLookupFailed() {
+        val pending = row("a2")
+        assertEquals(
+            ReaderContent.Header(pending, bodyPending = true),
+            resolveReaderContent("a2", article("a1"), pending, headerId = "a2", failedId = null),
+            "past the grace period",
+        )
+        assertEquals(
+            ReaderContent.Header(pending, bodyPending = true),
+            resolveReaderContent("a2", null, pending, headerId = null, failedId = null),
+            "at once, with nothing loaded to keep",
+        )
+        assertEquals(
+            ReaderContent.Header(pending, bodyPending = false),
+            resolveReaderContent("a2", article("a1"), pending, headerId = "a2", failedId = "a2"),
+        )
+        assertEquals(
+            ReaderContent.Header(pending, bodyPending = false),
+            resolveReaderContent("a2", null, pending, headerId = null, failedId = "a2"),
+        )
+        assertEquals(
+            ReaderContent.Header(pending, bodyPending = true),
+            resolveReaderContent("a2", null, pending, headerId = null, failedId = "a1"),
+            "another article's failure says nothing about this one",
+        )
+    }
 }

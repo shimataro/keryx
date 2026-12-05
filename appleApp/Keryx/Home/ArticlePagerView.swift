@@ -78,7 +78,16 @@ struct ArticlePagerView: View {
             row: source.row,
             revision: source.revision,
             feedName: source.feedId.flatMap { home.feedsById[$0]?.displayTitle() },
-            feedFaviconUrl: source.feedId.flatMap { home.feedsById[$0]?.favicon_url }
+            feedFaviconUrl: source.feedId.flatMap { home.feedsById[$0]?.favicon_url },
+            // The loading indicator stays up over a page without its body until it lands or its lookup
+            // ends without one — the rule the Compose pager follows too.
+            bodyPending: ReaderPagingKt.readerPageBodyPending(
+                id: id,
+                hasBody: source.row != nil,
+                unavailable: home.articleContentsUnavailable,
+                readerContent: home.readerContent,
+                selectedId: selectedId
+            )
         )
     }
 

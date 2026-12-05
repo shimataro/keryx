@@ -339,6 +339,25 @@ shortcuts work on Android tablets with hardware keyboards. See [app-architecture
 uses a native web view; on Linux arm64 a Compose fallback is used because no native web-view binary
 is available. See [app-architecture.md](app-architecture.md) and [known-issues.md](known-issues.md).
 
+**Reader loading feedback.** When an article's page is slow to arrive, the reader shows an
+indeterminate progress indicator until the page has been laid out — a thin bar along the bottom edge of
+the reader's toolbar on Android, Windows and Linux, and along the top edge of the reader on macOS; a
+spinner near the top centre of the reader, just below its toolbar, on iOS (iOS's own indeterminate bar
+does not animate, so it would not read as loading). It appears only
+once the page has taken a moment (a fast load never flashes it), goes as soon as the text can be shown
+(images still loading do not keep it up), and belongs to the article on screen: a neighbouring article
+the reader keeps ready, or the previous article's page, never shows or hides it. It is drawn over what is
+already there, so nothing moves when it comes and goes (Least surprise), and screen readers hear it as
+"Loading article", without an announcement of its own. The Linux arm64 fallback reader shows none.
+See "Reader loading indicator" in [app-architecture.md](app-architecture.md).
+
+**The title shows first.** When the reader switches to another article, it shows that article's title,
+feed name and date first and fills in the body once it arrives, so an article whose content is slow to
+arrive or to start does not leave the reader blank or still showing the previous article. Changing the
+theme or text size of the article on screen redraws it in place, with no such step. The loading
+indicator above stays up until the body itself can be shown. See "The article's header is shown before
+its body" in [app-architecture.md](app-architecture.md).
+
 **Swipe between articles.** At narrow layouts, a horizontal swipe on the reader moves to the
 next/previous article, following the finger and settling once released. A swipe is treated as a
 scroll when its vertical travel is not clearly smaller than its horizontal travel, and ignored for

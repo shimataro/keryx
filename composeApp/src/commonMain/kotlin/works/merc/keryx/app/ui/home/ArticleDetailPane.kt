@@ -21,6 +21,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -84,6 +85,7 @@ import works.merc.keryx.app.resources.home_no_article_selected
 import works.merc.keryx.app.presentation.article.ArticleHtmlTheme
 import works.merc.keryx.app.presentation.article.articleNoContentHtml
 import works.merc.keryx.app.presentation.article.articlePlaceholderHtml
+import works.merc.keryx.app.presentation.article.wrapArticleHeaderHtml
 import works.merc.keryx.app.presentation.article.wrapArticleHtml
 import works.merc.keryx.app.ui.common.KeryxIcon
 import works.merc.keryx.app.ui.common.KeryxIcons
@@ -96,6 +98,9 @@ private const val COPIED_FEEDBACK_MS = 1500L
 
 /** Semantics test tag on the article reader's container, used to assert its bounds stay fixed across selection changes. */
 internal const val ARTICLE_READER_TEST_TAG = "article-reader"
+
+/** Test tag on the reader's loading indicator ([ReaderLoadingBar]). */
+internal const val READER_LOADING_BAR_TEST_TAG = "reader-loading-bar"
 
 /**
  * Displays the selected article and provides actions for starring it, toggling its read state, opening it in a browser, and copying its URL.
@@ -157,16 +162,19 @@ fun ArticleDetailPane(
     val readerPaging = if (swipeNavigation != null && isTouchPrimary) {
         val pages by vm.pagerArticles.collectAsState()
         val contents by vm.articleContents.collectAsState()
+        val unavailable by vm.articleContentsUnavailable.collectAsState()
         // Remembered so the pane below can skip recomposition: ArticleReaderPaging holds a List and
         // a Map and is therefore unstable, so a fresh instance every time would make every article
         // write recompose the whole reader.
         val loaded = (readerContent as? ReaderContent.Full)?.article
-        remember(pages, contents, selectedRow, loaded) {
+        remember(pages, contents, selectedRow, loaded, unavailable, readerContent) {
             ArticleReaderPaging(
                 pages = readerPages(pages, selectedRow),
                 contents = readerContents(contents, loaded),
                 requestContent = vm::requestArticleContent,
                 onPageSettled = vm::selectArticle,
+                unavailable = unavailable,
+                readerContent = readerContent,
             )
         }
     } else {
@@ -242,8 +250,8 @@ internal fun ArticleDetailPaneContent(
     swipeNavigation: ArticleSwipeNavigation? = null,
     readerPaging: ArticleReaderPaging? = null,
     isTouchPrimary: Boolean = works.merc.keryx.app.platform.isTouchPrimary,
-    reader: @Composable (html: String, body: String, articleUrl: String?, active: Boolean) -> Unit =
-        { html, body, articleUrl, active -> ArticleWebView(html, body, articleUrl, active) },
+    reader: @Composable (document: ReaderDocument, active: Boolean) -> Unit =
+        { document, active -> ArticleWebView(document, active) },
 ) {
     // Inline "copied" feedback for the toolbar copy button.
     var showCopied by remember { mutableStateOf(false) }
@@ -318,116 +326,133 @@ internal fun ArticleDetailPaneContent(
         onPageSettled = readerPaging?.onPageSettled,
     )
 
-    Column(
-        modifier
-            .background(surface)
-            .fillMaxSize()
-            .paneActivation(onActivated),
-    ) {
-        WindowDragArea(Modifier.fillMaxWidth()) {
-            ArticleDetailToolbar(
-                article = selectedRow,
-                feedName = if (feedInByline) null else feedName,
-                feedFaviconUrl = feedFaviconUrl,
-                showCopied = showCopied,
-                onToggleStar = onToggleStar,
-                unread = shownUnread,
-                onToggleRead = onToggleRead,
-                onCopyUrl = { selectedRow?.let(onCopyUrl) },
-                onOpenInBrowser = { selectedRow?.let(onOpenInBrowser) },
-                onShare = onShare?.let { share -> { selectedRow?.let(share) } },
-                onNavigateUp = onNavigateUp,
-            )
-        }
-        // Two nested boxes: the outer one is the fixed hit area for the swipe gesture (its bounds
-        // never move, so the drag's hit-testing and the off-pane "wait for the commit to land"
-        // phase both stay well-defined) plus the clip that keeps a sliding reader from spilling
-        // into a neighboring pane at PaneLayout.Dual; the inner one carries the actual horizontal
-        // offset and is what ARTICLE_READER_TEST_TAG anchors to, so the existing
-        // readerBoundsAreIdenticalWithAndWithoutASelection test still measures the reader's own
-        // layout bounds (always fillMaxSize, offset is a draw-time translation) rather than the
-        // outer container. When swipeEnabled is false, offset never leaves 0 — same measured
-        // bounds as before this feature existed. The accessibility actions live on this inner box
-        // too, not the outer one: a screen reader focuses the reader's own content node, and that
-        // is also the node ARTICLE_READER_TEST_TAG's tests already query with useUnmergedTree.
-        Box(
-            Modifier.fillMaxSize()
-                // Bottom inset clears the navigation bar on Android's edge-to-edge layout (see
-                // HomeScreen's Scaffold); zero on desktop (WindowInsets.safeDrawing), so it
-                // doesn't change readerBoundsAreIdenticalWithAndWithoutASelection there — both
-                // measurements below still shrink by the same (zero) amount.
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                .clipToBounds()
-                .onSizeChanged { swipeController.widthPx = it.width.toFloat() }
-                .let { if (swipeEnabled) it.articleSwipeNavigation(swipeController) else it },
+    // Whether the reader on screen is still parsing its document, reported by the reader web view
+    // below (see ReaderLoadingReport) and shown as a bar along the toolbar's bottom edge.
+    val loadingReport = remember { ReaderLoadingReport() }
+
+    CompositionLocalProvider(LocalReaderLoadingReport provides loadingReport) {
+        Column(
+            modifier
+                .background(surface)
+                .fillMaxSize()
+                .paneActivation(onActivated),
         ) {
-            val offsetPx = swipeController.offset.value
+            WindowDragArea(Modifier.fillMaxWidth()) {
+                // The bar overlays the toolbar's own bottom edge rather than taking a row of its own, so
+                // the reader beneath never moves when it comes and goes — and it stays out of the reader's
+                // area, which on desktop is a heavyweight native view Compose cannot draw over.
+                Box(Modifier.fillMaxWidth()) {
+                    ArticleDetailToolbar(
+                        article = selectedRow,
+                        feedName = if (feedInByline) null else feedName,
+                        feedFaviconUrl = feedFaviconUrl,
+                        showCopied = showCopied,
+                        onToggleStar = onToggleStar,
+                        unread = shownUnread,
+                        onToggleRead = onToggleRead,
+                        onCopyUrl = { selectedRow?.let(onCopyUrl) },
+                        onOpenInBrowser = { selectedRow?.let(onOpenInBrowser) },
+                        onShare = onShare?.let { share -> { selectedRow?.let(share) } },
+                        onNavigateUp = onNavigateUp,
+                    )
+                    ReaderLoadingBar(
+                        visible = loadingReport.visible,
+                        modifier = Modifier.align(Alignment.BottomStart).testTag(READER_LOADING_BAR_TEST_TAG),
+                    )
+                }
+            }
+            // Two nested boxes: the outer one is the fixed hit area for the swipe gesture (its bounds
+            // never move, so the drag's hit-testing and the off-pane "wait for the commit to land"
+            // phase both stay well-defined) plus the clip that keeps a sliding reader from spilling
+            // into a neighboring pane at PaneLayout.Dual; the inner one carries the actual horizontal
+            // offset and is what ARTICLE_READER_TEST_TAG anchors to, so the existing
+            // readerBoundsAreIdenticalWithAndWithoutASelection test still measures the reader's own
+            // layout bounds (always fillMaxSize, offset is a draw-time translation) rather than the
+            // outer container. When swipeEnabled is false, offset never leaves 0 — same measured
+            // bounds as before this feature existed. The accessibility actions live on this inner box
+            // too, not the outer one: a screen reader focuses the reader's own content node, and that
+            // is also the node ARTICLE_READER_TEST_TAG's tests already query with useUnmergedTree.
             Box(
                 Modifier.fillMaxSize()
-                    .offset { IntOffset(offsetPx.roundToInt(), 0) }
-                    .testTag(ARTICLE_READER_TEST_TAG)
-                    // The pager's own page-change announcement goes away with
-                    // userScrollEnabled = false, and the article body lives in the WebView's own
-                    // subtree, so without this a screen-reader user invoking the next/previous
-                    // action below would get no confirmation that anything happened.
-                    .semantics {
-                        selectedRow?.title?.takeIf { it.isNotBlank() }?.let { contentDescription = it }
-                        liveRegion = LiveRegionMode.Polite
-                    }
-                    .articleSwipeAccessibilityActions(
-                        enabled = swipeEnabled,
-                        canNext = swipeEnabled && swipeNavigation?.canSelectNext?.invoke() == true,
-                        canPrevious = swipeEnabled && swipeNavigation?.canSelectPrevious?.invoke() == true,
-                        onNext = swipeNavigation?.onSelectNext ?: {},
-                        onPrevious = swipeNavigation?.onSelectPrevious ?: {},
-                    ),
+                    // Bottom inset clears the navigation bar on Android's edge-to-edge layout (see
+                    // HomeScreen's Scaffold); zero on desktop (WindowInsets.safeDrawing), so it
+                    // doesn't change readerBoundsAreIdenticalWithAndWithoutASelection there — both
+                    // measurements below still shrink by the same (zero) amount.
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .clipToBounds()
+                    .onSizeChanged { swipeController.widthPx = it.width.toFloat() }
+                    .let { if (swipeEnabled) it.articleSwipeNavigation(swipeController) else it },
             ) {
-                // isTouchPrimary is checked again here, not just by the caller building
-                // readerPaging conditionally: this is the composable that actually decides
-                // whether the heavyweight pager mounts, so the invariant belongs at this level
-                // too, the same way swipeEnabled above already gates on it.
-                if (readerPaging != null && selectedRow != null && isTouchPrimary) {
-                    // Invisible: this Pager exists only to drive scroll physics, snapping, and
-                    // settle detection (pagerState.currentPage / currentPageOffsetFraction /
-                    // settledPage) — see ArticleWebViewCarousel below for why the real content
-                    // (and every WebView) lives outside its lazily-composed item slots.
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                        // Page identity is the article, not the slot it happens to occupy — a sync
-                        // merge or an "unread only" toggle reshuffles the list under the pager.
-                        key = { index -> pages.getOrNull(index)?.id ?: index },
-                        beyondViewportPageCount = 1,
-                        // The pager's own touch handling would fight the WebView, which is an
-                        // interop view and does not take part in Compose's nested scroll. The
-                        // Initial-pass gate in articleSwipeNavigation drives pagerState instead.
-                        // It also disables the pager's own accessibility scroll actions, which
-                        // articleSwipeAccessibilityActions below already replaces.
-                        userScrollEnabled = false,
-                    ) { Box(Modifier.fillMaxSize()) }
+                val offsetPx = swipeController.offset.value
+                Box(
+                    Modifier.fillMaxSize()
+                        .offset { IntOffset(offsetPx.roundToInt(), 0) }
+                        .testTag(ARTICLE_READER_TEST_TAG)
+                        // The pager's own page-change announcement goes away with
+                        // userScrollEnabled = false, and the article body lives in the WebView's own
+                        // subtree, so without this a screen-reader user invoking the next/previous
+                        // action below would get no confirmation that anything happened.
+                        .semantics {
+                            selectedRow?.title?.takeIf { it.isNotBlank() }?.let { contentDescription = it }
+                            liveRegion = LiveRegionMode.Polite
+                        }
+                        .articleSwipeAccessibilityActions(
+                            enabled = swipeEnabled,
+                            canNext = swipeEnabled && swipeNavigation?.canSelectNext?.invoke() == true,
+                            canPrevious = swipeEnabled && swipeNavigation?.canSelectPrevious?.invoke() == true,
+                            onNext = swipeNavigation?.onSelectNext ?: {},
+                            onPrevious = swipeNavigation?.onSelectPrevious ?: {},
+                        ),
+                ) {
+                    // isTouchPrimary is checked again here, not just by the caller building
+                    // readerPaging conditionally: this is the composable that actually decides
+                    // whether the heavyweight pager mounts, so the invariant belongs at this level
+                    // too, the same way swipeEnabled above already gates on it.
+                    if (readerPaging != null && selectedRow != null && isTouchPrimary) {
+                        // Invisible: this Pager exists only to drive scroll physics, snapping, and
+                        // settle detection (pagerState.currentPage / currentPageOffsetFraction /
+                        // settledPage) — see ArticleWebViewCarousel below for why the real content
+                        // (and every WebView) lives outside its lazily-composed item slots.
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            // Page identity is the article, not the slot it happens to occupy — a sync
+                            // merge or an "unread only" toggle reshuffles the list under the pager.
+                            key = { index -> pages.getOrNull(index)?.id ?: index },
+                            beyondViewportPageCount = 1,
+                            // The pager's own touch handling would fight the WebView, which is an
+                            // interop view and does not take part in Compose's nested scroll. The
+                            // Initial-pass gate in articleSwipeNavigation drives pagerState instead.
+                            // It also disables the pager's own accessibility scroll actions, which
+                            // articleSwipeAccessibilityActions below already replaces.
+                            userScrollEnabled = false,
+                        ) { Box(Modifier.fillMaxSize()) }
 
-                    ArticleWebViewCarousel(
-                        pagerState = pagerState,
-                        pages = pages,
-                        contents = readerPaging.contents,
-                        selectedId = selectedId,
-                        bylineFeeds = bylineFeeds,
-                        requestContent = readerPaging.requestContent,
-                        widthPx = { swipeController.widthPx },
-                        theme = theme,
-                        strings = readerStrings,
-                        reader = reader,
-                    )
-                } else {
-                    val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(readerContent.listRow()?.feed_id)
-                    val document = remember(
-                        theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
-                    ) {
-                        singleReaderDocument(
-                            theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                        ArticleWebViewCarousel(
+                            pagerState = pagerState,
+                            pages = pages,
+                            contents = readerPaging.contents,
+                            unavailable = readerPaging.unavailable,
+                            readerContent = readerPaging.readerContent,
+                            selectedId = selectedId,
+                            bylineFeeds = bylineFeeds,
+                            requestContent = readerPaging.requestContent,
+                            widthPx = { swipeController.widthPx },
+                            theme = theme,
+                            strings = readerStrings,
+                            reader = reader,
                         )
+                    } else {
+                        val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(readerContent.listRow()?.feed_id)
+                        val document = remember(
+                            theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                        ) {
+                            singleReaderDocument(
+                                theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                            )
+                        }
+                        reader(document, true)
                     }
-                    reader(document.html, document.body, document.articleUrl, true)
                 }
             }
         }
@@ -562,13 +587,30 @@ private fun ArticleDetailToolbar(
 }
 
 /**
- * One pager page's rendered document, plus the two values [ArticleWebView] needs alongside it.
+ * One reader document, plus the values [ArticleWebView] needs alongside it.
  *
  * @property html The complete document to render.
  * @property body The raw article body HTML, for resolving which link clicks escape to the browser.
  * @property articleUrl The article's own URL.
+ * @property articleId The article the document shows, or `null` for the "no article selected"
+ *   placeholder — what `readerShowsHeaderBeforeBody` (`:shared`) compares to tell another article
+ *   from a re-render of the same one.
+ * @property headerHtml The same article's header alone (title, byline, date) over an empty body,
+ *   given only when [html] has a body: the document the reader loads first when it switches to this
+ *   article (see `ReaderHeaderBeforeBody`). `null` for a document that paints at once by itself (the
+ *   placeholder, a header shown while the body loads, the "no content" notice).
+ * @property bodyPending Whether this is a header shown while the article's body is still on its way, so
+ *   the reader's loading indicator stays up after it has parsed (`ReaderLoadingIndicator`). Always
+ *   `false` for a document with a body, the "no content" notice and the placeholder.
  */
-internal data class ReaderDocument(val html: String, val body: String, val articleUrl: String?)
+internal data class ReaderDocument(
+    val html: String,
+    val body: String,
+    val articleUrl: String?,
+    val articleId: String? = null,
+    val headerHtml: String? = null,
+    val bodyPending: Boolean = false,
+)
 
 /**
  * The localized strings every reader document needs, bundled so the pager's slots take one parameter
@@ -594,6 +636,8 @@ internal data class ReaderStrings(
  * @param feedName The owning feed's name to lead the byline with, or `null` where the toolbar
  *   already shows it (desktop — see `feedInByline` in [ArticleDetailPaneContent]).
  * @param feedFaviconUrl The owning feed's favicon, shown before the byline alongside [feedName].
+ * @param bodyPending Whether a body not loaded yet ([full] `null`) is still on its way
+ *   ([ReaderDocument.bodyPending]); ignored once [full] is there.
  */
 internal fun readerDocument(
     theme: ArticleHtmlTheme,
@@ -604,20 +648,35 @@ internal fun readerDocument(
     noTitleText: String,
     noContentText: String,
     openInBrowserTooltip: String,
+    bodyPending: Boolean = false,
 ): ReaderDocument {
     val url = full?.url ?: row.url
     val title = (full?.title ?: row.title).ifBlank { noTitleText }
     val meta = articleMetaText(full?.author, full?.published_at ?: row.published_at, feedName)
     val metaIconUrl = feedFaviconUrl.takeIf { feedName != null }
     val body = full?.readerBody()
+    fun wrap(body: String) =
+        wrapArticleHtml(theme, title, meta, body, baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
     // A body not loaded yet (full == null, so body is null too) renders as an empty article rather
     // than the "no content" placeholder, which is only for an article that really has none.
-    val html = if (full != null && body.isNullOrBlank()) {
-        articleNoContentHtml(theme, title, meta, noContentText, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
-    } else {
-        wrapArticleHtml(theme, title, meta, body.orEmpty(), baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
+    return when {
+        full != null && body.isNullOrBlank() -> ReaderDocument(
+            articleNoContentHtml(theme, title, meta, noContentText, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl),
+            body = "",
+            articleUrl = url,
+            articleId = row.id,
+        )
+        body.isNullOrBlank() -> ReaderDocument(wrap(""), body = "", articleUrl = url, articleId = row.id, bodyPending = bodyPending)
+        else -> ReaderDocument(
+            wrap(body),
+            body,
+            url,
+            articleId = row.id,
+            headerHtml = wrapArticleHeaderHtml(
+                theme, title, meta, baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl,
+            ),
+        )
     }
-    return ReaderDocument(html, body.orEmpty(), url)
 }
 
 /**
@@ -643,6 +702,7 @@ private fun singleReaderDocument(
     ReaderContent.None -> ReaderDocument(articlePlaceholderHtml(theme, placeholderText), body = "", articleUrl = null)
     is ReaderContent.Header -> readerDocument(
         theme, content.row, full = null, feedName, feedFaviconUrl, noTitleText, noContentText, openInBrowserTooltip,
+        bodyPending = content.bodyPending,
     )
     is ReaderContent.Full -> readerDocument(
         theme, content.article.toListRow(), content.article.toReaderRow(), feedName, feedFaviconUrl, noTitleText, noContentText, openInBrowserTooltip,

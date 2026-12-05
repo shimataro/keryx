@@ -9,6 +9,8 @@ struct ReaderPageInput {
     let revision: ObjectIdentifier?
     let feedName: String?
     let feedFaviconUrl: String?
+    /// Whether the page still waits for its body (`readerPageBodyPending`).
+    let bodyPending: Bool
 }
 
 /// The iOS reader's swipe pager itself: a `UIPageViewController` that asks for the page either side
@@ -106,6 +108,8 @@ struct ReaderPageController: UIViewControllerRepresentable {
             let input = parent.inputs[id] ?? parent.input(id)
             return ReaderPageView(
                 row: input.row,
+                pageId: id,
+                bodyPending: input.bodyPending,
                 revision: input.revision,
                 feedName: input.feedName,
                 feedFaviconUrl: input.feedFaviconUrl,

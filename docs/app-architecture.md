@@ -639,8 +639,15 @@ running forever, which was the cause of an
 app-wide freeze on click).
 
 **A pushed document is pushed as soon as the view is ready, and checked until it is on screen.**
-`shouldLoadArticleHtml` pushes a new document whenever the view is past `Initializing`, without
-waiting for `Finished`: while the article on screen keeps starting navigations of its own (its script
+That push is the only load of a document: the library's state is created with no content of its own
+(`newReaderWebViewState`, `WebContent.NavigatorOnly`), since the library loads whatever that content
+holds, and handing it the HTML as well started a second, untagged load of every document that
+cancelled the first one's subresource fetches and, landing last, made the check below load it once
+more. The view is ready (`platform/ReaderWebViewReadiness.kt`'s `isReaderWebViewReady`) once the
+library's poll has seen the native view report ready on desktop (past `Initializing`), and as soon as
+the library has created its `android.webkit.WebView` on Android, whose loading state leaves
+`Initializing` only when a page starts loading. `shouldLoadArticleHtml` pushes a new document
+whenever the view is ready, without waiting for `Finished`: while the article on screen keeps starting navigations of its own (its script
 setting `location`), the native view stays loading and a guard that waited for `Finished` never
 pushed the next document at all. Such a navigation also drops a document load still in flight, and
 the library reports nothing about it — the loading flag stays set and the URL is `about:blank`
@@ -651,6 +658,145 @@ not yet on screen is pushed again, up to `:shared`'s `READER_DOCUMENT_RELOAD_LIM
 (`presentation/article/ReaderDocumentLoad.kt`, the rule the SwiftUI reader follows too). Measured on
 desktop with an article whose script sets `location` every millisecond: the previous article stayed
 on screen under the new selection in 4 of 150 quick switches before, 0 after.
+
+**Reader loading indicator.** Both readers show an indeterminate indicator while the document they asked
+for has not parsed yet (external-spec §9, "Reader loading feedback"). The rule is `:shared`'s
+`presentation/article/ReaderLoadingIndicator.kt`: visible only while the current document is unparsed
+— `document.readyState` past `"loading"`, i.e. `DOMContentLoaded`, not the load event, so images still
+loading do not keep it up — and at least `READER_LOADING_INDICATOR_DELAY_MS` (300 ms) after its load
+started, so a fast load never flashes it. Latest wins: each new document gets a token, and a "parsed"
+signal is accepted only under the current one, so a late signal about the previous document can never
+hide the bar for the next. A document the reader gives up on (its reload budget spent, or WebContent
+dying again) is abandoned, which hides the bar too.
+- **A body still on its way keeps the indicator up.** A document shown while its article's body has not
+  loaded yet — the header alone over an empty body (Compose's readers and the macOS reader, for
+  `ReaderContent.Header` and a pager page whose body is not held yet), or, in the iOS pager, no document
+  at all (the page shows only the reader's background) — does not end the wait by parsing: the indicator
+  tracks whether the current document has parsed and whether it still waits for its body separately, and
+  shows while either holds, after the same delay. The body's own document, requested for the same
+  article, takes over the load's start time (`documentRequested`'s `articleId` / `bodyPending`), so the
+  delay is not started over when the body lands. The wait ends — and the bar goes once the document has
+  parsed — as soon as the body is known not to come: the selection's lookup failed
+  (`ReaderContent.Header.bodyPending` false, from `HomeViewModel`'s failed-lookup id, cleared when the
+  article is chosen again), or a pager page's held-copy lookup failed or found no visible row
+  (`ArticleContentCache.unavailable`, published as `HomeViewModel.articleContentsUnavailable`; an article
+  leaves it as soon as its page's body is requested again, so the page waits for that new lookup). Both
+  pagers decide a page's wait with `:shared`'s `readerPageBodyPending` (`presentation/home/ReaderPaging.kt`),
+  pending from the page's first frame until its body is there or the lookup it follows ended without it.
+  The selected page follows the selection's own lookup alone, so an earlier held-copy failure of the same
+  article does not end its wait while the selection's lookup is still running; the held-copy
+  `unavailable` stops only the other pages. (A selection whose lookup finds no visible row moves the
+  cursor back, so its page is no longer selected and follows its held copy again.)
+  When only the wait changes, with the document unchanged, the reader tells the indicator through
+  `bodyPendingChanged` (to true when the article is chosen again after a failed lookup: the delay then
+  starts over); a signal under an older token is ignored. In Compose, `ReaderWebViewHost` does so only
+  for a document already pushed (a later push reads the latest value itself), and
+  `trackReaderDocumentParse` keeps the reveal scheduled past the parse while the body is pending. In
+  SwiftUI, `ArticleWebView.Coordinator` counts an iOS page without a document as a load
+  (`awaitBody`) and abandons it once its body is known not to come — no document will be parsed then —
+  while a page that keeps its built article after its held copy was dropped shows no indicator over it.
+- **Compose (desktop, Android).** `ArticleWebView` polls the page every
+  `READER_DOCUMENT_PARSE_POLL_MS` (100 ms) with `READER_DOCUMENT_STATE_PROBE` — the push's marker (the
+  same `<meta name="keryx-document">` the load check reads) and `readyState` — only until its document
+  has parsed (`trackReaderDocumentParse`); an answer counts only when the marker is the current push's.
+  The pane draws the bar (`ui/home/ReaderLoadingBar.kt`, an M3 `LinearProgressIndicator`) over the
+  bottom edge of the reader's toolbar, inside the toolbar's bounds: the desktop reader is a heavyweight
+  `SwingPanel` that Compose cannot draw over, and a slot of its own would move the reader. The reader
+  web view reports its visibility through `LocalReaderLoadingReport`, and only while it is the page on
+  screen (`active`), so in the narrow layout's carousel a neighbour still loading never shows the bar;
+  a report is owned, so a page leaving the screen cannot clear the report of the page that replaced
+  it. The Linux arm64 fallback (`ArticleContentView`) reports nothing and shows no bar.
+- **SwiftUI (macOS, iOS).** A `WKUserScript` at document start, in the same content world as the
+  reader's other scripts, posts a message on `DOMContentLoaded` (at once if the document is already
+  past `loading`) to a handler held through a weak proxy and removed when the view is torn down. That
+  script runs in every document the view shows, the previous article's included, so
+  `ReaderLoadingProgress` (`appleApp/Keryx/Home/`) accepts a message only after the current load's own
+  navigation has committed, and closes that gate again on every load (a retry included); the
+  navigation's `didFinish` is a fallback for a page that keeps `DOMContentLoaded` from reaching the
+  listener. `ReaderPageView` lays a `ProgressView` over its page — on macOS a linear one along the top
+  edge, on iOS the circular spinner near the top centre, just below the toolbar, since iOS's
+  indeterminate linear `ProgressView` does not animate (it draws a static, faint track) — so in the iOS
+  pager each page shows its own state and only the page on screen is seen.
+
+**The article's header is shown before its body.** A feed body can hold the engine's first paint
+back — a blocking `<script src>` at its top keeps WebKit from painting anything, the reader's own
+title included, until the script has run (measured on the iOS Simulator: an 8 s script left the reader
+blank for all 8 s; Chromium on Android painted the header within about 0.5 s regardless). So when a
+reader web view switches to **another article** whose document has a body, it first loads that
+article's header alone — title, byline and date over an empty body, the same document the reader shows
+while a body is still loading (on Compose with a tiny script of the app's own added, below) — and
+loads the article's own document once the header has **painted**. The header has no feed content, so it paints within a
+few frames, and WebKit keeps that paint on screen while the next document holds its own first paint
+back (paint holding across navigations; on the iOS Simulator the header stayed up for the whole 8 s
+until the body replaced it). Waiting for the header's paint rather than its parse is what makes this
+work: loaded as soon as the header had parsed, the article's document replaced it before WebKit had
+ever painted it, and the reader stayed blank as before. "Painted" is `DOMContentLoaded` followed by
+two animation frames — a callback of the first frame runs before that frame is painted, one of the
+second once it has been — defined once in `:shared` as `readerAfterPaintScript`
+(`presentation/article/ArticleWebViewHtml.kt`). The decision is `:shared`'s
+`presentation/article/ReaderHeaderBeforeBody.kt` (`readerShowsHeaderBeforeBody`, used by both UIs
+through `ReaderHeaderBeforeBody`): only for a document of a different article than the one the view
+was last given (a view with nothing loaded counts as different — it is blank), only when that document
+has a body, and only for a view that is on screen. A re-render of the same article (a theme or font
+change, its full document replacing its own header, a reload after the content process died) loads
+directly, as do the placeholder and the "no content" notice, which paint at once anyway.
+- **Latest wins, and the document is never left unloaded.** Each header stage has a token; a newer
+  document retires it, so a header that paints after another article was selected never loads the
+  previous article's document, and a token is accepted once, so the document loads once whichever end
+  comes first. The stage ends when the header has painted, or when the reader stops waiting for it:
+  `READER_HEADER_PAINT_TIMEOUT_MS` (2 s) without a paint, the header's load given up on (its reload
+  budget spent), its load failing, or the content process dying — each of which loads the document at
+  once. The header's parse, and its load finishing, do not end the stage: neither means it has been
+  painted.
+- **A view out of sight loads its document directly.** Engines run no animation frame for a view
+  nobody can see, so a header loaded there would never report its paint, and the stage would only
+  hold the document back for the whole timeout — eating into the head start a neighbour is preloaded
+  for, without anyone seeing the header. `readerShowsHeaderBeforeBody` therefore takes whether the view
+  is on screen: the Compose reader passes its `active` flag (false for a carousel neighbour), the
+  SwiftUI reader whether the web view is in a window (`webView.window != nil` — an iOS pager page kept
+  or built off screen is not). The article is still recorded as the one the view was given, so when
+  that neighbour comes on screen with the same article nothing is loaded again. A view that leaves the
+  screen during a stage — or a window hidden meanwhile — gets no paint, and the timeout ends its stage.
+- **The loading indicator covers the document, not the header.** Its delay starts when the header is
+  loaded, and only the document's own parse hides it; nothing of the header's does.
+- **The scroll position belongs to the document.** `ReaderScrollRestoration` is told about the
+  document when the document itself is loaded, never at its header, so a position restored after the
+  process was killed is offered to the document and the header's own finish cannot spend it.
+- **Compose (desktop, Android).** `ReaderDocument` carries `articleId` and `headerHtml` (built by
+  `readerDocument` only for a document with a body), and `ReaderDocumentPusher`
+  (`ui/home/ReaderHeaderPush.kt`) pushes the header and then the document, each a push of its own with
+  its own marker, so `verifyReaderDocument` checks each one. The header document is built by
+  `:shared`'s `wrapArticleHeaderHtml`, whose inline script (`readerAfterPaintScript`) sets
+  `READER_PAINTED_ATTRIBUTE` (`data-keryx-painted`) on `<html>` once it has painted — the reader's CSP
+  restricts styles only, so the app's own inline script runs. `awaitReaderHeaderPaint` polls the
+  header's marker and that attribute (`READER_DOCUMENT_PAINT_PROBE`, `isReaderDocumentPainted`) like
+  `trackReaderDocumentParse` polls `readyState`, bounded by the timeout, and keeps revealing the
+  indicator meanwhile; an answer carrying another push's marker never counts, and the pusher accepts
+  the stage's end only for the current token. `verifyReaderDocument` giving up on the header pushes the
+  document too. The scroll restore first checks, with the key probe, that the page on screen carries the document's
+  marker, since a header can report `Finished` after the document was pushed. `ReaderHeaderBeforeBody`
+  is held outside the renderer key, so a WebView rebuilt after its renderer died reloads the same
+  article's document directly. The Android carousel's slots follow the same rule as the single reader:
+  the decision lives in each slot's own web view, and a slot that is not the active one is out of
+  sight, so it loads its document directly; only the active slot switching to another article goes
+  through a header stage. The Linux arm64 fallback (`ArticleContentView`) draws with Compose and is
+  unaffected.
+- **SwiftUI (macOS, iOS).** `ReaderDocument` carries `articleId` and `headerHtml`, and
+  `ArticleWebView.Coordinator.show` loads the header and then the document through the same `load` that
+  `ReaderNavigationGate`, `ReaderDocumentLoad` and the WebContent-process recovery already govern.
+  `parseReporter`, the user script that reports every document's parse to the indicator, also posts a
+  "painted" message (`readerAfterPaintScript` again, run in the reader's own content world, so the
+  page's scripts cannot post it). `ReaderHeaderStage` (`appleApp/Keryx/Home/`) ends the stage on that
+  message only after the header's own navigation has committed, as `ReaderLoadingProgress` does for the
+  document's parse, so a paint the previous document reports never counts, and a new document retires
+  the stage's token, so a paint arriving for a header no longer current loads nothing. The header's
+  parse and its `didFinish` do not end the stage, and its timeout is a `Task`. A lost header load is
+  retried like any document load, and once its budget is spent the document is loaded instead. When
+  WebContent dies during a header stage, the stage ends and the document itself is what comes back. A
+  restore runs only on the `didFinish` of the current load's own committed navigation, so a header's
+  finish never applies it. On iOS each pager page is one article whose first document is its full one,
+  so a page that is in a window when its body is already there goes through a header stage; a page
+  built out of the window loads its document directly.
 
 **The reading position survives Android killing the process in the background.** `ArticleWebView`
 records the native view's vertical scroll position as a fraction of its scrollable height
@@ -1130,7 +1276,12 @@ firing that its selection is still the newest, still the cursor's and still unlo
 once the body lands, by `selectFilter` and by a lookup that finds the article no longer visible; a newer selection made while a header is
 showing takes the header over at once rather than returning the reader to the previously loaded article for
 another grace period. Compose's single reader and the macOS SwiftUI reader both render it; the iOS pager does
-not (a page with no body yet shows only the reader's background, as before).
+not (a page with no body yet shows only the reader's background, as before, with the loading indicator's
+spinner over it while that body is on its way). A body lookup that fails (best effort, see
+[error-design.md](error-design.md)) also publishes `Header`, but with `bodyPending` false: the body is not
+coming until the article is chosen again, so the reader's loading indicator goes rather than staying up for it
+(see "Reader loading indicator" above); every `selectArticle` (choosing it again retries the lookup), the body
+landing, `selectFilter` and a lookup finding the row no longer visible clear the failure.
 
 ### Id re-keys
 

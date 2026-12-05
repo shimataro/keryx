@@ -17,6 +17,30 @@ class ArticleWebViewHtmlTest {
     )
 
     @Test
+    fun theHeaderOnlyDocumentIsTheHeaderOverAScriptThatMarksItPainted() {
+        val header = wrapArticleHeaderHtml(
+            theme, title = "T", meta = "M", baseUrl = "https://example.com/a", titleUrl = "https://example.com/a",
+        )
+        val script = readerAfterPaintScript("document.documentElement.setAttribute('$READER_PAINTED_ATTRIBUTE','')")
+        // The same header as the article's own document, with the paint-marking script as its body.
+        assertEquals(
+            wrapArticleHtml(theme, "T", "M", "<script>$script</script>", baseUrl = "https://example.com/a", titleUrl = "https://example.com/a"),
+            header,
+        )
+        // The CSP restricts styles only, so the app's own inline script runs.
+        assertFalse(header.contains("script-src"))
+        assertFalse(header.contains("default-src"))
+    }
+
+    @Test
+    fun thePaintScriptWaitsForTheParseAndTwoAnimationFrames() {
+        val script = readerAfterPaintScript("done()")
+        assertTrue(script.contains("requestAnimationFrame(() => requestAnimationFrame(() => { done(); }))"))
+        assertTrue(script.contains("document.addEventListener('DOMContentLoaded', painted, { once: true })"))
+        assertTrue(script.contains("if (document.readyState !== 'loading') { painted(); }"))
+    }
+
+    @Test
     fun extractLinksReturnsEmptySetWhenNoLinks() {
         assertEquals(emptySet(), extractLinks("<p>no links here</p>"))
     }

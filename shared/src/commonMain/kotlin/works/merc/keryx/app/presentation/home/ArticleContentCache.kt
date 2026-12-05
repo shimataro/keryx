@@ -9,10 +9,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.ARTICLE_CONTENT_CACHE_LIMIT
+import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.data.local.isVisible
 import works.merc.keryx.app.domain.ArticleReaderRow
 import works.merc.keryx.app.domain.toReaderRow
+
+private const val TAG = "ArticleContentCache"
 
 /**
  * Drops the oldest entries until [rows] is back within [limit], keeping insertion order.
@@ -44,7 +48,8 @@ internal fun trimmedToCacheLimit(
  *   is what lets [inFlight] and [rows] be read and written without further synchronization.
  * @param dispatcher Where the (blocking) DB read itself runs — never [scope]'s own dispatcher.
  * @param limit How many bodies to keep; see [trimmedToCacheLimit].
- * @param load Reads one article by id, or returns `null` when it no longer exists.
+ * @param load Reads one article by id, or returns `null` when it no longer exists. A failure is
+ *   logged and leaves no row, so the next [request] for the id retries; see [request].
  */
 class ArticleContentCache(
     private val scope: CoroutineScope,
@@ -54,6 +59,18 @@ class ArticleContentCache(
 ) {
     private val _rows = MutableStateFlow<Map<String, ArticleReaderRow>>(emptyMap())
     val rows: StateFlow<Map<String, ArticleReaderRow>> = _rows.asStateFlow()
+
+    private val _unavailable = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * Ids whose latest lookup ended without a row — it failed, found nothing, or found the row no
+     * longer visible (deleted and not starred) — and for which no new lookup has started since, so the
+     * page showing one no longer waits for a body that is not coming (`readerPageBodyPending`). An id
+     * leaves it when a [request] starts a new lookup for it (the page waits again while that runs),
+     * once its row lands ([rows]), and on [clear]; it is added back if that new lookup also ends
+     * without a row.
+     */
+    val unavailable: StateFlow<Set<String>> = _unavailable.asStateFlow()
 
     /**
      * Ids whose lookup is running, so a recomposition cannot queue a second one.
@@ -78,6 +95,12 @@ class ArticleContentCache(
     /**
      * Loads [id]'s body, unless it is already held or already loading.
      *
+     * Starting a new lookup takes [id] out of [unavailable] before it runs, so a page whose earlier
+     * lookup ended without a row waits for this one; a call that starts nothing (the body already
+     * held or already loading) leaves [unavailable] alone. A lookup that fails is logged and adds no
+     * row, and puts [id] back into [unavailable]; its id leaves [inFlight] all the same, so the next
+     * call for it tries again.
+     *
      * @param id The article to hydrate.
      */
     fun request(id: String) {
@@ -88,9 +111,24 @@ class ArticleContentCache(
             if (id in current) current else { started = true; current + id }
         }
         if (!started) return
+        // Synchronously, before the lookup runs: the page waits for this lookup from now on. inFlight
+        // admits one lookup per id within a generation, so this removal is always followed by this
+        // lookup's own result (which re-adds the id if it ends without a row), never by an older one's;
+        // a lookup clear() disowned no longer matches the generation and re-adds nothing.
+        _unavailable.update { it - id }
         scope.launch {
+            // Best effort (docs/error-design.md): a failed lookup — its connection waited out the whole
+            // busy_timeout, say — leaves the page without its body, and the next request for it (the page
+            // shown again, the selection moving) retries. Let through, it would escape this launch and end
+            // the app on Android and Apple. Cancellation still propagates.
             val full = try {
-                withContext(dispatcher) { load(id) }
+                runCatchingUnlessCancelled { withContext(dispatcher) { load(id) } }
+                    .getOrElse { e ->
+                        Log.warn(TAG, "Loading a reader page's article body failed", e)
+                        // Not once the cache was cleared: the result belongs to a reader that is gone.
+                        if (generation.value == startedGeneration) _unavailable.update { it + id }
+                        return@launch
+                    }
             } finally {
                 // A clear() has already emptied the whole set; removing this id would take out a
                 // lookup the returning reader has since started for the very same article.
@@ -102,13 +140,17 @@ class ArticleContentCache(
             // A sync merge can leave the row no longer visible (deleted and not starred) between the
             // page composing and this returning; rendering it would put deleted content back on screen,
             // the same thing HomeViewModel.selectArticle's own guard prevents for the selection.
-            if (full == null || !full.isVisible) return@launch
+            if (full == null || !full.isVisible) {
+                _unavailable.update { it + id }
+                return@launch
+            }
             _rows.update { trimmedToCacheLimit(it + (id to full.toReaderRow()), limit) }
+            _unavailable.update { it - id }
         }
     }
 
     /**
-     * Forgets every held body, and disowns every lookup still running.
+     * Forgets every held body and every [unavailable] id, and disowns every lookup still running.
      *
      * Called when the reader leaves the composition: nothing is holding these pages open any more,
      * and without this the bodies of every article paged past would stay resident for the
@@ -122,5 +164,6 @@ class ArticleContentCache(
         generation.update { it + 1 }
         inFlight.value = emptySet()
         _rows.value = emptyMap()
+        _unavailable.value = emptySet()
     }
 }

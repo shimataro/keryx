@@ -80,6 +80,56 @@ fun wrapArticleHtml(
 ): String = articleDocument(theme, articleHeader(title, meta, titleUrl, titleTooltip, metaIconUrl) + body, baseUrl = baseUrl)
 
 /**
+ * The header-only document of an article: [wrapArticleHtml]'s header (title, byline, date) over an
+ * empty body — what the reader loads ahead of the article's own document when it switches to another
+ * article (see [ReaderHeaderBeforeBody]) — and a small script of the app's own that marks the document
+ * painted ([READER_PAINTED_ATTRIBUTE] on `<html>`, set by [readerAfterPaintScript]), which the reader
+ * reads to know when the full document may replace it. The Compose reader reads that attribute; the
+ * SwiftUI reader gets the same signal from a user script of its own, which [readerAfterPaintScript]
+ * also builds.
+ */
+fun wrapArticleHeaderHtml(
+    theme: ArticleHtmlTheme,
+    title: String,
+    meta: String,
+    baseUrl: String? = null,
+    titleUrl: String? = null,
+    titleTooltip: String? = null,
+    metaIconUrl: String? = null,
+): String = wrapArticleHtml(
+    theme, title, meta,
+    body = "<script>${readerAfterPaintScript("document.documentElement.setAttribute('$READER_PAINTED_ATTRIBUTE','')")}</script>",
+    baseUrl = baseUrl,
+    titleUrl = titleUrl,
+    titleTooltip = titleTooltip,
+    metaIconUrl = metaIconUrl,
+)
+
+/**
+ * The attribute [wrapArticleHeaderHtml]'s script puts on the document's `<html>` element once the
+ * header has painted.
+ */
+const val READER_PAINTED_ATTRIBUTE = "data-keryx-painted"
+
+/**
+ * JavaScript that runs [callback] (a JavaScript statement) once the document has painted: after
+ * `DOMContentLoaded` (at once when the document is already past `loading`) and then two animation
+ * frames. A callback of the first frame runs before that frame is painted; one of the second runs
+ * once the first has been. The one definition of "painted" both readers end the header stage on —
+ * the Compose reader through [wrapArticleHeaderHtml], the SwiftUI reader through its user script.
+ *
+ * Engines run no animation frame for a page nobody can see (a view out of the window, a hidden
+ * window), so there [callback] does not run until the page is seen; the reader's timeout
+ * (`READER_HEADER_PAINT_TIMEOUT_MS`) covers that.
+ */
+fun readerAfterPaintScript(callback: String): String =
+    "(() => {" +
+        " const painted = () => requestAnimationFrame(() => requestAnimationFrame(() => { $callback; }));" +
+        " if (document.readyState !== 'loading') { painted(); }" +
+        " else { document.addEventListener('DOMContentLoaded', painted, { once: true }); }" +
+        " })();"
+
+/**
  * Same header as [wrapArticleHtml], with a muted [message] where the body would be — for an
  * article whose feed supplied neither `content` nor `summary`. Rendered here rather than as
  * Compose text so the reader WebView is never unmounted (see `ArticleDetailPane`'s KDoc).
@@ -149,7 +199,8 @@ private fun articleDocument(theme: ArticleHtmlTheme, content: String, bodyClass:
     // 1. The CSP is the actual defense: it names no URL source for style-src, so no external
     //    stylesheet is ever fetched, while 'unsafe-inline' keeps the style block below (and the
     //    body's own style attributes) working. No script-src and no default-src are declared, so
-    //    the body's JavaScript — and the SNS embeds that need it — are left untouched.
+    //    the body's JavaScript — and the SNS embeds that need it — are left untouched, and so is the
+    //    inline script of the app's own that wrapArticleHeaderHtml puts in a header-only document.
     // 2. The !important declarations harden the reader's own chrome against a lower-specificity
     //    override — an engine that ignores a meta CSP, or the ordinary inline style element the
     //    body carries (which 'unsafe-inline' still admits). That is hardening, not isolation,

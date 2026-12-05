@@ -6,11 +6,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -26,16 +28,18 @@ import io.github.kdroidfilter.webview.request.WebRequest
 import io.github.kdroidfilter.webview.request.WebRequestInterceptResult
 import io.github.kdroidfilter.webview.web.LoadingState
 import io.github.kdroidfilter.webview.web.NativeWebView
+import io.github.kdroidfilter.webview.web.WebContent
 import io.github.kdroidfilter.webview.web.WebView
 import io.github.kdroidfilter.webview.web.WebViewFactoryParam
 import io.github.kdroidfilter.webview.web.WebViewNavigator
+import io.github.kdroidfilter.webview.web.WebViewState
 import io.github.kdroidfilter.webview.web.rememberWebViewNavigator
-import io.github.kdroidfilter.webview.web.rememberWebViewStateWithHTMLData
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.BrowserOpener
 import works.merc.keryx.app.platform.isNativeWebViewScreenReaderActive
 import works.merc.keryx.app.platform.NativeWebViewScrollListener
 import works.merc.keryx.app.platform.isNativeWebViewSupported
+import works.merc.keryx.app.platform.isReaderWebViewReady
 import works.merc.keryx.app.platform.nativeWebViewContentHeight
 import works.merc.keryx.app.platform.observeNativeWebViewScroll
 import works.merc.keryx.app.platform.readerWebViewFactory
@@ -46,12 +50,29 @@ import works.merc.keryx.app.platform.setNativeWebViewVisible
 import works.merc.keryx.app.presentation.home.isHttpOrHttpsUrl
 import works.merc.keryx.app.ui.article.ArticleContentView
 import works.merc.keryx.app.presentation.article.ReaderDocumentLoad
+import works.merc.keryx.app.presentation.article.READER_PAINTED_ATTRIBUTE
+import works.merc.keryx.app.presentation.article.ReaderHeaderBeforeBody
+import works.merc.keryx.app.presentation.article.ReaderLoadingIndicator
 import works.merc.keryx.app.presentation.article.ReaderScrollRestoration
 import works.merc.keryx.app.presentation.article.extractLinks
 import works.merc.keryx.app.presentation.article.wrapArticleHtml
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** Displays [document] in a native web view — see the other overload. */
+@Composable
+internal fun ArticleWebView(document: ReaderDocument, active: Boolean) {
+    ArticleWebView(
+        html = document.html,
+        body = document.body,
+        articleUrl = document.articleUrl,
+        active = active,
+        articleId = document.articleId,
+        headerHtml = document.headerHtml,
+        bodyPending = document.bodyPending,
+    )
+}
 
 /**
  * Displays a prebuilt HTML [html] document in a native web view.
@@ -68,9 +89,26 @@ import kotlinx.coroutines.withTimeoutOrNull
  * absolute form the WebView itself will navigate to, and (since the rendered title is itself a
  * link to this same URL) being added to the known-outbound-link set alongside those resolved
  * body links.
+ *
+ * [articleId] is the article [html] shows (`null` for none), and [headerHtml] that article's header
+ * alone, given only when [html] has a body: switching to another article loads [headerHtml] first and
+ * [html] once it has painted (`ReaderHeaderBeforeBody`, `:shared`), so the title shows even while the
+ * feed body holds the engine's first paint back.
+ *
+ * [bodyPending] is whether [html] is a header shown while its article's body is still on its way
+ * ([ReaderDocument.bodyPending]): the loading indicator then stays up after [html] has parsed, and the
+ * body's own document takes over its start time (`ReaderLoadingIndicator`, `:shared`).
  */
 @Composable
-internal fun ArticleWebView(html: String, body: String, articleUrl: String?, active: Boolean) {
+internal fun ArticleWebView(
+    html: String,
+    body: String,
+    articleUrl: String?,
+    active: Boolean,
+    articleId: String? = null,
+    headerHtml: String? = null,
+    bodyPending: Boolean = false,
+) {
     // Some platform/architecture pairs have no native web view binary at all, and letting the
     // library's UnsatisfiedLinkError escape composition freezes the window (see
     // isNativeWebViewSupported). Draw the article with Compose there instead. The value cannot
@@ -97,6 +135,10 @@ internal fun ArticleWebView(html: String, body: String, articleUrl: String?, act
     // document's HTML rather than an article id, for the same reason as the load guard below. Held
     // outside the renderer key below, so a WebView rebuilt after its renderer died returns there too.
     val scrollRestoration = rememberSaveable(saver = ReaderScrollRestorationSaver) { ReaderScrollRestoration() }
+    // Which article this view was last given, held outside the renderer key below like the scroll
+    // position: a WebView rebuilt after its renderer died loads the same article's document again
+    // directly, as a reload, not as a switch to another article.
+    val headerBeforeBody = remember { ReaderHeaderBeforeBody() }
     // Android's WebView renderer process can die under a live app (the OS reclaiming memory, a
     // renderer crash). Its WebView is then unusable, so the whole native view — and everything bound
     // to it below — is rebuilt under a new key, reloading the document and returning to the reading
@@ -112,22 +154,38 @@ internal fun ArticleWebView(html: String, body: String, articleUrl: String?, act
         )
     }
     key(rendererGeneration) {
-        ReaderWebViewHost(html, active, isActive, knownLinks, scrollRestoration, webViewFactory)
+        ReaderWebViewHost(
+            html = html,
+            articleId = articleId,
+            headerHtml = headerHtml,
+            bodyPending = bodyPending,
+            active = active,
+            isActive = isActive,
+            knownLinks = knownLinks,
+            scrollRestoration = scrollRestoration,
+            headerBeforeBody = headerBeforeBody,
+            webViewFactory = webViewFactory,
+        )
     }
 }
 
 /**
  * One native WebView for [ArticleWebView], with everything bound to it — rebuilt as a whole when its
  * renderer dies (under [ArticleWebView]'s renderer key). [isActive] and [knownLinks] are read by the
- * request interceptor, remembered once per view; [scrollRestoration] outlives the view.
+ * request interceptor, remembered once per view; [scrollRestoration] and [headerBeforeBody] outlive
+ * the view.
  */
 @Composable
 private fun ReaderWebViewHost(
     html: String,
+    articleId: String?,
+    headerHtml: String?,
+    bodyPending: Boolean,
     active: Boolean,
     isActive: State<Boolean>,
     knownLinks: State<Set<String>>,
     scrollRestoration: ReaderScrollRestoration,
+    headerBeforeBody: ReaderHeaderBeforeBody,
     webViewFactory: ((WebViewFactoryParam) -> NativeWebView)?,
 ) {
     val scope = rememberCoroutineScope()
@@ -150,7 +208,7 @@ private fun ReaderWebViewHost(
         }
     }
     val navigator = rememberWebViewNavigator(scope, interceptor)
-    val webViewState = rememberWebViewStateWithHTMLData(data = html)
+    val webViewState = remember { newReaderWebViewState() }
 
     // Without an explicit data directory, WebView2 tries to create its own data folder next to
     // the host executable, which fails with HRESULT(0x80070005) Access Denied when that
@@ -165,40 +223,125 @@ private fun ReaderWebViewHost(
         webViewState.webSettings.desktopWebSettings.dataDirectory = webViewDataDirectory(AppDirs.cacheDir())
     }
 
-    // Workaround: this (beta) library's rememberWebViewStateWithHTMLData doesn't reliably
-    // navigate past its initial "about:blank" on desktop — confirmed during the spike. Push
-    // the HTML manually once the WebView is ready (see shouldLoadArticleHtml). Guarded on the rendered *document*
+    // The app's push below is the only load of a document (see newReaderWebViewState): this (beta)
+    // library's own HTML-data state doesn't reliably navigate past its initial "about:blank" on
+    // desktop — confirmed during the spike — so the HTML is pushed through the navigator once the
+    // WebView is ready (see isReaderWebViewReady and shouldLoadArticleHtml). Guarded on the rendered *document*
     // rather than an article id: this one WebView also renders the "no article selected"
     // placeholder and the "no content" notice, which have no article id, and comparing the HTML
     // also picks up a theme/font-scale change for an otherwise-unchanged article.
-    val loadedHtml = remember { mutableStateOf<String?>(null) }
     val nativePanel = remember { mutableStateOf<NativeWebView?>(null) }
     // The pushed document is checked until it is on screen: a top-level navigation the previous
     // article's own script starts while it is loading drops the load, without the library reporting
     // anything — see ReaderDocumentLoad (`:shared`) and verifyReaderDocument.
     val documentLoad = remember { ReaderDocumentLoad() }
-    var pushGeneration by remember { mutableIntStateOf(0) }
-    LaunchedEffect(webViewState.loadingState, html) {
-        if (shouldLoadArticleHtml(webViewState.loadingState, loadedHtml.value, html)) {
-            scrollRestoration.documentReplaced(readerDocumentKey(html))
-            loadedHtml.value = html
-            documentLoad.documentRequested()
-            pushGeneration++
-            navigator.loadHtml(markReaderDocument(html, readerDocumentMarker(pushGeneration)))
-        } else if (webViewState.loadingState is LoadingState.Finished && loadedHtml.value == html) {
-            nativePanel.value?.let { restoreReaderScroll(it, scrollRestoration) }
+    // Every push — a header-only document pushed ahead of the article's own, or the document itself —
+    // gets a generation of its own, so its checks and its marker belong to it alone.
+    val pusher = remember {
+        ReaderDocumentPusher(headerBeforeBody, scrollRestoration, documentLoad, load = { navigator.loadHtml(it) })
+    }
+    val pushGeneration = pusher.generation
+    // The loading indicator's rule (`:shared`): the token of the document last pushed, and whether the
+    // bar shows for it. Reported to the detail pane's toolbar only while this page is the one on screen.
+    val loadingIndicator = remember { ReaderLoadingIndicator() }
+    var loadingToken by remember { mutableLongStateOf(0L) }
+    var loadingVisible by remember { mutableStateOf(false) }
+    val loadingReport = LocalReaderLoadingReport.current
+    val loadingOwner = remember { Any() }
+    LaunchedEffect(loadingReport, active, loadingVisible) {
+        if (active) loadingReport?.report(loadingOwner, loadingVisible) else loadingReport?.release(loadingOwner)
+    }
+    DisposableEffect(loadingReport) {
+        onDispose { loadingReport?.release(loadingOwner) }
+    }
+    // Read by the push below, which is keyed on the document rather than on this.
+    val currentBodyPending by rememberUpdatedState(bodyPending)
+    val viewReady = isReaderWebViewReady(webViewState.loadingState, viewCreated = webViewState.webView != null)
+    LaunchedEffect(viewReady, webViewState.loadingState, html) {
+        if (shouldLoadArticleHtml(viewReady, pusher.requestedHtml, html)) {
+            // The indicator covers the document from here, through a header-only document pushed first;
+            // a header that stood in for this same article's body hands over its start time.
+            loadingToken = loadingIndicator.documentRequested(readerScrollNowMillis(), articleId, currentBodyPending)
+            // A view out of sight (a carousel neighbour loaded ahead of a swipe) loads the document
+            // directly: its header would never paint there (see readerShowsHeaderBeforeBody).
+            pusher.request(html, articleId, headerHtml, onScreen = isActive.value)
+        } else if (
+            webViewState.loadingState is LoadingState.Finished && pusher.requestedHtml == html &&
+            pusher.isDocument(pusher.generation)
+        ) {
+            // Only once the page on screen is that document: a header-only document pushed ahead of
+            // it can report its own finish after the document was pushed.
+            val shown = isReaderDocumentShown(readerDocumentMarker(pusher.generation)) { onResult ->
+                navigator.evaluateJavaScript(READER_DOCUMENT_KEY_PROBE, onResult)
+            }
+            if (shown) nativePanel.value?.let { restoreReaderScroll(it, scrollRestoration) }
         }
     }
     LaunchedEffect(pushGeneration) {
-        val pushed = loadedHtml.value ?: return@LaunchedEffect
-        val marker = readerDocumentMarker(pushGeneration)
-        verifyReaderDocument(
+        val generation = pushGeneration
+        val pushed = pusher.document(generation) ?: return@LaunchedEffect
+        val headerToken = pusher.headerToken(generation)
+        val marker = readerDocumentMarker(generation)
+        val token = loadingToken
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = documentLoad,
             probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_KEY_PROBE, onResult) },
             reload = { navigator.loadHtml(markReaderDocument(pushed, marker)) },
-            isCurrent = { loadedHtml.value == pushed },
+            isCurrent = { pusher.generation == generation },
         )
+        if (!gaveUp) return@LaunchedEffect
+        if (headerToken != null) {
+            // The header-only document never made it: the document itself must not wait for it.
+            pusher.headerFinished(headerToken)
+        } else {
+            // Nothing is loading any more: the bar must not stay up for a document the reader gave up on.
+            loadingIndicator.documentAbandoned(token)
+            loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
+        }
+    }
+    // The body the document on screen waits for is known not to come (its lookup failed, or found no
+    // visible row) or is asked for again, with the document itself unchanged: the indicator is told,
+    // and its visibility followed until it is due. Only for a document already pushed — one pushed
+    // later reads the latest value itself — so whichever of this and the push above runs first when
+    // both change, the indicator ends up the same.
+    LaunchedEffect(bodyPending) {
+        if (pusher.requestedHtml != html) return@LaunchedEffect
+        loadingIndicator.bodyPendingChanged(loadingToken, bodyPending, readerScrollNowMillis())
+        loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
+        val wait = loadingIndicator.millisUntilVisible(readerScrollNowMillis()) ?: return@LaunchedEffect
+        delay(wait)
+        loadingVisible = loadingIndicator.isVisible(readerScrollNowMillis())
+    }
+    // Follows the pushed document until it has parsed, for the loading indicator — or, for a
+    // header-only document, until it has painted or [READER_HEADER_PAINT_TIMEOUT_MS] has passed, and
+    // then pushes the document itself (the header never hides the bar). Keyed like the check above,
+    // so a newer push cancels it; a late answer about an older document is refused by its marker and
+    // by the indicator's (or the header stage's) token.
+    LaunchedEffect(pushGeneration) {
+        val generation = pushGeneration
+        if (generation == 0) return@LaunchedEffect
+        val headerToken = pusher.headerToken(generation)
+        if (headerToken != null) {
+            awaitReaderHeaderPaint(
+                marker = readerDocumentMarker(generation),
+                indicator = loadingIndicator,
+                probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_PAINT_PROBE, onResult) },
+                nowMillis = ::readerScrollNowMillis,
+                onVisibilityChanged = { loadingVisible = it },
+            )
+            // Only while this header's stage is still the current one (the pusher checks the token).
+            pusher.headerFinished(headerToken)
+        } else {
+            trackReaderDocumentParse(
+                token = loadingToken,
+                marker = readerDocumentMarker(generation),
+                indicator = loadingIndicator,
+                probe = { onResult -> navigator.evaluateJavaScript(READER_DOCUMENT_STATE_PROBE, onResult) },
+                nowMillis = ::readerScrollNowMillis,
+                onVisibilityChanged = { loadingVisible = it },
+            )
+        }
     }
 
     // The native webview (a heavyweight AWT component wrapping a real OS-native browser
@@ -285,8 +428,19 @@ private suspend fun restoreReaderScroll(webView: NativeWebView, restoration: Rea
 }
 
 /**
+ * The library state the reader's WebView is created with. It carries no document
+ * ([WebContent.NavigatorOnly]), so the library itself never loads one: the library loads whatever
+ * the state's content holds each time it changes, and handing it the article HTML as well as pushing
+ * the tagged document through the navigator started two loads of every document — the later one
+ * cancelling the earlier one's subresource fetches, and, when the untagged one landed last,
+ * [verifyReaderDocument] reloading the document again a second later.
+ */
+internal fun newReaderWebViewState(): WebViewState = WebViewState(WebContent.NavigatorOnly)
+
+/**
  * Whether the pending [html] document still needs to be pushed to the WebView, given the last
- * document pushed ([loadedHtml]) and the view's [loadingState]. Compared by document rather than
+ * document pushed ([loadedHtml]) and whether the view can take one ([viewReady], from
+ * [isReaderWebViewReady]). Compared by document rather than
  * by article id: the placeholder and the "no content" notice share the same WebView, and a
  * theme or font-scale change produces a new document for an otherwise-unchanged article.
  *
@@ -295,8 +449,8 @@ private suspend fun restoreReaderScroll(webView: NativeWebView, restoration: Rea
  * while the article on screen kept starting navigations of its own (its script setting `location`
  * keeps the native view loading), leaving that article on screen under the new selection.
  */
-internal fun shouldLoadArticleHtml(loadingState: LoadingState, loadedHtml: String?, html: String): Boolean =
-    loadingState !is LoadingState.Initializing && loadedHtml != html
+internal fun shouldLoadArticleHtml(viewReady: Boolean, loadedHtml: String?, html: String): Boolean =
+    viewReady && loadedHtml != html
 
 /** How long after pushing a document, and between checks, [verifyReaderDocument] looks for it. */
 private const val READER_DOCUMENT_CHECK_INTERVAL_MS = 1_000L
@@ -337,9 +491,50 @@ internal fun isReaderDocumentOnScreen(probeResult: String, marker: String): Bool
     probeResult.trim().removeSurrounding("\"") == marker
 
 /**
+ * Evaluates to the tag [markReaderDocument] put on the document on screen ("" for none), a `|`, and
+ * the document's `readyState` — what [trackReaderDocumentParse] reads to tell whether the reader's own
+ * document has parsed. Separate from [READER_DOCUMENT_KEY_PROBE], whose answer [verifyReaderDocument]
+ * compares whole. The key probe is parenthesized: it ends in `||''`, and `+` binds tighter than `||`,
+ * so without the parentheses a tagged document would answer its marker alone, with no `readyState`.
+ */
+internal const val READER_DOCUMENT_STATE_PROBE = "($READER_DOCUMENT_KEY_PROBE)+'|'+document.readyState"
+
+/**
+ * Whether [probeResult] — what [READER_DOCUMENT_STATE_PROBE] evaluated to, JSON-encoded (quoted) by the
+ * platforms — says the document tagged with [marker] is on screen and has finished parsing
+ * (`readyState` past `"loading"`, i.e. `DOMContentLoaded`; images may still be loading).
+ */
+internal fun isReaderDocumentParsed(probeResult: String, marker: String): Boolean {
+    val answer = probeResult.trim().removeSurrounding("\"")
+    val separator = answer.lastIndexOf('|')
+    if (separator < 0) return false
+    val readyState = answer.substring(separator + 1)
+    return answer.substring(0, separator) == marker && readyState.isNotEmpty() && readyState != "loading"
+}
+
+/**
+ * Evaluates to the tag [markReaderDocument] put on the document on screen ("" for none), a `|`, and
+ * whether a header-only document has painted — `painted` once its own script has set
+ * [READER_PAINTED_ATTRIBUTE] (`wrapArticleHeaderHtml`, `:shared`), else "". What [awaitReaderHeaderPaint]
+ * reads to end the header stage. The key probe is parenthesized for the reason given at
+ * [READER_DOCUMENT_STATE_PROBE].
+ */
+internal const val READER_DOCUMENT_PAINT_PROBE =
+    "($READER_DOCUMENT_KEY_PROBE)+'|'+(document.documentElement.hasAttribute('$READER_PAINTED_ATTRIBUTE')?'painted':'')"
+
+/**
+ * Whether [probeResult] — what [READER_DOCUMENT_PAINT_PROBE] evaluated to, JSON-encoded (quoted) by the
+ * platforms — says the document tagged with [marker] is on screen and has painted.
+ */
+internal fun isReaderDocumentPainted(probeResult: String, marker: String): Boolean =
+    probeResult.trim().removeSurrounding("\"") == "$marker|painted"
+
+/**
  * Checks, every [READER_DOCUMENT_CHECK_INTERVAL_MS], that the document tagged with [marker] is the
  * one on screen, and pushes it again ([reload]) when it is not, while [documentLoad] allows it. Stops
  * once it is shown, the reload budget is spent, or [isCurrent] says a newer document took over.
+ * Returns true only when it stopped because the reload budget was spent — the reader gave up on the
+ * document.
  *
  * @param probe evaluates [READER_DOCUMENT_KEY_PROBE] in the page and hands its result to the callback
  *   (the web view's `evaluateJavaScript`).
@@ -350,22 +545,23 @@ internal suspend fun verifyReaderDocument(
     probe: (onResult: (String) -> Unit) -> Unit,
     reload: () -> Unit,
     isCurrent: () -> Boolean,
-) {
+): Boolean {
     while (documentLoad.isPending) {
         delay(READER_DOCUMENT_CHECK_INTERVAL_MS)
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         val probed = CompletableDeferred<String>()
         probe { probed.complete(it) }
         val result = withTimeoutOrNull(READER_DOCUMENT_PROBE_TIMEOUT_MS) { probed.await() }
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         if (result != null && isReaderDocumentOnScreen(result, marker)) {
             documentLoad.documentConfirmed()
-            return
+            return false
         }
-        if (!documentLoad.documentMayBeLost()) return
+        if (!documentLoad.documentMayBeLost()) return true
         documentLoad.retryStarted()
         reload()
     }
+    return false
 }
 
 /**

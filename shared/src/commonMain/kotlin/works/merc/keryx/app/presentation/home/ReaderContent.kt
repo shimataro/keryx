@@ -19,8 +19,12 @@ sealed interface ReaderContent {
      * its place: either nothing was loaded before it, or the body has been loading for longer than
      * [works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS]. The reader shows the article's
      * header — title, date, link — from its list [row], with an empty body, until it loads.
+     *
+     * [bodyPending] is whether the body is still on its way: `false` once its lookup has failed
+     * (`HomeViewModel`'s best-effort lookup), when the header stays until the article is chosen again.
+     * The reader's loading indicator stays up only while it is `true` (`ReaderLoadingIndicator`).
      */
-    data class Header(val row: ArticleListRow) : ReaderContent
+    data class Header(val row: ArticleListRow, val bodyPending: Boolean = true) : ReaderContent
 
     /** The fully loaded [article], body included. */
     data class Full(val article: Articles) : ReaderContent
@@ -55,7 +59,10 @@ internal fun resolveSelectedRow(cursor: String?, hydrated: Articles?, pending: A
  *   already follow the selection;
  * - nothing, when nothing is selected.
  *
+ * A header's body is pending ([ReaderContent.Header.bodyPending]) unless [failedId] names its article.
+ *
  * @param headerId The article whose header the grace timer asked for, or `null`.
+ * @param failedId The article whose body lookup failed (and has not been retried since), or `null`.
  * @see resolveSelectedRow for the other parameters.
  */
 internal fun resolveReaderContent(
@@ -63,11 +70,13 @@ internal fun resolveReaderContent(
     hydrated: Articles?,
     pending: ArticleListRow?,
     headerId: String?,
+    failedId: String? = null,
 ): ReaderContent = when {
     cursor != null && headerId == cursor && hydrated?.id != cursor && pending != null && pending.id == cursor ->
-        ReaderContent.Header(pending)
+        ReaderContent.Header(pending, bodyPending = failedId != pending.id)
     hydrated != null -> ReaderContent.Full(hydrated)
-    cursor != null && pending != null && pending.id == cursor -> ReaderContent.Header(pending)
+    cursor != null && pending != null && pending.id == cursor ->
+        ReaderContent.Header(pending, bodyPending = failedId != pending.id)
     else -> ReaderContent.None
 }
 

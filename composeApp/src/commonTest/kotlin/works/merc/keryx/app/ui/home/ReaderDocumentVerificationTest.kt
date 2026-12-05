@@ -23,7 +23,7 @@ class ReaderDocumentVerificationTest {
         val load = pendingLoad()
         var reloads = 0
 
-        verifyReaderDocument(
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = load,
             // The previous push's document is still on screen.
@@ -32,6 +32,7 @@ class ReaderDocumentVerificationTest {
             isCurrent = { true },
         )
 
+        assertTrue(gaveUp)
         assertEquals(READER_DOCUMENT_RELOAD_LIMIT, reloads)
         assertFalse(load.isPending)
     }
@@ -45,7 +46,7 @@ class ReaderDocumentVerificationTest {
         val load = pendingLoad()
         var reloads = 0
 
-        verifyReaderDocument(
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = load,
             probe = { _ -> },
@@ -53,6 +54,7 @@ class ReaderDocumentVerificationTest {
             isCurrent = { true },
         )
 
+        assertTrue(gaveUp)
         assertEquals(READER_DOCUMENT_RELOAD_LIMIT, reloads)
         assertFalse(load.isPending)
     }
@@ -62,7 +64,7 @@ class ReaderDocumentVerificationTest {
         val load = pendingLoad()
         var reloads = 0
 
-        verifyReaderDocument(
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = load,
             probe = { onResult -> onResult("\"$marker\"") },
@@ -70,6 +72,7 @@ class ReaderDocumentVerificationTest {
             isCurrent = { true },
         )
 
+        assertFalse(gaveUp)
         assertEquals(0, reloads)
         assertFalse(load.isPending)
     }
@@ -79,7 +82,7 @@ class ReaderDocumentVerificationTest {
         val load = pendingLoad()
         var reloads = 0
 
-        verifyReaderDocument(
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = load,
             // Nothing on screen until the document has been pushed again once.
@@ -88,6 +91,7 @@ class ReaderDocumentVerificationTest {
             isCurrent = { true },
         )
 
+        assertFalse(gaveUp)
         assertEquals(1, reloads)
         assertFalse(load.isPending)
     }
@@ -98,7 +102,7 @@ class ReaderDocumentVerificationTest {
         var current = true
         var reloads = 0
 
-        verifyReaderDocument(
+        val gaveUp = verifyReaderDocument(
             marker = marker,
             documentLoad = load,
             // The page answers that the document is missing, but a newer one was pushed meanwhile.
@@ -110,6 +114,7 @@ class ReaderDocumentVerificationTest {
             isCurrent = { current },
         )
 
+        assertFalse(gaveUp)
         assertEquals(0, reloads)
         // The newer document's own check owns the load state now; this one leaves it alone.
         assertTrue(load.isPending)

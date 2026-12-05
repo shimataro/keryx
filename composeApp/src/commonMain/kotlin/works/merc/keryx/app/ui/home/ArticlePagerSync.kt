@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.domain.ArticleReaderRow
+import works.merc.keryx.app.presentation.home.ReaderContent
 import works.merc.keryx.app.presentation.home.pageIndexToRestore
 import works.merc.keryx.app.presentation.home.settledPageSelects
 
@@ -29,12 +30,18 @@ import works.merc.keryx.app.presentation.home.settledPageSelects
  *   (`HomeViewModel.selectArticle`) — the moment a swiped-to article counts as opened, and
  *   therefore the moment it is marked read. See [settledPageSelects] for why not every settle
  *   qualifies.
+ * @property unavailable Pages whose body lookup ended without one
+ *   (`HomeViewModel.articleContentsUnavailable`), and
+ * @property readerContent `HomeViewModel.readerContent` — together what tells a page without a body
+ *   whether it still waits for one (`readerPageBodyPending`).
  */
 internal data class ArticleReaderPaging(
     val pages: List<ArticleListRow>,
     val contents: Map<String, ArticleReaderRow>,
     val requestContent: (String) -> Unit,
     val onPageSettled: (ArticleListRow) -> Unit,
+    val unavailable: Set<String> = emptySet(),
+    val readerContent: ReaderContent = ReaderContent.None,
 )
 
 /**

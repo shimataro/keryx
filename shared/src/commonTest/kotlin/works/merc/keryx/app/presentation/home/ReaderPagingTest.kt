@@ -190,4 +190,77 @@ class ReaderPagingTest {
 
         assertEquals(listOf(selected), readerPages(listOf(previous), selected = selected))
     }
+
+    // readerPageBodyPending
+
+    @Test
+    fun aPageWithoutItsBodyWaitsForIt() {
+        assertTrue(
+            readerPageBodyPending("a", hasBody = false, unavailable = emptySet(), readerContent = ReaderContent.None, selectedId = null),
+        )
+        assertTrue(
+            readerPageBodyPending(
+                "a", hasBody = false, unavailable = setOf("b"),
+                readerContent = ReaderContent.Header(rows("a").single()), selectedId = "a",
+            ),
+            "a header still waiting for its body",
+        )
+    }
+
+    @Test
+    fun aPageWithItsBodyWaitsForNothing() {
+        assertFalse(
+            readerPageBodyPending("a", hasBody = true, unavailable = emptySet(), readerContent = ReaderContent.None, selectedId = null),
+        )
+    }
+
+    @Test
+    fun aPageWhoseHeldCopyLookupEndedWithoutARowWaitsForNothing() {
+        assertFalse(
+            readerPageBodyPending("a", hasBody = false, unavailable = setOf("a"), readerContent = ReaderContent.None, selectedId = null),
+        )
+    }
+
+    @Test
+    fun theSelectedPageWhoseLookupFailedWaitsForNothing() {
+        val failed = ReaderContent.Header(rows("a").single(), bodyPending = false)
+        assertFalse(readerPageBodyPending("a", hasBody = false, unavailable = emptySet(), readerContent = failed, selectedId = "a"))
+        assertTrue(
+            readerPageBodyPending("b", hasBody = false, unavailable = emptySet(), readerContent = failed, selectedId = null),
+            "only the failed article's page",
+        )
+    }
+
+    @Test
+    fun theSelectedPageFollowsItsOwnLookupNotAnEarlierHeldCopyFailure() {
+        val unavailable = setOf("a")
+        assertTrue(
+            readerPageBodyPending(
+                "a", hasBody = false, unavailable,
+                readerContent = ReaderContent.Header(rows("a").single(), bodyPending = true), selectedId = "a",
+            ),
+            "the selection's own lookup is still running",
+        )
+        assertTrue(
+            readerPageBodyPending(
+                "a", hasBody = false, unavailable,
+                readerContent = ReaderContent.Full(article("previous")), selectedId = "a",
+            ),
+            "the previous article is still shown during the grace period",
+        )
+        assertFalse(
+            readerPageBodyPending(
+                "a", hasBody = false, unavailable,
+                readerContent = ReaderContent.Header(rows("a").single(), bodyPending = false), selectedId = "a",
+            ),
+            "the selection's own lookup failed",
+        )
+        assertFalse(
+            readerPageBodyPending(
+                "a", hasBody = false, unavailable,
+                readerContent = ReaderContent.Header(rows("b").single(), bodyPending = true), selectedId = "b",
+            ),
+            "a page that is not selected follows its held-copy lookup",
+        )
+    }
 }

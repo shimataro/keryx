@@ -1,7 +1,8 @@
 package works.merc.keryx.app.ui.home
 
-import io.github.kdroidfilter.webview.web.LoadingState
+import io.github.kdroidfilter.webview.web.WebContent
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -13,51 +14,46 @@ import kotlin.test.assertTrue
  */
 class ArticleDetailLoadGuardTest {
     @Test
-    fun neverLoadsWhileInitializing() {
-        assertFalse(shouldLoadArticleHtml(LoadingState.Initializing, loadedHtml = null, html = "<html>a</html>"))
+    fun neverLoadsBeforeTheViewIsReady() {
+        assertFalse(shouldLoadArticleHtml(viewReady = false, loadedHtml = null, html = "<html>a</html>"))
     }
 
     @Test
-    fun loadsANewDocumentWhileAnotherIsStillLoading() {
-        // The article on screen can keep the view loading indefinitely (its script setting
-        // `location`); the newer document must still be pushed.
-        assertTrue(shouldLoadArticleHtml(LoadingState.Loading(0.5f), loadedHtml = "<html>a</html>", html = "<html>b</html>"))
+    fun theLibraryIsNeverHandedTheDocument() {
+        // The library loads whatever its state's content holds; any document there would be a
+        // second, untagged load of every document alongside the reader's own push.
+        assertEquals(WebContent.NavigatorOnly, newReaderWebViewState().content)
     }
 
     @Test
-    fun skipsAnIdenticalRepeatWhileLoading() {
-        assertFalse(shouldLoadArticleHtml(LoadingState.Loading(0.5f), loadedHtml = "<html>a</html>", html = "<html>a</html>"))
-    }
-
-    @Test
-    fun loadsTheFirstDocumentOnceFinished() {
-        assertTrue(shouldLoadArticleHtml(LoadingState.Finished, loadedHtml = null, html = "<html>a</html>"))
+    fun loadsTheFirstDocumentOnceReady() {
+        assertTrue(shouldLoadArticleHtml(viewReady = true, loadedHtml = null, html = "<html>a</html>"))
     }
 
     @Test
     fun skipsAnIdenticalRepeat() {
-        assertFalse(shouldLoadArticleHtml(LoadingState.Finished, loadedHtml = "<html>a</html>", html = "<html>a</html>"))
+        assertFalse(shouldLoadArticleHtml(viewReady = true, loadedHtml = "<html>a</html>", html = "<html>a</html>"))
     }
 
     @Test
     fun loadsWhenTheThemeChangesForTheSameArticle() {
         // Same article, different rendered document (e.g. a light/dark theme switch) — must reload.
-        assertTrue(shouldLoadArticleHtml(LoadingState.Finished, loadedHtml = "<html>light</html>", html = "<html>dark</html>"))
+        assertTrue(shouldLoadArticleHtml(viewReady = true, loadedHtml = "<html>light</html>", html = "<html>dark</html>"))
     }
 
     @Test
     fun loadsGoingFromPlaceholderToArticle() {
-        assertTrue(shouldLoadArticleHtml(LoadingState.Finished, loadedHtml = "<html>placeholder</html>", html = "<html>article</html>"))
+        assertTrue(shouldLoadArticleHtml(viewReady = true, loadedHtml = "<html>placeholder</html>", html = "<html>article</html>"))
     }
 
     @Test
     fun loadsGoingFromArticleToPlaceholder() {
-        assertTrue(shouldLoadArticleHtml(LoadingState.Finished, loadedHtml = "<html>article</html>", html = "<html>placeholder</html>"))
+        assertTrue(shouldLoadArticleHtml(viewReady = true, loadedHtml = "<html>article</html>", html = "<html>placeholder</html>"))
     }
 
     @Test
     fun loadsSwitchingBetweenTwoDifferentArticles() {
-        assertTrue(shouldLoadArticleHtml(LoadingState.Finished, loadedHtml = "<html>article-a</html>", html = "<html>article-b</html>"))
+        assertTrue(shouldLoadArticleHtml(viewReady = true, loadedHtml = "<html>article-a</html>", html = "<html>article-b</html>"))
     }
 
     @Test

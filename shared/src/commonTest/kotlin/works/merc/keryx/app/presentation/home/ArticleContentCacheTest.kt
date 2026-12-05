@@ -4,7 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -125,5 +128,207 @@ class ArticleContentCacheTest {
         testScheduler.advanceUntilIdle()
 
         assertFalse("a1" in cache.rows.value)
+    }
+
+    // A failed lookup is best effort (docs/error-design.md): the exception must not escape the
+    // lookup's coroutine — runTest would fail on it here, as viewModelScope would end the app on
+    // Android and Apple — and it must leave no row and no stale inFlight entry, so the next request
+    // for the same article runs the lookup again.
+    @Test
+    fun aFailedLookupAddsNoRowAndTheNextRequestRetries() = runTest(UnconfinedTestDispatcher()) {
+        var calls = 0
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = { id ->
+                calls++
+                if (calls == 1) throw IllegalStateException("database is locked")
+                articleRow(id, "<p>retried</p>")
+            },
+        )
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, calls)
+        assertFalse("a1" in cache.rows.value)
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, calls)
+        assertEquals("<p>retried</p>", cache.rows.value["a1"]?.content)
+    }
+
+    // A CancellationException from the lookup is cancellation, not a failure to log and carry on
+    // from: the lookup's coroutine must end cancelled. Its id is still released, so a later request
+    // for the same article is not refused.
+    @Test
+    fun aCancelledLookupPropagatesCancellation() = runTest(UnconfinedTestDispatcher()) {
+        // A parent of its own, so the lookup's coroutine can be inspected and its cancellation does
+        // not reach the test's own job.
+        val parent = Job(coroutineContext[Job])
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val cache = ArticleContentCache(
+            scope = CoroutineScope(coroutineContext + parent),
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            load = { id ->
+                calls++
+                if (calls == 1) {
+                    gate.await()
+                    throw CancellationException("lookup cancelled")
+                }
+                articleRow(id, "<p>after cancel</p>")
+            },
+        )
+
+        cache.request("a1")
+        val lookup = parent.children.single()
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        // Swallowed as a failure, the coroutine would have completed normally instead.
+        assertTrue(lookup.isCancelled)
+        assertFalse("a1" in cache.rows.value)
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, calls)
+        assertEquals("<p>after cancel</p>", cache.rows.value["a1"]?.content)
+        parent.cancel()
+    }
+
+    // unavailable: ids whose lookup ended without a row, so their page stops waiting for a body.
+
+    @Test
+    fun aMissingRowIsUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { null })
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(setOf("a1"), cache.unavailable.value)
+    }
+
+    @Test
+    fun aRowNoLongerVisibleIsUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val cache = cacheReturning(articleRow("a1", "<p>gone</p>", isStarred = 0L, deletedAt = 500L))
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(setOf("a1"), cache.unavailable.value)
+    }
+
+    @Test
+    fun aFailedLookupIsUnavailableUntilItsRowLands() = runTest(UnconfinedTestDispatcher()) {
+        var calls = 0
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = { id ->
+                calls++
+                if (calls == 1) throw IllegalStateException("database is locked")
+                articleRow(id, "<p>retried</p>")
+            },
+        )
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1"), cache.unavailable.value)
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        assertTrue(cache.unavailable.value.isEmpty())
+        assertTrue("a1" in cache.rows.value)
+    }
+
+    // A retried lookup takes the id out of unavailable as it starts, so the page waits again for the
+    // lookup now running instead of staying stopped on the earlier failure; a duplicate request while
+    // it runs starts nothing; and the retry ending without a row puts the id back.
+    @Test
+    fun aRetriedLookupClearsUnavailableWhileItRuns() = runTest(UnconfinedTestDispatcher()) {
+        var calls = 0
+        val gate = CompletableDeferred<Unit>()
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = {
+                calls++
+                if (calls == 2) gate.await()
+                throw IllegalStateException("database is locked")
+            },
+        )
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1"), cache.unavailable.value)
+
+        cache.request("a1")
+        assertTrue(cache.unavailable.value.isEmpty())
+        assertTrue(
+            readerPageBodyPending(
+                id = "a1",
+                hasBody = false,
+                unavailable = cache.unavailable.value,
+                readerContent = ReaderContent.None,
+                selectedId = null,
+            ),
+        )
+
+        cache.request("a1")
+        assertEquals(2, calls)
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1"), cache.unavailable.value)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun aLoadedRowIsNotUnavailable() = runTest(UnconfinedTestDispatcher()) {
+        val cache = cacheReturning(articleRow("a1", "<p>here</p>"))
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
+
+    @Test
+    fun clearForgetsUnavailableIds() = runTest(UnconfinedTestDispatcher()) {
+        val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { null })
+
+        cache.request("a1")
+        testScheduler.advanceUntilIdle()
+        cache.clear()
+
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
+
+    // A lookup disowned by clear() that then ends without a row belongs to a reader that is gone: it
+    // must not mark the article unavailable for the reader that comes back.
+    @Test
+    fun aLookupEndingWithoutARowAfterClearMarksNothing() = runTest(UnconfinedTestDispatcher()) {
+        val missing = CompletableDeferred<Articles?>()
+        val failing = CompletableDeferred<Unit>()
+        val cache = ArticleContentCache(
+            scope = this,
+            dispatcher = UnconfinedTestDispatcher(),
+            load = { id ->
+                if (id == "a1") missing.await() else { failing.await(); throw IllegalStateException("database is locked") }
+            },
+        )
+
+        cache.request("a1")
+        cache.request("a2")
+        cache.clear()
+        missing.complete(null)
+        failing.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(cache.unavailable.value.isEmpty())
     }
 }
