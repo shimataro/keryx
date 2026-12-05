@@ -289,12 +289,14 @@ class FtsSearchSyntaxTest {
 
     @Test
     fun shortTermCapIsAppliedAfterTheExactCheck() = withDb { driver, db ->
-        // The newest articles only contain "ai" inside "MAIL": SQL's LIKE finds them, Kotlin drops them. Were the
-        // cap applied to SQL's candidates, they would fill it and leave the real matches out.
+        // The newest articles only contain "ai" inside a full-width "ＭＡＩＬ": the title fallback for full-width letters
+        // makes them SQL candidates, and Kotlin drops them (`ai` inside `mail` is no whole word). Were the cap applied
+        // to SQL's candidates, they would fill it and leave the real matches out.
         val total = SEARCH_FALLBACK_RESULT_LIMIT + 5
         for (i in 1..total) db.insertArticle("ai$i", "f1", "AI article $i", publishedAt = i.toLong())
-        for (i in 1..SEARCH_FALLBACK_RESULT_LIMIT) db.insertArticle("mail$i", "f1", "MAIL $i", publishedAt = 1_000L + i)
+        for (i in 1..SEARCH_FALLBACK_RESULT_LIMIT) db.insertArticle("mail$i", "f1", "ＭＡＩＬ $i", publishedAt = 1_000L + i)
         ftsManagerIndexed(driver)
+        assertTrue("mail1" in driver.candidates("AI"), "the full-width titles are SQL candidates")
 
         val ids = driver.ids("AI")
         assertEquals((total downTo 6).map { "ai$it" }, ids)
