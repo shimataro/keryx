@@ -7,9 +7,9 @@ read/starred status, and articles to follow you between your phone and your desk
 FEATURES
 
 • Multi-device sync via your own cloud storage (Dropbox, Google Drive, or
-  Microsoft OneDrive) — no account with Keryx itself, ever. On Android, Google
-  Drive sync requires Google Play services; devices without it can still sync
-  via Dropbox or OneDrive.
+  Microsoft OneDrive) or your own Nextcloud server — no account with Keryx
+  itself, ever. On Android, Google Drive sync requires Google Play services;
+  devices without it can still sync via Dropbox, OneDrive, or Nextcloud.
 • Lightweight sync: usually only your changes are sent, so syncing is quick and
   light on data
 • Local-first: works fully offline, with no sync required
@@ -32,6 +32,7 @@ or tracking of any kind.
 
 Keryx talks only to servers directly relevant to what you're doing: the feeds you
 subscribe to (and their favicons), GitHub for update checks, and — only if you
-connect one — Dropbox, Google Drive, or OneDrive for sync. Nothing else.
+connect one — Dropbox, Google Drive, OneDrive, or your Nextcloud server for
+sync. Nothing else.
 
 Learn more, including the full privacy policy, at https://keryx.merc.works
