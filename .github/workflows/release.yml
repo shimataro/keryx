@@ -655,6 +655,12 @@ jobs:
           apk_src=$(find androidApp/build/outputs/apk/github/release -maxdepth 1 -name '*.apk' | head -n 1)
           fdroid_apk_src=$(find androidApp/build/outputs/apk/fdroid/release -maxdepth 1 -name '*.apk' | head -n 1)
           aab_src=$(find androidApp/build/outputs/bundle/playRelease -maxdepth 1 -name '*.aab' | head -n 1)
+          # R8 obfuscates the release builds (androidApp/build.gradle.kts), so a stack trace from the
+          # github or fdroid APK can only be read with that build's mapping. The play AAB carries its
+          # own mapping for Play Console, so only these two are attached. F-Droid reproduces the
+          # fdroid APK byte for byte, so the attached fdroid mapping also reads F-Droid's copy.
+          mapping_src=androidApp/build/outputs/mapping/githubRelease/mapping.txt
+          fdroid_mapping_src=androidApp/build/outputs/mapping/fdroidRelease/mapping.txt
           if [ -z "$apk_src" ]; then
             echo "::error::No APK produced under androidApp/build/outputs/apk/github/release."
             exit 1
@@ -667,6 +673,12 @@ jobs:
             echo "::error::No AAB produced under androidApp/build/outputs/bundle/playRelease."
             exit 1
           fi
+          for mapping in "$mapping_src" "$fdroid_mapping_src"; do
+            if [ ! -s "$mapping" ]; then
+              echo "::error::No R8 mapping at $mapping."
+              exit 1
+            fi
+          done
           # Defense in depth on top of -PandroidReleaseSigningRequired=true above: AGP names an
           # unsigned release APK with an "-unsigned" suffix (it has no equivalent marker for the
           # AAB), so this is a cheap extra check right before the irreversible upload/publish below.
@@ -687,13 +699,25 @@ jobs:
           fdroid_apk_dest="Keryx-${{ steps.version.outputs.version }}-android-fdroid.apk"
           mv "$fdroid_apk_src" "$fdroid_apk_dest"
           echo "fdroid_apk=$fdroid_apk_dest" >> "$GITHUB_OUTPUT"
+          # "-mapping.txt" never matches the in-app updater's full-name pattern (UpdateAsset.kt), which
+          # only accepts names ending in "-android-universal.apk".
+          mapping_dest="Keryx-${{ steps.version.outputs.version }}-android-universal-mapping.txt"
+          mv "$mapping_src" "$mapping_dest"
+          echo "mapping=$mapping_dest" >> "$GITHUB_OUTPUT"
+          fdroid_mapping_dest="Keryx-${{ steps.version.outputs.version }}-android-fdroid-mapping.txt"
+          mv "$fdroid_mapping_src" "$fdroid_mapping_dest"
+          echo "fdroid_mapping=$fdroid_mapping_dest" >> "$GITHUB_OUTPUT"
           # The AAB is never a GitHub Release asset — a user cannot install one, and
           # selectUpdateAsset never matches a `.aab` — so it keeps its AGP-generated name/location
           # and is only ever read by the publish-play job below, via the artifact uploaded next.
           echo "aab=$aab_src" >> "$GITHUB_OUTPUT"
 
       - name: Attach to release
-        run: gh release upload "$RELEASE_TAG" "${{ steps.artifact.outputs.apk }}" "${{ steps.artifact.outputs.fdroid_apk }}" --clobber
+        run: >
+          gh release upload "$RELEASE_TAG"
+          "${{ steps.artifact.outputs.apk }}" "${{ steps.artifact.outputs.fdroid_apk }}"
+          "${{ steps.artifact.outputs.mapping }}" "${{ steps.artifact.outputs.fdroid_mapping }}"
+          --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}

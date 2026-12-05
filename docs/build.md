@@ -724,6 +724,28 @@ be invoked explicitly — see "Release (CD)" below for how `release.yml` uses bo
 derives them from the flavor/build-type names, and a rename there silently breaks the workflow only
 once a release tag is pushed.
 
+Every release variant is shrunk, optimized and obfuscated by **R8** (`isMinifyEnabled` /
+`isShrinkResources` in `buildTypes.release`, with `proguard-android-optimize.txt` and
+`androidApp/proguard-rules.pro`). Google Play flags an app whose DEX falls below its optimization
+threshold, and R8 also halves the APK and lowers memory use. No app-specific keep rules exist: the app
+uses no reflection, and the libraries that do (kotlinx-serialization, WorkManager's workers, the
+bundled SQLite's JNI, Play services) ship their own consumer rules. `proguard-rules.pro` only keeps
+line numbers (`SourceFile,LineNumberTable`, with the source file name hidden). A debug build is never
+minified, so a release-only failure — a `ClassNotFoundException`, `NoSuchMethodError` or
+`SerializationException` in logcat — has to be checked on a release APK, after adding a dependency
+that relies on reflection in particular.
+
+A stack trace from a release build shows obfuscated names; R8 writes the mapping that undoes them to
+`androidApp/build/outputs/mapping/<variant>/mapping.txt`. The `play` AAB carries its own mapping
+(`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`), so Play Console deobfuscates
+its crash reports by itself; `release.yml` attaches the `github` and `fdroid` mappings to the GitHub
+Release (see "Release (CD)"). To read a trace, retrace it with the mapping of the same release and
+flavor:
+
+```bash
+$ANDROID_HOME/cmdline-tools/latest/bin/retrace Keryx-1.2.3-android-universal-mapping.txt trace.txt
+```
+
 `androidApp/build.gradle.kts`'s `versionCodeOf` folds `appVersion` into Android's single,
 strictly-increasing `versionCode` integer: `MAJOR*1_000_000 + MINOR*10_000 + PATCH*100 +
 preReleaseOrdinal`, where `preReleaseOrdinal` comes from an optional SemVer pre-release label
@@ -1010,6 +1032,13 @@ Flow:
        F-Droid users share every other channel's signature (see "Publishing to F-Droid" below). The
        in-app updater only ever picks the `-android-universal.apk` asset, so it never offers this
        one to a sideloaded install.
+     - **R8 mappings.** `Keryx-<version>-android-universal-mapping.txt` and
+       `Keryx-<version>-android-fdroid-mapping.txt` are the R8 mappings of those two APKs, attached so a
+       stack trace from either can be retraced (see "Android (APK / AAB)" above). Since F-Droid's build
+       matches the attached `fdroid` APK, its mapping also reads a trace from F-Droid's copy. The step
+       fails if either mapping is missing. The `play` AAB carries its own mapping for Play Console, so
+       none is attached for it. Neither name ends in `-android-universal.apk`, so the in-app updater
+       never picks one.
    - `attach-fdroid-version`, a separate job (needs `package-android`, whose output carries the
      version) that attaches `fdroid-version.json` (`{"versionName":"<version>","versionCode":<n>}`, the
      code taken from `versionCodeOf` through the `printAndroidVersionCodes` probe). F-Droid's update
@@ -1592,8 +1621,11 @@ What must stay true for F-Droid's build to reproduce the release APK:
   `META-INF/version-control-info.textproto`). With those off, the `fdroid` APK built on macOS was
   byte-identical, signature aside, to the one built in F-Droid's buildserver image with the recipe's
   own edits (`rm androidGms`, the `sed` lines), across different JDK distributions (Debian OpenJDK
-  vs Temurin) and checkout paths. Re-check after adding a Gradle plugin or anything that writes
-  build-time data into the APK.
+  vs Temurin) and checkout paths. That still holds with R8 enabled: R8's output (and its mapping)
+  is deterministic for the same inputs, and the R8-minified `fdroid` APK built on macOS matched the
+  buildserver image's build byte for byte, with `fdroid scanner` finding no problems in it. Re-check
+  after adding a Gradle plugin or anything that writes build-time data into the APK, and after an
+  AGP / R8 upgrade or a change to `proguard-rules.pro`.
 
 `fdroid scanner` finding **zero** problems — in the source and in the built APK — is what a change
 to the dependency graph must preserve. Run it in F-Droid's own `buildserver` image

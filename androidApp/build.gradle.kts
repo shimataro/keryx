@@ -289,6 +289,18 @@ android {
             // otherwise identical tree that differs only in being a clean checkout (or not a git
             // checkout at all) would differ.
             vcsInfo.include = false
+            // R8 shrinks, optimizes and obfuscates the release DEX. Google Play flags an app whose
+            // DEX falls below its optimization threshold, and the smaller DEX also lowers memory
+            // use. No app-specific keep rules are needed: nothing here relies on reflection, and
+            // every library that does (kotlinx-serialization, WorkManager, the bundled SQLite,
+            // Play services) ships its own consumer rules. proguard-rules.pro only keeps line
+            // numbers, so a trace can be retraced with the variant's mapping.txt — the play AAB
+            // carries its mapping for Play Console, and release.yml attaches the github / fdroid
+            // ones to the GitHub Release. R8's output is deterministic for the same inputs, so
+            // the fdroid APK stays reproducible (see docs/build.md "Publishing to F-Droid").
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Deliberately never falls back to the debug signing config: a debug-signed release
             // artifact is installable and looks legitimate, which is exactly the dangerous case.
             // `null` here is AGP's own unsigned-release behavior instead — it fails closed, since
