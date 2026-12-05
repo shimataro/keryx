@@ -1083,7 +1083,7 @@ ATTACH する前に、Apple の `migrateCloudIfOlder` は古いクラウドフ�
   （マージのトランザクションの中で）`ks_search_pending` に登録し、新しく挿入された記事は `search_text = ''` から
   始まる。`search_text` の再計算は `indexMissing()` 自身が、書き込み用の mutex の中で、索引を作る前に行う。
   そのため、どの呼び出し元（マージ後、フィード更新・購読・インポート後、起動時）でも追いつく。`ks_search_pending` を
-  rowid 順に 1 回だけ、バッチごとにたどる: バッチはトランザクションの外で読み、`HtmlText.toPlainText` で変換し、
+  rowid 順に 1 回だけ、バッチごとにたどる: バッチはトランザクションの外で読み、`HtmlText.toSearchText` で変換し、
   すべての文が書き込みである 1 つのトランザクションで書く。各行の更新は `content` と `summary` が読んだときのままで
   あることを条件とし、その更新が一致したときだけ行を `ks_search_pending` から外す。その間に別の書き手が本文を
   変えた行は次の呼び出しまで保留のまま残るので、古い本文から計算したテキストが保存されることはない。変換で

@@ -1058,7 +1058,7 @@ Index maintenance is two-tier:
   `search_text = ''`. `indexMissing()` itself recomputes `search_text` first — under its writer mutex, before it
   indexes anything — so every caller (after a merge, a feed refresh, a subscription or an import, and at startup)
   catches up. It goes through `ks_search_pending` once, in rowid order, in batches: a batch is read outside any
-  transaction, converted with `HtmlText.toPlainText`, then written in one transaction whose statements are all
+  transaction, converted with `HtmlText.toSearchText`, then written in one transaction whose statements are all
   writes, each row's update conditional on its `content` and `summary` still being what was read, and the row
   removed from `ks_search_pending` only when that update matched. A body another writer changed in between stays
   pending for the next call, so text computed from an older body is never stored. A row whose conversion throws gets
