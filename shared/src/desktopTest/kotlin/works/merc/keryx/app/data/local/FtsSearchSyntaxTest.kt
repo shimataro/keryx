@@ -241,6 +241,16 @@ class FtsSearchSyntaxTest {
         assertEquals(listOf("a1", "a2"), driver.candidates("IT"))
     }
 
+    /** A body stored folded (`İ` → `i`) is found through the index by the term as typed, which the tokenizer does not fold so. */
+    @Test
+    fun aBodyFoldedDifferentlyFromTheTokenizerIsFoundThroughTheIndex() = withDb { driver, db ->
+        db.insertFoldedArticle("a1", "f1", "Other", "<p>İstanbul travel notes</p>")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1"), driver.ids("İstanbul"))
+        assertEquals(listOf("a1"), driver.ids("istanbul"))
+    }
+
     @Test
     fun matchingIgnoresCase() = withDb { driver, db ->
         db.insertArticle("a1", "f1", "KOTLIN Weekly", "")

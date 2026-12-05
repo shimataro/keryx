@@ -351,7 +351,8 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
      every mix of each character's cases — as typed, lower, upper — with its width folded, one of which a row the
      unfolded check misses spells), each
      ORed with `search_text GLOB '*[A-Z！-～]*'`, so a row stored unfolded stays a candidate.
-   - The `MATCH` asks every width form either way. An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
+   - The `MATCH` asks every width form either way, and the folded term too, since the tokenizer folds a few letters
+     differently from the fold the body is stored in (`İ`). An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
    …)` on the live columns — never through the index, which can still hold a row's earlier text until the daily
    rebuild — so SQL never drops an article Kotlin would keep.
 2. **Decides each candidate exactly in Kotlin.** `SearchQuery.matches` runs on the candidate's `title` and

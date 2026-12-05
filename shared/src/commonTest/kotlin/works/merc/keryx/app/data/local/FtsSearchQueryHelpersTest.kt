@@ -181,4 +181,14 @@ class FtsSearchQueryHelpersTest {
             ftsExpression(SearchQuery.Term("a\"b", titleOnly = true)),
         )
     }
+
+    @Test
+    fun ftsExpressionAlsoAsksForTheFoldedForm() {
+        val forms = ftsExpression(SearchQuery.Term("İstanbul")).split(" OR ")
+        assertEquals("\"İstanbul\"", forms.first())
+        assertEquals("\"istanbul\"", forms.last())
+        assertEquals(forms.distinct(), forms)
+        // Already among the variants: asked once.
+        assertEquals("\"機械学習\"", ftsExpression(SearchQuery.Term("機械学習")))
+    }
 }

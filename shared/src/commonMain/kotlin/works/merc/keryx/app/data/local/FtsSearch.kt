@@ -354,13 +354,15 @@ internal fun shortTermBodyForms(term: SearchQuery.Term): List<String> {
 }
 
 /**
- * [term] as an FTS5 query: each of its [searchVariants] as a quoted FTS5 string (embedded quotes doubled), ORed, each
- * behind the `title` column filter for a `title:` term. Quoting keeps every character literal — `OR`, `-`, `*`,
- * `:` and quotes the user typed are never FTS5 syntax — and the trigram tokenizer matches a quoted string as a
- * case-insensitive substring.
+ * [term] as an FTS5 query: each of its [searchVariants], and its folded form ([SearchQuery.Term.normalized]), as a
+ * quoted FTS5 string (embedded quotes doubled), ORed, each behind the `title` column filter for a `title:` term.
+ * Quoting keeps every character literal — `OR`, `-`, `*`, `:` and quotes the user typed are never FTS5 syntax — and
+ * the trigram tokenizer matches a quoted string as a case-insensitive substring. The folded form is there because the
+ * body is indexed folded ([works.merc.keryx.app.core.HtmlText.toSearchText]) and the tokenizer's case folding differs
+ * from Kotlin's for a few letters: `İstanbul` is stored as `istanbul`, which the tokenizer never derives from `İ`.
  */
 internal fun ftsExpression(term: SearchQuery.Term): String =
-    searchVariants(term.text).joinToString(" OR ") { variant ->
+    (searchVariants(term.text) + term.normalized).distinct().joinToString(" OR ") { variant ->
         val quoted = "\"" + variant.replace("\"", "\"\"") + "\""
         if (term.titleOnly) "title : $quoted" else quoted
     }
