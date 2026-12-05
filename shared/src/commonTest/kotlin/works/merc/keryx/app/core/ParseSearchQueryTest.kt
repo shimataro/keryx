@@ -27,6 +27,15 @@ class ParseSearchQueryTest {
     }
 
     @Test
+    fun ideographicSpaceSeparatesTermsAndOperators() {
+        assertEquals(and(Term("AI"), Term("規制")), parseSearchQuery("AI\u3000規制"))
+        assertEquals(
+            SearchQuery(listOf(OrGroup(listOf(Term("AI"), Term("機械学習")))), listOf(Term("広告"))),
+            parseSearchQuery("AI\u3000OR\u3000機械学習\u3000-広告"),
+        )
+    }
+
+    @Test
     fun subMinimumTermsAreDropped() {
         assertEquals(and(Term("abc"), Term("de")), parseSearchQuery("abc de f"))
         assertFalse(parseSearchQuery("a b").hasTerms)

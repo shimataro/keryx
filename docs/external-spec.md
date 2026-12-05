@@ -175,6 +175,7 @@ automatically merged (imported) during the initial sync.
   | `"large language"` | contain the words in this order (a phrase) |
   | `title:AI`, `title:"open source"` | contain it in the title |
 
+  - Terms are separated by spaces, half-width or full-width (U+3000).
   - `OR` joins the terms on either side of it, and those groups are ANDed: `a b OR c` means a AND (b OR c).
     There are no parentheses. `OR` counts only between two terms that are not excluded; anywhere else —
     first, last, doubled, or next to a `-term` — it is searched as the word "OR".

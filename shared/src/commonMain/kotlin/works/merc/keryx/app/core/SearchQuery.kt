@@ -189,8 +189,11 @@ private sealed interface QueryToken {
 
 private fun QueryToken?.isPositiveTerm(): Boolean = this is QueryToken.TermToken && !negated
 
-/** Space, tab, LF, VT, FF and CR — the set `\s` matched when the search split on it. */
-private fun Char.isQuerySeparator(): Boolean = this == ' ' || this in '\t'..'\r'
+/**
+ * Space, tab, LF, VT, FF and CR — the set `\s` matched when the search split on it — plus the
+ * ideographic space (U+3000), which Japanese input methods type between words.
+ */
+private fun Char.isQuerySeparator(): Boolean = this == ' ' || this in '\t'..'\r' || this == '\u3000'
 
 private fun tokenize(raw: String): List<QueryToken> {
     val tokens = mutableListOf<QueryToken>()
