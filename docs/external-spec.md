@@ -17,9 +17,9 @@ A lightweight, simple RSS reader that provides the same feed subscription experi
 | Platform | Support |
 | --- | --- |
 | Windows / Linux | ✅ Compose Multiplatform (current) |
-| Android | ✅ Compose Multiplatform (current; cloud sync supports Dropbox / OneDrive / Nextcloud, plus Google Drive on any device with working Google Play services — installed, enabled and up to date — see §4 and [sync-architecture.md](sync-architecture.md); the F-Droid build contains no Play services and so has no Google Drive at all, and no in-app update — see §4 and §7) |
-| iOS / iPadOS | ✅ Native SwiftUI app (current; iOS / iPadOS 17 or later, distributed through the App Store), sharing its logic with the other platforms via `:shared` — no interim Compose build; see "Apple Native Apps (SwiftUI)" in [app-architecture.md](app-architecture.md) |
-| macOS | ✅ Native SwiftUI app (current; Apple Silicon, macOS 14 or later, distributed through the Mac App Store and as a Developer ID build on GitHub Releases), sharing its logic via `:shared`. It replaced the Compose macOS build, which is no longer released and remains for internal verification only; see "Apple Native Apps (SwiftUI)" in [app-architecture.md](app-architecture.md) |
+| Android | ✅ Compose Multiplatform (current; cloud sync supports Dropbox / OneDrive / Nextcloud, plus Google Drive where Google Play services works — see §4; the F-Droid build has no Google Drive and no in-app update — see §4 and §7) |
+| iOS / iPadOS | ✅ Native SwiftUI app (current; iOS / iPadOS 17 or later, distributed through the App Store), sharing its logic via `:shared`; see "Apple Native Apps (SwiftUI)" in [app-architecture.md](app-architecture.md) |
+| macOS | ✅ Native SwiftUI app (current; Apple Silicon, macOS 14 or later, distributed through the Mac App Store and as a Developer ID build on GitHub Releases), sharing its logic via `:shared`. It replaced the Compose macOS build, now kept for internal verification only; see "Apple Native Apps (SwiftUI)" in [app-architecture.md](app-architecture.md) |
 
 ## 3. Supported Formats
 
@@ -33,19 +33,17 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 - **OneDrive supports personal Microsoft accounts only** — work/school accounts cannot be connected.
   See "Cloud Authentication" in [sync-architecture.md](sync-architecture.md).
 - **Google Drive on Android** is offered only where Google Play services is installed, enabled and
-  up to date. Android uses Google's Play services `AuthorizationClient`; devices without working Play
-  services, and the F-Droid build, are not offered Google Drive. The same account and sync file are
+  up to date; elsewhere, and in the F-Droid build, it is not offered. The same account and sync file are
   shared with desktop. See "Google Drive on Android" in [sync-architecture.md](sync-architecture.md).
-- **Nextcloud** is reached at a server address the user enters, over **HTTPS only** — a `http://`
-  address is refused — with a certificate the operating system trusts. The address is checked before
-  sign-in starts; the user then signs in on the server's own page in the browser (two-factor
-  authentication and single sign-on included), which issues Keryx an app password. That app password
-  can reach the **whole Nextcloud account**, unlike the other providers' app-only folders — the
-  connect dialog says so, and how to revoke it or (on Nextcloud 36 or later) limit it to file access.
-  Keryx itself only ever reads and writes the `Keryx` folder in the user's files. Disconnecting
-  asks the server to revoke the app password, on a best-effort basis: if the server cannot be reached
-  the app password stays valid there, and the user revokes it under the server's Devices & sessions. Nextcloud is offered on every platform and in every build,
-  the F-Droid build included. See "Nextcloud (Login Flow v2)" in [sync-architecture.md](sync-architecture.md).
+- **Nextcloud** is reached at a server address the user enters, over **HTTPS only** (a `http://`
+  address is refused) with a certificate the operating system trusts. The address is checked before
+  sign-in; the user then signs in on the server's own page in the browser, which issues Keryx an app
+  password. That app password can reach the **whole Nextcloud account**, unlike the other providers'
+  app-only folders — the connect dialog says so and how to revoke or limit it — though Keryx only reads
+  and writes the `Keryx` folder. Disconnecting asks the server to revoke the app password, best-effort:
+  if the server cannot be reached, the user revokes it on the server. Nextcloud is offered on every
+  platform and in every build, F-Droid included. See "Nextcloud (Login Flow v2)" in
+  [sync-architecture.md](sync-architecture.md).
 - Each device uploads only the changes it made, as small delta files that the other devices merge; the
   deltas are periodically folded into a full copy, which a newly connected device starts from. A sync with
   nothing to send or receive transfers no data. The file layout, OAuth details, token storage, and merge behavior
@@ -62,20 +60,15 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 - While a sync is running, the connected provider's row in the Cloud Sync settings tab shows its
   current progress instead of just a plain spinner, so a long first sync doesn't look stalled.
 - **On Android and iOS, automatic sync over mobile data sends and receives changes only, by default.**
-  Most syncs move only small change files, but some still move large ones (a newly connected device's
-  full upload, catching up from a full copy after sync data was reset on another device or after about a
-  week without syncing). On a metered network (mobile data, tethering, a Wi-Fi marked as metered) an
-  automatic sync therefore exchanges changes only, and waits for an unrestricted network as soon as it
-  needs one of those large transfers; under the OS's Data Saver / Low Data Mode it waits altogether. The
-  Cloud Sync settings tab's "Automatic sync over mobile data" (device-local) chooses between "Never"
-  (wait for an unrestricted network), "Changes only" (the default) and "Always"; Data Saver / Low Data
-  Mode always defers. A new installation starts on "Changes only"; an installation that already had
-  the earlier on/off setting keeps what it meant — off becomes "Never", on becomes "Always". "Sync now"
-  and "Refresh All" always sync immediately; pull-to-refresh does too when the selected scope has
-  feeds and a provider is connected. When automatic sync is put on hold and the last completed sync was a day or
-  more ago — even on the first hold — a warning in the notification center says so and leads to the Cloud Sync
-  settings tab; it goes away once a sync (or a reset of the cloud sync data) completes. Desktop and macOS are never restricted.
-  See "Network Gate" in [sync-architecture.md](sync-architecture.md).
+  On a metered network (mobile data, tethering, a Wi-Fi marked as metered) an automatic sync exchanges
+  changes only and waits for an unrestricted network when it needs a large transfer; under the OS's Data
+  Saver / Low Data Mode it waits altogether. The Cloud Sync settings tab's "Automatic sync over mobile
+  data" (device-local) chooses "Never", "Changes only" (the default) or "Always"; Data Saver / Low Data
+  Mode always defers. "Sync now" and "Refresh All" always sync immediately; pull-to-refresh does too when
+  the selected scope has feeds and a provider is connected. When automatic sync is put on hold and the
+  last completed sync was a day or more ago (even on the first hold), a warning in the notification center says so and leads to
+  the Cloud Sync settings tab; it goes away once a sync (or a reset of the cloud sync data) completes.
+  Desktop and macOS are never restricted. See "Network Gate" in [sync-architecture.md](sync-architecture.md).
 
 ## 5. Conflict Resolution Policy
 
@@ -88,11 +81,11 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 | Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion) |
 | Device-local settings | Not synced |
 
-When two devices change the same item before they have synced, one change is kept by the time recorded with each —
-the device's own clock, but never earlier than the last change it had already seen to that item; when the two times
-are equal, a fixed rule on the changed values decides instead — and every device keeps the same one. So on a device whose clock runs behind, a change really made later can lose. A change made after
-receiving the other device's change always takes precedence, whatever the clocks say. An item here is a single
-setting: a feed's name and its position in the list, for example, are separate items, each decided on its own.
+When two devices change the same item before syncing, every device keeps the same one, decided by the
+time each change was recorded on its own device's clock. So on a device whose clock runs behind, a change
+really made later can lose; a change made after receiving the other's always wins. Each setting is its
+own item (a feed's name and its position are decided separately). See "Clock differences between
+devices" in [sync-architecture.md](sync-architecture.md).
 
 Sync does not lose data: apart from the last-write-wins and deletion rules above, an article's `content` taking
 precedence over its `summary`, and internal bookkeeping values (for example, a row keeps its earliest creation time, and an article
@@ -106,27 +99,21 @@ Details are in [sync-architecture.md](sync-architecture.md).
 ## 6. Setup Flow
 
 On first launch, choose local-only / cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud — on
-Android, Google Drive appears only where Google Play services is installed, enabled and up to date, see
-§4). Choosing Nextcloud first asks for the server address (§4). When cloud is selected, after
-authentication, if existing data exists in the cloud it is automatically merged (imported) during the
-initial sync.
+Android, Google Drive only under §4's condition). Choosing Nextcloud first asks for the server address
+(§4). When cloud is selected, after authentication, if existing data exists in the cloud it is
+automatically merged (imported) during the initial sync.
 
 ## 7. Basic Features
 
 - Subscribe to feeds by URL, categorize with tags, OPML import/export. An `.opml` file can also be
-  imported by opening it directly from another app — file-association double-click on desktop,
-  "open with Keryx" from a file manager or mail attachment on Android, opening it with Keryx on
-  macOS/iOS. However it is started (the Settings ▸ Data buttons, the File menu, or an opened file),
-  an import or export runs in Settings ▸ Data, which shows its progress and result inline; an
-  `.opml` opened during first-run Setup is imported once Setup is done
+  imported by opening it with Keryx from another app (file association, file manager, mail attachment).
+  However it is started, an import or export runs in Settings ▸ Data, which shows its progress and
+  result inline; an `.opml` opened during first-run Setup is imported once Setup is done
 - Tags and folders that share a name are numbered on screen — "Work", "Work (2)" — so they stay
   tellable apart; the numbers follow each row's creation order and are the same on every device.
   A rename field's initial value and an OPML export keep the row's own name
 - With no feeds subscribed yet, the article list shows an empty-state message with an "Add feed"
-  button rather than the ordinary "no articles" message; on Android's narrower widths, the
-  navigation drawer holding the feed list's own "+" button can auto-open here as well (§9's
-  "Narrower widths" has the exact condition), so the button is reachable without the user having to
-  find the drawer themselves
+  button rather than the ordinary "no articles" message (see also §9's "Narrower widths")
 - Feed health management: 301/308 auto-updates the subscription URL (notification), 410 Gone shows a warning in the notification center, consecutive errors show an indicator in the feed list. Errors and the 410 mark are per device: they show that fetching the feed failed on this device, and are not synced
 - In-app update on Windows, Linux, and Android (download and install, not just a link to the release
   page), and through Sparkle in the macOS build from GitHub Releases; the Mac App Store build has no
@@ -135,9 +122,10 @@ initial sync.
   download and install is an explicit user action; downloaded files are verified against the GitHub
   release's SHA-256 digest (EdDSA signature on macOS) before installation. Install forms the app
   cannot update in-place (deb/rpm/Snap on Linux, Google Play or F-Droid builds on Android) open the
-  release page instead. The F-Droid build omits the feature altogether. See
-  [background-update.md](background-update.md) and [SECURITY.md](../SECURITY.md).
-- Article list / article view (reader view). **Articles are marked as read the instant they are selected**. An action to mark as unread is available, and the reader toolbar's button for it is a read/unread toggle that shows the article's state (a filled dot while it is unread, like the article list's own unread dot) — so a tap on a reader shown alone, with the list out of sight, is visibly acknowledged and can be undone. Where the reader is swiped between articles (see §9), "selected" means the moment the swipe comes to rest on an article — the neighbouring articles the reader keeps ready are loaded but not selected, and stay unread until one is actually swiped to.
+  release page instead, and the in-app "check for update" is hidden on Android's Google Play build. The
+  F-Droid build omits the feature altogether. See [background-update.md](background-update.md) and
+  [SECURITY.md](../SECURITY.md).
+- Article list / article view (reader view). **Articles are marked as read the instant they are selected**. Marking unread is available; the reader toolbar's button is a read/unread toggle showing the article's state (a filled dot while unread), so a tap is visibly acknowledged even with the list out of sight. Where the reader is swiped between articles (§9), "selected" means the swipe comes to rest on an article; the neighbours the reader keeps ready stay unread until swiped to.
 - **The article list shows one of three modes: All, Unread, or Starred.** They are mutually exclusive
   rather than two independent filters, since almost every starred article is already read. The
   current mode names a pop-up button that leads the article list's toolbar actions — ahead of Mark All
@@ -148,48 +136,39 @@ initial sync.
   checked and disabled. **All / Unread** are saved and restored at the next launch. See
   [app-architecture.md](app-architecture.md) for the details.
 - **The sort order (newest first / oldest first) is chosen in the same pop-up button's menu**, below the
-  three modes, rather than with a toolbar button of its own: it is rarely changed, and the toolbar's
-  room goes to the actions used more often. The button wears a filter icon (filled while a mode narrows
+  three modes, rather than with a toolbar button of its own. The button wears a filter icon (filled while a mode narrows
   the list) and keeps naming the current mode where it shows text; it does not show the order. The order
   is saved and restored at the next launch, the View menu (desktop and macOS) keeps its own "Toggle Sort
   Order", and while search results are showing the order items are disabled, since results keep their
   own ranking.
-- **Unread mode deliberately does not hide an article the instant it becomes read** (so the list doesn't shift under the reader while reading down it). The read articles kept on screen — all but the one currently selected — go when the user next refreshes (Refresh All or a pull) or syncs by hand, switches to another feed, folder or tag, or chooses Unread from another mode; none of these leaves Unread mode. The View menu's "Hide Read Articles" (desktop and macOS, and on iPad the menu bar of iPadOS 26 and later) does the same on demand, without refreshing; it is disabled whenever there's nothing to hide — no read article other than the one currently selected, or a mode other than Unread. It is deliberately not a toolbar button: it is rarely needed with the routes above, and the toolbar's room goes to the actions used more often.
-- **New articles that arrive beyond the current scroll position, toward the list's fresh end, surface
-  as a floating pill** (e.g. "12 new articles") rather than silently piling up; tapping it jumps to
-  them. The fresh end follows the sort direction, and scrolling to it clears the pill. Articles that
-  land mid-list or past the stale end are not counted. The pill appears for foreground arrivals
-  (manual/background refresh, pull-to-refresh, cloud sync) at every width and platform. It does **not**
-  appear the first time an empty list gets articles, nor when an existing article merely re-enters a
-  list (re-starred, feed moved) — only an article that has actually just arrived counts.
+- **Unread mode deliberately does not hide an article the instant it becomes read** (so the list doesn't shift under the reader while reading down it). The read articles kept on screen — all but the one currently selected — go when the user next refreshes (Refresh All or a pull) or syncs by hand, switches to another feed, folder or tag, or chooses Unread from another mode; none of these leaves Unread mode. The View menu's "Hide Read Articles" (desktop and macOS, and on iPad the menu bar of iPadOS 26 and later) does the same on demand, without refreshing; it is disabled whenever there's nothing to hide — no read article other than the one currently selected, or a mode other than Unread. Neither it nor the sort order is a toolbar button: both are rarely needed, and the toolbar's room goes to the actions used more often.
+- **New articles that arrive beyond the current scroll position, toward the list's fresh end (per the
+  sort direction), surface as a floating pill** (e.g. "12 new articles"); tapping it jumps to them, and
+  scrolling there clears it. It appears for any arrival while the list is open (refresh, pull, sync), on
+  every platform; articles landing mid-list or past the stale end, the first articles of an empty list,
+  and an existing article re-entering a list (re-starred, feed moved) are not counted.
 - Stars (persistent), open in external browser. "Open in browser" (and a feed's "Open site") applies to
   `http`/`https` links only: a link of any other scheme, or a relative one, is never handed to the OS — the
   action stays visible but disabled on every route (toolbar, menu bar, shortcut, context menu), while "Copy URL"
   still works for any non-empty link. An article's link comes from the feed unvalidated, so this keeps a
   `file:`, `javascript:` or custom-scheme link from launching another application.
-  On Android, an `http`/`https` link opens in a Custom Tab — the user's default browser's in-app tab,
-  themed to the app's own light/dark setting and offering the browser's share action — so Back returns
-  straight to the app; where no installed browser supports Custom Tabs, it opens in the default browser
-  instead.
-- **Sharing links (Android only).** An article's link can be sent to another app through the system share
-  sheet — from the reader's toolbar or the article row's long-press menu, enabled under the same rule as
-  "Copy URL" (any non-empty link), with the article's title as the share's subject. Desktop shows no share
-  action anywhere. In the other direction, a link shared *to* Keryx from another app (a browser's share
-  menu, say) opens the "Add feed" dialog with the first `http`/`https` URL in the shared text already
-  filled in; anything else in the text, and any other scheme, is ignored. Nothing is subscribed until the
-  user confirms in the dialog. A link shared during first-run Setup waits until Setup is done; one shared
-  while the dialog is already open replaces what was typed there.
+  On Android, such a link opens in a Custom Tab (the default browser's in-app tab, so Back returns
+  straight to the app), or in the default browser where none supports Custom Tabs.
+- **Sharing links (Android only).** An article's link can be sent through the system share sheet from the
+  reader's toolbar or the row's long-press menu, enabled like "Copy URL", with the article's title as the
+  subject; desktop has no share action. A link shared *to* Keryx opens the "Add feed" dialog with the first
+  `http`/`https` URL in the shared text filled in (the rest is ignored); nothing is subscribed until the
+  user confirms. One shared during first-run Setup waits until Setup is done; one shared while the dialog
+  is open replaces what was typed there.
 - Local full-text search with SQLite FTS5, scoped to the currently selected subscription-list item
   (all feeds, starred, a feed, folder, or tag). Search terms and ranking details are in
   [db-schema.md](db-schema.md).
 - Desktop notifications, task tray residence (close minimizes to tray), notification center, and
   unread badge. Background refresh is followed by a cloud sync when connected. On a metered network or under
-  Data Saver / Low Data Mode, background sync and refresh follow §4's rule. On Android, new-article
-  notifications and background refresh run through the OS channels; the in-app "check for update" is
-  hidden when the app was installed from Google Play or via the F-Droid build, rather than sideloaded.
-  iOS likewise refreshes in the background and posts notifications. Platform-level details (D-Bus
-  protocols on Linux, WorkManager on Android, BGAppRefreshTask on iOS, badge counts, notification
-  permissions) are in [background-update.md](background-update.md).
+  Data Saver / Low Data Mode, background sync and refresh follow §4's rule. Android and iOS refresh in the
+  background and post notifications through the OS. Platform-level details (D-Bus protocols on Linux,
+  WorkManager on Android, BGAppRefreshTask on iOS, badge counts, notification permissions) are in
+  [background-update.md](background-update.md).
 
 ### Behavior on Feed URL Change / Disappearance
 
@@ -202,18 +181,12 @@ initial sync.
 
 ## 8. Accessibility & Internationalization
 
-- All UI strings are managed via Compose Resources (`values/strings.xml` for English — the default and
-  fallback — plus `values-ja/strings.xml` for Japanese, same key set). Selected according to system locale,
-  falling back to English if the system locale isn't one of the two. The SwiftUI app follows the same rule
-  (its String Catalog is generated from these files and its development language is English).
-- Font size setting (reflected in `LocalDensity` fontScale). It is applied on top of the OS's own font
-  size rather than replacing it — the app setting multiplies the system font scale — so text enlarged
-  system-wide stays enlarged in Keryx. On Android 14+, the OS's nonlinear scaling (large text grows
-  less than small text) still applies, evaluated for the combined scale. The SwiftUI app differs, since
-  its own text sizes come from the OS rather than a scale it can multiply: on iOS / iPadOS there is no
-  font-size setting — the article reader follows the system text size (Dynamic Type, including
-  Control Center's per-app text size) like the rest of the app — and on macOS, which has no Dynamic
-  Type, the setting sizes the article reader's text.
+- All UI strings are localized in English (the default, and the fallback for any other system locale)
+  and Japanese, chosen by the system locale; both UIs follow the same rule from the same strings.
+- Font size setting, applied on top of the OS's own font size (it multiplies the system font scale), so
+  text enlarged system-wide stays enlarged (Android 14+'s nonlinear scaling still applies). In the SwiftUI app, iOS / iPadOS has no such setting — the
+  reader follows the system text size (Dynamic Type) like the rest of the app — and on macOS the setting
+  sizes the article reader's text.
 - On Android, the status and navigation bar icons follow the in-app light/dark setting (including in
   the settings screen), not the OS's.
 
@@ -230,12 +203,9 @@ narrower widths (see below).
 
 **Standard components first.** Each UI uses its platform's standard components and lets them draw
 themselves — selection, highlights, drop indicators, focus rings, cursors, colors, spacing and
-materials — rather than drawing a look-alike. A standard component follows the OS when its
-appearance changes (a new macOS or iOS design, a Material update) and when the user changes system
-settings (contrast, transparency, text size), with no work in the app. Where a standard component
-misbehaves, fix its behavior (what it is told), not its drawing. The exceptions are listed in the
-`ui-guidelines` skill ("Standard components over custom drawing"). Windows and Linux are the
-standing exception: Compose has no native components there (see above).
+materials — rather than drawing a look-alike, so it follows the OS's design changes and the user's
+system settings (contrast, transparency, text size) with no work in the app. Where a standard component
+misbehaves, fix its behavior (what it is told), not its drawing.
 
 ### Least surprise
 
@@ -275,23 +245,15 @@ one; a user-started refresh is Refresh All, a pull, or a feed's own Refresh.
 
 Why:
 
-- **Progress, always.** Seeing that a refresh is already running saves starting another (a pull,
-  Refresh All) for nothing — the toolbar's spinner alone sits at the edge of the screen and is easy to
-  miss. It also gives a visible cause when unread counts change under the user. Every one of these
-  sits in a slot of its own, so it moves nothing (Least surprise).
-- **A result, only when asked for.** An automatic refresh's result already shows on screen: unread
-  counts rise, the article list gains articles, and the new-articles pill appears (§7). A refresh that
-  found nothing needs no news, and one that reached no feed leaves a notification-center entry either
-  way. A result the user did not ask for would also move things: on iOS before 26 the status is the
-  bottom bar's only item, so the bar would come and go (Least surprise).
-- **The user's own action always gets its result**, since the result is the response to that action —
-  even when the action joined an automatic refresh that was already running instead of starting one.
-- **The OS notification is for when the app is not in front.** In front, the unread counts and the
-  pill already say the same thing, so an automatic refresh's notification is held back there. A
-  user-started refresh still posts it: on desktop and Android it is that action's only result.
-  "In front" means the main window has focus (desktop), the main window is key (macOS), the app's
-  activity is in the foreground (Android), or the app is active (iOS); a settings window in front does
-  not count (see [background-update.md](background-update.md)).
+- **Progress, always** — so the user does not start another refresh for nothing, and sees why unread
+  counts change; each indicator has a slot of its own, so nothing moves.
+- **A result, only when asked for** — an automatic refresh's result already shows (unread counts, new
+  articles, the pill), and an unrequested status would move things (on iOS before 26 it is the bottom
+  bar's only item).
+- **The user's own action always gets its result**, even when it joined an automatic refresh already running.
+- **The OS notification is for when the app is not in front** — in front, the counts and the pill say
+  the same; a user-started refresh still posts it, since on desktop and Android it is that action's only
+  result. What "in front" means per platform is in [background-update.md](background-update.md).
 
 ### Actions with more than one route
 
@@ -333,23 +295,17 @@ to the selected subscription-list item's unfiltered list. See
 **Mouse and touch affordances.** Where a mouse and touchscreen need different gestures, both are
 supported without changing the underlying action: click-and-drag with a mouse, drag from a handle
 with touch; right-click context menu on desktop, long-press menu on Android. The same keyboard
-shortcuts work on Android tablets with hardware keyboards. See [app-architecture.md](app-architecture.md).
-
-**Scrolling and the reader.** Scroll indicators follow each platform's own idiom. The article reader
-uses a native web view; on Linux arm64 a Compose fallback is used because no native web-view binary
-is available. See [app-architecture.md](app-architecture.md) and [known-issues.md](known-issues.md).
+shortcuts work on Android tablets with hardware keyboards. Scroll indicators follow each platform's own
+idiom, and the article reader uses a native web view (on Linux arm64, which has none, a simpler fallback
+view). See [app-architecture.md](app-architecture.md) and [known-issues.md](known-issues.md).
 
 **Reader loading feedback.** When an article's page is slow to arrive, the reader shows an
-indeterminate progress indicator until the page has been laid out — a thin bar along the bottom edge of
-the reader's toolbar on Android, Windows and Linux, and along the top edge of the reader on macOS; a
-spinner near the top centre of the reader, just below its toolbar, on iOS (iOS's own indeterminate bar
-does not animate, so it would not read as loading). It appears only
-once the page has taken a moment (a fast load never flashes it), goes as soon as the text can be shown
-(images still loading do not keep it up), and belongs to the article on screen: a neighbouring article
-the reader keeps ready, or the previous article's page, never shows or hides it. It is drawn over what is
-already there, so nothing moves when it comes and goes (Least surprise), and screen readers hear it as
-"Loading article", without an announcement of its own. The Linux arm64 fallback reader shows none.
-See "Reader loading indicator" in [app-architecture.md](app-architecture.md).
+indeterminate progress indicator — a thin bar, or a spinner on iOS — until the text can be shown. It
+appears only once the page has taken a moment (a fast load never flashes it), images still loading do
+not keep it up, and only the article on screen shows or hides it, never a neighbouring one the reader
+keeps ready. It is drawn over what is already there, so nothing moves (Least surprise), and screen
+readers hear it as "Loading article". The Linux arm64 fallback reader shows none. Placement per
+platform: "Reader loading indicator" in [app-architecture.md](app-architecture.md).
 
 **The title shows first.** When the reader switches to another article, it shows that article's title,
 feed name and date first and fills in the body once it arrives, so an article whose content is slow to
@@ -367,22 +323,16 @@ reader is keyboard-driven (J/K) and the swipe does not apply. See "Home's adapti
 [app-architecture.md](app-architecture.md).
 
 **Swipe on article rows.** An article row swipes on iOS / iPadOS, on macOS (a two-finger trackpad
-swipe, as in Mail), and on Android: from the leading edge (left to right in a left-to-right layout)
-it marks the article read or unread, from the trailing edge it stars or unstars it — the same edges
-and actions everywhere, named by the context menu's own labels. Each platform presents it its own way:
-iOS and macOS reveal the action as an icon-only button (a title would widen it past other apps'
-swipe buttons; screen readers still hear the label), which a full swipe also runs. On iOS and macOS, while it is
-showing, a tap or click on any article row, the swiped one included, only closes it and opens nothing, as the
-platform's own lists (Mail, Notes) do. Android runs it once the
-row is dragged past a threshold (the revealed strip turns the action's color, with a haptic tick) and
-released, and the row springs back; a diagonal drag, or one started just after a vertical scroll, is not
-a row swipe (the reader swipe's own rule). A swipe
-never selects the row — so starring an unread article leaves it unread — and, since it only changes
-reading state, it never asks first. The row stays where it is, as for the same action from the
-context menu (§7's Unread mode). Screen readers get both actions as accessibility actions. Desktop
-Compose (Windows, Linux) has no row swipe, and on Android it is offered only where touch is the
-primary input. Folders, feeds and tags swipe only on iOS (Delete/Unsubscribe and Rename), where a
-full swipe is off and each action asks first.
+swipe, as in Mail), and on Android where touch is the primary input: from the leading edge it marks the
+article read or unread, from the trailing edge it stars or unstars it — the same edges and actions
+everywhere, named by the context menu's own labels. iOS and macOS reveal the action as a button that a
+full swipe also runs, and while it shows, a tap on any row only closes it, as in Mail; Android runs it
+once the row is dragged past a threshold and released, and a diagonal drag, or one started just after a
+vertical scroll, is not a row swipe. A swipe never selects the row (starring an unread article leaves it
+unread), never asks first, and leaves the row where it is (§7's Unread mode). Screen readers get both
+actions as accessibility actions. Desktop Compose (Windows, Linux) has no row swipe. Folders, feeds and
+tags swipe only on iOS (Delete/Unsubscribe and Rename), where a full swipe is off and each action asks
+first. Presentation per platform: "Article row swipe" in [app-architecture.md](app-architecture.md).
 
 **Pull-to-refresh.** On Android and the native iOS / iPadOS app, pulling the article list down
 refreshes only the feeds behind the current list (unlike Refresh All). On iOS, pulling the sidebar
@@ -390,25 +340,18 @@ refreshes every feed. The gesture is disabled while search results are showing o
 feeds. See "Refresh indicators and pull-to-refresh" in [app-architecture.md](app-architecture.md) for
 the full table and platform differences.
 
-**iOS refresh status.** With no Refresh All button to spin, iOS shows a refresh the user started (a
-pull, Refresh All, or a feed's own Refresh) in the centre of the bottom bar: "Checking for new
-articles…" with a spinner while its feeds are being checked, then the result for
-about two and a half seconds — "N new articles", "No new articles", or, when no feed could be
-reached, a failure message behind a warning symbol that also stays in the notification center. The
-result shows as soon as the feeds have been checked, without waiting for the cloud sync that
-follows; the sync button's spinner shows that sync. An automatic refresh and a sync on their own
-show nothing there; idle shows nothing. See "Refresh
-feedback" above, and "Refresh indicators and pull-to-refresh" in [app-architecture.md](app-architecture.md).
+**iOS refresh status.** With no Refresh All button to spin, iOS shows the progress and result of
+"Refresh feedback" above in the centre of the bottom bar; the result stays about two and a half seconds
+and does not wait for the cloud sync that follows (the sync button's spinner shows that).
 
 **Per-feed refresh spinner.** While feeds refresh, whatever started it, every feed the refresh
 covers shows a small spinner in place of its icon in the feed list, on every platform, until its
 own new articles have landed. A collapsed folder shows it while any of its feeds does. Nothing on
 the row moves, and screen readers hear the row's state as "Refreshing".
 
-**Native menus, tray, file dialogs, and font.** The desktop app uses native Swing/AWT widgets for
-the menu bar, context menus, tray menu, and file dialogs. Platform-specific choices
-(macOS/Windows/Linux, FlatLaf, JFileChooser on Linux, etc.) are detailed in
-[app-architecture.md](app-architecture.md) and [known-issues.md](known-issues.md).
+**Native menus, tray, file dialogs, and font.** The desktop app uses the platform's native menu bar,
+context menus, tray menu, and file dialogs; see [app-architecture.md](app-architecture.md) and
+[known-issues.md](known-issues.md).
 
 ## 10. Privacy & Security
 
@@ -416,21 +359,13 @@ the menu bar, context menus, tray menu, and file dialogs. Platform-specific choi
   servers directly relevant to the feature in use (each subscribed feed and its favicon, GitHub
   for update checks/downloads except in the builds a store updates — App Store, Mac App Store,
   Google Play, F-Droid — and, only if connected, Dropbox/OneDrive/Google Drive or the user's own
-  Nextcloud server), always
-  straight from the device; see [PRIVACY.md](../PRIVACY.md)'s "Network requests this app makes"
-  for the full list. Keryx's own communication
-  (cloud sync, update checks, update downloads) always uses HTTPS; a subscribed feed is fetched
-  over plain HTTP if its URL explicitly says `http://` (or redirects there) — a feed URL with no
-  scheme at all is upgraded to HTTPS, but an explicit `http://` is not overridden. Note that the
-  reader keeps the articles either side of the one on screen ready to swipe to (§9), so their
-  content — including any images or embedded content they contain — is fetched before they are
-  opened, exactly as it would be on opening them. Nothing about them is marked read.
-- Each cloud provider's token (Dropbox, OneDrive, Google Drive) — or, for Nextcloud, its app password — is stored separately in platform secure storage.
-  On macOS: the app's data-protection Keychain, with no file fallback. On Windows/Linux: Credential Manager / Secret Service via
-  java-keyring, or, inside the Snap package specifically, a local store encrypted with a per-app key from the
-  desktop's Secret portal (via libsecret, not java-keyring) — falling back to a file in the data directory when
-  unavailable. On Android: an AES-256/GCM key held in the Android Keystore, per provider. See
-  `sync-architecture.md`'s "Token Storage" for both.
+  Nextcloud server), always straight from the device; see [PRIVACY.md](../PRIVACY.md)'s "Network
+  requests this app makes". Keryx's own communication always uses HTTPS; a feed is fetched over plain
+  HTTP only if its URL explicitly says `http://` (or redirects there) — a URL with no scheme is upgraded
+  to HTTPS. The reader keeps the articles either side of the one on screen ready (§9), so their content,
+  images and embeds included, is fetched before they are opened, without marking them read.
+- Each cloud provider's token (for Nextcloud, its app password) is stored separately in the platform's
+  secure storage; see "Token Storage" in [sync-architecture.md](sync-architecture.md).
 
 ## 11. Technology Choices
 
