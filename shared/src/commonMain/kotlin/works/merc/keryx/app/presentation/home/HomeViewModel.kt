@@ -905,10 +905,29 @@ class HomeViewModel(
             ScopedSearchResults(emptyList(), ListScope(_rawSearchResults.value.filter, narrowing.value)),
         )
 
-    val searchResults: StateFlow<List<ArticleSearchResult>> = searchResultsSnapshot.derived { it.rows }
+    /**
+     * [searchResultsSnapshot] as the list may show it: as is while the query is
+     * [SearchQueryKind.SEARCHABLE], otherwise the same scope with no rows. The debounced search empties
+     * the snapshot only [SEARCH_DEBOUNCE_MS] after the query stops being searchable (an excluded-only or
+     * too-short query), so without this gate the previous query's rows would stay on screen — and stay
+     * reachable by the keyboard, the pager and "Mark all read" — until then. Every consumer of "what is
+     * shown" reads this one gate; a [DerivedStateFlow], so a synchronous read right after
+     * [setSearchQuery] already sees it. It reads only [HomeSearchState.queryKind], which is set before
+     * the query itself, so it is right even while [searchQuery] still holds the old text.
+     */
+    private val shownSearchResults: StateFlow<ScopedSearchResults> = DerivedStateFlow(
+        { gateSearchResults(searchResultsSnapshot.value, searchState.queryKind.value) },
+        combine(searchResultsSnapshot, searchState.queryKind, ::gateSearchResults),
+        areEquivalent = { old, new -> old.scope == new.scope && sameListOrBothEmpty(old.rows, new.rows) },
+    )
+
+    private fun gateSearchResults(results: ScopedSearchResults, kind: SearchQueryKind): ScopedSearchResults =
+        if (kind == SearchQueryKind.SEARCHABLE || results.rows.isEmpty()) results else results.copy(rows = emptyList())
+
+    val searchResults: StateFlow<List<ArticleSearchResult>> = shownSearchResults.derived { it.rows }
 
     /** [searchResults] paired with the filter the search was scoped to — see [FilteredSearchResults]. */
-    val searchResultsWithFilter: StateFlow<FilteredSearchResults> = searchResultsSnapshot.derived(
+    val searchResultsWithFilter: StateFlow<FilteredSearchResults> = shownSearchResults.derived(
         areEquivalent = { old, new -> old.filter == new.filter && sameListOrBothEmpty(old.rows, new.rows) },
     ) { it.toFilteredSearchResults() }
 
@@ -919,7 +938,7 @@ class HomeViewModel(
      * flow, so the article list can never render rows from one search update with highlights from
      * another, and does not map the results a second time.
      */
-    val searchListDisplay: StateFlow<SearchListDisplay> = searchResultsSnapshot.derived { it.display }
+    val searchListDisplay: StateFlow<SearchListDisplay> = shownSearchResults.derived { it.display }
 
     /** The scope of the rows on screen — see [ListScope]; null before the article list first loads. */
     private fun displayedScope(): ListScope? =
@@ -947,7 +966,7 @@ class HomeViewModel(
      * steps from where the user actually is, not from whatever a Flow last emitted).
      */
     val pagerArticles: StateFlow<List<ArticleListRow>> =
-        combine(searchActive, articles, searchResultsSnapshot) { active, rows, results ->
+        combine(searchActive, articles, shownSearchResults) { active, rows, results ->
             displayedRows(active, rows, results)
         }
             .flowOn(dispatcher)
@@ -966,7 +985,7 @@ class HomeViewModel(
      * whether that re-trim currently has anything left to do.
      */
     val canHideRead: StateFlow<Boolean> =
-        combine(unreadOnly, searchActive, articles, searchResultsSnapshot, _selectionCursor) { unread, active, rows, results, selectedId ->
+        combine(unreadOnly, searchActive, articles, shownSearchResults, _selectionCursor) { unread, active, rows, results, selectedId ->
             unread && hasHideableRead(displayedRows(active, rows, results), selectedId)
         }.stateIn(viewModelScope, started, false)
 
@@ -1504,15 +1523,25 @@ class HomeViewModel(
     /**
      * Provides the article rows currently displayed in the center pane.
      *
-     * @return Search-result rows while [searchActive], or the filtered article rows otherwise.
+     * @return Search-result rows while [searchActive] (none while the query is not searchable — see
+     *   [shownSearchResults]), or the filtered article rows otherwise.
      */
     fun currentArticles(): List<ArticleListRow> =
+        displayedRows(searchActive.value, articles.value, shownSearchResults.value)
+
+    /**
+     * [currentArticles] without [shownSearchResults]' gate: the last search's rows even while the query
+     * is not searchable. For looking up a known article's row (the selection's), never for "what is
+     * shown" — so typing an excluded-only query while a selection loads cannot turn a toggle into a
+     * no-op or drop that selection's read pin.
+     */
+    private fun ungatedArticles(): List<ArticleListRow> =
         displayedRows(searchActive.value, articles.value, searchResultsSnapshot.value)
 
     /**
      * The rows the article list shows: the search results' articles while [searchActive], the
      * filter's own [rows] otherwise. The one resolution [currentArticles], [pagerArticles] and
-     * [canHideRead] share, so they can never disagree.
+     * [canHideRead] share (each over [shownSearchResults]), so they can never disagree.
      */
     private fun displayedRows(
         searchActive: Boolean,
@@ -1623,7 +1652,7 @@ class HomeViewModel(
      */
     private fun cursorArticle(): ArticleListRow? {
         val cursor = selectionCursorId ?: return null
-        return currentArticles().firstOrNull { it.id == cursor } ?: selectedArticleRow.value?.takeIf { it.id == cursor }
+        return ungatedArticles().firstOrNull { it.id == cursor } ?: selectedArticleRow.value?.takeIf { it.id == cursor }
     }
 
     /**
@@ -2102,7 +2131,7 @@ class HomeViewModel(
             // being replaced. That selection is the one to keep: its own pin (selectArticle pins a
             // row that was unread) or, for a row that was already read, its row as listed — or it
             // disappears from an unread-only list for good, since its hydration never pins.
-            return pins[cursor] ?: currentArticles().firstOrNull { it.id == cursor && it.is_read == 1L }
+            return pins[cursor] ?: ungatedArticles().firstOrNull { it.id == cursor && it.is_read == 1L }
         }
         if (selected == null || selected.is_read != 1L) return null
         return selected.toListRow()

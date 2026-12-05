@@ -5287,6 +5287,96 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun anExcludedOnlyQueryHidesThePreviousResultsBeforeTheDebounce() = runTest {
+        assertPreviousResultsHiddenBeforeTheDebounce("-ads")
+    }
+
+    @Test
+    fun aTooShortQueryHidesThePreviousResultsBeforeTheDebounce() = runTest {
+        assertPreviousResultsHiddenBeforeTheDebounce("a")
+    }
+
+    /**
+     * Turning a searchable query into one that searches nothing ([query]) hides the previous results at
+     * once — not only after the debounced search empties them — from every consumer of "what is shown":
+     * the list, the pager, keyboard navigation, "Mark all read" and "Hide Read Articles". The test
+     * scheduler is never advanced past [SEARCH_DEBOUNCE_MS] after the query change, so the stale snapshot
+     * is still in place for every assertion.
+     */
+    private fun TestScope.assertPreviousResultsHiddenBeforeTheDebounce(query: String) {
+        db.insertFeed("f1")
+        db.insertArticle("a1", "f1", title = "Kotlin One", content = "kotlin content", isRead = 0L, publishedAt = 3L)
+        db.insertArticle("a2", "f1", title = "Kotlin Two", content = "kotlin content", isRead = 0L, publishedAt = 2L)
+        db.insertArticle("a3", "f1", title = "Kotlin Three", content = "kotlin content", isRead = 0L, publishedAt = 1L)
+        ftsManagerIndexed(driver)
+        val vm = newViewModel()
+        subscribeAll(vm)
+        backgroundScope.launch { vm.searchResultsWithFilter.collect {} }
+        backgroundScope.launch { vm.searchListDisplay.collect {} }
+        backgroundScope.launch { vm.canHideRead.collect {} }
+        vm.setSearchBarVisible(true)
+        vm.setUnreadOnly(true)
+        vm.setSearchQuery("Kotlin")
+        advanceForSearchDebounce()
+        vm.selectArticle(vm.searchResults.value.single { it.article.id == "a1" }.article)
+        testScheduler.advanceUntilIdle()
+        vm.selectArticle(vm.searchResults.value.single { it.article.id == "a2" }.article)
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a1", "a2", "a3"), vm.currentArticles().map { it.id }.toSet())
+        assertTrue(vm.canHideRead.value, "a1 is a read row other than the selection")
+
+        vm.setSearchQuery(query)
+        // runCurrent only: advancing time would let the debounced search empty the snapshot itself.
+        testScheduler.runCurrent()
+
+        assertTrue(vm.searchActive.value)
+        assertEquals(emptyList(), vm.currentArticles())
+        assertEquals(emptyList(), vm.pagerArticles.value)
+        assertEquals(emptyList(), vm.searchListDisplay.value.rows)
+        assertEquals(emptyList(), vm.searchResultsWithFilter.value.rows)
+        assertEquals(emptyList(), vm.searchResults.value)
+        assertFalse(vm.canHideRead.value)
+        assertFalse(vm.canSelectNext())
+
+        vm.selectNext()
+        vm.markAllRead()
+        testScheduler.runCurrent()
+
+        assertEquals("a2", vm.selectedArticle.value?.id, "nothing is shown to move to")
+        assertEquals(0L, dbIsRead("a3"), "mark all read marks no hidden row")
+    }
+
+    /**
+     * While a selection's body is still loading, an excluded-only query hides the list — but the
+     * reader's read/unread toggle still acts on that selection, and its write lands.
+     */
+    @Test
+    fun theReadToggleStillActsOnALoadingSelectionUnderAnExcludedOnlyQuery() = runTest {
+        db.insertFeed("f1")
+        db.insertArticle("a1", "f1", title = "Kotlin One", content = "kotlin content", isRead = 0L)
+        ftsManagerIndexed(driver)
+        // Background work (the body lookup included) waits for the scheduler, so the selection below
+        // stays loading until the test pumps it.
+        val vm = newViewModel(dispatcher = StandardTestDispatcher(testScheduler))
+        subscribeAll(vm)
+        vm.setSearchBarVisible(true)
+        vm.setSearchQuery("Kotlin")
+        advanceForSearchDebounce()
+        val row = vm.searchResults.value.single().article
+
+        vm.selectArticle(row)
+        vm.setSearchQuery("-ads")
+        assertEquals(emptyList(), vm.currentArticles())
+        assertEquals(null, vm.selectedArticle.value?.id, "the body is still loading")
+
+        vm.toggleReadSelected()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0L, dbIsRead("a1"), "the toggle undid the selection's read")
+        assertEquals("a1", vm.selectedArticle.value?.id)
+    }
+
+    @Test
     fun searchResultsFilterToUnreadOnlyWhenToggled() = runTest {
         db.insertFeed("f1")
         db.insertArticle("a1", "f1", title = "Kotlin One", content = "kotlin content", isRead = 0L)
