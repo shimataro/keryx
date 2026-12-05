@@ -343,7 +343,8 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
    `MAIL`; Kotlin still decides each candidate. **The title and the body are asked differently**, since the title is
    stored as the feed wrote it and `search_text` folded:
    - **Title**: a 2-character `LIKE` asks every width form; the word-boundary `GLOB` runs on `lower(title)`, and a
-     title holding a full-width ASCII letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９) stays a candidate, whose width and case only
+     title holding a full-width ASCII letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９), or one of the few other letters the fold turns
+     into ASCII but `lower()` leaves (`İ`, the Kelvin sign, `ſ`), stays a candidate, whose width and case only
      Kotlin can judge. Full-width punctuation alone does not: it folds into ASCII punctuation, which the patterns
      already take as a boundary.
    - **Body (`search_text`)**: the `LIKE` and the `GLOB` ask for the folded term alone (a 2-character `LIKE` also for

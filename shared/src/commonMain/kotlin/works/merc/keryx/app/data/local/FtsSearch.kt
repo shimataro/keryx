@@ -268,11 +268,13 @@ private const val UNNORMALIZED_BODY_SQL = "a.search_text GLOB '${FtsManager.UNNO
  * character that is not an ASCII letter or digit next to it (`GLOB`, whose patterns the term's metacharacter-free text
  * keeps literal).
  *
- * - The title is stored as the feed wrote it, so it is lower-cased first, and a title holding a full-width ASCII
- *   letter or digit stays a candidate: it may spell the term in full-width form, in any case mix, which the
- *   half-width patterns cannot see. A full-width neighbour that is a letter or digit counts as a boundary here though
- *   Kotlin folds it into one; that only keeps more candidates, never fewer. Full-width punctuation alone needs no
- *   such fallback, since it folds into ASCII punctuation, which the patterns already take as a boundary.
+ * - The title is stored as the feed wrote it, so it is lower-cased first, and a title holding a character that folds
+ *   to an ASCII letter or digit ([TITLE_ASCII_FOLDING_GLOB]: full-width ASCII letters and digits, and the few others
+ *   such as `İ`, the Kelvin sign and `ſ`) stays a candidate: it may spell the term in a form — full-width in any case
+ *   mix, or with such a letter — that the half-width patterns on SQLite's `lower()`, which folds ASCII letters only,
+ *   cannot see. Such a neighbour counts as a boundary here though Kotlin folds it into a letter; that only keeps more
+ *   candidates, never fewer. Full-width punctuation alone needs no such fallback, since it folds into ASCII
+ *   punctuation, which the patterns already take as a boundary.
  * - `search_text` is stored folded ([works.merc.keryx.app.core.HtmlText.toSearchText]), so the patterns are exact on
  *   it as it is; only a row an earlier build stored unfolded is kept regardless ([UNNORMALIZED_BODY_SQL]).
  */
@@ -281,7 +283,7 @@ private fun boundaryPredicate(term: SearchQuery.Term): SearchSql {
     fun patterns(column: String) =
         "$column = ? OR $column GLOB ? OR $column GLOB ? OR $column GLOB ?" to listOf(t, "$t[^a-z0-9]*", "*[^a-z0-9]$t", "*[^a-z0-9]$t[^a-z0-9]*")
     val (titleSql, titleArgs) = patterns("lower(a.title)")
-    val clauses = mutableListOf(titleSql, "a.title GLOB '$FULLWIDTH_ALNUM_GLOB'")
+    val clauses = mutableListOf(titleSql, "a.title GLOB '$TITLE_ASCII_FOLDING_GLOB'")
     val args = titleArgs.toMutableList()
     if (!term.titleOnly) {
         val (bodySql, bodyArgs) = patterns("a.search_text")
@@ -292,8 +294,30 @@ private fun boundaryPredicate(term: SearchQuery.Term): SearchSql {
     return SearchSql(clauses.joinToString(" OR ", "(", ")"), args)
 }
 
-/** A `GLOB` pattern holding for text with a full-width ASCII letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９). */
-private const val FULLWIDTH_ALNUM_GLOB = "*[\uFF21-\uFF3A\uFF41-\uFF5A\uFF10-\uFF19]*"
+/**
+ * The characters of the Basic Multilingual Plane, other than ASCII and full-width ASCII, that
+ * [works.merc.keryx.app.core.normalizeForSearch] folds into an ASCII letter or digit — `İ` (U+0130), the Kelvin sign
+ * (U+212A) and `ſ` (U+017F). Derived from the fold itself, once, so it can never fall out of step with it. None of them
+ * is a `GLOB` metacharacter (they are not ASCII), so they go into a character class as they are.
+ */
+internal val TITLE_ASCII_FOLDING_CHARS: String by lazy {
+    buildString {
+        for (code in 0x80..0xFFFF) {
+            val c = code.toChar()
+            if (c.isSurrogate() || c in '\uFF01'..'\uFF5E') continue
+            val folded = normalizeForSearch(c.toString()).single()
+            if (folded in 'a'..'z' || folded in '0'..'9') append(c)
+        }
+    }
+}
+
+/**
+ * A `GLOB` pattern holding for text with a character that folds into an ASCII letter or digit: a full-width ASCII
+ * letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９), or one of [TITLE_ASCII_FOLDING_CHARS].
+ */
+private val TITLE_ASCII_FOLDING_GLOB: String by lazy {
+    "*[\uFF21-\uFF3A\uFF41-\uFF5A\uFF10-\uFF19$TITLE_ASCII_FOLDING_CHARS]*"
+}
 
 /**
  * A short (below [TRIGRAM_MIN_TERM_LENGTH]) positive [term] that is not word-bounded, as escaped `LIKE`s: on `a.title`

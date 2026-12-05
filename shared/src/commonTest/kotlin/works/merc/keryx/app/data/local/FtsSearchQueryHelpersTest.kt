@@ -162,6 +162,18 @@ class FtsSearchQueryHelpersTest {
     }
 
     @Test
+    fun titleAsciiFoldingCharsAreTheNonAsciiLettersThatFoldIntoAscii() {
+        val chars = TITLE_ASCII_FOLDING_CHARS
+        assertTrue('\u0130' in chars, "İ")
+        assertTrue('\u212A' in chars, "the Kelvin sign")
+        assertTrue('\u017F' in chars, "ſ")
+        assertFalse('\u0131' in chars, "the dotless ı does not fold into i")
+        assertTrue(chars.none { it.code < 0x80 || it in '\uFF01'..'\uFF5E' })
+        // Nothing that would change the meaning of a GLOB character class.
+        assertTrue(chars.none { it in "]^-[*?" })
+    }
+
+    @Test
     fun ftsExpressionQuotesEveryFormAndAppliesTheTitleFilter() {
         assertEquals("\"機械学習\"", ftsExpression(SearchQuery.Term("機械学習")))
         assertEquals(

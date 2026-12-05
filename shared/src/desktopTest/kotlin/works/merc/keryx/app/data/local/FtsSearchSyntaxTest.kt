@@ -223,6 +223,24 @@ class FtsSearchSyntaxTest {
         assertEquals(listOf("a2"), driver.ids("😀😀😀"))
     }
 
+    /**
+     * A title holding a letter Kotlin folds into ASCII but SQLite's `lower()` leaves (`İ`, `ſ`) stays a candidate of a
+     * word-bounded term, while a Japanese title without one is still narrowed away.
+     */
+    @Test
+    fun aTitleWithALetterThatFoldsIntoAsciiIsNotNarrowedAway() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "İT news")
+        db.insertArticle("a2", "f1", "ſtar news")
+        db.insertArticle("a3", "f1", "日本語のタイトル")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1"), driver.ids("IT"))
+        assertEquals(listOf("a1"), driver.ids("it"))
+        assertEquals(listOf("a2"), driver.ids("star"))
+        // a2's `ſ` keeps it a candidate too (Kotlin rejects it); the Japanese title is not one.
+        assertEquals(listOf("a1", "a2"), driver.candidates("IT"))
+    }
+
     @Test
     fun matchingIgnoresCase() = withDb { driver, db ->
         db.insertArticle("a1", "f1", "KOTLIN Weekly", "")
