@@ -162,7 +162,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
     done. The daily `rebuildIndex()` folds every such row in a pass of its own, after it recomputes the
     pending rows; that pass never registers a row in `ks_search_pending`, so it never takes a row out of the index (a
     row it cannot fold — its body changed meanwhile, or its conversion failed — keeps its value, stays indexed and is
-    tried again by the next rebuild). The first rebuild after the upgrade therefore recomputes every article once,
+    tried again by the next rebuild). The first rebuild after the upgrade therefore folds every such row once (rows already equal to their folded value are not touched),
     and the search narrows the body fully once it has run (up to 24 hours after the upgrade); until then such a row stays a search candidate
     whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals,
     whose case forms do reach them (Cyrillic or `É`, say), is not recognized; it keeps its earlier value until its body changes, and the search still finds
