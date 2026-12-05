@@ -83,7 +83,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 | Device-local settings | Not synced |
 
 When two devices change the same item before syncing, every device keeps the same one, decided by the
-time each change was recorded on its own device's clock. So on a device whose clock runs behind, a change
+time recorded with each change — its device's own clock, but never earlier than the last change to that item the
+device had already seen; when the two times are equal, a fixed rule on the changed values decides. So on a device whose clock runs behind, a change
 really made later can lose; a change made after receiving the other's always wins. Each setting is its
 own item (a feed's name and its position are decided separately). See "Clock differences between
 devices" in [sync-architecture.md](sync-architecture.md).
