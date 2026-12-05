@@ -154,9 +154,9 @@ automatically merged (imported) during the initial sync.
   action stays visible but disabled on every route (toolbar, menu bar, shortcut, context menu), while "Copy URL"
   still works for any non-empty link. An article's link comes from the feed unvalidated, so this keeps a
   `file:`, `javascript:` or custom-scheme link from launching another application.
-  On Android, such a link opens in a Custom Tab (the default browser's in-app tab, themed to the app's
-  light/dark setting and offering the browser's share action, so Back returns straight to the app), or in
-  the default browser where none supports Custom Tabs.
+  On Android, such a link opens in a Custom Tab — the default browser's in-app tab, themed to the app's
+  light/dark setting and offering the browser's share action; Back returns straight to the app — or in the
+  default browser where none supports Custom Tabs.
 - **Sharing links (Android only).** An article's link can be sent through the system share sheet from the
   reader's toolbar or the row's long-press menu, enabled like "Copy URL", with the article's title as the
   subject; desktop has no share action. A link shared *to* Keryx opens the "Add feed" dialog with the first
