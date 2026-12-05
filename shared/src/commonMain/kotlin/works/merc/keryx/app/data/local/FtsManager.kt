@@ -25,11 +25,12 @@ import works.merc.keryx.app.core.runCatchingUnlessCancelled
  * [indexMissing] recomputes those rows' `search_text` before it indexes anything.
  *
  * `search_text` is stored folded for search ([HtmlText.toSearchText]). A row an earlier build wrote
- * unfolded is recognized by [UNNORMALIZED_SEARCH_TEXT_GLOB] and recomputed by the next [rebuildIndex].
+ * unfolded is recognized by [UNNORMALIZED_SEARCH_TEXT_GLOB] and folded by the next [rebuildIndex], in a
+ * pass of its own that never takes a row out of the index ([foldUnnormalizedSearchText]).
  *
- * @param beforePendingWrite Test seam: runs after a batch of `ks_search_pending` rows has been read
- * and converted, before that batch's write transaction — so a test can force a concurrent write
- * into exactly that gap.
+ * @param beforePendingWrite Test seam: runs after a batch of rows — `ks_search_pending` rows, or rows
+ * [foldUnnormalizedSearchText] folds — has been read and converted, before that batch's write
+ * transaction — so a test can force a concurrent write into exactly that gap.
  * @param toSearchText The HTML → `search_text` conversion ([HtmlText.toSearchText] in production); a
  * test seam so a conversion failure can be forced.
  * @param inlineBodyMaxBytes Longest body column, in bytes, read inline with its pending batch
@@ -189,7 +190,7 @@ class FtsManager internal constructor(
     private suspend fun recomputePendingSearchText() {
         var after = Long.MIN_VALUE
         while (true) {
-            val batch = readPendingBatch(after)
+            val batch = readPendingBatch(after, ::listPendingCandidates)
             if (batch.isEmpty()) return
             after = batch.last().rowid
             val texts = batch.map { row -> if (row.articleExists) plainTextOf(row) else null }
@@ -229,11 +230,63 @@ class FtsManager internal constructor(
         }
     }
 
-    private fun plainTextOf(row: PendingRow): String {
+    private fun plainTextOf(row: PendingRow): String =
+        convertedTextOf(row) ?: "".also {
+            Log.warn(TAG, "indexing article rowid ${row.rowid} without body text")
+        }
+
+    /**
+     * [toSearchText] of [row]'s body (`content`, else `summary`, else `''`), or `null` when the conversion
+     * throws (logged) — so each caller decides what a failure means.
+     */
+    private fun convertedTextOf(row: PendingRow): String? {
         val html = (row.content ?: row.summary ?: return "").decodeToString()
         return runCatchingUnlessCancelled { toSearchText(html) }.getOrElse { e ->
-            Log.warn(TAG, "search_text conversion failed for article rowid ${row.rowid}; indexing it without body text", e)
-            ""
+            Log.warn(TAG, "search_text conversion failed for article rowid ${row.rowid}", e)
+            null
+        }
+    }
+
+    /**
+     * Folds `search_text` of every article an earlier build stored it unfolded for
+     * ([UNNORMALIZED_SEARCH_TEXT_GLOB]) and that is not in `ks_search_pending`, in rowid batches read like
+     * the pending ones ([readPendingBatch], over [listUnnormalizedCandidates]), in one pass. Which rows
+     * need it is read from the rows themselves, so no marker can fall out of step with them: the rows
+     * written before the upgrade, and any written while an older build was in use again.
+     *
+     * Unlike the pending recompute this never touches `ks_search_pending`, so it never makes
+     * [rebuildIndex] take a row out of the index: a row it leaves as it is stays indexed (from its
+     * unfolded text) and a search candidate (`FtsSearch` keeps unfolded rows), and the next rebuild tries
+     * it again. That is what happens when its body changed after the read — the update is conditional on
+     * `content` and `summary` still holding the bytes read, as in [recomputePendingSearchText] — and when
+     * its conversion throws: it is never given `''`. Each batch's write is one transaction of writes only,
+     * after [beforePendingWrite].
+     */
+    private suspend fun foldUnnormalizedSearchText() {
+        var after = Long.MIN_VALUE
+        while (true) {
+            val batch = readPendingBatch(after, ::listUnnormalizedCandidates)
+            if (batch.isEmpty()) return
+            after = batch.last().rowid
+            val texts = batch.map { row -> if (row.articleExists) convertedTextOf(row) else null }
+            if (texts.all { it == null }) continue
+            beforePendingWrite()
+            transacter.transaction {
+                batch.forEachIndexed { index, row ->
+                    val text = texts[index] ?: return@forEachIndexed
+                    driver.execute(
+                        null,
+                        "UPDATE articles SET search_text = ? WHERE rowid = ? " +
+                            "AND CAST(content AS BLOB) IS ? AND CAST(summary AS BLOB) IS ?;",
+                        4,
+                    ) {
+                        bindString(0, text)
+                        bindLong(1, row.rowid)
+                        bindBytes(2, row.content)
+                        bindBytes(3, row.summary)
+                    }
+                }
+            }
         }
     }
 
@@ -268,29 +321,45 @@ class FtsManager internal constructor(
     """.trimIndent()
 
     /**
-     * Reads the next batch of pending rows after rowid [after]: at most [PENDING_BATCH_SIZE] rows whose
-     * bodies total at most [pendingBatchMaxBytes] bytes, so a run of large bodies cannot exhaust the heap.
-     * Empty only when no pending row is left after [after].
-     *
-     * The candidates are listed first without their bodies; each existing article's body is then read
-     * with [pendingRowSql] against the budget still left. A row that does not fit — its total over the
-     * remaining budget, or a column over [inlineBodyMaxBytes] — ends the batch before it, so it heads the
-     * next one; heading a batch, it is read alone, each column in chunks ([readBytesInChunks]) so no
-     * single cursor row outgrows Android's `CursorWindow`. Every non-empty batch therefore holds at least
-     * one row, and the caller's `after` strictly increases. A pending row whose article does not exist
-     * costs nothing and is included as such.
+     * The next [PENDING_BATCH_SIZE] `ks_search_pending` rowids after [after], in rowid order, each with
+     * whether its article exists — [recomputePendingSearchText]'s candidates for [readPendingBatch].
      */
-    private fun readPendingBatch(after: Long): List<PendingRow> {
+    private fun listPendingCandidates(after: Long): List<Pair<Long, Boolean>> = queryCandidates(
+        """
+            SELECT p.rowid, a.rowid IS NOT NULL
+            FROM ks_search_pending p LEFT JOIN articles a ON a.rowid = p.rowid
+            WHERE p.rowid > ?
+            ORDER BY p.rowid
+            LIMIT ?;
+        """.trimIndent(),
+        after,
+    )
+
+    /**
+     * The next [PENDING_BATCH_SIZE] rowids after [after], in rowid order, of articles whose `search_text`
+     * is unfolded ([UNNORMALIZED_SEARCH_TEXT_GLOB]) and that are not in `ks_search_pending` —
+     * [foldUnnormalizedSearchText]'s candidates for [readPendingBatch]. A rowid-range scan, so the whole
+     * pass reads each article once.
+     */
+    private fun listUnnormalizedCandidates(after: Long): List<Pair<Long, Boolean>> = queryCandidates(
+        """
+            SELECT a.rowid, 1
+            FROM articles a
+            WHERE a.rowid > ?
+              AND a.search_text GLOB '$UNNORMALIZED_SEARCH_TEXT_GLOB'
+              AND a.rowid NOT IN (SELECT rowid FROM ks_search_pending)
+            ORDER BY a.rowid
+            LIMIT ?;
+        """.trimIndent(),
+        after,
+    )
+
+    /** Runs a candidate listing [sql] (parameters: the rowid to start after, the limit) for [after]. */
+    private fun queryCandidates(sql: String, after: Long): List<Pair<Long, Boolean>> {
         val candidates = mutableListOf<Pair<Long, Boolean>>()
         driver.executeQuery(
             identifier = null,
-            sql = """
-                SELECT p.rowid, a.rowid IS NOT NULL
-                FROM ks_search_pending p LEFT JOIN articles a ON a.rowid = p.rowid
-                WHERE p.rowid > ?
-                ORDER BY p.rowid
-                LIMIT ?;
-            """.trimIndent(),
+            sql = sql,
             mapper = { cursor ->
                 while (cursor.next().value) candidates += cursor.getLong(0)!! to (cursor.getLong(1) == 1L)
                 QueryResult.Unit
@@ -300,6 +369,24 @@ class FtsManager internal constructor(
             bindLong(0, after)
             bindLong(1, PENDING_BATCH_SIZE.toLong())
         }
+        return candidates
+    }
+
+    /**
+     * Reads the next batch of rows after rowid [after] that [listCandidates] names: at most
+     * [PENDING_BATCH_SIZE] rows whose bodies total at most [pendingBatchMaxBytes] bytes, so a run of large
+     * bodies cannot exhaust the heap. Empty only when no candidate is left after [after].
+     *
+     * The candidates are listed first without their bodies; each existing article's body is then read
+     * with [pendingRowSql] against the budget still left. A row that does not fit — its total over the
+     * remaining budget, or a column over [inlineBodyMaxBytes] — ends the batch before it, so it heads the
+     * next one; heading a batch, it is read alone, each column in chunks ([readBytesInChunks]) so no
+     * single cursor row outgrows Android's `CursorWindow`. Every non-empty batch therefore holds at least
+     * one row, and the caller's `after` strictly increases. A pending row whose article does not exist
+     * costs nothing and is included as such.
+     */
+    private fun readPendingBatch(after: Long, listCandidates: (Long) -> List<Pair<Long, Boolean>>): List<PendingRow> {
+        val candidates = listCandidates(after)
         val batch = mutableListOf<PendingRow>()
         var remaining = pendingBatchMaxBytes
         for ((rowid, exists) in candidates) {
@@ -458,11 +545,12 @@ class FtsManager internal constructor(
      * read-then-write transaction" in `docs/known-issues.md`); to a concurrent search the whole
      * transaction is still one atomic change.
      *
-     * Before all that, every row whose `search_text` an earlier build wrote unfolded
-     * ([UNNORMALIZED_SEARCH_TEXT_GLOB]) is registered in `ks_search_pending`, so the recompute folds it
-     * like any other pending row: the rows written before the upgrade, and any written while an older
-     * build was in use again. Which rows need it is read from the rows themselves, so no marker can fall
-     * out of step with them. The first rebuild after the upgrade therefore recomputes every article once.
+     * Between the recompute and the transaction, every other row whose `search_text` an earlier build
+     * wrote unfolded ([UNNORMALIZED_SEARCH_TEXT_GLOB]) is folded ([foldUnnormalizedSearchText]), so the
+     * first rebuild after the upgrade recomputes every article once. That pass never registers a row in
+     * `ks_search_pending`, so the `'delete'` above never takes such a row out of the index: one it could
+     * not fold (its body changed meanwhile, or its conversion failed) is indexed from its unfolded text and
+     * tried again by the next rebuild.
      *
      * Articles waiting for a body (`ks_search_awaiting_body`, see [indexMissing]) are indexed with
      * their title and `''`, and the table is cleared in the same transaction, so an article whose feed
@@ -471,12 +559,8 @@ class FtsManager internal constructor(
      * search tokens are not replaced when its text changes" in `docs/known-issues.md`.
      */
     suspend fun rebuildIndex(): Unit = indexWriteMutex.withLock {
-        driver.execute(
-            null,
-            "INSERT OR IGNORE INTO ks_search_pending(rowid) SELECT rowid FROM articles WHERE search_text GLOB '$UNNORMALIZED_SEARCH_TEXT_GLOB';",
-            0,
-        )
         recomputePendingSearchText()
+        foldUnnormalizedSearchText()
         transacter.transaction {
             driver.execute(null, "INSERT INTO articles_fts(articles_fts) VALUES('rebuild');", 0)
             driver.execute(
@@ -502,7 +586,7 @@ class FtsManager internal constructor(
          * `search_text` not folded by [HtmlText.toSearchText]: one with an ASCII upper-case letter or a full-width
          * ASCII character (U+FF01–U+FF5E), neither of which [works.merc.keryx.app.core.normalizeForSearch] leaves.
          * Only an earlier build writes such a value. The search keeps such a row a candidate whatever its body says
-         * (`FtsSearch`), and [rebuildIndex] recomputes it.
+         * (`FtsSearch`), and [rebuildIndex] folds it ([foldUnnormalizedSearchText]).
          */
         const val UNNORMALIZED_SEARCH_TEXT_GLOB = "*[A-Z\uFF01-\uFF5E]*"
 

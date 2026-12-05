@@ -1092,12 +1092,14 @@ Index maintenance is two-tier:
   desktop and Android, gated by `local_settings.lastFtsRebuiltAt` 24h gate + `ActivityCenter` idle — no sync, no feed
   refresh, and no refresh-then-sync cycle (`refreshCycleRunning`, which also covers the gap between a cycle's refresh
   and its sync) in flight). Rebuilds stale
-  existing rows (body text updated since incremental indexing). It first registers in `ks_search_pending` every row
-  whose `search_text` an earlier build stored unfolded (see `search_text` in [db-schema.md](db-schema.md)), so the
-  recompute below folds it. `'rebuild'` indexes every article's current
+  existing rows (body text updated since incremental indexing). `'rebuild'` indexes every article's current
   `search_text`, so `rebuildIndex()` first recomputes the rows in `ks_search_pending`, as `indexMissing()` does —
   otherwise an article left pending with `''` would be indexed with it, and `indexMissing()` would then recompute it
-  but skip it as already indexed. A row still pending after that (its body changed meanwhile) is taken back out of the
+  but skip it as already indexed. It then folds every other row whose `search_text` an earlier build stored unfolded
+  (see `search_text` in [db-schema.md](db-schema.md)), in a pass of its own that never registers a row in
+  `ks_search_pending`, so it never takes a row out of the index: a row it could not fold (its body changed meanwhile,
+  or its conversion failed) keeps its unfolded text, is indexed from it, and is tried again by the next rebuild. A row
+  still pending after the recompute (its body changed meanwhile) is taken back out of the
   index (an external-content `'delete'`) in the same transaction as `'rebuild'`, where its values are exactly what
   `'rebuild'` just indexed, and the next `indexMissing()` recomputes and indexes it. `ks_search_awaiting_body` is
   cleared in the same transaction, since `'rebuild'` has just indexed those articles too. The transaction is atomic and

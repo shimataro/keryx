@@ -155,9 +155,11 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   - **Rows stored unfolded.** Builds before this one stored the plain text unfolded. Such a row is recognized from the
     row itself: the fold leaves no ASCII capital and no full-width ASCII character, so a `search_text` matching
     `GLOB '*[A-Z！-～]*'` (`FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB`) is unfolded. No marker records that the
-    migration is done. The daily `rebuildIndex()` registers every such row in `ks_search_pending` before it recomputes
-    the pending rows, so the first rebuild after the upgrade recomputes every article once, and the search narrows the
-    body fully once it has run (up to 24 hours after the upgrade); until then such a row stays a search candidate
+    migration is done. The daily `rebuildIndex()` folds every such row in a pass of its own, after it recomputes the
+    pending rows; that pass never registers a row in `ks_search_pending`, so it never takes a row out of the index (a
+    row it cannot fold — its body changed meanwhile, or its conversion failed — keeps its value, stays indexed and is
+    tried again by the next rebuild). The first rebuild after the upgrade therefore recomputes every article once,
+    and the search narrows the body fully once it has run (up to 24 hours after the upgrade); until then such a row stays a search candidate
     whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals
     (Cyrillic, say) is not recognized; it keeps its earlier value until its body changes, and the search still finds
     it as before (see "articles_fts" below).

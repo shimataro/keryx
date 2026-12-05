@@ -587,7 +587,76 @@ class FtsManagerTest {
             converted.clear()
             runBlocking { manager.rebuildIndex() }
 
-            assertTrue(converted.isEmpty(), "a folded row is never registered again: $converted")
+            assertTrue(converted.isEmpty(), "a folded row is never converted again: $converted")
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A row stored unfolded whose body changes between the fold pass's read and its write keeps its
+     * unfolded text — and stays in the index: the pass never registers it in `ks_search_pending`, so the
+     * rebuild's `'delete'` of rows still pending cannot take it out. Runs on a file DB, so the concurrent
+     * write goes through a connection of its own.
+     */
+    @Test
+    fun aRowStoredUnfoldedWhoseBodyChangesDuringTheFoldStaysIndexed() {
+        val (file, driver, db) = fileDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("legacy", "f1", "<p>Legacy Lynx text</p>", "Legacy Lynx text")
+            var interleaved = false
+            val manager = FtsManager(
+                driver,
+                beforePendingWrite = {
+                    if (!interleaved) {
+                        interleaved = true
+                        driver.execute(null, "UPDATE articles SET content = '<p>Changed Content</p>' WHERE id = 'legacy';", 0)
+                    }
+                },
+                toSearchText = HtmlText::toSearchText,
+            )
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            assertTrue(driver.isIndexed("legacy"))
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertTrue(interleaved)
+            assertEquals("Legacy Lynx text", driver.searchTextOf("legacy"), "the update missed, so the text is as it was")
+            assertFalse(driver.isPending("legacy"))
+            assertTrue(driver.isIndexed("legacy"), "a row the fold could not write stays in the index")
+            assertEquals(listOf("legacy"), FtsSearch(driver).search("title:legacy", ArticleFilter.All).map { it.id })
+            driver.execute(null, "INSERT INTO articles_fts(articles_fts, rank) VALUES('integrity-check', 1);", 0)
+        } finally {
+            driver.close()
+            file.delete()
+        }
+    }
+
+    /** A row stored unfolded whose conversion throws keeps its unfolded text rather than getting `''`, and stays indexed. */
+    @Test
+    fun aRowStoredUnfoldedWhoseConversionFailsKeepsItsText() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("broken", "f1", "<p>Boom Text</p>", "Boom Text")
+            db.insertArticleWithSearchText("fine", "f1", "<p>Fine Text</p>", "Fine Text")
+            val manager = FtsManager(
+                driver,
+                beforePendingWrite = {},
+                toSearchText = { html -> if ("Boom" in html) error("conversion failed") else HtmlText.toSearchText(html) },
+            )
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals("Boom Text", driver.searchTextOf("broken"))
+            assertEquals("fine text", driver.searchTextOf("fine"))
+            assertFalse(driver.isPending("broken"))
+            assertTrue(driver.isIndexed("broken"))
+            assertEquals(listOf("broken"), FtsSearch(driver).search("boom", ArticleFilter.All).map { it.id })
         } finally {
             driver.close()
         }
