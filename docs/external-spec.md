@@ -354,8 +354,9 @@ covers shows a small spinner in place of its icon in the feed list, on every pla
 own new articles have landed. A collapsed folder shows it while any of its feeds does. Nothing on
 the row moves, and screen readers hear the row's state as "Refreshing".
 
-**Native menus, tray, file dialogs, and font.** The desktop app uses the platform's native menu bar,
-context menus, tray menu, and file dialogs; see [app-architecture.md](app-architecture.md) and
+**Native menus, tray, file dialogs, and font.** The desktop app (Windows, Linux) uses Swing/AWT
+widgets for the menu bar, context menus, tray menu, and file dialogs — context menus and the Windows tray menu are
+Swing's `JPopupMenu`, not the OS's own; see [app-architecture.md](app-architecture.md) and
 [known-issues.md](known-issues.md).
 
 ## 10. Privacy & Security
