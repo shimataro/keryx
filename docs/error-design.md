@@ -62,7 +62,7 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The `ks_id_remap` read that publishes a merge's tag, folder and feed re-keys (`IdRemaps.publishFromDb`, after a
   sync merge's commit and after a refresh's redirect merge), and its first load at startup, in the background. It feeds
   only ids held outside the database, and every write resolves a stale id itself; propagating would turn a committed
-  merge into a failed sync (and a reset offer). A failed startup load still opens the `loaded` gate with an empty map,
+  merge into a failed sync. A failed startup load still opens the `loaded` gate with an empty map,
   so a restored tag or folder selection under a since-moved id falls back to All Feeds until the next publish or launch.
   See "Id re-keys" in [app-architecture.md](app-architecture.md).
 - Saving `local_settings.json` (`SettingsRepository.saveLoggingFailure`, the background writer behind

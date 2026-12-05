@@ -58,7 +58,7 @@
 - マージが行ったタグ/フォルダー/フィード id の振り直しを公開するための `ks_id_remap` の読み取り（`IdRemaps.publishFromDb`。
   同期マージのコミット後と、リフレッシュのリダイレクトによるマージのあと）と、起動時にバックグラウンドで行う初回の読み込み。
   結果を使うのはデータベースの外で保持される id だけで、書き込みはどれも古い id を自分で解決する。伝播させると、コミット済みの
-  マージが失敗した同期になる（リセットも促してしまう）。初回の読み込みが失敗しても、マップは空のまま `loaded` の gate は開くので、
+  マージが失敗した同期になる。初回の読み込みが失敗しても、マップは空のまま `loaded` の gate は開くので、
   移動済みの id で保存されていたタグ/フォルダーの選択は、次の公開か次の起動まで「すべてのフィード」へ戻る。
   [app-architecture.ja.md](app-architecture.ja.md) の「id の振り直し」を参照。
 - `local_settings.json` の保存（`SettingsRepository.saveLoggingFailure`。`saveLocalSettings` / `mutateLocalSettings`
