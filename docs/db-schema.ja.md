@@ -348,7 +348,10 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
    `a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)` で、各形を引用符付きの FTS5 文字列に
    する（`title:` の語は `title :` 列フィルターの後ろに置く）ので、ユーザーの入力が FTS5 の構文として読まれることは
    ない。2 文字の語は `title` / `search_text` へのエスケープ済み `LIKE`。まとまり同士は AND、まとまりの中の語は
-   OR でつなぐ。単語単位の語（`AI`）は単なる部分一致として問い合わせるので、`MAIL` も拾う。除外の語は、単語単位で
+   OR でつなぐ。単語単位の語（`AI`）は単語の境界に絞る — 小文字にした列がその語そのもの、その語で始まる、終わる、またはその語を含むかで、
+   いずれも前後が ASCII の英数字でない文字であること（`GLOB`。語自体は GLOB のメタ文字を含まない）。全角 ASCII の文字を 1 つでも含む
+   テキストは、幅と大小文字を判定できるのは Kotlin だけなので候補に残す。3 文字以上の語は、これを `MATCH` に足す。これで `AI` が
+   `said` や `MAIL` をすべて拾うことはなくなる。各候補の最終判定は Kotlin が行う。除外の語は、単語単位で
    ないときだけ、しかも実際の列への `NOT (… LIKE …)` でだけ SQL 上で除外する — 索引は日次の再構築まで行の古い本文を
    持ちうるので索引では除外しない — ので、Kotlin なら残す記事を SQL が落とすことはない。
 2. **候補ごとに Kotlin で正確に判定する。** `SearchQuery.matches` は、候補の `title` と `search_text` を
@@ -358,8 +361,10 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 
 肯定の 3 文字以上の語 1 つだけのまとまり（AND の語）があれば、それらの語の `MATCH` と JOIN し（最大
 `SEARCH_MAX_RANK_TERMS` 個、64）、FTS ランク順に並べる。なければ `published_at DESC, created_at DESC, id DESC`
-順。肯定の語がすべて 2 文字のクエリは絞り込む索引がないため、`SEARCH_FALLBACK_RESULT_LIMIT`（200）件の一致で
-打ち切る — 件数は Kotlin の判定の後で数え、カーソルはそこまでしか読まない。SQL がバインドする値は最大
+順 — つまり `OR` のまとまりに入っていない 3 文字以上の語が 1 つでもあれば関連度順。
+肯定の語がすべて 2 文字のクエリは絞り込む索引がないため、`SEARCH_FALLBACK_RESULT_LIMIT`（200）件の一致で
+打ち切る — スコープの `WHERE` が返し Kotlin の判定を通った行を数え、カーソルはそこまでしか読まない。`title:` 以外の語が必要
+なときだけ本文を読んで畳み込み、`title:` の語だけのクエリは `search_text` を選択しない。SQL がバインドする値は最大
 `SEARCH_MAX_BOUND_PARAMETERS`（500）個で、バインドパラメータ数のもっとも低い上限（999）と SQLite の式の深さの
 上限から十分に離している。それを超えるまとまりや除外は SQL から外し（候補は上位集合のまま）、Kotlin だけで判定する。
 

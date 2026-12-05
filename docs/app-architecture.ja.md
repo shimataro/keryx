@@ -369,7 +369,7 @@ Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `o
   短い書き込みロックをエラーにせず待ち抜ける。`FtsSearch.search()` は検索構文を解析し
 （`parseSearchQuery`）、SQL で一致の上位集合を取り — 3 文字以上の語は `articles_fts MATCH`、trigram トークナイザが
 それより短い語を索引化できないため 2 文字の語は `LIKE` — 候補ごとに Kotlin で正確に判定する
-（`normalizeForSearch` で畳み込んだ文字列への `SearchQuery.matches`）。結果はクエリに 3 文字以上の AND の語があれば
+（`normalizeForSearch` で畳み込んだ文字列への `SearchQuery.matches`）。結果は `OR` のまとまりに入っていない 3 文字以上の語が 1 つでもあれば
 ランク順、なければ新しい順で、2 文字の語だけのクエリは `SEARCH_FALLBACK_RESULT_LIMIT` 件の一致で打ち切る。
 ハイライトマーカーは FTS5 の `highlight()` ではなく Kotlin 側（`markTerms`）で、一致と同じ畳み込みと単語境界で生成する。正確な文字数の閾値は [db-schema.ja.md](db-schema.ja.md) の `articles_fts` 節を参照。
 

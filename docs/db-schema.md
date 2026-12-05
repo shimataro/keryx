@@ -320,8 +320,11 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
    in lower case and in upper case), ORed: a 3+-character term as `a.rowid IN (SELECT rowid FROM articles_fts WHERE
    articles_fts MATCH ?)`, every form a quoted FTS5 string (behind the `title :` column filter for a `title:` term),
    so no user input is ever FTS5 syntax; a 2-character term as escaped `LIKE`s on `title` / `search_text`. The
-   groups are ANDed, a group's terms ORed. A word-bounded term (`AI`) is asked as a plain substring, so it also
-   finds `MAIL`. An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
+   groups are ANDed, a group's terms ORed. A word-bounded term (`AI`) is narrowed to a word boundary — the lower-cased column is the term, starts with
+   it, ends with it or holds it, each time next to a character that is not an ASCII letter or digit (`GLOB`, with the
+   term's own metacharacter-free text) — and text holding any full-width ASCII character stays a candidate, whose
+   width and case only Kotlin can judge; a 3+-character one adds this to its `MATCH`. So `AI` no longer pulls in every
+   `said` and `MAIL`; Kotlin still decides each candidate. An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
    …)` on the live columns — never through the index, which can still hold a row's earlier text until the daily
    rebuild — so SQL never drops an article Kotlin would keep.
 2. **Decides each candidate exactly in Kotlin.** `SearchQuery.matches` runs on the candidate's `title` and
@@ -332,8 +335,11 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
 
 When the query has AND groups of a single positive 3+-character term, results are joined on those terms' `MATCH`
 (at most `SEARCH_MAX_RANK_TERMS`, 64) and ordered by FTS rank; otherwise by `published_at DESC, created_at DESC, id
-DESC`. A query whose positive terms are all 2 characters has no index to narrow it, so it stops at
-`SEARCH_FALLBACK_RESULT_LIMIT` (200) matches — counted after the Kotlin check, reading the cursor only that far.
+DESC` — that is, by relevance when at least one 3+-character term is not in an `OR` group.
+A query whose positive terms are all 2 characters has no index to narrow it, so it stops at
+`SEARCH_FALLBACK_RESULT_LIMIT` (200) matches — the rows the scope's `WHERE` returns that pass the Kotlin check are
+counted, and the cursor is read only that far. The body is read and folded only when a term that is not `title:` needs
+it; a query of `title:` terms alone does not select `search_text` at all.
 The SQL binds at most `SEARCH_MAX_BOUND_PARAMETERS` (500) values, keeping clear of the lowest bound-parameter limit
 (999) and of SQLite's expression depth limit; a group or exclusion that would go over it is left out of the SQL
 (the candidates stay a superset) and checked in Kotlin only.
