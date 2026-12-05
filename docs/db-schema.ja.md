@@ -182,7 +182,8 @@
 - `content` は `summary` より優先して表示。両方 NULL の場合、その場にローカライズされた「本文なし」の
   プレースホルダーを表示する（外部ブラウザーで開くリンク／ボタン付き）。自動で何かが開くことはない。
 - `search_text` ＝ `content`（無ければ `summary`）の HTML タグを除去した平文を、検索用に `normalizeForSearch`
-  （全角 ASCII を半角にし、1 文字ずつ小文字にする）で畳み込んだもの。両方 NULL なら `""`。
+  （全角 ASCII を半角にし、1 文字ずつ大文字小文字を畳み込む。大文字にしてから小文字にするので、FTS5 の大文字小文字の
+  畳み込みと同じく `ς` と `σ`、`ſ` と `s` が同じになる。点のない `ı` はそのまま）で畳み込んだもの。両方 NULL なら `""`。
   挿入・更新時に計算する（`ArticleRepository`、`HtmlText.toSearchText`。`FtsManager` の再計算も同じ関数を使う）。
   **端末ローカル**で、派生データなので同期しない。同期マージが本文を埋めた、または変えた記事は `ks_search_pending` に
   登録し、次の `FtsManager.indexMissing()` が索引を作る前に `search_text` を再計算する（新しく挿入された記事は `""` から
@@ -377,7 +378,8 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
    ないときだけ、しかも実際の列への `NOT (… LIKE …)` でだけ SQL 上で除外する — 索引は日次の再構築まで行の古い本文を
    持ちうるので索引では除外しない — ので、Kotlin なら残す記事を SQL が落とすことはない。
 2. **候補ごとに Kotlin で正確に判定する。** `SearchQuery.matches` は、候補の `title` と `search_text` を
-   `normalizeForSearch`（全角 ASCII U+FF01–U+FF5E を半角にし、1 文字ずつ小文字にする。長さは変わらない）にかけたもの
+   `normalizeForSearch`（全角 ASCII U+FF01–U+FF5E を半角にし、1 文字ずつ上記のとおり大文字小文字を畳み込む。長さは
+   変わらない）にかけたもの
    に対して、単語境界（単語単位の語の前後が ASCII の英数字でないこと）とタイトル限定の語を守って評価する。フレーズが
    タイトルと本文をまたいで一致することはない。ハイライト（`markTerms`）も肯定の語を同じ方法でマークする。
 

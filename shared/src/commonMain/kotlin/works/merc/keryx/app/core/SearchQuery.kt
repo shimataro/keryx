@@ -202,12 +202,22 @@ fun parseSearchQuery(raw: String): SearchQuery {
 
 /**
  * Folds [text] for search matching: full-width ASCII (U+FF01–U+FF5E) becomes its half-width form, then every
- * character is lower-cased on its own. Character by character, so the result is exactly as long as [text] and an
- * index into it is an index into [text] — what highlighting relies on.
+ * character is case-folded on its own — upper-cased, then lower-cased — so the letters with more than one lower-case
+ * form fold together, as the simple case folding SQLite's FTS5 uses does (`ς` and `σ`, `ſ` and `s`, `ϐ` and `β`),
+ * where lower-casing alone would keep them apart. The one exception is the dotless `ı` (U+0131), which keeps its own
+ * lower case: simple case folding does not make it `i`, and neither does FTS5. Character by character, so the result
+ * is exactly as long as [text] and an index into it is an index into [text] — what highlighting relies on.
  */
 fun normalizeForSearch(text: String): String = buildString(text.length) {
-    for (c in text) append(toHalfwidthAscii(c).lowercaseChar())
+    for (c in text) append(foldCaseForSearch(toHalfwidthAscii(c)))
 }
+
+/** The dotless `ı` (U+0131), which [foldCaseForSearch] leaves as it is. */
+private const val DOTLESS_I = '\u0131'
+
+/** [c] case-folded on its own, as [normalizeForSearch] describes. */
+private fun foldCaseForSearch(c: Char): Char =
+    if (c == DOTLESS_I) c else c.uppercaseChar().lowercaseChar()
 
 /**
  * Whether a term whose [normalizeForSearch] form is [normalized] matches only on word boundaries: it is ASCII

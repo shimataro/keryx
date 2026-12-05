@@ -224,6 +224,27 @@ class SearchNormalizationTest {
     }
 
     @Test
+    fun foldsLettersWithSeveralLowerCaseFormsTogether() {
+        // Final sigma, long s and curly beta fold with their ordinary lower-case forms, as FTS5's case folding does.
+        assertEquals(normalizeForSearch("κοσμος"), normalizeForSearch("ΚΟΣΜΟΣ"))
+        assertEquals(normalizeForSearch("κοσμοσ"), normalizeForSearch("κοσμος"))
+        assertEquals("star", normalizeForSearch("ſtar"))
+        assertEquals(normalizeForSearch("β"), normalizeForSearch("ϐ"))
+    }
+
+    @Test
+    fun keepsTheDotlessIApartFromI() {
+        assertEquals("\u0131", normalizeForSearch("\u0131"))
+        assertEquals("i", normalizeForSearch("I"))
+    }
+
+    @Test
+    fun caseFoldingKeepsTheLength() {
+        val text = "ΚΟΣΜΟΣ ſ ϐ \u0131 İ \u212A ß ＡＢ"
+        assertEquals(text.length, normalizeForSearch(text).length)
+    }
+
+    @Test
     fun wordBoundedOnlyForAsciiAlphanumericTerms() {
         assertTrue(Term("AI").wordBounded)
         assertTrue(Term("ＡＩ").wordBounded)
@@ -254,6 +275,16 @@ class SearchQueryKindTest {
 class SearchQueryMatchTest {
     private fun matches(query: String, title: String, body: String = "") =
         parseSearchQuery(query).matches(normalizeForSearch(title), normalizeForSearch(body))
+
+    @Test
+    fun greekFinalSigmaMatchesEitherWay() {
+        assertTrue(matches("κοσμος", "ΚΟΣΜΟΣ"))
+        assertTrue(matches("ΚΟΣΜΟΣ", "κοσμος"))
+        assertTrue(matches("κοσμος", "news", "ΚΟΣΜΟΣ"))
+        assertTrue(matches("ΚΟΣΜΟΣ", "news", "κοσμος"))
+        assertTrue(matches("star", "ſtar"))
+        assertFalse(matches("ib", "\u0131b"))
+    }
 
     @Test
     fun wordBoundedTermDoesNotMatchInsideAWord() {

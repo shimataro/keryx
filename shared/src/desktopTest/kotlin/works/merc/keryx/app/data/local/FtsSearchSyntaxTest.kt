@@ -190,6 +190,16 @@ class FtsSearchSyntaxTest {
     }
 
     @Test
+    fun greekFinalSigmaFoldsWithSigma() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "ΚΟΣΜΟΣ today", "")
+        db.insertFoldedArticle("a2", "f1", "Other", "<p>ΚΟΣΜΟΣ in the body</p>")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1", "a2"), driver.ids("κοσμος").sorted())
+        assertEquals(listOf("a1", "a2"), driver.ids("ΚΟΣΜΟΣ").sorted())
+    }
+
+    @Test
     fun matchingIgnoresCase() = withDb { driver, db ->
         db.insertArticle("a1", "f1", "KOTLIN Weekly", "")
         db.insertArticle("a2", "f1", "Other", "kotlin in the body")

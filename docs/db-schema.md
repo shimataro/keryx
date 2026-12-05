@@ -151,7 +151,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   stays the row's generic stamp (moved by every write) and is no merge group's key. The column is nullable only
   because `2.sqm` adds it; every write sets it.
 - `content` is displayed in preference to `summary`. If both are NULL, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically.
-- `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), folded for search by `normalizeForSearch` (full-width ASCII made half-width, then every character lower-cased), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toSearchText`, which `FtsManager`'s recompute uses too). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
+- `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), folded for search by `normalizeForSearch` (full-width ASCII made half-width, then every character case-folded on its own — upper-cased, then lower-cased, so `ς` and `σ` or `ſ` and `s` fold together as in FTS5's case folding; the dotless `ı` stays as it is), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toSearchText`, which `FtsManager`'s recompute uses too). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
   - **Rows stored unfolded.** Builds before this one stored the plain text unfolded. Such a row is recognized from the
     row itself: the fold leaves no ASCII capital and no full-width ASCII character, so a `search_text` matching
     `GLOB '*[A-Z！-～]*'` (`FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB`) is unfolded. No marker records that the
@@ -352,7 +352,7 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
    rebuild — so SQL never drops an article Kotlin would keep.
 2. **Decides each candidate exactly in Kotlin.** `SearchQuery.matches` runs on the candidate's `title` and
    `search_text` folded by `normalizeForSearch` (full-width ASCII U+FF01–U+FF5E to half-width, then each character
-   lower-cased, keeping the length), honoring word boundaries (a word-bounded term's neighbors must not be ASCII
+   case-folded as above, keeping the length), honoring word boundaries (a word-bounded term's neighbors must not be ASCII
    letters or digits) and title-only terms; a phrase never matches across title and body. Highlighting
    (`markTerms`) marks the positive terms the same way.
 
