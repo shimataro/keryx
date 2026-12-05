@@ -204,8 +204,13 @@ To retake them:
   so every store listing says "Microsoft OneDrive" the first time. Google asks for the full name "Google Drive"
   and a trademark attribution in the description, which both descriptions carry
   (<https://developers.google.com/drive/branding>).
-- [ ] Brand names, Nextcloud (guideline 5.2.1): not yet checked against Nextcloud GmbH's trademark guidelines.
-  The app names Nextcloud in text only, and both descriptions carry it in their trademark attribution line.
+- [x] Brand names, Nextcloud (guideline 5.2.1): checked against
+  [Nextcloud's trademark guidelines](https://nextcloud.com/trademarks/) (last updated 2024-06-26) and
+  [brand guidelines](https://nextcloud.com/brand/) on 2026-12-05. A factual, non-promotional mention of compatibility
+  is allowed for non-commercial use, which a free app with no paid tier is; the name must not appear in the app's
+  name (nor in paid search ads), the logo must not be used, and nothing may imply endorsement. Keryx names
+  "Nextcloud" (that spelling) in text only, keeps it out of the app name and keywords, and both descriptions carry
+  the non-affiliation line. No attribution wording is required; the owner is Nextcloud GmbH.
 - [x] Marketing version: the same number as the GitHub release (0.26.0 for the first App Store build) — not the
   `0.1.0` left in `appleApp/project.yml`, which no release uses. Each platform's build is uploaded and submitted by the
   `publish-app-store.yml` workflow, given that number as its `version` input: it sets `MARKETING_VERSION`, picks
