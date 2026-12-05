@@ -117,10 +117,10 @@ data class SearchQuery(
 }
 
 /** The prefix restricting a term to the title. Case-sensitive, so `Title:` stays an ordinary word. */
-const val SEARCH_TITLE_PREFIX = "title:"
+private const val SEARCH_TITLE_PREFIX = "title:"
 
 /** The operator joining adjacent terms into an [SearchQuery.OrGroup]. Only this exact, upper-case spelling. */
-const val SEARCH_OR_OPERATOR = "OR"
+private const val SEARCH_OR_OPERATOR = "OR"
 
 /**
  * Parses the search field's text into a [SearchQuery]. Never fails: text that does not form valid syntax is searched
@@ -138,7 +138,7 @@ const val SEARCH_OR_OPERATOR = "OR"
  *   The prefixes combine as `-title:term`.
  * - A term (or phrase) shorter than [SEARCH_MIN_TERM_LENGTH] is dropped, as is an `OR` group left empty.
  *
- * Whitespace is the same set the search always split on: space, tab, and the ASCII line/form breaks.
+ * Terms are separated by whitespace: space, tab, the ASCII line/form breaks and the ideographic space (U+3000).
  */
 fun parseSearchQuery(raw: String): SearchQuery {
     val tokens = tokenize(raw)
@@ -188,7 +188,7 @@ fun normalizeForSearch(text: String): String = buildString(text.length) {
  * letters and digits, optionally several such words separated by single spaces (a phrase), with no other character.
  * Anything else — Japanese, punctuation, a leading or trailing space — matches as a substring.
  */
-fun isWordBoundedTerm(normalized: String): Boolean {
+private fun isWordBoundedTerm(normalized: String): Boolean {
     if (normalized.isEmpty() || !normalized.first().isAsciiAlnum() || !normalized.last().isAsciiAlnum()) return false
     return normalized.indices.all { i ->
         val c = normalized[i]
@@ -202,7 +202,10 @@ internal fun toHalfwidthAscii(c: Char): Char =
 
 /** [c]'s full-width form when it is printable ASCII other than space (U+0021–U+007E), else [c] itself. */
 internal fun toFullwidthAscii(c: Char): Char =
-    if (c in '!'..'~') (c.code + FULLWIDTH_ASCII_OFFSET).toChar() else c
+    if (c in PRINTABLE_ASCII_NO_SPACE) (c.code + FULLWIDTH_ASCII_OFFSET).toChar() else c
+
+/** Printable ASCII other than space (U+0021–U+007E): the characters that have a full-width form. */
+internal val PRINTABLE_ASCII_NO_SPACE = '!'..'~'
 
 private const val FULLWIDTH_ASCII_FIRST = '！'
 private const val FULLWIDTH_ASCII_LAST = '～'

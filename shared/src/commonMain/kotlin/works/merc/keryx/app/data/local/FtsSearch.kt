@@ -4,7 +4,7 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.SEARCH_FALLBACK_RESULT_LIMIT
-import works.merc.keryx.app.core.SEARCH_MIN_TERM_LENGTH
+import works.merc.keryx.app.core.PRINTABLE_ASCII_NO_SPACE
 import works.merc.keryx.app.core.SearchQuery
 import works.merc.keryx.app.core.TRIGRAM_MIN_TERM_LENGTH
 import works.merc.keryx.app.core.normalizeForSearch
@@ -86,7 +86,7 @@ internal fun articleScopeSql(scope: ArticleFilter): ArticleScopeSql = when (scop
  * - a term at or above [TRIGRAM_MIN_TERM_LENGTH] through the `articles_fts` trigram index, each form quoted as an
  *   FTS5 string (a `title:` term behind the `title` column filter), so nothing the user typed is ever read as FTS5
  *   syntax;
- * - a shorter one (the parser already dropped anything below [SEARCH_MIN_TERM_LENGTH]), which the trigram tokenizer
+ * - a shorter one (the parser already dropped anything below [works.merc.keryx.app.core.SEARCH_MIN_TERM_LENGTH]), which the trigram tokenizer
  *   cannot index at all, through an escaped `LIKE` on `title` / `search_text`.
  *
  * A word-bounded term (`AI`) is asked as a plain substring, which also finds `MAIL`; Kotlin drops those. An excluded
@@ -151,7 +151,7 @@ class FtsSearch(private val driver: SqlDriver) {
     }
 }
 
-/** A candidate query built by [searchSql]: its text and the values its `?` placeholders bind, in order. */
+/** SQL text (a query from [searchSql], or a predicate fragment) and the values its `?` placeholders bind, in order. */
 internal data class SearchSql(val sql: String, val args: List<String>)
 
 /**
@@ -198,18 +198,18 @@ internal fun searchSql(query: SearchQuery, scope: ArticleScopeSql): SearchSql {
             // The index only says the term occurs somewhere in the article; a word-bounded one must also stand alone.
             val term = group.terms.single()
             if (term.wordBounded) {
-                val (boundary, boundaryArgs) = boundaryPredicate(term)
-                addIfRoom(boundary, boundaryArgs)
+                val boundary = boundaryPredicate(term)
+                addIfRoom(boundary.sql, boundary.args)
             }
             return@forEachIndexed
         }
         val parts = group.terms.map { termPredicate(it) }
-        addIfRoom(parts.joinToString(" OR ", "(", ")") { it.first }, parts.flatMap { it.second })
+        addIfRoom(parts.joinToString(" OR ", "(", ")") { it.sql }, parts.flatMap { it.args })
     }
     for (term in query.excluded) {
         if (term.wordBounded) continue
-        val (clause, likeArgs) = likePredicate(term)
-        addIfRoom("NOT $clause", likeArgs)
+        val like = likePredicate(term)
+        addIfRoom("NOT ${like.sql}", like.args)
     }
     // Kotlin reads the body only for a term that is not `title:`, so a query of `title:` terms alone does not select it.
     val needsBody = (query.positiveTerms + query.excluded).any { !it.titleOnly }
@@ -230,13 +230,15 @@ internal fun searchSql(query: SearchQuery, scope: ArticleScopeSql): SearchSql {
  * One term as a predicate on `a` and the values it binds: through the trigram index when long enough, else `LIKE`. A
  * word-bounded term is narrowed further by [boundaryPredicate], so `AI` does not pull in every `said` and `MAIL`.
  */
-private fun termPredicate(term: SearchQuery.Term): Pair<String, List<String>> = when {
+private fun termPredicate(term: SearchQuery.Term): SearchSql = when {
     !term.usesTrigramIndex -> if (term.wordBounded) boundaryPredicate(term) else likePredicate(term)
-    !term.wordBounded -> "a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)" to listOf(ftsExpression(term))
+    !term.wordBounded -> SearchSql("a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)", listOf(ftsExpression(term)))
     else -> {
-        val (boundary, boundaryArgs) = boundaryPredicate(term)
-        "(a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?) AND $boundary)" to
-            listOf(ftsExpression(term)) + boundaryArgs
+        val boundary = boundaryPredicate(term)
+        SearchSql(
+            "(a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?) AND ${boundary.sql})",
+            listOf(ftsExpression(term)) + boundary.args,
+        )
     }
 }
 
@@ -248,7 +250,7 @@ private fun termPredicate(term: SearchQuery.Term): Pair<String, List<String>> = 
  * full-width form (in any case mix) cannot be matched by those patterns. A full-width neighbour counts as a
  * boundary here though Kotlin folds it into a letter; that only keeps more candidates, never fewer.
  */
-private fun boundaryPredicate(term: SearchQuery.Term): Pair<String, List<String>> {
+private fun boundaryPredicate(term: SearchQuery.Term): SearchSql {
     val columns = if (term.titleOnly) listOf("a.title") else listOf("a.title", "a.search_text")
     val t = term.normalized
     val glob = columns.map { "lower($it) = ? OR lower($it) GLOB ? OR lower($it) GLOB ? OR lower($it) GLOB ?" }
@@ -258,7 +260,7 @@ private fun boundaryPredicate(term: SearchQuery.Term): Pair<String, List<String>
     // Text with any full-width ASCII character stays a candidate: it may spell the term in full-width form, in any
     // case mix, which the lower-cased half-width patterns above cannot see. Kotlin decides it exactly.
     val fullwidth = columns.map { "$it GLOB '*[\uFF01-\uFF5E]*'" }
-    return (glob + fullwidth).joinToString(" OR ", "(", ")") to globArgs
+    return SearchSql((glob + fullwidth).joinToString(" OR ", "(", ")"), globArgs)
 }
 
 /**
@@ -277,12 +279,12 @@ internal fun ftsExpression(term: SearchQuery.Term): String =
  * [term] as escaped `LIKE` patterns on `a.title` (and `a.search_text`, unless it is a `title:` term), one per column
  * and [searchVariants] form, ORed and parenthesized, plus the values they bind in placeholder order.
  */
-private fun likePredicate(term: SearchQuery.Term): Pair<String, List<String>> {
+private fun likePredicate(term: SearchQuery.Term): SearchSql {
     val columns = if (term.titleOnly) listOf("a.title") else listOf("a.title", "a.search_text")
     val variants = searchVariants(term.text)
     val clause = variants.flatMap { columns.map { column -> "$column LIKE ? ESCAPE '\\'" } }.joinToString(" OR ", "(", ")")
     val args = variants.flatMap { variant -> columns.map { "%" + escapeLikePattern(variant) + "%" } }
-    return clause to args
+    return SearchSql(clause, args)
 }
 
 /**
@@ -294,8 +296,8 @@ private fun likePredicate(term: SearchQuery.Term): Pair<String, List<String>> {
  */
 internal fun searchVariants(text: String): List<String> {
     val half = text.map(::toHalfwidthAscii).joinToString("")
-    if (half.none { it in '!'..'~' }) return listOf(half)
-    fun fullwidth(caseOf: (Char) -> Char) = half.map { toFullwidthAscii(if (it in '!'..'~') caseOf(it) else it) }.joinToString("")
+    if (half.none { it in PRINTABLE_ASCII_NO_SPACE }) return listOf(half)
+    fun fullwidth(caseOf: (Char) -> Char) = half.map { toFullwidthAscii(if (it in PRINTABLE_ASCII_NO_SPACE) caseOf(it) else it) }.joinToString("")
     return listOf(half, fullwidth { it }, fullwidth { it.lowercaseChar() }, fullwidth { it.uppercaseChar() }).distinct()
 }
 
