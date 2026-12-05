@@ -2,7 +2,7 @@
 
 [日本語](TERMS.ja.md)
 
-**Effective date:** 2026-11-05 · **Applies to:** Keryx (desktop, including the Mac App Store build, Android, and iOS / iPadOS)
+**Effective date:** 2026-12-05 · **Applies to:** Keryx (desktop, including the Mac App Store build, Android, and iOS / iPadOS)
 
 These Terms of Service ("Terms") govern your use of Keryx, a free, open-source,
 local-first RSS reader. Please read them together with the
@@ -18,7 +18,8 @@ agree, please don't use the app.
 Keryx is free software: no account, no subscription fee, and no server operated by
 the developer. It runs locally on your device and optionally syncs your data through
 a cloud storage account you control (Dropbox, OneDrive, or Google Drive — on Android, Google
-Drive requires Google Play services to be installed, enabled, and up to date) — see the
+Drive requires Google Play services to be installed, enabled, and up to date) or a Nextcloud
+server you run or have an account on — see the
 [Privacy Policy](PRIVACY.md) for details on what that involves.
 
 ## Source code license (MIT) — unaffected by these Terms
@@ -42,16 +43,17 @@ in the app are fetched directly from the third-party sources you subscribe to. T
 developer does not review, control, or endorse that content and is not responsible
 for it.
 
-## Optional third-party services (Dropbox / OneDrive / Google Drive)
+## Optional third-party services (Dropbox / OneDrive / Google Drive / Nextcloud)
 
 If you enable cloud sync, you are also bound by the terms of service of the provider
-you connect (Dropbox, Microsoft, or Google, respectively). The developer is not a
+you connect (Dropbox, Microsoft, or Google, respectively), or — for Nextcloud — by
+whatever terms the operator of the server you connect sets. The developer is not a
 party to those services, does not operate them, and has no control over their
 availability or behavior. See the [Privacy Policy](PRIVACY.md)'s cloud sync section
 for what data is involved.
 
-The Dropbox, OneDrive, and Google Drive names and logos are trademarks of their
-respective owners (Dropbox, Inc.; Microsoft Corporation; Google LLC). They are used
+The Dropbox, OneDrive, Google Drive, and Nextcloud names and logos are trademarks of
+their respective owners (Dropbox, Inc.; Microsoft Corporation; Google LLC; Nextcloud GmbH). They are used
 here solely to identify the corresponding service you may choose to connect, and
 their use does not imply endorsement, sponsorship, or affiliation.
 

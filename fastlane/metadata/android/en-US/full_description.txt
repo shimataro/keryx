@@ -4,7 +4,7 @@ Keryx is a local-first, cross-platform RSS reader. By default, all of your data 
 
 FEATURES
 
-• Multi-device sync via your own cloud storage (Dropbox or OneDrive) — no account with Keryx itself, ever. (Google Drive sync, available in the Google Play and GitHub builds, is not part of the F-Droid build because it needs Google Play services.)
+• Multi-device sync via your own cloud storage (Dropbox or OneDrive) or your own Nextcloud server — no account with Keryx itself, ever. (Google Drive sync, available in the Google Play and GitHub builds, is not part of the F-Droid build because it needs Google Play services.)
 • Lightweight sync: usually only your changes are sent, so syncing is quick and light on data
 • Local-first: works fully offline, with no sync required
 • Fast local full-text search across article titles and content
@@ -18,6 +18,6 @@ PRIVACY
 
 Keryx has no user accounts and no server operated by its developer. There is nothing to sign up for, and nothing that its developer's own infrastructure ever receives. The app includes no analytics, telemetry, crash reporting, advertising, or tracking of any kind. The F-Droid build contains no Google Play services and never checks for updates itself — F-Droid does that.
 
-Keryx talks only to servers directly relevant to what you're doing: the feeds you subscribe to (and their favicons) and — only if you connect one — Dropbox or OneDrive for sync. Nothing else.
+Keryx talks only to servers directly relevant to what you're doing: the feeds you subscribe to (and their favicons) and — only if you connect one — Dropbox, OneDrive, or your Nextcloud server for sync. Nothing else.
 
 Learn more, including the full privacy policy, at https://keryx.merc.works

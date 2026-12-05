@@ -41,7 +41,8 @@ What the recipe encodes, and why:
   confirmed against the v0.22.0 release APK, which contains both): they are compiled into the APK,
   so any other value breaks the reproducible-build match below. They change only if the production
   Dropbox / OneDrive app registration is recreated — then update the GitHub secrets, this draft and
-  the recipe in `fdroiddata` together. Google Drive needs none: the F-Droid build has no Google Drive.
+  the recipe in `fdroiddata` together. Google Drive needs none: the F-Droid build has no Google Drive. Nextcloud needs none either: the
+  user enters their own server's address and signs in there, so no identifier is compiled in.
 - `Binaries` / `AllowedAPKSigningKeys` — reproducible builds. `release.yml` attaches the `fdroid`
   APK signed with the app signing key as `Keryx-<version>-android-fdroid.apk`; F-Droid builds the
   same tag, compares, and only if the two match apart from the signature publishes the
@@ -56,7 +57,8 @@ What the recipe encodes, and why:
   F-Droid's own "what's new" section stays empty. The field is per app and takes no `%v`, hence the
   list of releases rather than one release.
 - `AntiFeatures: NonFreeNet` — the optional sync talks to Dropbox / OneDrive, which are
-  proprietary network services.
+  proprietary network services. Nextcloud sync does not count: it talks only to a server the user
+  runs or chooses, running free software.
 
 - `UpdateCheckMode: HTTP` / `AutoUpdateMode: Version v%v` — new releases are picked up
   automatically (GitHub's "Latest" release is what the URL below resolves to: a plain tag is a full

@@ -28,7 +28,7 @@ Two metadata rules (App Review Guidelines 2.3.7 and 2.3.10) shape the text:
 - **Describe the Apple app only.** No other platform, store or download source is named — the Play
   listing's "Android" / "Google Play services" / "GitHub for update checks" lines are deliberately
   absent.
-- **No third-party brand in the keywords.** Dropbox / OneDrive / Google Drive appear in the
+- **No third-party brand in the keywords.** Dropbox / OneDrive / Google Drive / Nextcloud appear in the
   description only to name the services a user may connect, with a non-affiliation line.
 
 ## URLs
@@ -86,9 +86,11 @@ to sign in to. Everything can be reviewed without any account:
 2. Add a feed with the "+" button, e.g. https://www.apple.com/newsroom/rss-feed.rss
 3. Select an article to read it; use the toolbar to star it or open it in the browser.
 
-Cloud sync (Dropbox / OneDrive / Google Drive) is optional and needs the reviewer's own account at
+Cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud) is optional and needs the reviewer's own account at
 that provider. Sign-in happens in the system web authentication sheet (ASWebAuthenticationSession);
-Keryx never sees the password, and tokens are kept in the Keychain.
+Keryx never sees the password, and tokens are kept in the Keychain. Nextcloud additionally needs an
+HTTPS address of a Nextcloud server the reviewer can sign in to; signing in there issues Keryx an app
+password, also kept in the Keychain.
 
 App Transport Security: Info.plist sets NSAllowsArbitraryLoads. Feed URLs are entered by the user
 and the app fetches content from servers the developer does not control; some feeds are still
@@ -202,6 +204,13 @@ To retake them:
   so every store listing says "Microsoft OneDrive" the first time. Google asks for the full name "Google Drive"
   and a trademark attribution in the description, which both descriptions carry
   (<https://developers.google.com/drive/branding>).
+- [x] Brand names, Nextcloud (guideline 5.2.1): checked against
+  [Nextcloud's trademark guidelines](https://nextcloud.com/trademarks/) (last updated 2024-06-26) and
+  [brand guidelines](https://nextcloud.com/brand/) on 2026-12-05. A factual, non-promotional mention of compatibility
+  is allowed for non-commercial use, which a free app with no paid tier is; the name must not appear in the app's
+  name (nor in paid search ads), the logo must not be used, and nothing may imply endorsement. Keryx names
+  "Nextcloud" (that spelling) in text only, keeps it out of the app name and keywords, and both descriptions carry
+  the non-affiliation line. No attribution wording is required; the owner is Nextcloud GmbH.
 - [x] Marketing version: the same number as the GitHub release (0.26.0 for the first App Store build) — not the
   `0.1.0` left in `appleApp/project.yml`, which no release uses. Each platform's build is uploaded and submitted by the
   `publish-app-store.yml` workflow, given that number as its `version` input: it sets `MARKETING_VERSION`, picks
@@ -218,7 +227,8 @@ To retake them:
   `DROPBOX_APP_KEY`, `ONEDRIVE_CLIENT_ID` and `GOOGLE_DRIVE_APPLE_CLIENT_ID` secrets are all set; a hand-made
   archive needs `dropbox.app.key`, `onedrive.client.id` and `googledrive.apple.client.id` in `local.properties`,
   or the matching environment variables (see [`docs/build.md`](../../docs/build.md)). Either way, check in the
-  TestFlight build that Settings ▸ Cloud sync offers all three.
+  TestFlight build that Settings ▸ Cloud sync offers all three. Nextcloud needs no key and is offered in every
+  build.
 - [ ] Screenshots: iPhone, iPhone Duo, iPad and Mac are in `screenshots/` (see above). Upload the Mac ones under the
   version's App Previews and Screenshots ▸ macOS in App Store Connect.
 - [ ] Build with the Xcode version App Store Connect currently requires — Xcode 26 or later since
