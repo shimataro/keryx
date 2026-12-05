@@ -161,12 +161,12 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
     whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals
     (Cyrillic, say) is not recognized; it keeps its earlier value until its body changes, and the search still finds
     it as before (see "articles_fts" below).
-  - **Downgrade.** An earlier build keeps finding a folded body: it asks for every term with its width folded too,
-    and its `LIKE` and trigram index ignore ASCII case (its word-boundary `GLOB` runs on `lower(search_text)`). What it
-    loses is a 2-character term typed with a capital that is not ASCII (`Éa`): its `LIKE` does not fold that case, so
-    the term no longer finds a body that spelled it so before it was folded. Rows the earlier build writes meanwhile
-    are unfolded; after upgrading again they are search candidates whatever their body says until the next daily
-    rebuild folds them.
+  - **Downgrade.** The earlier (released) build asks for every term as typed, without folding its width; its `LIKE`
+    and trigram index ignore ASCII case (the trigram index the case of other letters too). So after a downgrade a
+    full-width term of any length no longer finds a body that spelled it full-width before it was folded, and a
+    2-character term typed with a capital that is not ASCII (`Éa`) no longer finds a body that spelled it so, since
+    that `LIKE` does not fold that case. Rows the earlier build writes meanwhile are unfolded; after upgrading again
+    they are search candidates whatever their body says until the next daily rebuild folds them.
 - **An article is visible while it is not deleted or is starred**: `(deleted_at IS NULL OR is_starred = 1)`,
   decided when it is read. Every list, unread count, search, `aliveFlagsIn` / `idsByFeeds` lookup and mark-all-read
   uses exactly that predicate (`articles.sq`; `data/local/ArticleVisibility.kt` for raw SQL and Kotlin), so a star is
