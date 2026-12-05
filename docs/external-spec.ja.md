@@ -416,17 +416,16 @@ Android でスワイプできる。先頭側から（左から右へ書くレイ
 
 | レイヤー | 採用技術 |
 | --- | --- |
-| UI | Compose Multiplatform（Android は Material 3、macOS/iOS は SwiftUI ネイティブ、Windows/Linux はフラットなデスクトップ見た目を共有 — §9 参照） |
+| UI | Compose Multiplatform（Windows/Linux/Android。Android は Material 3）、SwiftUI（iOS/macOS） — §9 参照 |
 | 状態管理 | androidx.lifecycle ViewModel + Koin |
 | DB | SQLDelight（SQLite）+ FTS5（生 SQL） |
-| HTTP | Ktor client（desktop は CIO、Android は OkHttp） |
+| HTTP | Ktor client（desktop は CIO、Android は OkHttp、Apple は Darwin） |
 | RSS/HTML/XML パース | ksoup |
 | シリアライズ / 日時 | kotlinx-serialization / kotlinx-datetime |
 | クラウド同期 | Ktor + Dropbox / OneDrive（Microsoft Graph）/ Google Drive REST API（OAuth PKCE + リフレッシュトークン）、Nextcloud WebDAV（Login Flow v2 のアプリパスワード、HTTP Basic） |
 | i18n | Compose Resources |
 | テスト | kotlin-test + kotlinx-coroutines-test + Ktor MockEngine |
 | ビルド | Gradle 9.7.1（Kotlin 2.4.10 / Compose Multiplatform 1.11.1 / JDK 25 toolchain） |
-| 画像ロード | Coil3（favicon 表示。SVG デコード対応、既存 HttpClient 共有、ディスクキャッシュあり） |
+| 画像ロード | Coil3（Compose 版。favicon 表示。SVG デコード対応、既存 HttpClient 共有、ディスクキャッシュあり） |
 
-フィード一覧・記事一覧の両方で、favicon（`feeds.favicon_url`）を Coil3 の `AsyncImage` で表示する。
-未取得・読み込み失敗時はレター（頭文字）アバターまたは汎用アイコンにフォールバックする。
+フィード一覧・記事一覧では各フィードの favicon を表示し、未取得・読み込み失敗時はレター（頭文字）アバターまたは汎用アイコンにフォールバックする。

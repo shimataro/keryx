@@ -436,16 +436,16 @@ the menu bar, context menus, tray menu, and file dialogs. Platform-specific choi
 
 | Layer | Technology |
 | --- | --- |
-| UI | Compose Multiplatform (Material 3 on Android; native SwiftUI on macOS/iOS; Windows/Linux share a flat desktop look — see §9) |
+| UI | Compose Multiplatform (Windows/Linux/Android, Material 3 on Android); SwiftUI (iOS/macOS) — see §9 |
 | State management | androidx.lifecycle ViewModel + Koin |
 | DB | SQLDelight (SQLite) + FTS5 (raw SQL) |
-| HTTP | Ktor client (CIO on desktop, OkHttp on Android) |
+| HTTP | Ktor client (CIO on desktop, OkHttp on Android, Darwin on Apple) |
 | RSS/HTML/XML parsing | ksoup |
 | Serialization / datetime | kotlinx-serialization / kotlinx-datetime |
 | Cloud sync | Ktor + Dropbox / OneDrive (Microsoft Graph) / Google Drive REST API (OAuth PKCE + refresh token); Nextcloud WebDAV (Login Flow v2 app password, HTTP Basic) |
 | i18n | Compose Resources |
 | Testing | kotlin-test + kotlinx-coroutines-test + Ktor MockEngine |
 | Build | Gradle 9.7.1 (Kotlin 2.4.10 / Compose Multiplatform 1.11.1 / JDK 25 toolchain) |
-| Image loading | Coil3 (favicon display. SVG decode support, shared existing HttpClient, disk cache) |
+| Image loading | Coil3 in the Compose app (favicon display. SVG decode support, shared existing HttpClient, disk cache) |
 
-Both the feed list and article list display favicons (`feeds.favicon_url`) using Coil3 `AsyncImage`. If not yet fetched or loading fails, fall back to a letter (initial) avatar or generic icon.
+The feed list and article list show each feed's favicon, falling back to a letter (initial) avatar or a generic icon when none has been fetched or it fails to load.
