@@ -420,7 +420,7 @@ read を行っている箇所:
 配置する購読と交互に実行されることはない。read はトランザクションの外に置いたままである。）
 フィード更新の反映トランザクション（`FeedRepository.kt` の `applyFetch` 周辺）も write のみで
 該当しない。最初の文は、リダイレクトのときも書き込みである（リダイレクト自身の読み取りはその後に来る）。`TagRepository.createTagAndAttach` と `FolderRepository.createFolderAndMoveFeed` は先に書き
-（名前の `upsertByName`）、その後で読むので、最初の文から書き込みロックを持つ。
+（`reactivateByName`、続いて `insertIfNameAbsent`）、その後で読むので、最初の文から書き込みロックを持つ。
 
 ### テスト側でどう回避したか
 

@@ -351,9 +351,9 @@ struct FeedListView: View {
 }
 
 /// Favicon with a letter-avatar fallback while loading or on failure — the SwiftUI equivalent of
-/// the Compose app's Coil3 `AsyncImage` usage (`external-spec.md`'s "Both the feed list and article
-/// list display favicons"). Decoded images are shared through `FaviconCache`, so a row scrolled back
-/// into view shows its favicon at once instead of reloading it.
+/// the Compose app's Coil3 `AsyncImage` usage (`external-spec.md` §11: "The feed list and article
+/// list show each feed's favicon"). Decoded images are shared through `FaviconCache`, so a row
+/// scrolled back into view shows its favicon at once instead of reloading it.
 struct FaviconView: View {
     let url: String?
     let letter: Character?

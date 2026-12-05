@@ -429,8 +429,8 @@ across that read and its transaction, so it cannot interleave with a subscribe p
 same group, while keeping the read outside the transaction.) Neither does the feed-refresh apply
 transaction (`FeedRepository.kt`, around `applyFetch`), which only writes — its first statement is
 a write even for a redirect (the redirect's own reads come after it).
-`TagRepository.createTagAndAttach` and `FolderRepository.createFolderAndMoveFeed` write first (the
-name's `upsertByName`) and read only after it, so their transactions hold the write lock from their
+`TagRepository.createTagAndAttach` and `FolderRepository.createFolderAndMoveFeed` write first (`reactivateByName`,
+then `insertIfNameAbsent`) and read only after it, so their transactions hold the write lock from their
 first statement.
 
 ### How the test was worked around

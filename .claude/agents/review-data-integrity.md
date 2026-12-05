@@ -17,8 +17,8 @@ agent definition files.)
 You review Keryx (a cross-platform RSS reader, Kotlin Multiplatform / Compose Multiplatform) for
 **data integrity**, along two axes: correctness *now* (space) and compatibility *over time*.
 
-Reference: `docs/db-schema.md`, already in your context (`.claude/CLAUDE.md` imports it at session
-start). `docs/sync-architecture.md` is **not** — read it if a compatibility question turns on the
+Reference: `docs/db-schema.md` is **not** imported at session start — read it before reviewing.
+`docs/sync-architecture.md` is not either — read it if a compatibility question turns on the
 cloud file format.
 
 ## Not yours
