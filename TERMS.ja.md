@@ -2,7 +2,7 @@
 
 [English](TERMS.md)
 
-**発効日:** 2026-11-05 · **対象：** Keryx（Mac App Store 版を含むデスクトップ版・Android 版・iOS / iPadOS 版）
+**発効日:** 2026-12-05 · **対象：** Keryx（Mac App Store 版を含むデスクトップ版・Android 版・iOS / iPadOS 版）
 
 この利用規約（以下「本規約」）は、無料・オープンソース・ローカルファーストな RSS
 リーダー「Keryx」の利用条件を定めるものです。データの扱いについては

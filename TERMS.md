@@ -2,7 +2,7 @@
 
 [日本語](TERMS.ja.md)
 
-**Effective date:** 2026-11-05 · **Applies to:** Keryx (desktop, including the Mac App Store build, Android, and iOS / iPadOS)
+**Effective date:** 2026-12-05 · **Applies to:** Keryx (desktop, including the Mac App Store build, Android, and iOS / iPadOS)
 
 These Terms of Service ("Terms") govern your use of Keryx, a free, open-source,
 local-first RSS reader. Please read them together with the
