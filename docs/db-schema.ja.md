@@ -21,7 +21,7 @@
   すべてトリガーが `sync_outbox` に記録し、差分として送る——[sync-architecture.ja.md](sync-architecture.ja.md) 参照。
 - 論理削除は `deleted_at`（NULL = 生存）。同期タイムスタンプは `updated_at`。
 - 同じ行で、削除と、それを打ち消す操作に同じ時刻がつくことはない。`tags` / `folders` の `updated_at` と、`feeds` の
-  `deleted_updated_at` は、論理削除と、作り直し・有効化（`upsertByName`）や再購読（`stampResubscribed`）のときに
+  `deleted_updated_at` は、論理削除と、名前による作り直し（既存の行を復活させる `reactivateByName`）や再購読（`stampResubscribed`）のときに
   `MAX(今の時刻, 前の値 + 1)` で書くので、1 ミリ秒の中でも必ず増える。同期マージの last-write-wins が順序をつけられるのは
   時刻の違う操作だけで、同じ時刻だとタイブレーク規則（値で決める。[sync-architecture.ja.md](sync-architecture.ja.md)
   参照）で決まる。この規則はどちらが後の操作かを知らないので、同じ時刻だと先の操作が勝つことがあり、作り直した行も
@@ -38,8 +38,8 @@
   （と、`updateStarStatus` のスター解除が打刻する削除の取り消し）——スターと削除はマージで別々のグループなので、
   それぞれ自分の前の値より大きく打刻する——、`articles.body_updated_at`（記事の upsert。本文の列が変わったときだけ進める）、
   `tags.name_updated_at` / `color_updated_at` / `sort_order_updated_at` と `folders.name_updated_at` /
-  `sort_order_updated_at`（それぞれ自分のフィールドが変わったときだけ進める——`upsert`、`updateSortOrder`、
-  `upsertByName`）、`feed_tags.updated_at` / `global_settings.updated_at`（`upsert`）がそれにあたる。こうしないと、行が
+  `sort_order_updated_at`（それぞれ自分のフィールドが変わったときだけ進める——tags: `upsert`、`updateName`、`updateColor`、
+  色については `reactivateByName`。folders: `upsert`、`updateName`、`updateSortOrder`、並び順については `reactivateByName`）、`feed_tags.updated_at` / `global_settings.updated_at`（`upsert`）がそれにあたる。こうしないと、行が
   すでに持つ値と同じ時刻の書き込み（1 ミリ秒の中の 2 回の書き込みや、マージがその時刻を取り込んだ直後の書き込み）は、
   どちらが後の書き込みかを知らない同着の規則によって、次のマージで古い値に負けうる。これで同着になるのは、2 台の端末で別々に行った書き込みの間だけになる。
 - 真偽値・タイムスタンプは **INTEGER（`Long`）**。真偽値は 0/1、時刻は Unix ミリ秒。
@@ -189,7 +189,7 @@
 
 - `id` は `(feed_id, guid)` から **UUIDv5** で決定的に生成する（`IdGenerator.articleId`）。同じ記事は
   全デバイスで同一 ID になるため、同期マージ（記事を `id` で照合する）が既読・スターを後勝ちで
-  伝播できる。既存行は `upsert` の `ON CONFLICT(feed_id, guid)` が既存 ID を保持する
+  伝播できる。既存行は `insert` の `ON CONFLICT(feed_id, guid)` が既存 ID を保持する（`insertIfAbsent` は既存行に触れない）
   （決定的生成は新規行のみに効く）。
 - **記事の id は動くことがある。** フィードがその同一性の正規の id へ移るとき、その各記事は
   `(正規のフィード id, guid)` をキーとし、そのキーの最小の id へ移る。1 つのキーの行が複数あれば rowid が最大の行が
@@ -235,7 +235,7 @@
   と同じ）。これにより、
   削除が次回同期でクラウドから復活せず、他デバイスへ伝播する。ここでは行を物理削除しない（古い
   トゥームストーンの物理GCは将来対応）——フィードの同一性の統合だけが、1 つの記事の余った行を残る行に畳んで削除する（上述）。`getByFeedAndGuid` / `getGuidsByFeed` は削除済みの行も意図的に含める
-  （フィード更新が削除済みの記事を追加し直さないため）。`upsert`（フィード更新）は `deleted_at` に触れないため、更新が削除済み記事を復活させることはない。
+  （フィード更新が削除済みの記事を追加し直さないため）。`insert` / `insertIfAbsent`（フィード更新）は `deleted_at` に触れないため、更新が削除済み記事を復活させることはない。
 
 ### tags / feed_tags
 

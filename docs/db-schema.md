@@ -23,7 +23,7 @@ through it rather than composing `AppDirs.appDataDir()` with the filename themse
 - Logical deletion uses `deleted_at` (NULL = alive). Sync timestamp is `updated_at`.
 - A delete and the event that undoes it never share a stamp on the same row. `tags` / `folders` stamp
   `updated_at`, and `feeds` stamps `deleted_updated_at`, as `MAX(now, previous + 1)` on a soft delete and on a
-  recreation / reactivation (`upsertByName`) or resubscribe (`stampResubscribed`), so the stamps strictly increase
+  recreation by name (`reactivateByName`, which revives the existing row) or resubscribe (`stampResubscribed`), so the stamps strictly increase
   even within one millisecond. The sync merge's last-write-wins can only order events whose stamps differ: on an
   equal stamp it falls back to its tie rule (decided by value — see [sync-architecture.md](sync-architecture.md)),
   which knows nothing of which event came later, so an equal stamp could let the earlier event win — and would
@@ -40,8 +40,9 @@ through it rather than composing `AppDirs.appDataDir()` with the filename themse
   `deleted_updated_at` (`softDeleteExpired`, and the undelete of `updateStarStatus`'s unstar) — each above its own
   previous value, since the star and the deletion are separate merge groups —, `articles.body_updated_at` (the article upsert, moved only when a
   body column changes), `tags.name_updated_at` / `color_updated_at` / `sort_order_updated_at`
-  and `folders.name_updated_at` / `sort_order_updated_at` (each moved only when its own field changes — `upsert`,
-  `updateSortOrder`, `upsertByName`), and `feed_tags.updated_at` / `global_settings.updated_at` (`upsert`).
+  and `folders.name_updated_at` / `sort_order_updated_at` (each moved only when its own field changes — tags:
+  `upsert`, `updateName`, `updateColor`, and `reactivateByName` for the color; folders: `upsert`, `updateName`,
+  `updateSortOrder`, and `reactivateByName` for the sort order), and `feed_tags.updated_at` / `global_settings.updated_at` (`upsert`).
   Without it, a write stamped at the value the row already holds — two writes within one millisecond, or one made
   right after a merge brought that very stamp in — could lose to the older value on the next merge, whose tie rule
   knows nothing of which write came later. A tie is thereby left only to two devices' independent writes.
@@ -160,7 +161,7 @@ the sync bookkeeping tables / `articles_fts` (virtual).
 `UNIQUE(feed_id, guid)`.
 Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC, created_at DESC, id DESC)` for list ordering.
 
-- `id` is deterministically generated from `(feed_id, guid)` as **UUIDv5** (`IdGenerator.articleId`). The same article gets the same ID on all devices, so sync merge (articles matched by `id`) can propagate read/star states via last-write-wins. Existing rows keep their id via `upsert`'s `ON CONFLICT(feed_id, guid)` — deterministic generation only applies to new rows.
+- `id` is deterministically generated from `(feed_id, guid)` as **UUIDv5** (`IdGenerator.articleId`). The same article gets the same ID on all devices, so sync merge (articles matched by `id`) can propagate read/star states via last-write-wins. Existing rows keep their id via `insert`'s `ON CONFLICT(feed_id, guid)` (`insertIfAbsent` leaves them as they are) — deterministic generation only applies to new rows.
 - **An article's id can move.** When a feed moves onto its identity's canonical id, each of its articles is keyed by `(canonical feed id, guid)` and moves onto the smallest id of that key; of several rows of one key the one with the largest rowid survives (the others are folded into it and deleted), and the survivor keeps its rowid. The move is recorded in `ks_id_remap` (kind `article`). The writes that take an article id resolve it in the statement (`updateReadStatus`, `updateReadStatusByIds` — as a set —, `updateStarStatus`); `insert` / `insertIfAbsent` resolve the feed id and leave the article id as given, since an id moved away belongs to an article whose key the moved row now has, so the insert hits the conflict target. `resolveId` / `getByIdResolved` resolve an id held across time, and `movedIdsIn` / `rekeysOnto` tell which of a set of ids moved, and which ids moves landed on (`HomeViewModel`, see "Id re-keys" in [app-architecture.md](app-architecture.md)).
 - Read conflict resolution is last-write-wins via `read_at`; the star is last-write-wins via `starred_at`, a group of its own, independent of the deletion (below). Both are stamped only when the state actually changes (`updateReadStatus` / `updateStarStatus` are guarded on it), so re-opening an already-read article does not move them.
 - `body_updated_at` is the body's own last-write-wins stamp — for `content`, `summary`, `title`, `url`, `author`,
@@ -195,7 +196,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   never physically removed here (physical GC of old tombstones is future work) — only a feed identity merge deletes
   the surplus rows of one article, folded into the survivor (above); the row is kept so its deletion — and
   starred-article references — survive. `getByFeedAndGuid` / `getGuidsByFeed` deliberately include deleted rows (a
-  refresh must not re-add one); `upsert` (feed refresh)
+  refresh must not re-add one); `insert` / `insertIfAbsent` (feed refresh)
   never touches `deleted_at`, so a refresh cannot revive a deleted article.
 
 ### tags / feed_tags
