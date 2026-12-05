@@ -63,7 +63,9 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   sync merge's commit and after a refresh's redirect merge), and its first load at startup, in the background. It feeds
   only ids held outside the database, and every write resolves a stale id itself; propagating would turn a committed
   merge into a failed sync. A failed startup load still opens the `loaded` gate with an empty map,
-  so a restored tag or folder selection under a since-moved id falls back to All Feeds until the next publish or launch.
+  so a restored tag or folder selection under a since-moved id falls back to All Feeds, as one whose item is gone does (a feed selection is resolved
+  from the database and is not affected). That fallback is saved as the selection, so a later publish or launch does
+  not bring the old one back.
   See "Id re-keys" in [app-architecture.md](app-architecture.md).
 - Saving `local_settings.json` (`SettingsRepository.saveLoggingFailure`, the background writer behind
   `saveLocalSettings` / `mutateLocalSettings` and a re-key's rewrite). The in-memory value the UI and `getLocalSettings`
