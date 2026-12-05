@@ -80,16 +80,21 @@ internal fun articleScopeSql(scope: ArticleFilter): ArticleScopeSql = when (scop
  * the query's positive terms marked in their titles for highlighting.
  *
  * SQL only narrows the articles down to a superset of the matches; Kotlin then decides each candidate exactly with
- * [SearchQuery.matches] on its title and `search_text` folded by [normalizeForSearch]. Each term is asked of SQL in
- * every width form a match could take ([searchVariants]), as a substring:
+ * [SearchQuery.matches] on its title and `search_text` folded by [normalizeForSearch]. Each term is asked of SQL as a
+ * substring:
  *
- * - a term at or above [TRIGRAM_MIN_TERM_LENGTH] through the `articles_fts` trigram index, each form quoted as an
- *   FTS5 string (a `title:` term behind the `title` column filter), so nothing the user typed is ever read as FTS5
- *   syntax;
+ * - a term at or above [TRIGRAM_MIN_TERM_LENGTH] through the `articles_fts` trigram index, in every width form a match
+ *   could take ([searchVariants]), each form quoted as an FTS5 string (a `title:` term behind the `title` column
+ *   filter), so nothing the user typed is ever read as FTS5 syntax;
  * - a shorter one (the parser already dropped anything below [works.merc.keryx.app.core.SEARCH_MIN_TERM_LENGTH]), which the trigram tokenizer
- *   cannot index at all, through an escaped `LIKE` on `title` / `search_text`.
+ *   cannot index at all, through an escaped `LIKE`: on `title` in every width form, and on `search_text` in the
+ *   folded form ([shortTermPredicate]).
  *
- * A word-bounded term (`AI`) is asked as a plain substring, which also finds `MAIL`; Kotlin drops those. An excluded
+ * `search_text` is stored folded ([works.merc.keryx.app.core.HtmlText.toSearchText]) while the title is stored as the
+ * feed wrote it, so the predicates on the body ask for the folded term alone; a row an earlier build stored unfolded
+ * stays a candidate until the daily rebuild folds it ([FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB]).
+ *
+ * A word-bounded term (`AI`) is narrowed to word boundaries ([boundaryPredicate]), so `MAIL` alone does not make an article a candidate. An excluded
  * term is excluded in SQL only when it is not word-bounded — excluding `AI` as a substring would also drop an
  * article that only says `MAIL` — and only through `LIKE` on the live columns, never through the index: the index
  * can still hold a row's earlier text until the daily rebuild, so excluding through it could drop an article that
@@ -231,7 +236,7 @@ internal fun searchSql(query: SearchQuery, scope: ArticleScopeSql): SearchSql {
  * word-bounded term is narrowed further by [boundaryPredicate], so `AI` does not pull in every `said` and `MAIL`.
  */
 private fun termPredicate(term: SearchQuery.Term): SearchSql = when {
-    !term.usesTrigramIndex -> if (term.wordBounded) boundaryPredicate(term) else likePredicate(term)
+    !term.usesTrigramIndex -> if (term.wordBounded) boundaryPredicate(term) else shortTermPredicate(term)
     !term.wordBounded -> SearchSql("a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)", listOf(ftsExpression(term)))
     else -> {
         val boundary = boundaryPredicate(term)
@@ -243,24 +248,59 @@ private fun termPredicate(term: SearchQuery.Term): SearchSql = when {
 }
 
 /**
+ * The predicate that keeps a row whose `search_text` an earlier build stored unfolded
+ * ([FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB]) a candidate whatever its body says: the predicates on the body ask for
+ * the folded term alone, which such a row may not spell. The daily rebuild folds it.
+ */
+private const val UNNORMALIZED_BODY_SQL = "a.search_text GLOB '${FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB}'"
+
+/**
  * For a word-bounded [term] (ASCII letters, digits and single spaces only), a predicate that holds for every article
- * Kotlin could accept it in: the lower-cased column is the term, starts with it, ends with it or holds it, each time
- * with a character that is not an ASCII letter or digit next to it (`GLOB`, whose patterns the term's
- * metacharacter-free text keeps literal), or holds any full-width ASCII character, since text written in
- * full-width form (in any case mix) cannot be matched by those patterns. A full-width neighbour counts as a
- * boundary here though Kotlin folds it into a letter; that only keeps more candidates, never fewer.
+ * Kotlin could accept it in: the column is the term, starts with it, ends with it or holds it, each time with a
+ * character that is not an ASCII letter or digit next to it (`GLOB`, whose patterns the term's metacharacter-free text
+ * keeps literal).
+ *
+ * - The title is stored as the feed wrote it, so it is lower-cased first, and a title holding a full-width ASCII
+ *   letter or digit stays a candidate: it may spell the term in full-width form, in any case mix, which the
+ *   half-width patterns cannot see. A full-width neighbour that is a letter or digit counts as a boundary here though
+ *   Kotlin folds it into one; that only keeps more candidates, never fewer. Full-width punctuation alone needs no
+ *   such fallback, since it folds into ASCII punctuation, which the patterns already take as a boundary.
+ * - `search_text` is stored folded ([works.merc.keryx.app.core.HtmlText.toSearchText]), so the patterns are exact on
+ *   it as it is; only a row an earlier build stored unfolded is kept regardless ([UNNORMALIZED_BODY_SQL]).
  */
 private fun boundaryPredicate(term: SearchQuery.Term): SearchSql {
-    val columns = if (term.titleOnly) listOf("a.title") else listOf("a.title", "a.search_text")
     val t = term.normalized
-    val glob = columns.map { "lower($it) = ? OR lower($it) GLOB ? OR lower($it) GLOB ? OR lower($it) GLOB ?" }
-    val globArgs = columns.flatMap {
-        listOf(t, "$t[^a-z0-9]*", "*[^a-z0-9]$t", "*[^a-z0-9]$t[^a-z0-9]*")
+    fun patterns(column: String) =
+        "$column = ? OR $column GLOB ? OR $column GLOB ? OR $column GLOB ?" to listOf(t, "$t[^a-z0-9]*", "*[^a-z0-9]$t", "*[^a-z0-9]$t[^a-z0-9]*")
+    val (titleSql, titleArgs) = patterns("lower(a.title)")
+    val clauses = mutableListOf(titleSql, "a.title GLOB '$FULLWIDTH_ALNUM_GLOB'")
+    val args = titleArgs.toMutableList()
+    if (!term.titleOnly) {
+        val (bodySql, bodyArgs) = patterns("a.search_text")
+        clauses += bodySql
+        clauses += UNNORMALIZED_BODY_SQL
+        args += bodyArgs
     }
-    // Text with any full-width ASCII character stays a candidate: it may spell the term in full-width form, in any
-    // case mix, which the lower-cased half-width patterns above cannot see. Kotlin decides it exactly.
-    val fullwidth = columns.map { "$it GLOB '*[\uFF01-\uFF5E]*'" }
-    return SearchSql((glob + fullwidth).joinToString(" OR ", "(", ")"), globArgs)
+    return SearchSql(clauses.joinToString(" OR ", "(", ")"), args)
+}
+
+/** A `GLOB` pattern holding for text with a full-width ASCII letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９). */
+private const val FULLWIDTH_ALNUM_GLOB = "*[\uFF21-\uFF3A\uFF41-\uFF5A\uFF10-\uFF19]*"
+
+/**
+ * A short (below [TRIGRAM_MIN_TERM_LENGTH]) positive [term] that is not word-bounded, as escaped `LIKE`s: on `a.title`
+ * in every [searchVariants] form, since the title is stored as the feed wrote it; and, unless it is a `title:` term, on
+ * `a.search_text` in the folded form, which is how the body is stored
+ * ([works.merc.keryx.app.core.HtmlText.toSearchText]). A row an earlier build stored unfolded stays a candidate
+ * ([UNNORMALIZED_BODY_SQL]), and the body is also asked for the term with only its width folded, as typed: the
+ * unfolded-row check sees ASCII capitals and full-width ASCII only, so a row whose only unfolded characters are other
+ * capitals (Cyrillic, say) still matches the case typed, as it did before `search_text` was folded.
+ */
+private fun shortTermPredicate(term: SearchQuery.Term): SearchSql {
+    val title = likeOn(listOf("a.title"), searchVariants(term.text))
+    if (term.titleOnly) return title
+    val body = likeOn(listOf("a.search_text"), listOf(term.normalized, term.text.map(::toHalfwidthAscii).joinToString("")).distinct())
+    return SearchSql("(${title.sql} OR ${body.sql} OR $UNNORMALIZED_BODY_SQL)", title.args + body.args)
 }
 
 /**
@@ -277,13 +317,17 @@ internal fun ftsExpression(term: SearchQuery.Term): String =
 
 /**
  * [term] as escaped `LIKE` patterns on `a.title` (and `a.search_text`, unless it is a `title:` term), one per column
- * and [searchVariants] form, ORed and parenthesized, plus the values they bind in placeholder order.
+ * and [searchVariants] form, ORed and parenthesized, plus the values they bind in placeholder order. Used to exclude a
+ * term: a row matching any form contains the term to Kotlin too, folded `search_text` or not, so excluding it in SQL
+ * never drops a row Kotlin would keep.
  */
-private fun likePredicate(term: SearchQuery.Term): SearchSql {
-    val columns = if (term.titleOnly) listOf("a.title") else listOf("a.title", "a.search_text")
-    val variants = searchVariants(term.text)
-    val clause = variants.flatMap { columns.map { column -> "$column LIKE ? ESCAPE '\\'" } }.joinToString(" OR ", "(", ")")
-    val args = variants.flatMap { variant -> columns.map { "%" + escapeLikePattern(variant) + "%" } }
+private fun likePredicate(term: SearchQuery.Term): SearchSql =
+    likeOn(if (term.titleOnly) listOf("a.title") else listOf("a.title", "a.search_text"), searchVariants(term.text))
+
+/** Escaped `LIKE` patterns for each of [forms] on each of [columns], ORed and parenthesized, plus the values they bind. */
+private fun likeOn(columns: List<String>, forms: List<String>): SearchSql {
+    val clause = forms.flatMap { columns.map { column -> "$column LIKE ? ESCAPE '\\'" } }.joinToString(" OR ", "(", ")")
+    val args = forms.flatMap { form -> columns.map { "%" + escapeLikePattern(form) + "%" } }
     return SearchSql(clause, args)
 }
 
@@ -291,8 +335,9 @@ private fun likePredicate(term: SearchQuery.Term): SearchSql {
  * The forms of [text] SQL is asked for, so that its full-width counterpart is found as well: [text] with full-width
  * ASCII made half-width, and — when it holds any printable ASCII — that form made full-width as typed, in lower case
  * and in upper case (only ASCII letters change case). `LIKE` folds the case of ASCII letters only, so a 2-character
- * term finds full-width text written all in one case. Text that mixes widths within one term, or mixed-case
- * full-width text under `LIKE`, is not found; that is a documented limitation.
+ * term finds full-width text written all in one case. In a title — `search_text` is stored folded, so its predicates
+ * need only the folded form — text that mixes widths within one term, or mixed-case full-width text under `LIKE`, is
+ * not found; that is a documented limitation.
  */
 internal fun searchVariants(text: String): List<String> {
     val half = text.map(::toHalfwidthAscii).joinToString("")

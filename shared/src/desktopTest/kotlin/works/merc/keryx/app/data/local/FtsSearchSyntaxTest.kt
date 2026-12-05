@@ -1,7 +1,9 @@
 package works.merc.keryx.app.data.local
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import works.merc.keryx.app.core.ArticleFilter
+import works.merc.keryx.app.core.HtmlText
 import works.merc.keryx.app.core.SEARCH_FALLBACK_RESULT_LIMIT
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.ftsManagerIndexed
@@ -27,6 +29,30 @@ private fun KeryxDatabase.insertArticle(
         thumbnail_url = null, is_read = 0, read_at = null, is_starred = 0L, starred_at = null,
         cached_at = 0L, search_text = body, updated_at = 0L, created_at = 0L,
     )
+}
+
+/**
+ * Inserts an article the way this build stores it: `search_text` is [body] folded for search
+ * ([HtmlText.toSearchText]), where [insertArticle] stores it as given, like an earlier build did.
+ */
+private fun KeryxDatabase.insertFoldedArticle(id: String, feedId: String, title: String, body: String) {
+    articlesQueries.insert(
+        id = id, feed_id = feedId, guid = id, url = "https://article/$id", title = title,
+        summary = null, content = body, author = null, published_at = null,
+        thumbnail_url = null, is_read = 0, read_at = null, is_starred = 0L, starred_at = null,
+        cached_at = 0L, search_text = HtmlText.toSearchText(body), updated_at = 0L, created_at = 0L,
+    )
+}
+
+/** The ids SQL alone returns for [query] over every feed — the candidates Kotlin then decides — sorted. */
+private fun SqlDriver.candidates(query: String): List<String> {
+    val sql = searchSql(parseSearchQuery(query), articleScopeSql(ArticleFilter.All))
+    val ids = mutableListOf<String>()
+    executeQuery(null, sql.sql, { cursor ->
+        while (cursor.next().value) ids += cursor.getString(0)!!
+        QueryResult.Unit
+    }, sql.args.size) { sql.args.forEachIndexed { index, arg -> bindString(index, arg) } }
+    return ids.sorted()
 }
 
 /**
@@ -304,5 +330,73 @@ class FtsSearchSyntaxTest {
         assertEquals(listOf("a1"), driver.ids("title:Kotlin -title:Swift"))
         assertEquals(listOf("a1"), driver.ids("title:Kotlin news"))
         assertEquals(listOf("a1", "a2"), driver.ids("title:news Kotlin").sorted())
+    }
+
+    /**
+     * `search_text` is stored folded, so a body that mixes widths within one term — which no width form of the term
+     * spells — is found, by a short term and through the trigram index alike.
+     */
+    @Test
+    fun aBodyMixingWidthsWithinATermIsFound() = withDb { driver, db ->
+        db.insertFoldedArticle("a1", "f1", "生成の話題", "<p>生成ＡIの話題です。</p>")
+        db.insertFoldedArticle("a2", "f1", "設計の話題", "<p>ＡPIの設計について。</p>")
+        db.insertFoldedArticle("a3", "f1", "メールの話題", "<p>ＭＡIＬの話題です。</p>")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1"), driver.ids("AI"))
+        assertEquals(listOf("a1"), driver.ids("ＡＩ"))
+        assertEquals(listOf("a2"), driver.ids("API"))
+        assertEquals(listOf("a2"), driver.ids("ａｐｉ"))
+        assertEquals(listOf("a3"), driver.ids("mail"))
+    }
+
+    /**
+     * Full-width punctuation no longer keeps an article a candidate: folded into ASCII punctuation in the body, and
+     * not a letter or digit in the title. Only a title with a full-width letter or digit still is.
+     */
+    @Test
+    fun fullwidthPunctuationAloneDoesNotMakeACandidate() = withDb { driver, db ->
+        db.insertFoldedArticle("a1", "f1", "経済ニュース：今日の動き（速報）！", "<p>本日の市場は小幅に動きました。（詳細は後日）「注目」は？</p>")
+        db.insertFoldedArticle("a2", "f1", "第１回 経済ニュース（速報）", "<p>本日の市場は小幅に動きました。（詳細は後日）</p>")
+        db.insertFoldedArticle("a3", "f1", "ニュース", "<p>生成AIの話題（続報）。</p>")
+        ftsManagerIndexed(driver)
+
+        // A short word-bounded term, a short substring term, and a word-bounded term through the index.
+        assertEquals(listOf("a2", "a3"), driver.candidates("AI"))
+        assertEquals(listOf("a3"), driver.ids("AI"))
+        assertEquals(emptyList(), driver.candidates("ai!"))
+        assertEquals(emptyList(), driver.candidates("API"))
+    }
+
+    /** The title is stored as the feed wrote it: mixed-case full-width text there is still found. */
+    @Test
+    fun aMixedCaseFullwidthTitleIsStillFound() = withDb { driver, db ->
+        db.insertFoldedArticle("a1", "f1", "Ａｐｉ guide", "<p>本文</p>")
+        db.insertFoldedArticle("a2", "f1", "ＡＩ news", "<p>本文</p>")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1"), driver.ids("API"))
+        assertEquals(listOf("a1"), driver.ids("title:api"))
+        assertEquals(listOf("a2"), driver.ids("ai"))
+    }
+
+    /**
+     * A row whose `search_text` an earlier build stored unfolded is not missed before the daily rebuild folds it: one
+     * with an ASCII capital or full-width ASCII stays a candidate, and one whose only unfolded characters are other
+     * capitals (Cyrillic) still matches the case typed, as it did before.
+     */
+    @Test
+    fun aBodyStoredUnfoldedByAnEarlierBuildIsNotMissed() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "見出し", "Big news about AI today")
+        db.insertArticle("a2", "f1", "見出し", "生成ＡIの話題です")
+        db.insertArticle("a3", "f1", "見出し", "Ｐ設計の話")
+        db.insertArticle("a4", "f1", "Заголовок", "Москва сегодня")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1", "a2"), driver.ids("AI").sorted())
+        assertEquals(listOf("a1", "a2"), driver.ids("ai").sorted())
+        assertEquals(listOf("a3"), driver.ids("p設"))
+        assertEquals(listOf("a4"), driver.ids("Мо"))
+        assertEquals(listOf("a1"), driver.ids("news"))
     }
 }
