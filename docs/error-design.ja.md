@@ -26,6 +26,9 @@
 続ける。投げると周囲の処理までキャンセルされ、そのアクセス自体の価値より多くを失うためである。現在
 該当するのは次のとおり。
 
+特に記さない限り、失敗を伝播させると Android と Apple ではアプリが終了する。典型的な原因は、別の書き込みのロックの背後で
+読み込みが `busy_timeout` を待ち切ることである。
+
 - フィード更新の最後に行う favicon の書き込み（`FeedRepository.applyFavicon`）。失敗すると、そのフィードは
   favicon がないままで、「favicon が見つからなかった」という記録も付かない。次の更新でもう一度探して
   保存する。例外を伝播させると、取得済みでまだ反映していないフィードを含めて、更新全体がキャンセルされる。
@@ -37,56 +40,32 @@
 - Apple SDK の検索インデックスの準備（`KeryxSdk.start` の `createTable()` と `prepareSearchIndex()`）。
   失敗しても、次の起動か更新がテーブルを作り直して補完するまで、検索に欠ける行が出るだけである。
   `start` から伝播させると、「データベースが新しすぎる」画面として表示されてしまう。
-- 選択した記事の本文の読み込み（`HomeViewModel.applyHydratedSelection`）。失敗したとき（読み込みの接続が
-  `busy_timeout` を待ち切った場合など）は、選択した記事の見出しを本文なしで表示する（`ReaderContent.Header`）。
-  記事一覧・ツールバー・リーダーはすべてその記事のままで、選び直せば読み込みを再試行する。伝播させると、
-  Android と Apple ではアプリが終了し、デスクトップでは新しい選択の下に前の記事がリーダーに残ってしまう。
-- リーダーのページャーによる、ページの本文の読み込み（`ArticleContentCache.request`。表示中のページの前後の
-  ページの本文を読み込む）。失敗したとき（読み込みの接続が `busy_timeout` を待ち切った場合など）は、そのページは
-  本文なしのままで、そのページへの次の要求（ページの再表示や選択の移動）が読み込みを再試行する。伝播させると、
-  読み込みのコルーチンから例外が漏れ、Android と Apple ではアプリが終了してしまう。
+- 選択した記事の本文の読み込み（`HomeViewModel.applyHydratedSelection`）。失敗したときは、選択した記事の見出しを本文なしで
+  表示する（`ReaderContent.Header`）。記事一覧・ツールバー・リーダーはすべてその記事のままで、選び直せば再試行する。
+  デスクトップでは、伝播させると新しい選択の下に前の記事がリーダーに残ってしまう。
+- リーダーのページャーによる、ページの本文の読み込み（`ArticleContentCache.request`。表示中のページの前後のページ）。
+  失敗したときはそのページは本文なしのままで、そのページへの次の要求（ページの再表示や選択の移動）が再試行する。
 - 起動時の、前回選択していた記事の復元（`HomeViewModel` の構築時）。失敗したときは、何も保存されていなかった
   ものとして記事を復元しない。本文の読み込みに失敗した選択も次の起動のために保存されるので、毎回失敗する読み込み
   （Android の `CursorWindow` に収まらない大きな行など）だと、伝播させれば起動のたびに ViewModel の生成が例外で
   失敗し、Home が開かなくなってしまう。
 - この ViewModel が削除したのに一覧にまだ表示されている項目の、生存チェック（`DeletedItemFallback`。
-  `HomeViewModel` が `getFeedById` / `getTagById` / `getFolderById` で配線する）。一覧がまだ項目を表示している
-  ときに削除の切り替えが要求された時点と、項目をまだ含む一覧の値が届くたびに走る。つまり別の書き込みの直後や
-  同期マージの最中で書き込みロックが握られていそうなときに走るので、
-  `busy_timeout` を待ち切ることがある。失敗したときは「生きていない」とみなし、選択のフォールバックを
-  保留したままにして、次に届く一覧の値で決める。伝播させると、Android と Apple ではアプリが終了する。
-  一覧に表示されなくなったタグ/フォルダー/フィードは、公開済みの振り直しマップが古い可能性があるうちは消えたものと
-  みなさない（マージはコミット後にしかマップを公開せず、その間に別の書き込みが一覧を振り直し後の行で
-  再実行しうる）。まず `ks_id_remap` を読み直し（`HomeViewModel.catchUpIdRemapFromDb`）、それでも説明が
-  つかない不在だけをフォールバックする。その不在は、読み直しのきっかけになった一覧の値で判断し、その間に届いた
-  より新しい値では判断しない（新しい値は、読み直しが拾えなかった後続の振り直しを映していることがある）。
-  そうした新しい値には、改めて読み直しを行う。読み直しの失敗も同様に「未決」とし、次の一覧の値で再び判断する。
-  Compose と SwiftUI のインライン名前変更も、行が消えたときに編集を終える前に同じ読み直しを行い、通知の
-  「フィードを表示」（両 UI 共通の `HomeViewModel.showFeedDetail`）もフィードを選ぶ前に行う。どの一覧・ピン・選択からも
-  見つからなくなった記事は、フィードのマージが別の id へ移したのではないかをデータベースに尋ねる前に捨てない
-  （`ArticleRepository.movedArticleIds`。見つからなかったと判断したチェックと同じ書き込みキューの後ろで読む）。
-  移っていた記事は新しい id へ付け替える（`HomeViewModel.remapHeldArticleIds`）。記事の振り直しは全体としては公開しないためである。
-- マージが行ったタグ/フォルダー/フィード id の振り直しを公開するための、`ks_id_remap` の読み取り
-  （`DeltaSync.publishIdRemapsAfterCommit` → `IdRemaps.publishFromDb`。リフレッシュのリダイレクトによるマージのあとは
-  `FeedRepository.publishIdRemapsAfterMerge`。こちらは一覧への通知を `finally` で行うので、公開が失敗・キャンセルされても
-  一覧は更新される）。マージのコミット直後に走るので、
-  別の書き込みロックの背後で `busy_timeout` を待ち切ることがあり、結果が使われる先もデータベースの外で保持される
-  id（選択・展開状態・`local_settings.json`）だけである。失敗したときはログに残して先へ進む。タグ/フォルダー/フィード/記事の id を
-  受け取る書き込みはすべて、古い id を同じ文の中で自分で解決するし、次のマージの公開か次の起動の読み取りで保持側も
-  追いつく。伝播させると、コミット済みのマージが失敗した同期になってしまう（ローカルの不具合なのにリセットを促す
-  ことにもなる）。
-  同じ読み取りは起動時にもバックグラウンドで 1 度走る（`IdRemaps` の初回読み込み。公開と同じロックを取る）。
-  UI スレッドが通るコンストラクターの中で走らせてはならないためである。そこでの失敗はログに残し、マップは空のまま
-  `loaded` の gate だけは開くので、永遠に待つものは出ない。移動済みの id で保存されていたタグ/フォルダーの選択は、
-  項目が無くなった場合と同じように「すべてのフィード」へ戻り（フィードの選択は代わりにデータベースから解決するので、影響しない）、次の公開か次の起動で保持側が追いつく。伝播させると、
-  保持側が無くても困らない読み取りのために Android と Apple ではアプリが終了してしまう。
+  `HomeViewModel` が `getFeedById` / `getTagById` / `getFolderById` で配線する）。失敗したときは「生きていない」とみなし、
+  選択のフォールバックを保留したままにして、次に届く一覧の値で決める。一覧に表示されなくなった項目を消えたとみなす前に行う
+  `HomeViewModel.catchUpIdRemapFromDb` の読み直しが失敗した場合も同じである。その不在は読み直しのきっかけになった一覧の値で
+  判断し、より新しい値では判断しない（新しい値には改めて読み直しを行う）。[app-architecture.ja.md](app-architecture.ja.md) の
+  「id の振り直し」を参照。
+- マージが行ったタグ/フォルダー/フィード id の振り直しを公開するための `ks_id_remap` の読み取り（`IdRemaps.publishFromDb`。
+  同期マージのコミット後と、リフレッシュのリダイレクトによるマージのあと）と、起動時にバックグラウンドで行う初回の読み込み。
+  結果を使うのはデータベースの外で保持される id だけで、書き込みはどれも古い id を自分で解決する。伝播させると、コミット済みの
+  マージが失敗した同期になる（リセットも促してしまう）。初回の読み込みが失敗しても、マップは空のまま `loaded` の gate は開くので、
+  移動済みの id で保存されていたタグ/フォルダーの選択は、次の公開か次の起動まで「すべてのフィード」へ戻る。
+  [app-architecture.ja.md](app-architecture.ja.md) の「id の振り直し」を参照。
 - `local_settings.json` の保存（`SettingsRepository.saveLoggingFailure`。`saveLocalSettings` / `mutateLocalSettings`
-  の裏で動くバックグラウンドの書き込み側と、id の振り直しの書き換えの書き込み）。これはデータベースではなくファイルで、
-  待っているものもない。UI と `getLocalSettings` が読むメモリ上の値はすでに更新済みなのでアプリはそのまま正しく動くし、
-  次の保存が最新の値をもう一度書く。失敗はログに残して書き込み側は続行する——例外を外へ出すと書き込みのループが
-  終わり、以後どの保存もディスクに届かなくなる。失敗の代償は、次の保存が上書きしなかった変更が、どの保存も成功しないまま
-  プロセスが終わったときに失われることだけである。耐久性が要るのでセットアップ完了とシャットダウンフックが呼ぶ
-  `SettingsRepository.flush` はベストエフォートではなく、失敗は呼び出し元に届く。
+  の裏で動くバックグラウンドの書き込み側と、id の振り直しの書き換え）。UI と `getLocalSettings` が読むメモリ上の値はすでに
+  更新済みで、次の保存が最新の値をもう一度書くので、失敗はログに残して書き込み側は続行する——例外を外へ出すと書き込みの
+  ループが終わり、以後どの保存もディスクに届かなくなる。`SettingsRepository.flush`（セットアップ完了とシャットダウンフック）
+  はベストエフォートではなく、失敗は呼び出し元に届く。
 - 長い保留の警告のための「最終同期」の読み取り（`SyncRepository.warnIfDeferredLong` の `lastSyncedAt()`）。保留を
   記録している間、保留のロックの内側で実行され、`NotificationText.SyncDeferredLong` を出すかどうかを決めるだけである。
   失敗はログに残して警告を出さずに続行し、次の保留で再判定される。例外を伝播させると、保留の記録と、同期を再開する
@@ -145,16 +124,16 @@ sealed class KeryxException(message: String) : Exception(message) {
 }
 ```
 
-主なサブクラス。多くは先頭に `message: String` を取る（以下では省略）: `FeedFetchException(statusCode, noResponse)`,
-`FeedParseException`, `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException`（と、その
-サブクラスで、クラウドストレージの空き容量が足りないことを表す `CloudStorageFullException`）,
-`CloudDataIncompatibleException`。一部は `message` を一切取らず固定メッセージを持つ:
-`FeedDiscoveryException(candidates)`（"Feed links found on page"）、`FeedTimeoutException`
-（"Feed request timed out"）、`SyncConflictException`（"Sync conflict detected"）、
-`SchemaVersionException(localVersion, cloudVersion)`。`UpdateException(stage, message)` だけは例外的に、
-`message` が他の引数より*後*に来る。`NextcloudServerException(problem, message)`（サインイン前に拒否された
-Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` を先に取る。問題ごとに専用の `ErrorKind`
-（`NEXTCLOUD_HTTPS_REQUIRED`・`NEXTCLOUD_NOT_FOUND`・`NEXTCLOUD_UNREACHABLE`）があり、サーバーのダイアログに表示する。
+主なサブクラス:
+
+- 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
+  `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
+  `CloudStorageFullException`: 空き容量不足）、`CloudDataIncompatibleException`。
+- `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
+  `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
+- `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に
+  拒否されたサーバーのアドレス。`NextcloudServerProblem` ごとに専用の `ErrorKind`——`NEXTCLOUD_HTTPS_REQUIRED`・
+  `NEXTCLOUD_NOT_FOUND`・`NEXTCLOUD_UNREACHABLE`——があり、サーバーのダイアログに表示する）。
 
 「不正なフィード URL」専用の例外は存在しない——購読処理は URL の構文を検証してからフェッチするわけでは
 ないため、不正または非対応の URL は他のフェッチエラーと同様、フェッチ自体が失敗した際に
@@ -185,16 +164,14 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     **読み取り**（`download`、`downloadListed`、`metadata`、`list`、`authenticate`）を、1 秒、2 秒（それぞれ最大 0.5 秒の
     ジッター付き）待ってからやり直す。回数は最大 `CLOUD_TRANSIENT_MAX_RETRIES`（2）回で、しかも、失敗した試行とその
     あとの待ち時間の合計が `CLOUD_TRANSIENT_RETRY_BUDGET_MS`（10 秒。接続タイムアウトと同じ）に収まる間だけ。やり直しが
-    役に立つのはすぐに起きる失敗だけで、10 秒の接続タイムアウトや 60 秒のリクエストタイムアウトに達した試行はやり直さない。
-    始まったやり直しはこの上限で打ち切らず、通常のタイムアウトに従う（やり直した大きなダウンロードが完了できるように）。
-    そのため、失敗する読み取りが報告され、同期の mutex を手放すのは、1 回の試行の最悪の場合より最大 10 秒ほど遅くなる。
-    すぐに失敗したあとのやり直しがリクエストタイムアウトに達した場合で、60 秒ではなく約 70 秒になる。流量制限の
-    待ち時間はこの上限に数えない。**書き込み**はこの方法ではやり直さない。タイムアウトや
-    5xx になった書き込みは、サーバーですでに実行されているかもしれず、やり直すと自分の書き込みを別の端末の書き込みと
-    取り違えるおそれがある（rev 付きのポインター書き込みなら、自分の新しい rev を見てしまう）。書き込みのやり直しは、
-    これまでどおり次の同期に任せる。読み取りが諦めたとき、および書き込みでは、失敗は素の `CloudStorageException` に
-    なる。一時的な失敗の印（`CloudTransientException`）は `data/cloud` の外に出ない。流量制限のやり直しとは回数を
-    別に数える。
+    役に立つのはすぐに起きる失敗だけなので、10 秒の接続タイムアウトや 60 秒のリクエストタイムアウトに達した試行はやり直さない。
+    始まったやり直しは通常のタイムアウトに従う（やり直した大きなダウンロードが完了できるように）ので、失敗する読み取りが
+    報告されて同期の mutex を手放すまで、60 秒ではなく約 70 秒かかることがある。流量制限の待ち時間はこの上限に数えない。
+    **書き込み**はこの方法ではやり直さない。タイムアウトや 5xx になった書き込みは、サーバーですでに実行されているかもしれず、
+    やり直すと自分の書き込みを別の端末の書き込みと取り違えるおそれがある（rev 付きのポインター書き込みなら、自分の新しい rev を
+    見てしまう）。書き込みのやり直しは次の同期に任せる。読み取りが諦めたとき、および書き込みでは、失敗は素の
+    `CloudStorageException` になる（印の `CloudTransientException` は `data/cloud` の外に出ない）。流量制限のやり直しとは
+    回数を別に数える。
   - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
     文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
     して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
@@ -202,19 +179,11 @@ Nextcloud サーバーのアドレス）も同様に `NextcloudServerProblem` �
     ならない: 送信は `create` の conflict を「同じファイルがすでにある」と受け取るので、クラウドに届いていない変更を
     コミットし、outbox から消してしまう。待っても空きは増えないので、操作の中ではやり直さない。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
-    メッセージ文字列ではない）から分類する:
-    - → `CloudDataIncompatibleException`：クラウドが原因だと確かめられた場合に限る。破損ファイル（ダウンロードした
-      ファイルの `quick_check` が壊れていると判定した場合）、クラウドの行による制約違反（ローカル DB を原因から
-      除外できた場合 — ドライバが拡張リザルトコードで UNIQUE・PRIMARY KEY・NOT NULL の違反と報告したとき（ローカル
-      DB の既存の行が原因になり得ない種類なので、以下のチェックはどちらも行わない。desktop と Apple に限り、Android
-      のドライバは拡張コードを公開しない）、その外部キーチェックが綺麗なとき、または同じトランザクションで外部キーを
-      遅延させて失敗した文から再実行し、外部キー以外の制約がなお失敗するか新しい外部キー違反が現れたとき）、
-      ダウンロードしたファイルをアプリのスキーマへ移行する途中の制約違反（この段階はダウンロードしたファイルにしか
-      触れず、ローカル DB に触れない）、または外部・レガシースキーマ（`validateSchema` がダウンロードしたファイルとアプリのスキーマの不一致を確認できた場合）。したがって
-      ローカルの孤児行が、クラウド由来の違反を隠すことはない。
-    - → そのまま変更せず再送出：一時的な失敗、アプリのバグ、破損したローカル DB、ローカル DB に元からあった
-      外部キー違反による失敗、またはこれらのチェックで確定できなかったもの。
-    - 詳細な判定表は [sync-architecture.ja.md](sync-architecture.ja.md) の「マージ失敗の分類」を参照。
+    メッセージ文字列ではない）から分類する。`CloudDataIncompatibleException` にするのは、クラウドが原因だと確かめられた
+    場合に限る——ダウンロードしたファイルの破損、クラウドの行による制約違反（ローカル DB を原因から除外できたとき）や
+    ダウンロードしたファイルの移行中の制約違反、外部・レガシースキーマ——ので、ローカルの孤児行がクラウド由来の違反を
+    隠すことはない。それ以外（一時的な失敗、アプリのバグ、破損したローカル DB、ローカル DB に元からあった外部キー違反、
+    確定できなかったもの）はそのまま再送出する。[sync-architecture.ja.md](sync-architecture.ja.md) の「マージ失敗の分類」を参照。
 - **Repository 層**: `Result` を受けてビジネスロジック（リトライ等）を適用。
 - **ViewModel 層**: `Result` を UI 状態へ変換。
 - **UI 層**: `ui/i18n/ErrorMessages.kt` の `userMessage(KeryxException)` は `KeryxException` を
@@ -275,20 +244,17 @@ SwiftUI アプリは String Catalog で。唯一の例外は新着記事の OS �
 - OPML のインライン表示はどの経路にも適用される: ファイルメニューのインポート／エクスポートは設定 ▸ データを開いて
   そこで実行され、タブ自身のボタンと同じスピナーと結果テキストが出る（`presentation/settings/OpmlTransferController` が
   busy と結果を共有する）。設定を閉じた後に終わった結果は、次にデータタブを開いたとき 1 回だけ表示される。
-- **記事 URL のコピーの確認。** ボタン・キーボードショートカット・メニューバー・記事行のコンテキストメニューのどの経路から
-  コピーしても、コピーした記事がリーダーに表示中の記事であれば、リーダーのコピーボタンに ✓ を表示する。コピーにアプリ自身の
-  確認も要るかどうかは、両 UI とも共有の `articleUrlCopyPlan`（`confirmInApp`）が決め、各 UI はそれを 1 つのコピー処理
-  （Compose は `ui/home/ArticleUrlCopier.kt`、SwiftUI は `ArticleUrlCopy.perform` 経由の `HomeObservable.copyArticleUrl`）で
-  実行する。この判断と実行はリーダーではなくコピー処理が担うので、どの経路のコピーにも同じ判断が適用される——リーダーが画面に
-  無いときや、リーダーが表示しているのとは別の行をコピーしたときも含む。[external-spec.ja.md](external-spec.ja.md#複数の経路から実行できる操作) の「複数の経路から実行できる操作」を参照。
+- **記事 URL のコピーの確認。** どの経路からコピーしても、コピーした記事がリーダーに表示中の記事であれば、リーダーの
+  コピーボタンに ✓ を表示する。コピーにアプリ自身の確認も要るかどうかは、両 UI とも共有の `articleUrlCopyPlan`
+  （`confirmInApp`）が決め、リーダーではなく各 UI の 1 つのコピー処理が実行するので、どの経路のコピーにも適用される——
+  リーダーが画面に無いときや、別の行をコピーしたときも含む（[external-spec.ja.md](external-spec.ja.md#複数の経路から実行できる操作) 参照）。
   プラットフォームごとには次のとおり:
   - **デスクトップ（Compose アプリ）:** ✓ が確認で、それ以外は何も出さない。コンテキストメニューは開くときに行を選択するので、
     コピーした記事はリーダーに表示中の記事である。
   - **Android:** API 33 未満では、どのコピーでも M3 の `Snackbar`（「URL をコピーしました」）も表示する。コピー 1 回につき 1 つで、
     表示時間は M3 の標準（Short）。上記の「スナックバーが無い」に対するプラットフォーム固有の唯一の例外である。API 33 以降は
     OS 側がクリップボードコピーの確認を表示するため、Snackbar を出すとそれと重複してしまう（`platform/PlatformOs.kt` の
-    `platformShowsOwnCopyConfirmation`）。Android における Snackbar のもう一つの用途は `ui/home/HomeScreen.kt` の
-    `ForegroundAlertSnackbar`（後述）。
+    `platformShowsOwnCopyConfirmation`）。
   - **iOS（SwiftUI アプリ）:** iOS はクリップボードコピーの確認を OS 側で表示せず、リーダーの ✓ も画面に無いことが多い
     （長押しした行は選択されず、iPhone 幅ではリーダーが表示されない）ため、どのコピーでも画面下部に一時的なトースト
     （「URL をコピーしました」）を約 2 秒表示し（下端に新着ピルが出ているときはその上に出す）、VoiceOver で 1 回読み上げる。
@@ -296,61 +262,33 @@ SwiftUI アプリは String Catalog で。唯一の例外は新着記事の OS �
     コピー（キーボードや VoiceOver から開いたコンテキストメニューは行を選択しない）は、代わりに VoiceOver で読み上げる。
 - 履歴はセッション中のみ保持（DB 保存なし）。記録するのは「後から見返す価値がある内容」に限る:
   エラー・警告に加え、`INFO` は新バージョンの通知のみ。**新着記事は通知センターには記録しない**
-  （`NewArticleNotifier` は OS 通知（トレイ）にのみ流す）——記事一覧と未読バッジという永続的な手段で
-  既に把握できるため。この OS 通知は、手動の更新（「すべて更新」、引っ張って更新）では常に発火し（すでに走っていた自動の更新に相乗りした場合も、
-  `RefreshCycleRunner.joinAutomaticCycle` によりその更新の通知、または抑止していた通知を出す）、
-  自動の更新（起動時、定期ループ、Android の `FeedRefreshWorker`、iOS のバックグラウンド更新）では
-  アプリが前面にない間だけ発火する（`domain/AppForeground` を `RefreshCycleRunner` が確認する）——
-  アプリを見ているユーザーには新着が届く様子が既に見えており、頼んでいない更新のために割り込む価値は
-  ないため（[external-spec.ja.md](external-spec.ja.md) §9 の「更新のフィードバック」を参照）。いずれの場合も
-  共有ゲート `NewArticleNotifier.notifyIfEnabled`（新着件数 > 0 かつ `notificationEnabled` 設定）を経由する。
-- **入口は、フィード一覧の下端の行で、常に表示する。** 行には通知センターの名前と、通知があるときは
-  件数を表示する。0 件のときは件数を出さず、開くと「通知はありません」と表示する。件数は、フィード行の
-  ような素の数字ではなく、ドロワーボタンと同じ赤いピルのバッジで表示する。これで、未読数の一つと
-  見間違えないようにする。ベルのアイコンは、最も重い通知のレベルの色にする（警告とエラーは error 色、
-  新バージョンのお知らせだけなら accent 色。共有の `presentation/home/NotificationSeverity.kt` の
-  `notificationBellTone` で決める）。ただし Compose の行がキーボードフォーカスでハイライトされている
-  間は、ベルはハイライトのコンテンツ色になる。選択背景の上では重大度の色がコントラストを保てないため
-  である。警告やエラーがあるときは、そのレベルも行の名前と件数と一緒に読み上げる
-  （Compose はボタンの状態の説明として伝え、状態の説明を読み上げに渡さない desktop のアクセシビリティの
-  ブリッジのために、desktop ではボタンの読み上げ名にも行の名前・件数と一緒に入れる。SwiftUI はまとめた要素の中のベルの
-  ラベルとして伝える）。重大度を
-  色だけで伝えないためである。行を押すと、行の上に
-  一覧を開く。Android ではボトムシート、iPhone の狭い幅ではシートになる。行の実装は、Compose が
-  `ui/home/NotificationCenterRow.kt`、SwiftUI が `NotificationCenterRow.swift` にある。履歴はほとんどの
-  時間空なので、ツールバーの枠は使わない。また、出たり消えたりせず同じ場所にあるので、上のフィード一覧の
-  高さも変わらない。フィード一覧がドロワーになる幅（Compose の狭い幅）では、ドロワーを開くボタンに件数を
-  バッジで表示する。記事一覧と `ArticleDetailPane` には入口を置かない。正確な規則は `ui-guidelines`
-  スキルを参照。
-- バックグラウンド更新中の警告は UI コンテキストが無いため通知センターにのみ記録し、
-  **OS 通知には出さない**（OS 通知は新着記事専用。上記参照）。そのため Android では
-  `ForegroundAlertSnackbar`（`ui/home/HomeScreen.kt`）が、`WARNING`/`ERROR` の発生時点で
-  Snackbar によっても通知する: 下端の行（またはドロワーボタンのバッジ）だけでは「それを既に見ているユーザー」にしか
-  届かず、これらのアラートは `runAndroidStartupTasks` や `FeedRefreshWorker` が非同期に積むため。
-  `INFO` は対象外（新バージョン通知はアラートではない）。詳細:
-  - 提示済みの判定は `core/AppNotification.kt` の `AlertKey`（レベル + テキスト + アクション）を
-    キーにする。通知 id は `NotificationCenter.addCoalescing` が再発のたびに振り直すため使えない
-    — 恒久的に失敗し続ける同期が、バックグラウンド試行のたびではなく一度だけ通知されるようにする。
-    重複排除と提示済み判定は同じヘルパを通すので、両者が食い違うことはない。
-  - collector はウィンドウが実際に OS フォーカスを持っているかで gate する（`LocalWindowInfo`）。
-    アプリがバックグラウンドにある間、通知シェードが下りている間、設定ダイアログ（独立ウィンドウ）が
-    開いている間はアラートを保留する — 誰も見ていないウィンドウに出しても、Snackbar が見られないまま
-    タイムアウトして消費されてしまうため。フォーカスが戻った時点で提示する。
-  - Snackbar のアクションは、その通知自身のネクストアクション（下表）を実行する。通知センターの行と同じ
-    `notificationRowAction` を通る。`ResetCloudData` は専用の確認を経る必要があるためアクションなしで通知する。
-  - 同時に複数届いた場合は最新の 1 件のみを通知する（Material 3 は同時に 1 件）。件数はバッジが伝える。
-- **iOS / iPadOS では、同じアラートを一時的なトーストで知らせる。** 入口のあるサイドバーは、iPhone では最初の
-  画面にしか表示されず、iPad では隠せるため、新しく発生した `WARNING`/`ERROR` を画面下部のトーストで
-  約 4 秒表示し（「URL をコピーしました」のトーストと同時なら、その上に表示）、VoiceOver で 1 回読み上げる。
-  Android の Snackbar と同じ共有の `presentation/home/NotificationAlerts` を使うので、繰り返し起きるアラートは
-  どちらでも 1 回しか知らせない。Snackbar と同じく、見えない間（シーンがアクティブでない、設定シートが Home を
-  覆っている）は待ち、表示しきってから提示済みにする（`AlertToastAnnouncement.swift`）。Snackbar と違い、表示中に
-  届いた新しいアラートは表示中のものを置き換えず、その次に表示する。`NotificationAlerts.markAlertsSurfaced(shown)` は
-  表示したものとそれより古いものだけを提示済みにし、新しいものは残すため。ただし、表示を待っている間や別の
-  トーストの表示中に複数届いた場合は、Snackbar と同じく最新の 1 件だけを表示する。`markAlertsSurfaced(shown)` が
-  それより古いものも一緒に提示済みにするためで、件数は通知センターの行が伝える。トーストは押せない。
-  次の手順は文言自体と通知センターの行が担う。macOS ではトーストを出さない（行のあるサイドバーが常に表示されて
-  いるため）。
+  （`NewArticleNotifier` は OS 通知（トレイ）にのみ流す）——記事一覧と未読バッジで既に把握できるため。この OS 通知が
+  出る条件（手動の更新では常に。すでに走っていた自動の更新に `RefreshCycleRunner.joinAutomaticCycle` で相乗りした場合も含む。
+  自動の更新ではアプリが前面にない間だけ。`domain/AppForeground`）は [external-spec.ja.md](external-spec.ja.md) §9 の
+  「更新のフィードバック」を参照。いずれの場合も共有ゲート `NewArticleNotifier.notifyIfEnabled`（新着件数 > 0 かつ
+  `notificationEnabled` 設定）を経由する。
+- **入口は、フィード一覧の下端の行で、常に表示する**（`ui/home/NotificationCenterRow.kt`、`NotificationCenterRow.swift`）。
+  そのため上のフィード一覧の高さは変わらず、ほとんど空の履歴のためにツールバーの枠も使わない。件数（0 件なら出さず、開くと
+  「通知はありません」）はドロワーボタンのバッジと同じ赤いピルで表示し、フィード行の素の数字にはしない。ベルは最も重い通知の色
+  （`notificationBellTone`）にし、アラートのレベルも読み上げるので、重大度を色だけで伝えない。行を押すと上に一覧を開く
+  （Android ではボトムシート、iPhone の狭い幅ではシート）。Compose の狭い幅ではドロワーボタンに件数を出す。記事一覧と
+  `ArticleDetailPane` には入口を置かない。正確な規則は `ui-guidelines` スキルを参照。
+- バックグラウンド更新中の警告は UI コンテキストが無いため通知センターにのみ記録し、**OS 通知には出さない**（OS 通知は
+  新着記事専用）。下端の行（またはドロワーボタンのバッジ）はそれを既に見ているユーザーにしか届かないので、Android では
+  `ForegroundAlertSnackbar`（`ui/home/HomeScreen.kt`）が `WARNING`/`ERROR`（`INFO` は除く）を発生時点で Snackbar でも通知する:
+  - 各 `AlertKey`（レベル + テキスト + アクション。`core/AppNotification.kt`）につき 1 回だけ通知する——通知 id は
+    `NotificationCenter.addCoalescing` が再発のたびに振り直すので使わない。また、ウィンドウが OS フォーカスを持つ間だけ
+    通知する（`LocalWindowInfo`）ので、バックグラウンド・通知シェードの下・設定ウィンドウの背後で発生したアラートは、
+    見られないままタイムアウトせずに待つ。
+  - アクションはその通知自身のネクストアクション（行と同じ `notificationRowAction`。`ResetCloudData` は専用の確認を経る必要が
+    あるのでアクションなし）。同時に複数届いたら最新の 1 件だけを通知し、件数はバッジが伝える。
+- **iOS / iPadOS では、同じアラートを一時的なトーストで知らせる**（画面下部に約 4 秒、「URL をコピーしました」のトーストの上。
+  VoiceOver で 1 回読み上げる）。行のあるサイドバーが画面外にあることがあるため。Snackbar と共有の
+  `presentation/home/NotificationAlerts` を使うので繰り返すアラートは 1 回しか知らせず、Snackbar と同じく見えない間
+  （シーンがアクティブでない、設定シートが Home を覆っている）は待ち、表示しきってから提示済みにする
+  （`AlertToastAnnouncement.swift`）。Snackbar と違い、表示中に届いた新しいアラートは置き換えずに次に表示する。トーストが
+  取りかかる前に複数届いた場合は最新の 1 件だけを表示する（`markAlertsSurfaced(shown)` は表示したものとそれより古いものを
+  提示済みにする）。トーストは押せない。macOS ではトーストを出さない（行のあるサイドバーが常に表示されているため）。
 - **通知センターに残るすべての通知はネクストアクションを持つ**（`AppNotificationAction`）。行をクリックすると
   そのアクションが実行され、`ResetCloudData` だけは破壊的操作のため行クリックではなく専用の
   インライン確認ボタンを持つ。クリック可能な行は、設定画面の `LinkRow` と同じ見た目
@@ -359,8 +297,8 @@ SwiftUI アプリは String Catalog で。唯一の例外は新着記事の OS �
 | ネクストアクション | 発生源 | 挙動 |
 | --- | --- | --- |
 | `OpenUrl(url)` | 新バージョン通知（アプリ内アップデート経路が無い場合——`UpdatePlan.OpenReleasePage`/`NotOffered`。[background-update.ja.md](background-update.ja.md) の「アプリ内アップデート」参照） | リリースページを外部ブラウザで開く |
-| `ShowFeedDetail(feedId)` | フィード消失(410) / URL 変更(301/308)。消えたフィードも毎回更新されるため、410 の通知はまとめて 1 フィード 1 件のままにする（タイトルで判定するので、名前を変えると別の 1 件になる）。URL 変更は発生時に 1 回だけ通知する | フィード一覧で該当フィードを選択（一覧をクリックしたときと同じ）。狭い幅ではフィード一覧はペインではなくモーダルナビゲーションドロワーであり、バックグラウンドの通知でこれを不意に開くのは驚きの副作用になってしまうため、ドロワーには触れずそのフィードの記事一覧まで進む — `ui/home/HomePaneLayout.kt` の `paneForFeedDetail` を参照 |
-| `ShowSettingsTab(tabId)` | 同期エラー（`SchemaVersionException` は `updates`、その他は `cloud_sync`）；最後に完了した同期から 1 日以上経って回線のために保留された同期（`NotificationText.SyncDeferredLong`。1 件にまとめた `WARNING` で、同期かクラウドデータのリセットが完了するか、保留が解除されると取り下げる。[sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照）（`cloud_sync`）；アプリ内アップデート経路がある場合の新バージョン通知（`updates`） | 設定ダイアログを該当タブで開く（Android ではカテゴリ一覧ではなく、該当カテゴリの画面を直接開く）。`cloud_sync` タブは `SyncRepository.lastSyncError` を失敗理由として表示し、その理由が認証失敗のとき（`SyncRepository.lastSyncAuthFailed`）は接続済みプロバイダの「同期データをリセット」に代えて**連携し直す**アクションを提示する。`updates` タブは開いた時点で自動的に更新確認を行う |
+| `ShowFeedDetail(feedId)` | フィード消失(410) / URL 変更(301/308)。消えたフィードも毎回更新されるため、410 の通知はまとめて 1 フィード 1 件のままにする（タイトルで判定するので、名前を変えると別の 1 件になる）。URL 変更は発生時に 1 回だけ通知する | フィード一覧で該当フィードを選択（一覧をクリックしたときと同じ）。狭い幅では、バックグラウンドの通知がドロワーを不意に開いてはならないので、ドロワーを開かずにそのフィードの記事一覧まで進む（`ui/home/HomePaneLayout.kt` の `paneForFeedDetail`） |
+| `ShowSettingsTab(tabId)` | 同期エラー（`SchemaVersionException` は `updates`、その他は `cloud_sync`）；最後に完了した同期から 1 日以上経って回線のために保留された同期（`NotificationText.SyncDeferredLong`。1 件にまとめた `WARNING`。取り下げる条件は [sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照）（`cloud_sync`）；アプリ内アップデート経路がある場合の新バージョン通知（`updates`） | 設定ダイアログを該当タブで開く（Android ではカテゴリ一覧ではなく、該当カテゴリの画面を直接開く）。`cloud_sync` タブは `SyncRepository.lastSyncError` を失敗理由として表示し、その理由が認証失敗のとき（`SyncRepository.lastSyncAuthFailed`）は接続済みプロバイダの「同期データをリセット」に代えて**連携し直す**アクションを提示する。`updates` タブは開いた時点で自動的に更新確認を行う |
 | `ShowInfoDialog(detail)` | macOS の translocated 警告 | 原因と対処法の説明ダイアログを表示（画面遷移しない） |
 | `ShowInfoDialog(detail)` | フィード更新で、対象のどのフィードにも接続できなかったとき——すべてがタイムアウトしたか、応答をまったく得られなかった（`RefreshCycleRunner` から `reportRefreshOutcome` の `isUnreachable` 経由）——多くはオフライン。エラーで応答したフィード（HTTP ステータス、404/410、読めない内容）は数えない: 接続を確認しても解決せず、フィード一覧がすでに印を付けているため。同じ内容はまとめるので、失敗が続いても 1 件のまま。更新がすでに到達不能で終わった自動サイクルに手動の更新が合流したとき（`RefreshCycleRunner.joinAutomaticCycle`）は、同期中にこの通知が消されていることがあり、合流した操作も同じ失敗を結果として表示するため、通知をもう一度出す | 原因と対処法の説明ダイアログを表示（画面遷移しない） |
 | `ShowInfoDialog(detail)` | トークンが平文ファイルに残ったとき（`CloudSession`）——`TokenStorage.save()` が `TokenSaveOutcome.PLAINTEXT_FILE` を返した場合。OS のセキュアな認証情報ストアに到達できなかったか、（Android で）セキュアな書き込みは成功したが古い平文のコピーを削除できなかった場合 | 原因と対処法の説明ダイアログを表示（画面遷移しない） |
@@ -393,9 +331,7 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 
 \*\* `sync()` 1回の中で `repeat(SYNC_MAX_RETRY)` が再ループするのは `SyncConflictException` のみで、それ以外の
 エラー（`CloudStorageException` を含む）は即座に return する。ここでの「自動リトライ」はループ内の再試行では
-なく、次回のスケジュール済み同期試行を指す。例外は流量制限と、読み取りの一時的な失敗（接続の途切れ、タイムアウト、
-5xx）で、これらはストレージ層が操作の中で待ってやり直す（「層ごとの処理」参照）。それでも駄目だった場合に限り
-`CloudStorageException` になる。
+なく、次回のスケジュール済み同期試行を指す（ストレージ層の流量制限と読み取りの一時的な失敗のやり直しは除く。「層ごとの処理」参照）。
 
 \*\*\* 失敗したフィードごとに 1 件ずつ入るわけではない（失敗中のフィードはフィード一覧で示す）。通知センターに入るのは、
 1 回の更新で対象のどのフィードにも接続できなかったときの `NotificationText.RefreshFailed` の警告 1 件だけで（上記の
