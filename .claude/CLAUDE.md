@@ -19,11 +19,14 @@ English (constraint #9).
 
 - @../docs/external-spec.md — External spec & technology choices
 - @../docs/error-design.md — Error design & Result type
-- @../docs/db-schema.md — DB schema & local_settings
 
 **Read on demand** — these are deliberately *not* imported (together they are well over
-100k tokens, so importing them would cost that every session). Read the relevant one before
-doing that kind of work; don't work from memory:
+100k tokens, so importing them would cost that every session, and the instruction files
+loaded at startup must stay under the harness's 150k-character total). Read the relevant one
+before doing that kind of work; don't work from memory:
+
+- `docs/db-schema.md` — **read before changing `.sq` / `.sqm` files, queries, migrations,
+  `local_settings.json`, or the FTS index.**
 
 - `docs/sync-architecture.md` — **read before changing sync, merge SQL, or cloud storage.**
   `.claude/rules/sync-merge.md` auto-loads on those files and points back here.
