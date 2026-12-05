@@ -162,7 +162,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
     and the search narrows the body fully once it has run (up to 24 hours after the upgrade); until then such a row stays a search candidate
     whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals
     (Cyrillic, say) is not recognized; it keeps its earlier value until its body changes, and the search still finds
-    it as before (see "articles_fts" below).
+    it, whatever case the term is typed in (see "articles_fts" below).
   - **Downgrade.** The earlier (released) build asks for every term as typed, without folding its width; its `LIKE`
     and trigram index ignore ASCII case (the trigram index the case of other letters too). So after a downgrade a
     full-width term of any length no longer finds a body that spelled it full-width before it was folded, and a
@@ -347,7 +347,8 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
      Kotlin can judge. Full-width punctuation alone does not: it folds into ASCII punctuation, which the patterns
      already take as a boundary.
    - **Body (`search_text`)**: the `LIKE` and the `GLOB` ask for the folded term alone (a 2-character `LIKE` also for
-     the term with only its width folded, as typed, which a row the unfolded check misses can still spell), each
+     every mix of each character's cases — as typed, lower, upper — with its width folded, one of which a row the
+     unfolded check misses spells), each
      ORed with `search_text GLOB '*[A-Z！-～]*'`, so a row stored unfolded stays a candidate.
    - The `MATCH` asks every width form either way. An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
    …)` on the live columns — never through the index, which can still hold a row's earlier text until the daily

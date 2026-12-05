@@ -199,6 +199,20 @@ class FtsSearchSyntaxTest {
         assertEquals(listOf("a1", "a2"), driver.ids("ΚΟΣΜΟΣ").sorted())
     }
 
+    /**
+     * A row an earlier build stored unfolded with a non-ASCII capital only (`Éx`) is not recognized as unfolded, so a
+     * 2-character term must find it through its `LIKE` forms whatever case it is typed in.
+     */
+    @Test
+    fun aShortTermFindsAnUnrecognizedUnfoldedBodyInAnyCase() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "Other", "Éx")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1"), driver.ids("éx"))
+        assertEquals(listOf("a1"), driver.ids("Éx"))
+        assertEquals(listOf("a1"), driver.ids("ÉX"))
+    }
+
     @Test
     fun matchingIgnoresCase() = withDb { driver, db ->
         db.insertArticle("a1", "f1", "KOTLIN Weekly", "")

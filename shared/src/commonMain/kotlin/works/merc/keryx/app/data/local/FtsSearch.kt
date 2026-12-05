@@ -290,17 +290,35 @@ private const val FULLWIDTH_ALNUM_GLOB = "*[\uFF21-\uFF3A\uFF41-\uFF5A\uFF10-\uF
 /**
  * A short (below [TRIGRAM_MIN_TERM_LENGTH]) positive [term] that is not word-bounded, as escaped `LIKE`s: on `a.title`
  * in every [searchVariants] form, since the title is stored as the feed wrote it; and, unless it is a `title:` term, on
- * `a.search_text` in the folded form, which is how the body is stored
- * ([works.merc.keryx.app.core.HtmlText.toSearchText]). A row an earlier build stored unfolded stays a candidate
- * ([UNNORMALIZED_BODY_SQL]), and the body is also asked for the term with only its width folded, as typed: the
- * unfolded-row check sees ASCII capitals and full-width ASCII only, so a row whose only unfolded characters are other
- * capitals (Cyrillic, say) still matches the case typed, as it did before `search_text` was folded.
+ * `a.search_text` in every [shortTermBodyForms] form. A row an earlier build stored unfolded stays a candidate
+ * ([UNNORMALIZED_BODY_SQL]).
  */
 private fun shortTermPredicate(term: SearchQuery.Term): SearchSql {
     val title = likeOn(listOf("a.title"), searchVariants(term.text))
     if (term.titleOnly) return title
-    val body = likeOn(listOf("a.search_text"), listOf(term.normalized, term.text.map(::toHalfwidthAscii).joinToString("")).distinct())
+    val body = likeOn(listOf("a.search_text"), shortTermBodyForms(term))
     return SearchSql("(${title.sql} OR ${body.sql} OR $UNNORMALIZED_BODY_SQL)", title.args + body.args)
+}
+
+/**
+ * The forms a short [term] is asked of `a.search_text` in: every combination, position by position over the term with
+ * its width folded, of the character as typed, its lower case, its upper case and its folded form
+ * ([works.merc.keryx.app.core.normalizeForSearch]) — distinct. The folded term (how the body is stored,
+ * [works.merc.keryx.app.core.HtmlText.toSearchText]) is one of them. The others are for a row an earlier build stored
+ * unfolded that [UNNORMALIZED_BODY_SQL] does not recognize: that check sees ASCII capitals and full-width ASCII only,
+ * so a row whose only unfolded characters are other capitals (Cyrillic, `É`) keeps its earlier value, and `LIKE` folds
+ * the case of ASCII letters only. Asking every case of each position finds such a row whatever case the term is typed
+ * in. A short term has at most two code points, so this stays at most 16 forms.
+ */
+internal fun shortTermBodyForms(term: SearchQuery.Term): List<String> {
+    val half = term.text.map(::toHalfwidthAscii)
+    val folded = term.normalized
+    var forms = listOf("")
+    half.forEachIndexed { index, c ->
+        val choices = listOf(c, c.lowercaseChar(), c.uppercaseChar(), folded[index]).distinct()
+        forms = forms.flatMap { prefix -> choices.map { prefix + it } }
+    }
+    return forms.distinct()
 }
 
 /**

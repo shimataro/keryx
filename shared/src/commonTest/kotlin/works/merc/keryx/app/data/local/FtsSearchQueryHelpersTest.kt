@@ -134,6 +134,21 @@ class FtsSearchQueryHelpersTest {
     }
 
     @Test
+    fun shortTermBodyFormsCoverEveryCaseOfEachPosition() {
+        val forms = shortTermBodyForms(SearchQuery.Term("Éx"))
+        // The two forms asked before: the folded term, and the term with only its width folded.
+        assertTrue("éx" in forms)
+        assertTrue("Éx" in forms)
+        assertEquals(setOf("éx", "éX", "Éx", "ÉX"), forms.toSet())
+        assertEquals(forms.distinct(), forms)
+        // Full-width input is asked in its half-width forms only; the folded form is among them.
+        assertEquals(setOf("ab", "aB", "Ab", "AB"), shortTermBodyForms(SearchQuery.Term("Ａb")).toSet())
+        // Nothing to vary: one form.
+        assertEquals(listOf("日本"), shortTermBodyForms(SearchQuery.Term("日本")))
+        assertTrue(shortTermBodyForms(SearchQuery.Term("ΣΣ")).size <= 16)
+    }
+
+    @Test
     fun ftsExpressionQuotesEveryFormAndAppliesTheTitleFilter() {
         assertEquals("\"機械学習\"", ftsExpression(SearchQuery.Term("機械学習")))
         assertEquals(
