@@ -25,11 +25,11 @@ kotlin {
     iosSimulatorArm64()
 
     sourceSets {
-        // The version-2 schema fixture lives in a directory of its own because :shared's
-        // androidDeviceTest compiles it in directly (this module has no Android target); every
-        // other consumer gets it through commonMain.
+        // Fixtures used across platforms (the version-2 schema, the outbox-prune scenario) live in a
+        // directory of their own because :shared's androidDeviceTest compiles it in directly (this
+        // module has no Android target); every other consumer gets it through commonMain.
         commonMain {
-            kotlin.srcDir("src/legacySchemaFixture/kotlin")
+            kotlin.srcDir("src/sharedFixture/kotlin")
         }
         commonMain.dependencies {
             api(project(":shared"))
