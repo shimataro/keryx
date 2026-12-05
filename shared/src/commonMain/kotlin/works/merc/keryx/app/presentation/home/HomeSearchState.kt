@@ -27,8 +27,10 @@ internal class HomeSearchState {
     private val _queryKind = MutableStateFlow(SearchQueryKind.EMPTY)
 
     /**
-     * What [query] lets a search do (see [SearchQueryKind]). Set together with the query, so a UI reading both sees
-     * them agree; the one place the query is parsed for the UIs' hints.
+     * What [query] lets a search do (see [SearchQueryKind]); the one place the query is parsed for the UIs' hints.
+     * Updated just before [query], as a separate flow, so the two are not atomic: a reader can see the new kind while
+     * [query] still holds the old text. `HomeViewModel`'s gate on the search results reads only this kind, so it is
+     * right in that moment too.
      */
     val queryKind: StateFlow<SearchQueryKind> = _queryKind.asStateFlow()
 
