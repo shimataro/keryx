@@ -1102,7 +1102,8 @@ Index maintenance is two-tier:
   still pending after the recompute (its body changed meanwhile) is taken back out of the
   index (an external-content `'delete'`) in the same transaction as `'rebuild'`, where its values are exactly what
   `'rebuild'` just indexed, and the next `indexMissing()` recomputes and indexes it. `ks_search_awaiting_body` is
-  cleared in the same transaction, since `'rebuild'` has just indexed those articles too. The transaction is atomic and
+  cleared in the same transaction, since `'rebuild'` has just indexed those articles too. Once it has committed,
+  `articles` listeners are notified, so a search on screen re-runs against the rebuilt index. The transaction is atomic and
   starts with a write (readers see only before or after), and searches wait on `busy_timeout`, so running searches
   do not regress to zero results either — as long as the rebuild releases its write lock within `busy_timeout`. The
   database runs in rollback-journal mode, so a search that waits longer fails with `SQLITE_BUSY`, and

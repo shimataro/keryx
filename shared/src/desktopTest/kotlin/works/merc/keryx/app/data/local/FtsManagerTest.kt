@@ -634,6 +634,32 @@ class FtsManagerTest {
         }
     }
 
+    /**
+     * The rebuild writes past SQLDelight's listeners, so it announces an `articles` change itself — once, after its
+     * commit, so a search re-run from the listener already sees the rebuilt index.
+     */
+    @Test
+    fun rebuildIndexNotifiesArticlesListenersAfterItCommits() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            val manager = ftsManagerIndexed(driver)
+            // Not indexed until the rebuild: inserted after the index caught up, with no indexMissing() since.
+            db.insertArticle("a1", "f1", "Plain title", "<p>wombat sighting</p>")
+            assertTrue(FtsSearch(driver).search("wombat", ArticleFilter.All).isEmpty())
+            val seen = mutableListOf<List<String>>()
+            driver.addListener("articles") {
+                seen += FtsSearch(driver).search("wombat", ArticleFilter.All).map { it.id }
+            }
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals(listOf(listOf("a1")), seen, "notified exactly once, after the rebuilt index was committed")
+        } finally {
+            driver.close()
+        }
+    }
+
     /** A row stored unfolded whose conversion throws keeps its unfolded text rather than getting `''`, and stays indexed. */
     @Test
     fun aRowStoredUnfoldedWhoseConversionFailsKeepsItsText() {

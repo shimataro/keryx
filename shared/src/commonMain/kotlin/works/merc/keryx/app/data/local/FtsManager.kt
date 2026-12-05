@@ -557,6 +557,9 @@ class FtsManager internal constructor(
      * item genuinely has no body becomes searchable by its title within a day. If a body still arrives
      * after that, the row keeps its earlier tokens until the next rebuild — see "Delta sync: a row's
      * search tokens are not replaced when its text changes" in `docs/known-issues.md`.
+     *
+     * Once the transaction has committed, listeners of `articles` are notified, so a search on screen
+     * re-runs against the rebuilt index.
      */
     suspend fun rebuildIndex(): Unit = indexWriteMutex.withLock {
         recomputePendingSearchText()
@@ -576,6 +579,10 @@ class FtsManager internal constructor(
             // waiting any more.
             driver.execute(null, "DELETE FROM ks_search_awaiting_body;", 0)
         }
+        // The writes above went straight to the driver, past SQLDelight's listeners: a search on screen
+        // re-runs on an `articles` change, and now finds the rebuilt index (as DeltaSync announces its
+        // indexing). After the commit, so the re-run never reads the index from before it.
+        driver.notifyListeners("articles")
     }
 
     internal companion object {
