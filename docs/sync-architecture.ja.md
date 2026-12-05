@@ -1113,7 +1113,9 @@ ATTACH する前に、Apple の `migrateCloudIfOlder` は古いクラウドフ�
   `domain/StartupMaintenanceTasks.kt` の `maybeRebuildFtsIndex`（desktop と Android で共有）による日次アイドル
   pass（`local_settings.lastFtsRebuiltAt` の 24h ゲート + `ActivityCenter` アイドル。同期・フィード更新に加え、
   更新 → 同期の一連の処理（`refreshCycleRunning`。その更新と同期の間の一瞬も含む）も実行中でないこと）でのみ実行。増分投入以降に
-  本文が更新されて古くなった既存行を作り直す。`'rebuild'` は各記事の現在の `search_text` を索引するので、
+  本文が更新されて古くなった既存行を作り直す。最初に、以前の版が畳み込まずに保存した `search_text` を持つ行を
+  すべて `ks_search_pending` に登録し、後の再計算で畳み込む（[db-schema.ja.md](db-schema.ja.md) の `search_text` 参照）。
+  `'rebuild'` は各記事の現在の `search_text` を索引するので、
   `rebuildIndex()` はまず `indexMissing()` と同じく `ks_search_pending` の行を再計算する——そうしないと `''` のまま
   保留に残った記事がそのまま索引され、その後の `indexMissing()` は再計算はしても索引済みとして飛ばしてしまう。
   それでもなお保留に残った行（その間に本文が変わった行）は、`'rebuild'` と同じトランザクションの中で索引から外す

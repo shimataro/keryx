@@ -185,9 +185,12 @@ automatically merged (imported) during the initial sync.
     "生成AI" but not "MAIL" (the characters on either side must not be ASCII letters or digits). Any other
     term — Japanese, or one with punctuation such as `node.js` — matches anywhere in the text.
   - Matching ignores case, and full-width ASCII letters, digits and symbols (Ａ–Ｚ, ０–９, ！ … ～) match their
-    half-width forms. Not covered: text that mixes the two widths within one term (「ＡI」) and half-width
-    katakana; and, for a 2-character term only, the case of non-ASCII letters (`É` and `é` are different
-    there) and full-width text that mixes upper and lower case.
+    half-width forms, including text that mixes the two widths within one term (「ＡI」) in an article's body.
+    Not covered: half-width katakana; and, in titles only, text that mixes the two widths within one term and,
+    for a 2-character term, the case of non-ASCII letters (`É` and `é` are different there) and full-width
+    text that mixes upper and lower case. Right after an update, articles stored by an earlier version can
+    still miss a body term of 3 or more characters written in mixed widths, until the daily search-index
+    maintenance has run (within a day).
   - Syntax that cannot be read — an unclosed `"`, `title:` with nothing after it, a lone `-` — is searched
     as the text typed, never reported as an error. A term shorter than 2 characters is ignored.
   - Only the terms being looked for are highlighted in result titles, never the excluded ones.

@@ -151,7 +151,22 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   stays the row's generic stamp (moved by every write) and is no merge group's key. The column is nullable only
   because `2.sqm` adds it; every write sets it.
 - `content` is displayed in preference to `summary`. If both are NULL, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically.
-- `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toPlainText`). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
+- `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), folded for search by `normalizeForSearch` (full-width ASCII made half-width, then every character lower-cased), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toSearchText`, which `FtsManager`'s recompute uses too). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
+  - **Rows stored unfolded.** Builds before this one stored the plain text unfolded. Such a row is recognized from the
+    row itself: the fold leaves no ASCII capital and no full-width ASCII character, so a `search_text` matching
+    `GLOB '*[A-Z！-～]*'` (`FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB`) is unfolded. No marker records that the
+    migration is done. The daily `rebuildIndex()` registers every such row in `ks_search_pending` before it recomputes
+    the pending rows, so the first rebuild after the upgrade recomputes every article once, and the search narrows the
+    body fully once it has run (up to 24 hours after the upgrade); until then such a row stays a search candidate
+    whatever its body says, so results are already correct. A row whose only unfolded characters are other capitals
+    (Cyrillic, say) is not recognized; it keeps its earlier value until its body changes, and the search still finds
+    it as before (see "articles_fts" below).
+  - **Downgrade.** An earlier build keeps finding a folded body: it asks for every term with its width folded too,
+    and its `LIKE` and trigram index ignore ASCII case (its word-boundary `GLOB` runs on `lower(search_text)`). What it
+    loses is a 2-character term typed with a capital that is not ASCII (`Éa`): its `LIKE` does not fold that case, so
+    the term no longer finds a body that spelled it so before it was folded. Rows the earlier build writes meanwhile
+    are unfolded; after upgrading again they are search candidates whatever their body says until the next daily
+    rebuild folds them.
 - **An article is visible while it is not deleted or is starred**: `(deleted_at IS NULL OR is_starred = 1)`,
   decided when it is read. Every list, unread count, search, `aliveFlagsIn` / `idsByFeeds` lookup and mark-all-read
   uses exactly that predicate (`articles.sq`; `data/local/ArticleVisibility.kt` for raw SQL and Kotlin), so a star is
@@ -319,12 +334,20 @@ trigram floor (`TRIGRAM_MIN_TERM_LENGTH`, 3), so a 2-character term is matched w
    (`searchVariants`: full-width ASCII made half-width, and — for a term with ASCII — the full-width form as typed,
    in lower case and in upper case), ORed: a 3+-character term as `a.rowid IN (SELECT rowid FROM articles_fts WHERE
    articles_fts MATCH ?)`, every form a quoted FTS5 string (behind the `title :` column filter for a `title:` term),
-   so no user input is ever FTS5 syntax; a 2-character term as escaped `LIKE`s on `title` / `search_text`. The
-   groups are ANDed, a group's terms ORed. A word-bounded term (`AI`) is narrowed to a word boundary — the lower-cased column is the term, starts with
-   it, ends with it or holds it, each time next to a character that is not an ASCII letter or digit (`GLOB`, with the
-   term's own metacharacter-free text) — and text holding any full-width ASCII character stays a candidate, whose
-   width and case only Kotlin can judge; a 3+-character one adds this to its `MATCH`. So `AI` no longer pulls in every
-   `said` and `MAIL`; Kotlin still decides each candidate. An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
+   so no user input is ever FTS5 syntax; a 2-character term as escaped `LIKE`s. The groups are ANDed, a group's terms
+   ORed. A word-bounded term (`AI`) is narrowed to a word boundary — the column is the term, starts with it, ends with
+   it or holds it, each time next to a character that is not an ASCII letter or digit (`GLOB`, with the term's own
+   metacharacter-free text); a 3+-character one adds this to its `MATCH`. So `AI` no longer pulls in every `said` and
+   `MAIL`; Kotlin still decides each candidate. **The title and the body are asked differently**, since the title is
+   stored as the feed wrote it and `search_text` folded:
+   - **Title**: a 2-character `LIKE` asks every width form; the word-boundary `GLOB` runs on `lower(title)`, and a
+     title holding a full-width ASCII letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９) stays a candidate, whose width and case only
+     Kotlin can judge. Full-width punctuation alone does not: it folds into ASCII punctuation, which the patterns
+     already take as a boundary.
+   - **Body (`search_text`)**: the `LIKE` and the `GLOB` ask for the folded term alone (a 2-character `LIKE` also for
+     the term with only its width folded, as typed, which a row the unfolded check misses can still spell), each
+     ORed with `search_text GLOB '*[A-Z！-～]*'`, so a row stored unfolded stays a candidate.
+   - The `MATCH` asks every width form either way. An excluded term is excluded in SQL only when it is not word-bounded, and only with `NOT (… LIKE
    …)` on the live columns — never through the index, which can still hold a row's earlier text until the daily
    rebuild — so SQL never drops an article Kotlin would keep.
 2. **Decides each candidate exactly in Kotlin.** `SearchQuery.matches` runs on the candidate's `title` and
@@ -344,10 +367,12 @@ The SQL binds at most `SEARCH_MAX_BOUND_PARAMETERS` (500) values, keeping clear 
 (999) and of SQLite's expression depth limit; a group or exclusion that would go over it is left out of the SQL
 (the candidates stay a superset) and checked in Kotlin only.
 
-Known gaps, documented in [external-spec.md](external-spec.md) §7: text mixing widths within one term (「ＡI」) and
-half-width katakana are not folded, and a 2-character term keeps `LIKE`'s ASCII-only case folding (so the case of
-other letters, full-width ones included, must match one of the asked forms) — SQL would not return those candidates
-for Kotlin to accept.
+Known gaps, documented in [external-spec.md](external-spec.md) §7, all in the title only (the body is stored folded,
+so a folded term finds it): text mixing widths within one term (「ＡI」) is not found, and a 2-character term keeps
+`LIKE`'s ASCII-only case folding (so the case of other letters, full-width ones included, must match one of the asked
+forms) — SQL would not return those candidates for Kotlin to accept. Half-width katakana is not folded anywhere. A body
+an earlier build stored unfolded can still miss a 3+-character term written there in mixed widths, since the `MATCH`
+asks only whole width forms, until the daily rebuild folds it.
 
 **Search is scoped to the selected `ArticleFilter`.** `FtsSearch.search(rawQuery, scope)` appends
 `articleScopeSql`'s `WHERE` fragment, matching row for row what the corresponding `articles.sq` list query shows
