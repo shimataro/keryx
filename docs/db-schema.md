@@ -290,7 +290,7 @@ with it, so a failed indexing is retried by the next sync). Device-local; cleare
 
 | Table | Content |
 | --- | --- |
-| `sync_outbox` | `seq`(PK, AUTOINCREMENT), `tbl`, `pk`, `pk2` (`feed_tags` only: the tag id), `heavy` — one row per local change to a synced row, appended by triggers; also one row per identity edge a merge run with capture on (the pre-delta merge) adds to `ks_v2_edge` (`tbl` `folder_v2_edges` / `tag_v2_edges`, `pk` the pre-upgrade id, `pk2` the row id), and one per feed identity edge added to `ks_feed_edge` while capture is on, inside a merge too (`tbl` `feed_edges`, `pk` `a`, `pk2` `b`) |
+| `sync_outbox` | `seq`(PK, AUTOINCREMENT), `tbl`, `pk`, `pk2` (`feed_tags` only: the tag id), `heavy` — one row per local change to a synced row, appended by triggers; also one row per identity edge a merge run with capture on (the pre-delta merge) adds to `ks_v2_edge` (`tbl` `folder_v2_edges` / `tag_v2_edges`, `pk` the pre-upgrade id, `pk2` the row id), and one per feed identity edge added to `ks_feed_edge` while capture is on, inside a merge too (`tbl` `feed_edges`, `pk` `a`, `pk2` `b`). A receive's merge deletes the entries of a synced row it has made equal to the cloud's, and turns an article's `heavy` entries light once the cloud carries the same body (`OutboxPruneSql`; see "Receiving" in [sync-architecture.md](sync-architecture.md)) |
 | `sync_capture` | a single row: `enabled` (recording on while connected), `full_pending` (a full send is due) |
 | `sync_merging` | a marker row present only inside a merge transaction, which suppresses recording |
 | `sync_applied` | `name`(PK) — cloud files already merged |

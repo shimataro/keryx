@@ -1,11 +1,16 @@
 package works.merc.keryx.app.platform
 
 import io.requery.android.database.sqlite.SQLiteDatabase
+import works.merc.keryx.app.OutboxPruneFixture
 import works.merc.keryx.app.SCHEMA_V2_STATEMENTS
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.createSchemaDbFile
 import works.merc.keryx.app.deleteDbFiles
 import works.merc.keryx.app.domain.IdGenerator
+import works.merc.keryx.app.domain.MergeSql
+import works.merc.keryx.app.domain.OutboxPruneSql
+import works.merc.keryx.app.domain.TransportFileKind
+import works.merc.keryx.app.domain.TransportMeta
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -67,6 +72,28 @@ class DatabaseMergerDeviceTest {
         )
 
         assertEquals(setOf("From Cloud"), folderNames(localFile.absolutePath))
+    }
+
+    @Test
+    fun outboxPruneDropsOnlyTheEntriesOfRowsEqualToTheTransportFilesRows() {
+        val localFile = createSchemaDbFile().also { cleanup += it }
+        SQLiteDatabase.openOrCreateDatabase(localFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
+            OutboxPruneFixture.LOCAL_STATEMENTS.forEach(db::execSQL)
+        }
+        val transport = File.createTempFile("keryx-transport-", ".db").also { cleanup += it }
+        TransportFiles.createEmpty(
+            transport.absolutePath,
+            TransportMeta("0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, "a1b2c3d4-e5f6-4789-8abc-def012345678", 1, 1),
+        )
+        TransportConnections.open(transport.absolutePath, TransportOpenMode.READ_WRITE).use { c ->
+            OutboxPruneFixture.TRANSPORT_STATEMENTS.forEach { c.exec(it) }
+        }
+
+        DatabaseMerger.mergeTransport(localFile.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+
+        SQLiteDatabase.openOrCreateDatabase(localFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
+            assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, db.rows(OutboxPruneFixture.OUTBOX_QUERY))
+        }
     }
 
     @Test

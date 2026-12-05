@@ -1047,13 +1047,16 @@ internal class DeltaSync(
 
     /**
      * Step 4 of "Receiving": one [DatabaseMerger.mergeTransport] transaction that marks itself as a
-     * merge (so the capture triggers record nothing), merges, records what it merged and marks the
+     * merge (so the capture triggers record nothing), merges, drops the outbox entries the merge made
+     * redundant ([OutboxPruneSql]), records what it merged and marks the
      * search index as behind ([SYNC_STATE_INDEX_PENDING]) — then the post-commit steps (step 5).
      */
     private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>): Result<Unit> {
         val statements = buildList {
             add("INSERT INTO main.sync_merging (flag) VALUES (1)")
             addAll(MergeSql.transport)
+            // Local changes the merge has overwritten or matched are not sent again.
+            addAll(OutboxPruneSql.statements)
             for (name in merged.distinct()) {
                 // Only names that parsed (lowercase hex, digits, '-' and '.') reach SQL.
                 checkNotNull(TransportFileName.parse(name)) { "Malformed name" }

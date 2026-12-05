@@ -68,7 +68,10 @@ object DeltaExportSql {
         table.columnNames.joinToString(", ") { if (alias == null) it else "$alias.$it" }
 
     /** A feed's folder columns, which a file carries from the feed's raw assignment. */
-    private val FEED_FOLDER_COLUMNS = setOf("folder_id", "folder_updated_at")
+    internal val FEED_FOLDER_COLUMNS = setOf("folder_id", "folder_updated_at")
+
+    /** The article columns a light row leaves NULL. */
+    internal val LIGHT_NULL_COLUMNS = setOf("content", "summary")
 
     /** The transport table of feed identity edges (and the `sync_outbox.tbl` of a captured one). */
     private const val FEED_EDGES = "feed_edges"
@@ -156,7 +159,7 @@ object DeltaExportSql {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
             when (it) {
-                "content", "summary" -> "CASE WHEN k.heavy = 1 THEN a.$it ELSE NULL END AS $it"
+                in LIGHT_NULL_COLUMNS -> "CASE WHEN k.heavy = 1 THEN a.$it ELSE NULL END AS $it"
                 else -> "a.$it"
             }
         }

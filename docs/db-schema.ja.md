@@ -327,7 +327,7 @@
 
 | テーブル | 内容 |
 | --- | --- |
-| `sync_outbox` | `seq`(PK, AUTOINCREMENT), `tbl`, `pk`, `pk2`（`feed_tags` のみ: タグ id）, `heavy` — 同期対象の行へのローカルの変更 1 件につき 1 行。トリガーが追記する。capture 有効のまま行うマージ（差分同期以前のマージ）が `ks_v2_edge` に加えた同一性の辺も 1 件につき 1 行（`tbl` は `folder_v2_edges` / `tag_v2_edges`、`pk` は移行前の id、`pk2` は行 id）、capture 有効の間に——マージの中も含めて——`ks_feed_edge` に加わったフィードの同一性の辺も 1 件につき 1 行（`tbl` は `feed_edges`、`pk` は `a`、`pk2` は `b`） |
+| `sync_outbox` | `seq`(PK, AUTOINCREMENT), `tbl`, `pk`, `pk2`（`feed_tags` のみ: タグ id）, `heavy` — 同期対象の行へのローカルの変更 1 件につき 1 行。トリガーが追記する。capture 有効のまま行うマージ（差分同期以前のマージ）が `ks_v2_edge` に加えた同一性の辺も 1 件につき 1 行（`tbl` は `folder_v2_edges` / `tag_v2_edges`、`pk` は移行前の id、`pk2` は行 id）、capture 有効の間に——マージの中も含めて——`ks_feed_edge` に加わったフィードの同一性の辺も 1 件につき 1 行（`tbl` は `feed_edges`、`pk` は `a`、`pk2` は `b`）。受信のマージは、クラウド側と等しくなった同期対象の行のエントリを削除し、クラウドが同じ本文を持つ記事の `heavy` のエントリを light にする（`OutboxPruneSql`。[sync-architecture.ja.md](sync-architecture.ja.md) の「受信」参照） |
 | `sync_capture` | 1 行だけ: `enabled`（接続中は記録する）, `full_pending`（全量送信が必要） |
 | `sync_merging` | マージのトランザクションの中にだけ存在する印の行。記録を止める |
 | `sync_applied` | `name`(PK) — マージ済みのクラウドファイル |
