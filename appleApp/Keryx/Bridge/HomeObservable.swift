@@ -90,9 +90,10 @@ final class HomeObservable: ObservableAssignment {
     private(set) var sortedTags: [Tags] = []
 
     private(set) var searchQuery: String = ""
-    /// Whether `searchQuery` has a usable term (`parseSearchQuery(...).hasTerms`), assigned only when that changes —
-    /// the article list reads this rather than `searchQuery`, which changes with every keystroke.
-    private(set) var searchQueryHasTerms = false
+    /// What `searchQuery` lets a search do (`HomeViewModel.searchQueryKind`: no usable term, only excluded terms, or
+    /// searchable), assigned only when that changes — the article list reads this rather than `searchQuery`, which
+    /// changes with every keystroke.
+    private(set) var searchQueryKind: SearchQueryKind = .empty
     private(set) var searchBarVisible: Bool = false
     private(set) var searchActive: Bool = false
     private(set) var searching: Bool = false
@@ -442,6 +443,7 @@ final class HomeObservable: ObservableAssignment {
         async let t37: () = observeRefreshingFeedIds()
         async let t38: () = observeRefreshingFolderIds()
         async let t39: () = observeStarredModeEnabled()
+        async let t40: () = observeSearchQueryKind()
         #if os(iOS)
         async let t36: () = observeManualRefreshStatus()
         #endif
@@ -449,7 +451,7 @@ final class HomeObservable: ObservableAssignment {
             t1, t1b, t2, t3, t3b, t3c, t4, t5, t6, t7, t8, t9, t10,
             t11, t12, t13, t14, t15, t16, t17, t18, t19, t20,
             t21, t22, t23, t24, t25, t25b, t25c, t26, t27, t28, t28b, t29, t30,
-            t31, t32, t33, t34, t35, t37, t38, t39, t4b
+            t31, t32, t33, t34, t35, t37, t38, t39, t40, t4b
         )
         #if os(iOS)
         await t36
@@ -606,8 +608,7 @@ final class HomeObservable: ObservableAssignment {
     }
 
     private func assignSearchQuery(_ query: String) {
-        guard assignIfChanged(\.searchQuery, query) else { return }
-        assignIfChanged(\.searchQueryHasTerms, SearchQueryKt.parseSearchQuery(raw: query).hasTerms)
+        assignIfChanged(\.searchQuery, query)
     }
 
     /// The search field's presentation write path. Assigns at once, as `setSearchQuery` does: when
@@ -627,6 +628,10 @@ final class HomeObservable: ObservableAssignment {
 
     private func observeSearchActive() async {
         for await v in viewModel.searchActive { assignIfChanged(\.searchActive, v.boolValue) }
+    }
+
+    private func observeSearchQueryKind() async {
+        for await v in viewModel.searchQueryKind { assignIfChanged(\.searchQueryKind, v) }
     }
 
     private func observeSearching() async {

@@ -99,7 +99,18 @@ data class SearchQuery(
      * is shorter than [SEARCH_MIN_TERM_LENGTH] — the UI's "too short" state. A query with only excluded terms is
      * usable but matches nothing.
      */
-    val hasTerms: Boolean get() = groups.isNotEmpty() || excluded.isNotEmpty()
+    val hasTerms: Boolean get() = kind != SearchQueryKind.EMPTY
+
+    /** Whether the query has a term to look for, not just exclusions: what a search needs to find anything. */
+    val hasPositiveTerms: Boolean get() = groups.isNotEmpty()
+
+    /** What this query lets the search do; see [SearchQueryKind]. */
+    val kind: SearchQueryKind
+        get() = when {
+            hasPositiveTerms -> SearchQueryKind.SEARCHABLE
+            excluded.isNotEmpty() -> SearchQueryKind.EXCLUDED_ONLY
+            else -> SearchQueryKind.EMPTY
+        }
 
     /**
      * Whether an article whose title and body, folded by [normalizeForSearch], are [normalizedTitle] and
@@ -115,6 +126,21 @@ data class SearchQuery(
             excluded.none { it.matchesIn(normalizedTitle) { body } }
     }
 }
+
+/** What the text in the search field lets a search do; each UI shows its own hint for the first two. */
+enum class SearchQueryKind {
+    /** No usable term: blank, or every word shorter than [SEARCH_MIN_TERM_LENGTH]. */
+    EMPTY,
+
+    /** Only excluded terms (`-ads`): there is nothing to look for, so nothing is searched. */
+    EXCLUDED_ONLY,
+
+    /** At least one term to look for. */
+    SEARCHABLE,
+}
+
+/** The [SearchQueryKind] of the search field's text [raw] (parsed with [parseSearchQuery]). */
+fun classifySearchQuery(raw: String): SearchQueryKind = parseSearchQuery(raw).kind
 
 /** The prefix restricting a term to the title. Case-sensitive, so `Title:` stays an ordinary word. */
 private const val SEARCH_TITLE_PREFIX = "title:"

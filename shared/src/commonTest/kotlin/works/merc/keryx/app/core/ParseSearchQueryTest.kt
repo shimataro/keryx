@@ -237,6 +237,20 @@ class SearchNormalizationTest {
     }
 }
 
+class SearchQueryKindTest {
+    @Test
+    fun kindDistinguishesEmptyExcludedOnlyAndSearchable() {
+        assertEquals(SearchQueryKind.EMPTY, classifySearchQuery(""))
+        assertEquals(SearchQueryKind.EMPTY, classifySearchQuery("a b"))
+        assertEquals(SearchQueryKind.EXCLUDED_ONLY, classifySearchQuery("-ads"))
+        assertEquals(SearchQueryKind.EXCLUDED_ONLY, classifySearchQuery("-ads -spam"))
+        assertEquals(SearchQueryKind.SEARCHABLE, classifySearchQuery("ai -ads"))
+        assertFalse(parseSearchQuery("-ads").hasPositiveTerms)
+        assertTrue(parseSearchQuery("-ads").hasTerms)
+        assertTrue(parseSearchQuery("ai").hasPositiveTerms)
+    }
+}
+
 class SearchQueryMatchTest {
     private fun matches(query: String, title: String, body: String = "") =
         parseSearchQuery(query).matches(normalizeForSearch(title), normalizeForSearch(body))

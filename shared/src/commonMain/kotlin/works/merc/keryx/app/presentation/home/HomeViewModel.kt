@@ -36,7 +36,8 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
-import works.merc.keryx.app.core.parseSearchQuery
+import works.merc.keryx.app.core.SearchQueryKind
+import works.merc.keryx.app.core.classifySearchQuery
 import works.merc.keryx.app.core.decodeArticleFilter
 import works.merc.keryx.app.core.encode
 import works.merc.keryx.app.core.toDbFlag
@@ -350,6 +351,12 @@ class HomeViewModel(
     // HomeSearchState for why search is orthogonal to `_filter`.
     private val searchState = HomeSearchState()
     val searchQuery: StateFlow<String> = searchState.query
+
+    /**
+     * What the search field's text lets a search do: nothing usable ([SearchQueryKind.EMPTY]), only exclusions
+     * ([SearchQueryKind.EXCLUDED_ONLY]) or a term to look for. Both UIs choose their hint from it.
+     */
+    val searchQueryKind: StateFlow<SearchQueryKind> = searchState.queryKind
 
     val searchBarVisible: StateFlow<Boolean> = searchState.barVisible
 
@@ -864,7 +871,7 @@ class HomeViewModel(
             articleChangeSignal.debounce(SEARCH_ARTICLE_CHANGE_DEBOUNCE_MS),
         ) { q, f, _, _ -> q to f }
             .map { (q, f) ->
-                SearchSnapshot(q, f, if (!parseSearchQuery(q).hasTerms) emptyList() else articleRepository.search(q, f))
+                SearchSnapshot(q, f, if (classifySearchQuery(q) != SearchQueryKind.SEARCHABLE) emptyList() else articleRepository.search(q, f))
             }
             .flowOn(dispatcher)
             .stateIn(viewModelScope, started, SearchSnapshot("", _filter.value, emptyList()))
@@ -875,7 +882,7 @@ class HomeViewModel(
     // results" between keystrokes (or right after switching filters) before the real results land.
     val searching: StateFlow<Boolean> =
         combine(searchState.query, _filter, _rawSearchResults) { live, filter, snapshot ->
-            parseSearchQuery(live).hasTerms && (live != snapshot.query || filter != snapshot.filter)
+            classifySearchQuery(live) == SearchQueryKind.SEARCHABLE && (live != snapshot.query || filter != snapshot.filter)
         }.stateIn(viewModelScope, started, false)
 
     // _newestFirst is deliberately never consulted here (search order is FtsSearch's own: relevance rank, or
