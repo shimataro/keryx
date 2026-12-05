@@ -296,4 +296,31 @@ class SearchQueryMatchTest {
         assertEquals(listOf(0..1, 1..2), Term("ああ").occurrencesIn("あああ"))
         assertEquals(listOf(4..5), Term("ai").occurrencesIn("mai ai"))
     }
+
+    @Test
+    fun occursInAgreesWithOccurrencesIn() {
+        for ((term, text) in listOf(
+            "ai" to "mail ai",
+            "ai" to "mail",
+            "ai" to "ai",
+            "ああ" to "あああ",
+            "open source" to "reopen source open source",
+            "open source" to "open sourced",
+        )) {
+            val t = Term(term)
+            assertEquals(t.occurrencesIn(text).isNotEmpty(), t.occursIn(text), "$term in $text")
+        }
+    }
+
+    @Test
+    fun lazyBodyIsFoldedOnlyWhenNeeded() {
+        var folded = 0
+        val body = { folded++; "ai body" }
+        assertTrue(parseSearchQuery("ai").matches("ai news", body))
+        assertEquals(0, folded)
+        assertTrue(parseSearchQuery("title:ai -title:xx").matches("ai news", body))
+        assertEquals(0, folded)
+        assertTrue(parseSearchQuery("body").matches("ai news", body))
+        assertEquals(1, folded)
+    }
 }

@@ -18,17 +18,20 @@ data class SearchQuery(
      * @property text The term as typed: a bare word, or a phrase's content without its quotes.
      * @property phrase Whether it was written as a `"quoted phrase"`.
      * @property titleOnly Whether it was written with the `title:` prefix, so only the title is searched.
-     * @property wordBounded Whether it matches only on ASCII word boundaries — true when its folded form is ASCII
-     *   letters and digits only (with single spaces between words, for a phrase); see [isWordBoundedTerm].
      */
     data class Term(
         val text: String,
         val phrase: Boolean = false,
         val titleOnly: Boolean = false,
-        val wordBounded: Boolean = isWordBoundedTerm(normalizeForSearch(text)),
     ) {
         /** [text] folded by [normalizeForSearch], what [matchesIn] and [occurrencesIn] look for. */
         val normalized: String = normalizeForSearch(text)
+
+        /**
+         * Whether this term matches only on ASCII word boundaries — true when its folded form is ASCII letters and
+         * digits only (with single spaces between words, for a phrase); see [isWordBoundedTerm].
+         */
+        val wordBounded: Boolean = isWordBoundedTerm(normalized)
 
         /**
          * Whether this term occurs in an article whose title and body, already folded by [normalizeForSearch],
@@ -36,7 +39,24 @@ data class SearchQuery(
          * matches across the two.
          */
         fun matchesIn(normalizedTitle: String, normalizedBody: String): Boolean =
-            occurrencesIn(normalizedTitle).isNotEmpty() || (!titleOnly && occurrencesIn(normalizedBody).isNotEmpty())
+            matchesIn(normalizedTitle) { normalizedBody }
+
+        /**
+         * Like [matchesIn] with the body given lazily: [normalizedBody] is called only when the title does not
+         * decide it and the term is not [titleOnly], so a title-only query never folds the body at all.
+         */
+        fun matchesIn(normalizedTitle: String, normalizedBody: () -> String): Boolean =
+            occursIn(normalizedTitle) || (!titleOnly && occursIn(normalizedBody()))
+
+        /** Whether this term occurs in [normalizedText] (already folded by [normalizeForSearch]) at all; stops at the first occurrence. */
+        fun occursIn(normalizedText: String): Boolean {
+            var found = false
+            forEachOccurrence(normalizedText) {
+                found = true
+                false
+            }
+            return found
+        }
 
         /**
          * Every occurrence of this term in [normalizedText] (already folded by [normalizeForSearch]), overlapping
@@ -44,19 +64,27 @@ data class SearchQuery(
          * unfolded text too.
          */
         fun occurrencesIn(normalizedText: String): List<IntRange> {
-            if (normalized.isEmpty()) return emptyList()
             val ranges = mutableListOf<IntRange>()
+            forEachOccurrence(normalizedText) {
+                ranges.add(it)
+                true
+            }
+            return ranges
+        }
+
+        /** Calls [visit] with each occurrence in order until it returns false. */
+        private inline fun forEachOccurrence(normalizedText: String, visit: (IntRange) -> Boolean) {
+            if (normalized.isEmpty()) return
             var from = 0
             while (from <= normalizedText.length - normalized.length) {
                 val index = normalizedText.indexOf(normalized, from)
                 if (index < 0) break
                 val end = index + normalized.length
                 if (!wordBounded || (!isAsciiAlnumAt(normalizedText, index - 1) && !isAsciiAlnumAt(normalizedText, end))) {
-                    ranges.add(index until end)
+                    if (!visit(index until end)) return
                 }
                 from = index + 1
             }
-            return ranges
         }
     }
 
@@ -77,10 +105,15 @@ data class SearchQuery(
      * Whether an article whose title and body, folded by [normalizeForSearch], are [normalizedTitle] and
      * [normalizedBody] matches this query.
      */
-    fun matches(normalizedTitle: String, normalizedBody: String): Boolean =
-        groups.isNotEmpty() &&
-            groups.all { group -> group.terms.any { it.matchesIn(normalizedTitle, normalizedBody) } } &&
-            excluded.none { it.matchesIn(normalizedTitle, normalizedBody) }
+    fun matches(normalizedTitle: String, normalizedBody: String): Boolean = matches(normalizedTitle) { normalizedBody }
+
+    /** Like [matches] with the body given lazily: it is folded only if a term that is not `title:` needs it. */
+    fun matches(normalizedTitle: String, normalizedBody: () -> String): Boolean {
+        if (groups.isEmpty()) return false
+        val body by lazy(normalizedBody)
+        return groups.all { group -> group.terms.any { it.matchesIn(normalizedTitle) { body } } } &&
+            excluded.none { it.matchesIn(normalizedTitle) { body } }
+    }
 }
 
 /** The prefix restricting a term to the title. Case-sensitive, so `Title:` stays an ordinary word. */

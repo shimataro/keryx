@@ -9,6 +9,9 @@ import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.insertFeed
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import works.merc.keryx.app.core.parseSearchQuery
 
 /** Inserts an article directly (bypassing the repository); `search_text` is [body] as given. */
 private fun KeryxDatabase.insertArticle(
@@ -255,5 +258,51 @@ class FtsSearchSyntaxTest {
         db.insertArticle("a3", "f1", words.joinToString(" "))
         ftsManagerIndexed(driver)
         assertEquals(listOf("a3"), driver.ids(words.joinToString(" ")))
+    }
+
+    @Test
+    fun wordBoundedTermIsFoundAtEveryPositionAndNotInsideWords() = withDb { driver, db ->
+        db.insertArticle("whole", "f1", "AI")
+        db.insertArticle("start", "f1", "AI news today")
+        db.insertArticle("end", "f1", "Today news AI")
+        db.insertArticle("middle", "f1", "Today AI news")
+        db.insertArticle("punct", "f1", "Rules (AI), again")
+        db.insertArticle("body", "f1", "Other", "nothing but ai.")
+        db.insertArticle("fullwidth", "f1", "Today ＡＩ news")
+        db.insertArticle("fullwidthAround", "f1", "生成ＡＩの規制")
+        db.insertArticle("inside1", "f1", "He said so")
+        db.insertArticle("inside2", "f1", "An email", "plain body")
+        db.insertArticle("inside3", "f1", "MAIL box")
+        ftsManagerIndexed(driver)
+
+        assertEquals(
+            listOf("body", "end", "fullwidth", "fullwidthAround", "middle", "punct", "start", "whole"),
+            driver.ids("AI").sorted(),
+        )
+    }
+
+    @Test
+    fun wordBoundedPhraseMatchesWholeWords() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "About open source today")
+        db.insertArticle("a2", "f1", "An open sourced thing")
+        db.insertArticle("a3", "f1", "Reopen source")
+        db.insertArticle("a4", "f1", "Other", "we love open source.")
+        ftsManagerIndexed(driver)
+
+        assertEquals(listOf("a1", "a4"), driver.ids("\"open source\"").sorted())
+    }
+
+    @Test
+    fun titleOnlyQueryNeverNeedsTheBodyColumn() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "Kotlin news", "ignored body")
+        db.insertArticle("a2", "f1", "Swift news", "Kotlin in the body")
+        ftsManagerIndexed(driver)
+
+        val onlyTitle = parseSearchQuery("title:Kotlin -title:Swift")
+        assertFalse(searchSql(onlyTitle, articleScopeSql(ArticleFilter.All)).sql.contains("a.search_text\nFROM"))
+        assertTrue(searchSql(parseSearchQuery("title:Kotlin Swift"), articleScopeSql(ArticleFilter.All)).sql.contains("a.search_text\nFROM"))
+        assertEquals(listOf("a1"), driver.ids("title:Kotlin -title:Swift"))
+        assertEquals(listOf("a1"), driver.ids("title:Kotlin news"))
+        assertEquals(listOf("a1", "a2"), driver.ids("title:news Kotlin").sorted())
     }
 }
