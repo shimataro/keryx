@@ -371,7 +371,9 @@ Swing's `JPopupMenu`, not the OS's own; see [app-architecture.md](app-architectu
   to HTTPS. The reader keeps the articles either side of the one on screen ready (§9), so their content,
   images and embeds included, is fetched before they are opened, without marking them read.
 - Each cloud provider's token (for Nextcloud, its app password) is stored separately in the platform's
-  secure storage; see "Token Storage" in [sync-architecture.md](sync-architecture.md).
+  secure storage. Where that is unavailable — on Windows/Linux, or an Android device with no usable Keystore — it
+  falls back to a plaintext file in the app's data directory, and the app warns about it (macOS and iOS have no file
+  fallback); see "Token Storage" in [sync-architecture.md](sync-architecture.md).
 
 ## 11. Technology Choices
 
