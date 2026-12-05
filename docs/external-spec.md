@@ -142,8 +142,8 @@ automatically merged (imported) during the initial sync.
   three modes, rather than with a toolbar button of its own. The button wears a filter icon (filled while a mode narrows
   the list) and keeps naming the current mode where it shows text; it does not show the order. The order
   is saved and restored at the next launch, the View menu (desktop and macOS) keeps its own "Toggle Sort
-  Order", and while search results are showing the order items are disabled, since results keep their
-  own ranking.
+  Order", and while search results are showing the order items are disabled, since results are ordered
+  their own way (by relevance or newest first, see below).
 - **Unread mode deliberately does not hide an article the instant it becomes read** (so the list doesn't shift under the reader while reading down it). The read articles kept on screen — all but the one currently selected — go when the user next refreshes (Refresh All or a pull) or syncs by hand, switches to another feed, folder or tag, or chooses Unread from another mode; none of these leaves Unread mode. The View menu's "Hide Read Articles" (desktop and macOS, and on iPad the menu bar of iPadOS 26 and later) does the same on demand, without refreshing; it is disabled whenever there's nothing to hide — no read article other than the one currently selected, or a mode other than Unread. Neither it nor the sort order is a toolbar button: both are rarely needed, and the toolbar's room goes to the actions used more often.
 - **New articles that arrive beyond the current scroll position, toward the list's fresh end (per the
   sort direction), surface as a floating pill** (e.g. "12 new articles"); tapping it jumps to them, and
@@ -165,8 +165,37 @@ automatically merged (imported) during the initial sync.
   user confirms. One shared during first-run Setup waits until Setup is done; one shared while the dialog
   is open replaces what was typed there.
 - Local full-text search with SQLite FTS5, scoped to the currently selected subscription-list item
-  (all feeds, starred, a feed, folder, or tag). Search terms and ranking details are in
-  [db-schema.md](db-schema.md).
+  (all feeds, starred, a feed, folder, or tag), with a small search syntax shared by every UI:
+
+  | Written as | Finds articles that |
+  | --- | --- |
+  | `AI regulation` | contain both (AND) |
+  | `AI OR "machine learning"` | contain either (only upper-case `OR` is an operator) |
+  | `-ads` | do not contain it |
+  | `"large language"` | contain the words in this order (a phrase) |
+  | `title:AI`, `title:"open source"` | contain it in the title |
+
+  - Terms are separated by spaces, half-width or full-width (U+3000).
+  - `OR` joins the terms on either side of it, and those groups are ANDed: `a b OR c` means a AND (b OR c).
+    There are no parentheses. `OR` counts only between two terms that are not excluded; anywhere else —
+    first, last, doubled, or next to a `-term` — it is searched as the word "OR".
+  - An excluded `-term` never joins an `OR` group. A query with no term to find (only `-terms`) searches
+    nothing and asks for a word to search for instead.
+  - A term or phrase made only of ASCII letters and digits matches whole words: `AI` finds "AI" and
+    "生成AI" but not "MAIL" (the characters on either side must not be ASCII letters or digits). Any other
+    term — Japanese, or one with punctuation such as `node.js` — matches anywhere in the text.
+  - Matching ignores case, and full-width ASCII letters, digits and symbols (Ａ–Ｚ, ０–９, ！ … ～) match their
+    half-width forms, including text that mixes the two widths within one term (「ＡI」) in an article's body.
+    Not covered: half-width katakana; and, in titles only, text that mixes the two widths within one term and,
+    for a 2-character term, the case of non-ASCII letters (`É` and `é` are different there) and full-width
+    text that mixes upper and lower case. Right after an update, articles stored by an earlier version can
+    still miss a body term of 3 or more characters written in mixed widths, until the daily search-index
+    maintenance has run (within a day).
+  - Syntax that cannot be read — an unclosed `"`, `title:` with nothing after it, a lone `-` — is searched
+    as the text typed, never reported as an error. A term shorter than 2 characters is ignored.
+  - Only the terms being looked for are highlighted in result titles, never the excluded ones.
+  - Results are ordered by relevance when at least one term of 3 or more characters is not in an `OR` group,
+    otherwise newest first. Implementation details are in [db-schema.md](db-schema.md).
 - Desktop notifications, task tray residence (close minimizes to tray), notification center, and
   unread badge. Background refresh is followed by a cloud sync when connected. On a metered network or under
   Data Saver / Low Data Mode, background sync and refresh follow §4's rule. Android and iOS refresh in the

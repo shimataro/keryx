@@ -28,4 +28,14 @@ class HtmlTextTest {
     fun emptyInputYieldsEmpty() {
         assertEquals("", HtmlText.toPlainText(""))
     }
+
+    @Test
+    fun searchTextIsThePlainTextFoldedForSearch() {
+        assertEquals("ai tool ｶﾅ é", HtmlText.toSearchText("<p>ＡＩ <b>Tool</b> ｶﾅ É</p>"))
+    }
+
+    @Test
+    fun searchTextOfEmptyInputIsEmpty() {
+        assertEquals("", HtmlText.toSearchText(""))
+    }
 }

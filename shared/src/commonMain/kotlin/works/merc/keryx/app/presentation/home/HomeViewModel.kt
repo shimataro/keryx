@@ -36,7 +36,8 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
-import works.merc.keryx.app.core.searchTerms
+import works.merc.keryx.app.core.SearchQueryKind
+import works.merc.keryx.app.core.classifySearchQuery
 import works.merc.keryx.app.core.decodeArticleFilter
 import works.merc.keryx.app.core.encode
 import works.merc.keryx.app.core.toDbFlag
@@ -351,14 +352,20 @@ class HomeViewModel(
     private val searchState = HomeSearchState()
     val searchQuery: StateFlow<String> = searchState.query
 
+    /**
+     * What the search field's text lets a search do: nothing usable ([SearchQueryKind.EMPTY]), only exclusions
+     * ([SearchQueryKind.EXCLUDED_ONLY]) or a term to look for. Both UIs choose their hint from it.
+     */
+    val searchQueryKind: StateFlow<SearchQueryKind> = searchState.queryKind
+
     val searchBarVisible: StateFlow<Boolean> = searchState.barVisible
 
     /** @see HomeSearchState.setBarVisible */
     fun setSearchBarVisible(visible: Boolean) = searchState.setBarVisible(visible)
 
     // Whether the article list is currently showing search results rather than `_filter`'s own
-    // list. Deliberately keyed on the query being non-empty (not on `searchTerms` having any valid
-    // ones) — a single short character still needs to show the "too short" hint instead of the
+    // list. Deliberately keyed on the query being non-empty (not on `parseSearchQuery` finding any usable
+    // term) — a single short character still needs to show the "too short" hint instead of the
     // filter's own list; see ArticleListPane's own 4-state body.
     val searchActive: StateFlow<Boolean> =
         combine(searchState.barVisible, searchState.query) { visible, query -> visible && query.isNotEmpty() }
@@ -864,7 +871,7 @@ class HomeViewModel(
             articleChangeSignal.debounce(SEARCH_ARTICLE_CHANGE_DEBOUNCE_MS),
         ) { q, f, _, _ -> q to f }
             .map { (q, f) ->
-                SearchSnapshot(q, f, if (searchTerms(q).isEmpty()) emptyList() else articleRepository.search(q, f))
+                SearchSnapshot(q, f, if (classifySearchQuery(q) != SearchQueryKind.SEARCHABLE) emptyList() else articleRepository.search(q, f))
             }
             .flowOn(dispatcher)
             .stateIn(viewModelScope, started, SearchSnapshot("", _filter.value, emptyList()))
@@ -875,10 +882,11 @@ class HomeViewModel(
     // results" between keystrokes (or right after switching filters) before the real results land.
     val searching: StateFlow<Boolean> =
         combine(searchState.query, _filter, _rawSearchResults) { live, filter, snapshot ->
-            searchTerms(live).isNotEmpty() && (live != snapshot.query || filter != snapshot.filter)
+            classifySearchQuery(live) == SearchQueryKind.SEARCHABLE && (live != snapshot.query || filter != snapshot.filter)
         }.stateIn(viewModelScope, started, false)
 
-    // _newestFirst is deliberately never consulted here (search order is always relevance-rank).
+    // _newestFirst is deliberately never consulted here (search order is FtsSearch's own: relevance rank, or
+    // newest first for a query with no rankable term).
     // Unlike `articles`, this also never merges pinned-but-absent-from-raw articles back in —
     // a changed query text means a new search, so leaving a pinned article from the previous
     // query stuck in results that no longer match would be surprising.

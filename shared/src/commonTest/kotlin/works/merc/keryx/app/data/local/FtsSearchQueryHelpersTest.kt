@@ -1,6 +1,7 @@
 package works.merc.keryx.app.data.local
 
 import works.merc.keryx.app.core.ArticleFilter
+import works.merc.keryx.app.core.SearchQuery
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -10,6 +11,8 @@ import kotlin.test.assertTrue
  * driver-backed MATCH/LIKE behavior itself is covered by [FtsSearchTest] (desktopTest, needs a
  * real SQLite connection).
  */
+private fun terms(vararg texts: String) = texts.map { SearchQuery.Term(it) }
+
 class FtsSearchQueryHelpersTest {
 
     @Test
@@ -54,23 +57,23 @@ class FtsSearchQueryHelpersTest {
 
     @Test
     fun markTermsReturnsOriginalTextWhenNoTermsGiven() {
-        assertEquals("Hello World", markTerms("Hello World", emptyList()))
+        assertEquals("Hello World", markTerms("Hello World", terms()))
     }
 
     @Test
     fun markTermsReturnsOriginalTextWhenNothingMatches() {
-        assertEquals("Hello World", markTerms("Hello World", listOf("xyz")))
+        assertEquals("Hello World", markTerms("Hello World", terms("xyz")))
     }
 
     @Test
     fun markTermsWrapsACaseInsensitiveMatch() {
-        val marked = markTerms("Hello World", listOf("world"))
+        val marked = markTerms("Hello World", terms("world"))
         assertEquals("Hello " + FtsSearch.MARK_START + "World" + FtsSearch.MARK_END, marked)
     }
 
     @Test
     fun markTermsWrapsEveryNonOverlappingOccurrence() {
-        val marked = markTerms("cat cat cat", listOf("cat"))
+        val marked = markTerms("cat cat cat", terms("cat"))
         val s = FtsSearch.MARK_START
         val e = FtsSearch.MARK_END
         assertEquals("${s}cat$e ${s}cat$e ${s}cat$e", marked)
@@ -78,7 +81,7 @@ class FtsSearchQueryHelpersTest {
 
     @Test
     fun markTermsHandlesMultipleDistinctTerms() {
-        val marked = markTerms("cats and dogs are friends", listOf("cats", "dogs"))
+        val marked = markTerms("cats and dogs are friends", terms("cats", "dogs"))
         val s = FtsSearch.MARK_START
         val e = FtsSearch.MARK_END
         assertEquals("${s}cats$e and ${s}dogs$e are friends", marked)
@@ -86,30 +89,56 @@ class FtsSearchQueryHelpersTest {
 
     @Test
     fun markTermsMergesOverlappingRangesFromDifferentTerms() {
-        // "cats" (long term) and "at" (short term) overlap inside the same word. Naive
-        // START/END emission at raw match boundaries would close the highlight after "at" and
-        // leave the trailing "s" unmarked; the merged range must cover the whole word.
-        val marked = markTerms("cats and dogs", listOf("cats", "at"))
+        // "機械学習" (long term) and "学習" (short term) overlap. Naive START/END emission at raw
+        // match boundaries would close the highlight after "学習" ends early; the merged range must
+        // cover the whole of the longer match.
+        val marked = markTerms("機械学習とは", terms("機械学習", "械学"))
         val s = FtsSearch.MARK_START
         val e = FtsSearch.MARK_END
-        assertEquals("${s}cats$e and dogs", marked)
+        assertEquals("${s}機械学習${e}とは", marked)
     }
 
     @Test
     fun markTermsMergesOverlappingRangesFromSameTerm() {
-        // "aa" occurs at index 0 and index 1 inside "aaa". Advancing by term.length would skip
+        // "ああ" occurs at index 0 and index 1 inside "あああ". Advancing by term.length would skip
         // the second occurrence, leaving only the first two characters highlighted; advancing by
         // one discovers both and the merge logic unions them into the full range.
-        val marked = markTerms("aaa", listOf("aa"))
+        val marked = markTerms("あああ", terms("ああ"))
         val s = FtsSearch.MARK_START
         val e = FtsSearch.MARK_END
-        assertEquals("${s}aaa$e", marked)
+        assertEquals("${s}あああ$e", marked)
     }
 
     @Test
     fun markTermsStrippedOfMarkersRestoresOriginalText() {
         val text = "Kotlin Multiplatform apps"
-        val marked = markTerms(text, listOf("Kotlin", "apps"))
+        val marked = markTerms(text, terms("Kotlin", "apps"))
         assertEquals(text, marked.filter { it != FtsSearch.MARK_START && it != FtsSearch.MARK_END })
+    }
+
+    @Test
+    fun markTermsHonorsWordBoundariesAndWidth() {
+        val s = FtsSearch.MARK_START
+        val e = FtsSearch.MARK_END
+        // "AI" is word-bounded: the "AI" inside "MAIL" is not marked, the full-width "ＡＩ" is.
+        assertEquals("MAIL ${s}ＡＩ$e ${s}ai$e", markTerms("MAIL ＡＩ ai", terms("AI")))
+    }
+
+    @Test
+    fun searchVariantsAddFullwidthFormsOnlyForTermsWithAscii() {
+        assertEquals(listOf("機械学習"), searchVariants("機械学習"))
+        assertEquals(listOf("Ai", "Ａｉ", "ａｉ", "ＡＩ"), searchVariants("Ai"))
+        // A full-width term is asked in its half-width form too.
+        assertEquals(listOf("AI", "ＡＩ", "ａｉ"), searchVariants("ＡＩ"))
+        assertEquals(listOf("AI規制", "ＡＩ規制", "ａｉ規制"), searchVariants("AI規制"))
+    }
+
+    @Test
+    fun ftsExpressionQuotesEveryFormAndAppliesTheTitleFilter() {
+        assertEquals("\"機械学習\"", ftsExpression(SearchQuery.Term("機械学習")))
+        assertEquals(
+            "title : \"a\"\"b\" OR title : \"ａ＂ｂ\" OR title : \"Ａ＂Ｂ\"",
+            ftsExpression(SearchQuery.Term("a\"b", titleOnly = true)),
+        )
     }
 }

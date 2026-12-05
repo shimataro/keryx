@@ -423,9 +423,9 @@ class ArticleRepository(
      */
     internal fun prepareRows(feedId: String, parsed: List<ParsedArticle>): List<PreparedInsert> =
         parsed.map { p ->
-            // search_text is the FTS body target: strip HTML so tag names/attributes don't match.
-            // content/summary keep their raw HTML for reader rendering.
-            val searchText = (p.content ?: p.summary)?.let { HtmlText.toPlainText(it) } ?: ""
+            // search_text is the FTS body target: strip HTML so tag names/attributes don't match, and fold it
+            // for search (HtmlText.toSearchText). content/summary keep their raw HTML for reader rendering.
+            val searchText = (p.content ?: p.summary)?.let { HtmlText.toSearchText(it) } ?: ""
             // The reader (ArticleDetailPane) only ever falls back to summary when content is
             // blank/absent, so summary is pure dead weight — stored and synced for nothing — on any
             // article that already has content. Only persist it where it's actually the value shown.

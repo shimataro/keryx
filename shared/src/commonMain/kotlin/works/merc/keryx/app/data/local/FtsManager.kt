@@ -24,11 +24,14 @@ import works.merc.keryx.app.core.runCatchingUnlessCancelled
  * filled in or changed is listed in `ks_search_pending` (a newly merged one starts with `''`), and
  * [indexMissing] recomputes those rows' `search_text` before it indexes anything.
  *
+ * `search_text` is stored folded for search ([HtmlText.toSearchText]). A row an earlier build wrote
+ * unfolded is recognized by [UNNORMALIZED_SEARCH_TEXT_GLOB] and recomputed by the next [rebuildIndex].
+ *
  * @param beforePendingWrite Test seam: runs after a batch of `ks_search_pending` rows has been read
  * and converted, before that batch's write transaction — so a test can force a concurrent write
  * into exactly that gap.
- * @param toPlainText The HTML → plain-text conversion behind `search_text`; a test seam so a
- * conversion failure can be forced.
+ * @param toSearchText The HTML → `search_text` conversion ([HtmlText.toSearchText] in production); a
+ * test seam so a conversion failure can be forced.
  * @param inlineBodyMaxBytes Longest body column, in bytes, read inline with its pending batch
  * ([INLINE_BODY_MAX_BYTES] in production); a test seam so the chunked path can be reached with a
  * small body.
@@ -38,11 +41,11 @@ import works.merc.keryx.app.core.runCatchingUnlessCancelled
 class FtsManager internal constructor(
     private val driver: SqlDriver,
     private val beforePendingWrite: suspend () -> Unit,
-    private val toPlainText: (String) -> String,
+    private val toSearchText: (String) -> String,
     private val inlineBodyMaxBytes: Long = INLINE_BODY_MAX_BYTES,
     private val pendingBatchMaxBytes: Long = PENDING_BATCH_MAX_BYTES,
 ) {
-    constructor(driver: SqlDriver) : this(driver, beforePendingWrite = {}, toPlainText = HtmlText::toPlainText)
+    constructor(driver: SqlDriver) : this(driver, beforePendingWrite = {}, toSearchText = HtmlText::toSearchText)
 
     /**
      * Opens SQLDelight transactions on [driver]. A raw `BEGIN` would not do: the JVM
@@ -163,7 +166,7 @@ class FtsManager internal constructor(
     private class PendingRow(val rowid: Long, val articleExists: Boolean, val content: ByteArray?, val summary: ByteArray?)
 
     /**
-     * Recomputes `articles.search_text` (`HtmlText.toPlainText` of `content`, else `summary`, else
+     * Recomputes `articles.search_text` ([HtmlText.toSearchText] of `content`, else `summary`, else
      * `''`) for every row in `ks_search_pending`, in batches ([readPendingBatch]: at most
      * [PENDING_BATCH_SIZE] rows and [PENDING_BATCH_MAX_BYTES] body bytes, or one larger row alone), in
      * one pass in rowid order. The pass ends only when no pending row is left after the last one read —
@@ -228,7 +231,7 @@ class FtsManager internal constructor(
 
     private fun plainTextOf(row: PendingRow): String {
         val html = (row.content ?: row.summary ?: return "").decodeToString()
-        return runCatchingUnlessCancelled { toPlainText(html) }.getOrElse { e ->
+        return runCatchingUnlessCancelled { toSearchText(html) }.getOrElse { e ->
             Log.warn(TAG, "search_text conversion failed for article rowid ${row.rowid}; indexing it without body text", e)
             ""
         }
@@ -455,6 +458,12 @@ class FtsManager internal constructor(
      * read-then-write transaction" in `docs/known-issues.md`); to a concurrent search the whole
      * transaction is still one atomic change.
      *
+     * Before all that, every row whose `search_text` an earlier build wrote unfolded
+     * ([UNNORMALIZED_SEARCH_TEXT_GLOB]) is registered in `ks_search_pending`, so the recompute folds it
+     * like any other pending row: the rows written before the upgrade, and any written while an older
+     * build was in use again. Which rows need it is read from the rows themselves, so no marker can fall
+     * out of step with them. The first rebuild after the upgrade therefore recomputes every article once.
+     *
      * Articles waiting for a body (`ks_search_awaiting_body`, see [indexMissing]) are indexed with
      * their title and `''`, and the table is cleared in the same transaction, so an article whose feed
      * item genuinely has no body becomes searchable by its title within a day. If a body still arrives
@@ -462,6 +471,11 @@ class FtsManager internal constructor(
      * search tokens are not replaced when its text changes" in `docs/known-issues.md`.
      */
     suspend fun rebuildIndex(): Unit = indexWriteMutex.withLock {
+        driver.execute(
+            null,
+            "INSERT OR IGNORE INTO ks_search_pending(rowid) SELECT rowid FROM articles WHERE search_text GLOB '$UNNORMALIZED_SEARCH_TEXT_GLOB';",
+            0,
+        )
         recomputePendingSearchText()
         transacter.transaction {
             driver.execute(null, "INSERT INTO articles_fts(articles_fts) VALUES('rebuild');", 0)
@@ -482,6 +496,15 @@ class FtsManager internal constructor(
 
     internal companion object {
         private const val TAG = "FtsManager"
+
+        /**
+         * A `GLOB` pattern (no characters to escape, so it is spliced into SQL as a literal) that holds for a
+         * `search_text` not folded by [HtmlText.toSearchText]: one with an ASCII upper-case letter or a full-width
+         * ASCII character (U+FF01–U+FF5E), neither of which [works.merc.keryx.app.core.normalizeForSearch] leaves.
+         * Only an earlier build writes such a value. The search keeps such a row a candidate whatever its body says
+         * (`FtsSearch`), and [rebuildIndex] recomputes it.
+         */
+        const val UNNORMALIZED_SEARCH_TEXT_GLOB = "*[A-Z\uFF01-\uFF5E]*"
 
         /** Most pending rows read, converted and written per transaction by [recomputePendingSearchText]. */
         private const val PENDING_BATCH_SIZE = 200

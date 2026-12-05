@@ -350,6 +350,7 @@ struct ArticleListView: View {
         case blank
         case noFeeds
         case searchTooShort
+        case searchExcludedOnly
         case noSearchResults
         case noArticles
         case searchResults
@@ -362,12 +363,12 @@ struct ArticleListView: View {
         if home.listBody == .pending { return .blank }
         if home.listBody == .noFeeds { return .noFeeds }
         if home.searchActive {
-            // A query with no 2+-character word (`searchTerms`, shared with the trigram/`LIKE` split
-            // `FtsSearch` makes — resolved once per query change as `searchQueryHasTerms`) is "too
-            // short"; an in-flight search with nothing yet shows nothing at all, rather than flashing
+            // A query with no 2+-character term is "too short" and one of excluded terms only is "excluded
+            // only" (`HomeViewModel.searchQueryKind`, shared with Compose); an in-flight search with nothing yet shows nothing at all, rather than flashing
             // "no results" between keystrokes; only a *settled* empty result set is "no results".
             // Mirrors Compose's own `emptyContent` `when` in `ArticleListPane.kt`.
-            if !home.searchQueryHasTerms { return .searchTooShort }
+            if home.searchQueryKind == .empty { return .searchTooShort }
+            if home.searchQueryKind == .excludedOnly { return .searchExcludedOnly }
             if home.searching && !home.hasSearchResults { return .blank }
             return home.hasSearchResults ? .searchResults : .noSearchResults
         }
@@ -398,6 +399,11 @@ struct ArticleListView: View {
         case .searchTooShort:
             ContentUnavailableView(
                 L("home_search_too_short"),
+                systemImage: "magnifyingglass"
+            )
+        case .searchExcludedOnly:
+            ContentUnavailableView(
+                L("home_search_excluded_only"),
                 systemImage: "magnifyingglass"
             )
         case .noSearchResults:
@@ -606,7 +612,7 @@ struct ArticleListView: View {
             bodyIsContent: home.listBody == .content,
             rowCount: displayedRows.count,
             searchActive: home.searchActive,
-            searchShowsList: home.searchQueryHasTerms && home.hasSearchResults
+            searchShowsList: home.searchQueryKind == .searchable && home.hasSearchResults
         )
     }
 

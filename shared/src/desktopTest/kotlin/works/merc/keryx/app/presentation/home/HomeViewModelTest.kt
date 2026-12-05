@@ -32,6 +32,7 @@ import works.merc.keryx.app.InMemoryFaviconMissStore
 import works.merc.keryx.app.core.ARTICLE_CONTENT_CACHE_LIMIT
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
+import works.merc.keryx.app.core.SearchQueryKind
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.DiscoveredFeedLink
@@ -5254,10 +5255,35 @@ class HomeViewModelTest {
         assertEquals(listOf("a1"), vm.searchResults.value.map { it.article.id })
 
         // Too-short (1-character) query has no usable terms, so it's not "searching" (shows the
-        // too-short hint) — SEARCH_MIN_TERM_LENGTH is 2, so "a" alone is dropped by searchTerms.
+        // too-short hint) — SEARCH_MIN_TERM_LENGTH is 2, so "a" alone is dropped by parseSearchQuery.
         vm.setSearchQuery("a")
         testScheduler.advanceUntilIdle()
         assertFalse(vm.searching.value)
+    }
+
+    @Test
+    fun excludedOnlyQueryIsActiveButSearchesNothing() = runTest {
+        db.insertFeed("f1")
+        db.insertArticle("a1", "f1", title = "Kotlin One", content = "kotlin content")
+        ftsManagerIndexed(driver)
+        val vm = newViewModel()
+        subscribeAll(vm)
+        vm.setSearchBarVisible(true)
+
+        vm.setSearchQuery("-ads")
+        testScheduler.advanceUntilIdle()
+        assertTrue(vm.searchActive.value)
+        assertFalse(vm.searching.value)
+        assertTrue(vm.searchResults.value.isEmpty())
+        assertEquals(SearchQueryKind.EXCLUDED_ONLY, vm.searchQueryKind.value)
+
+        vm.setSearchQuery("Kotlin -ads")
+        advanceForSearchDebounce()
+        assertEquals(SearchQueryKind.SEARCHABLE, vm.searchQueryKind.value)
+        assertEquals(listOf("a1"), vm.searchResults.value.map { it.article.id })
+
+        vm.setSearchQuery("a")
+        assertEquals(SearchQueryKind.EMPTY, vm.searchQueryKind.value)
     }
 
     @Test

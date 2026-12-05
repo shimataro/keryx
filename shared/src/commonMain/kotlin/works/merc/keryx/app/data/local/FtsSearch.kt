@@ -2,11 +2,15 @@ package works.merc.keryx.app.data.local
 
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
-import app.cash.sqldelight.db.SqlPreparedStatement
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.SEARCH_FALLBACK_RESULT_LIMIT
+import works.merc.keryx.app.core.PRINTABLE_ASCII_NO_SPACE
+import works.merc.keryx.app.core.SearchQuery
 import works.merc.keryx.app.core.TRIGRAM_MIN_TERM_LENGTH
-import works.merc.keryx.app.core.searchTerms
+import works.merc.keryx.app.core.normalizeForSearch
+import works.merc.keryx.app.core.parseSearchQuery
+import works.merc.keryx.app.core.toFullwidthAscii
+import works.merc.keryx.app.core.toHalfwidthAscii
 
 /**
  * A single full-text search hit: the matching article id plus its title with the matched terms
@@ -72,155 +76,75 @@ internal fun articleScopeSql(scope: ArticleFilter): ArticleScopeSql = when (scop
 }
 
 /**
- * Runs full-text search and returns matching active articles with matched title terms marked for
- * highlighting.
+ * Runs a search written in the search syntax ([parseSearchQuery]) and returns the matching visible articles, with
+ * the query's positive terms marked in their titles for highlighting.
  *
- * Terms at or above [TRIGRAM_MIN_TERM_LENGTH] are matched via the `articles_fts` trigram index
- * (rank-ordered); shorter terms (`searchTerms` already dropped anything below
- * [works.merc.keryx.app.core.SEARCH_MIN_TERM_LENGTH]) can't be matched by trigrams at all — the
- * tokenizer produces no tokens under 3 characters — so they're applied as an additional `LIKE`
- * filter instead. A query made up entirely of short terms has no FTS query to rank by, so it
- * falls back to a plain `LIKE` scan over `articles`, ordered by recency and capped at
- * [SEARCH_FALLBACK_RESULT_LIMIT] — applied *within* the scope, not before it, so a narrow scope
- * (e.g. a single feed) isn't starved by an unrelated feed's hits filling the cap first.
+ * SQL only narrows the articles down to a superset of the matches; Kotlin then decides each candidate exactly with
+ * [SearchQuery.matches] on its title and `search_text` folded by [normalizeForSearch]. Each term is asked of SQL as a
+ * substring:
  *
- * Highlighting is done in Kotlin (not via FTS5's `highlight()`) so that short (LIKE-only) terms get
- * marked the same way as trigram-matched ones — `highlight()` only knows about the FTS5 query, so
- * it can't see terms that were applied as a bolt-on `LIKE` filter.
+ * - a term at or above [TRIGRAM_MIN_TERM_LENGTH] through the `articles_fts` trigram index, in every width form a match
+ *   could take ([searchVariants]), each form quoted as an FTS5 string (a `title:` term behind the `title` column
+ *   filter), so nothing the user typed is ever read as FTS5 syntax;
+ * - a shorter one (the parser already dropped anything below [works.merc.keryx.app.core.SEARCH_MIN_TERM_LENGTH]), which the trigram tokenizer
+ *   cannot index at all, through an escaped `LIKE`: on `title` in every width form, and on `search_text` in the
+ *   folded form ([shortTermPredicate]).
+ *
+ * `search_text` is stored folded ([works.merc.keryx.app.core.HtmlText.toSearchText]) while the title is stored as the
+ * feed wrote it, so the predicates on the body ask for the folded term alone; a row an earlier build stored unfolded
+ * stays a candidate until the daily rebuild folds it ([FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB]).
+ *
+ * A word-bounded term (`AI`) is narrowed to word boundaries ([boundaryPredicate]), so `MAIL` alone does not make an article a candidate. An excluded
+ * term is excluded in SQL only when it is not word-bounded — excluding `AI` as a substring would also drop an
+ * article that only says `MAIL` — and only through `LIKE` on the live columns, never through the index: the index
+ * can still hold a row's earlier text until the daily rebuild, so excluding through it could drop an article that
+ * no longer contains the term. A match through `LIKE` always survives Kotlin's check, so SQL never excludes too much.
+ *
+ * Ordering: when the query has AND terms long enough for the index (a group of one positive term), results follow
+ * the FTS5 relevance rank of those terms, joined on their `MATCH`. Otherwise they are newest first. A query whose
+ * positive terms are all shorter than [TRIGRAM_MIN_TERM_LENGTH] scans `articles` without the index, so it stops at
+ * [SEARCH_FALLBACK_RESULT_LIMIT] matches — counted after Kotlin's check, and within the scope, so a narrow scope (a
+ * single feed) is not starved by another feed's hits. The cursor is read only that far.
+ *
+ * Highlighting is done in Kotlin (not via FTS5's `highlight()`), with the same folding and word boundaries as the
+ * match itself.
  */
 class FtsSearch(private val driver: SqlDriver) {
 
     /**
-     * Searches articles using all terms in the query and returns matching active articles, with
-     * matched title terms marked for highlighting.
+     * Searches articles with [rawQuery] and returns the matching visible articles, with the query's positive terms
+     * marked in their titles.
      *
-     * @param rawQuery The user-entered search query.
+     * @param rawQuery The user-entered search query, in the search syntax ([parseSearchQuery]).
      * @param scope Restricts results to the same row set [scope] would show as an ordinary
      *   (non-search) article-list filter — see [articleScopeSql].
-     * @return The matching article identifiers and marked titles.
+     * @return The matching article identifiers and marked titles; empty for a query with no positive term.
      */
     fun search(rawQuery: String, scope: ArticleFilter): List<FtsHit> {
-        val terms = searchTerms(rawQuery)
-        if (terms.isEmpty()) return emptyList()
-        val (longTerms, shortTerms) = terms.partition { it.length >= TRIGRAM_MIN_TERM_LENGTH }
-        val scopeSql = articleScopeSql(scope)
-        return if (longTerms.isEmpty()) {
-            searchByLikeOnly(shortTerms, scopeSql)
-        } else {
-            searchByFts(longTerms, shortTerms, scopeSql)
-        }
-    }
-
-    /**
-     * FTS path: at least one term is long enough for the trigram index. Any short terms are ANDed
-     * in as an extra `LIKE` filter over the FTS-matched candidates (cheap, since MATCH already
-     * narrowed the row set). Order is always FTS5 relevance rank, matching the FTS-only case exactly
-     * when there are no short terms.
-     */
-    private fun searchByFts(longTerms: List<String>, shortTerms: List<String>, scope: ArticleScopeSql): List<FtsHit> {
-        // Each long term is wrapped as its own quoted FTS5 string so arbitrary user input (quotes,
-        // operators like AND/OR/-/*, punctuation) is treated as literal text and can't produce a
-        // MATCH syntax error. Embedded quotes are escaped. Order-independent (not a phrase search).
-        val matchArg = longTerms.joinToString(" AND ") { "\"" + it.replace("\"", "\"\"") + "\"" }
-        val likeClause = likeAndClause(shortTerms)
-        val sql = buildString {
-            append(
-                """
-                SELECT a.id, a.title
-                FROM articles a
-                INNER JOIN articles_fts ON articles_fts.rowid = a.rowid
-                WHERE articles_fts MATCH ?
-                  AND ${articleVisibleSql("a")}
-                """.trimIndent(),
-            )
-            if (likeClause != null) append("\n  AND ").append(likeClause)
-            append("\n  AND ").append(scope.clause)
-            append("\nORDER BY articles_fts.rank;")
-        }
-        val allTerms = longTerms + shortTerms
+        val query = parseSearchQuery(rawQuery)
+        if (query.groups.isEmpty()) return emptyList()
+        val sql = searchSql(query, articleScopeSql(scope))
+        val positiveTerms = query.positiveTerms
+        val limit = if (positiveTerms.all { !it.usesTrigramIndex }) SEARCH_FALLBACK_RESULT_LIMIT else Int.MAX_VALUE
         val hits = mutableListOf<FtsHit>()
         driver.executeQuery(
             identifier = null,
-            sql = sql,
+            sql = sql.sql,
             mapper = { cursor ->
-                while (cursor.next().value) {
+                while (hits.size < limit && cursor.next().value) {
                     val id = cursor.getString(0) ?: continue
                     val title = cursor.getString(1).orEmpty()
-                    hits.add(FtsHit(id = id, titleMarked = markTerms(title, allTerms)))
+                    // The body is read and folded only when a term that is not `title:` needs it.
+                    if (query.matches(normalizeForSearch(title)) { normalizeForSearch(cursor.getString(2).orEmpty()) }) {
+                        hits.add(FtsHit(id = id, titleMarked = markTerms(title, positiveTerms)))
+                    }
                 }
                 QueryResult.Unit
             },
-            parameters = 1 + shortTerms.size * 2 + scope.args.size,
-            binders = {
-                bindString(0, matchArg)
-                bindLikeTerms(shortTerms, startIndex = 1)
-                bindScopeArgs(scope, startIndex = 1 + shortTerms.size * 2)
-            },
+            parameters = sql.args.size,
+            binders = { sql.args.forEachIndexed { index, arg -> bindString(index, arg) } },
         )
         return hits
-    }
-
-    /**
-     * Fallback path: every term is too short for the trigram index. Scans `articles` directly with
-     * `LIKE`, ordered by recency (no FTS rank is available) and capped at
-     * [SEARCH_FALLBACK_RESULT_LIMIT] so a common short term can't stream unbounded results into the
-     * UI. Mirrors [searchByFts]'s visibility filter ([articleVisibleSql]) exactly (no `feeds` join either,
-     * matching the FTS path's existing scope).
-     */
-    private fun searchByLikeOnly(shortTerms: List<String>, scope: ArticleScopeSql): List<FtsHit> {
-        val likeClause = requireNotNull(likeAndClause(shortTerms)) { "searchByLikeOnly requires at least one term" }
-        val sql = """
-            SELECT a.id, a.title
-            FROM articles a
-            WHERE ${articleVisibleSql("a")}
-              AND $likeClause
-              AND ${scope.clause}
-            ORDER BY a.published_at DESC, a.created_at DESC, a.id DESC
-            LIMIT $SEARCH_FALLBACK_RESULT_LIMIT;
-        """.trimIndent()
-        val hits = mutableListOf<FtsHit>()
-        driver.executeQuery(
-            identifier = null,
-            sql = sql,
-            mapper = { cursor ->
-                while (cursor.next().value) {
-                    val id = cursor.getString(0) ?: continue
-                    val title = cursor.getString(1).orEmpty()
-                    hits.add(FtsHit(id = id, titleMarked = markTerms(title, shortTerms)))
-                }
-                QueryResult.Unit
-            },
-            parameters = shortTerms.size * 2 + scope.args.size,
-            binders = {
-                bindLikeTerms(shortTerms, startIndex = 0)
-                bindScopeArgs(scope, startIndex = shortTerms.size * 2)
-            },
-        )
-        return hits
-    }
-
-    /** `(a.title LIKE ? ESCAPE '\\' OR a.search_text LIKE ? ESCAPE '\\') AND ...`, one clause per term, ANDed. Null when [terms] is empty. */
-    private fun likeAndClause(terms: List<String>): String? {
-        if (terms.isEmpty()) return null
-        return terms.joinToString(" AND ") { "(a.title LIKE ? ESCAPE '\\' OR a.search_text LIKE ? ESCAPE '\\')" }
-    }
-
-    /** Binds two `%pattern%` parameters (title, search_text) per term, starting at [startIndex]. */
-    private fun SqlPreparedStatement.bindLikeTerms(terms: List<String>, startIndex: Int) {
-        var index = startIndex
-        for (term in terms) {
-            val pattern = "%" + escapeLikePattern(term) + "%"
-            bindString(index++, pattern)
-            bindString(index++, pattern)
-        }
-    }
-
-    /** Binds [scope]'s own args (0 or 1 of them), starting at [startIndex]. */
-    private fun SqlPreparedStatement.bindScopeArgs(scope: ArticleScopeSql, startIndex: Int) {
-        var index = startIndex
-        for (arg in scope.args) {
-            bindString(index++, arg)
-        }
     }
 
     companion object {
@@ -232,33 +156,213 @@ class FtsSearch(private val driver: SqlDriver) {
     }
 }
 
+/** SQL text (a query from [searchSql], or a predicate fragment) and the values its `?` placeholders bind, in order. */
+internal data class SearchSql(val sql: String, val args: List<String>)
+
+/**
+ * The most values [searchSql] binds. Well under 999, the lowest bound-parameter limit an SQLite build has had, and
+ * low enough that the `OR` chains the predicates form stay far from SQLite's expression depth limit (1000). A group or
+ * exclusion that would go over it is left out of the SQL — the candidates stay a superset — and Kotlin still checks
+ * it.
+ */
+internal const val SEARCH_MAX_BOUND_PARAMETERS = 500
+
+/**
+ * The most terms [searchSql] puts into the ranking `MATCH`, keeping it far from FTS5's own expression depth limit
+ * (256). Further AND terms are asked as predicates of their own instead, which ranks by the first ones only.
+ */
+internal const val SEARCH_MAX_RANK_TERMS = 64
+
+/** Whether [this] term is long enough for the trigram index, rather than the `LIKE` fallback. */
+internal val SearchQuery.Term.usesTrigramIndex: Boolean get() = text.length >= TRIGRAM_MIN_TERM_LENGTH
+
+/**
+ * Builds the SQL that selects `id`, `title` and `search_text` of every visible article in [scope] that could match
+ * [query] — a superset of the matches, which [FtsSearch] then checks in Kotlin — in result order. See [FtsSearch] for
+ * how each term is asked.
+ */
+internal fun searchSql(query: SearchQuery, scope: ArticleScopeSql): SearchSql {
+    val rankGroups = query.groups.indices
+        .filter { query.groups[it].terms.singleOrNull()?.usesTrigramIndex == true }
+        .take(SEARCH_MAX_RANK_TERMS)
+        .toSet()
+    val ranked = rankGroups.isNotEmpty()
+    val args = mutableListOf<String>()
+    val predicates = mutableListOf<String>()
+    if (ranked) {
+        args.add(rankGroups.joinToString(" AND ") { "(" + ftsExpression(query.groups[it].terms.single()) + ")" })
+    }
+    args.addAll(scope.args)
+    fun addIfRoom(predicate: String, predicateArgs: List<String>) {
+        if (args.size + predicateArgs.size > SEARCH_MAX_BOUND_PARAMETERS) return
+        predicates.add(predicate)
+        args.addAll(predicateArgs)
+    }
+    query.groups.forEachIndexed { index, group ->
+        if (index in rankGroups) {
+            // The index only says the term occurs somewhere in the article; a word-bounded one must also stand alone.
+            val term = group.terms.single()
+            if (term.wordBounded) {
+                val boundary = boundaryPredicate(term)
+                addIfRoom(boundary.sql, boundary.args)
+            }
+            return@forEachIndexed
+        }
+        val parts = group.terms.map { termPredicate(it) }
+        addIfRoom(parts.joinToString(" OR ", "(", ")") { it.sql }, parts.flatMap { it.args })
+    }
+    for (term in query.excluded) {
+        if (term.wordBounded) continue
+        val like = likePredicate(term)
+        addIfRoom("NOT ${like.sql}", like.args)
+    }
+    // Kotlin reads the body only for a term that is not `title:`, so a query of `title:` terms alone does not select it.
+    val needsBody = (query.positiveTerms + query.excluded).any { !it.titleOnly }
+    val sql = buildString {
+        append(if (needsBody) "SELECT a.id, a.title, a.search_text\nFROM articles a\n" else "SELECT a.id, a.title, '' AS search_text\nFROM articles a\n")
+        if (ranked) append("INNER JOIN articles_fts ON articles_fts.rowid = a.rowid\n")
+        append("WHERE ")
+        if (ranked) append("articles_fts MATCH ?\n  AND ")
+        append(articleVisibleSql("a"))
+        append("\n  AND ").append(scope.clause)
+        for (predicate in predicates) append("\n  AND ").append(predicate)
+        append(if (ranked) "\nORDER BY articles_fts.rank;" else "\nORDER BY a.published_at DESC, a.created_at DESC, a.id DESC;")
+    }
+    return SearchSql(sql, args)
+}
+
+/**
+ * One term as a predicate on `a` and the values it binds: through the trigram index when long enough, else `LIKE`. A
+ * word-bounded term is narrowed further by [boundaryPredicate], so `AI` does not pull in every `said` and `MAIL`.
+ */
+private fun termPredicate(term: SearchQuery.Term): SearchSql = when {
+    !term.usesTrigramIndex -> if (term.wordBounded) boundaryPredicate(term) else shortTermPredicate(term)
+    !term.wordBounded -> SearchSql("a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)", listOf(ftsExpression(term)))
+    else -> {
+        val boundary = boundaryPredicate(term)
+        SearchSql(
+            "(a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?) AND ${boundary.sql})",
+            listOf(ftsExpression(term)) + boundary.args,
+        )
+    }
+}
+
+/**
+ * The predicate that keeps a row whose `search_text` an earlier build stored unfolded
+ * ([FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB]) a candidate whatever its body says: the predicates on the body ask for
+ * the folded term alone, which such a row may not spell. The daily rebuild folds it.
+ */
+private const val UNNORMALIZED_BODY_SQL = "a.search_text GLOB '${FtsManager.UNNORMALIZED_SEARCH_TEXT_GLOB}'"
+
+/**
+ * For a word-bounded [term] (ASCII letters, digits and single spaces only), a predicate that holds for every article
+ * Kotlin could accept it in: the column is the term, starts with it, ends with it or holds it, each time with a
+ * character that is not an ASCII letter or digit next to it (`GLOB`, whose patterns the term's metacharacter-free text
+ * keeps literal).
+ *
+ * - The title is stored as the feed wrote it, so it is lower-cased first, and a title holding a full-width ASCII
+ *   letter or digit stays a candidate: it may spell the term in full-width form, in any case mix, which the
+ *   half-width patterns cannot see. A full-width neighbour that is a letter or digit counts as a boundary here though
+ *   Kotlin folds it into one; that only keeps more candidates, never fewer. Full-width punctuation alone needs no
+ *   such fallback, since it folds into ASCII punctuation, which the patterns already take as a boundary.
+ * - `search_text` is stored folded ([works.merc.keryx.app.core.HtmlText.toSearchText]), so the patterns are exact on
+ *   it as it is; only a row an earlier build stored unfolded is kept regardless ([UNNORMALIZED_BODY_SQL]).
+ */
+private fun boundaryPredicate(term: SearchQuery.Term): SearchSql {
+    val t = term.normalized
+    fun patterns(column: String) =
+        "$column = ? OR $column GLOB ? OR $column GLOB ? OR $column GLOB ?" to listOf(t, "$t[^a-z0-9]*", "*[^a-z0-9]$t", "*[^a-z0-9]$t[^a-z0-9]*")
+    val (titleSql, titleArgs) = patterns("lower(a.title)")
+    val clauses = mutableListOf(titleSql, "a.title GLOB '$FULLWIDTH_ALNUM_GLOB'")
+    val args = titleArgs.toMutableList()
+    if (!term.titleOnly) {
+        val (bodySql, bodyArgs) = patterns("a.search_text")
+        clauses += bodySql
+        clauses += UNNORMALIZED_BODY_SQL
+        args += bodyArgs
+    }
+    return SearchSql(clauses.joinToString(" OR ", "(", ")"), args)
+}
+
+/** A `GLOB` pattern holding for text with a full-width ASCII letter or digit (Ａ–Ｚ, ａ–ｚ, ０–９). */
+private const val FULLWIDTH_ALNUM_GLOB = "*[\uFF21-\uFF3A\uFF41-\uFF5A\uFF10-\uFF19]*"
+
+/**
+ * A short (below [TRIGRAM_MIN_TERM_LENGTH]) positive [term] that is not word-bounded, as escaped `LIKE`s: on `a.title`
+ * in every [searchVariants] form, since the title is stored as the feed wrote it; and, unless it is a `title:` term, on
+ * `a.search_text` in the folded form, which is how the body is stored
+ * ([works.merc.keryx.app.core.HtmlText.toSearchText]). A row an earlier build stored unfolded stays a candidate
+ * ([UNNORMALIZED_BODY_SQL]), and the body is also asked for the term with only its width folded, as typed: the
+ * unfolded-row check sees ASCII capitals and full-width ASCII only, so a row whose only unfolded characters are other
+ * capitals (Cyrillic, say) still matches the case typed, as it did before `search_text` was folded.
+ */
+private fun shortTermPredicate(term: SearchQuery.Term): SearchSql {
+    val title = likeOn(listOf("a.title"), searchVariants(term.text))
+    if (term.titleOnly) return title
+    val body = likeOn(listOf("a.search_text"), listOf(term.normalized, term.text.map(::toHalfwidthAscii).joinToString("")).distinct())
+    return SearchSql("(${title.sql} OR ${body.sql} OR $UNNORMALIZED_BODY_SQL)", title.args + body.args)
+}
+
+/**
+ * [term] as an FTS5 query: each of its [searchVariants] as a quoted FTS5 string (embedded quotes doubled), ORed, each
+ * behind the `title` column filter for a `title:` term. Quoting keeps every character literal — `OR`, `-`, `*`,
+ * `:` and quotes the user typed are never FTS5 syntax — and the trigram tokenizer matches a quoted string as a
+ * case-insensitive substring.
+ */
+internal fun ftsExpression(term: SearchQuery.Term): String =
+    searchVariants(term.text).joinToString(" OR ") { variant ->
+        val quoted = "\"" + variant.replace("\"", "\"\"") + "\""
+        if (term.titleOnly) "title : $quoted" else quoted
+    }
+
+/**
+ * [term] as escaped `LIKE` patterns on `a.title` (and `a.search_text`, unless it is a `title:` term), one per column
+ * and [searchVariants] form, ORed and parenthesized, plus the values they bind in placeholder order. Used to exclude a
+ * term: a row matching any form contains the term to Kotlin too, folded `search_text` or not, so excluding it in SQL
+ * never drops a row Kotlin would keep.
+ */
+private fun likePredicate(term: SearchQuery.Term): SearchSql =
+    likeOn(if (term.titleOnly) listOf("a.title") else listOf("a.title", "a.search_text"), searchVariants(term.text))
+
+/** Escaped `LIKE` patterns for each of [forms] on each of [columns], ORed and parenthesized, plus the values they bind. */
+private fun likeOn(columns: List<String>, forms: List<String>): SearchSql {
+    val clause = forms.flatMap { columns.map { column -> "$column LIKE ? ESCAPE '\\'" } }.joinToString(" OR ", "(", ")")
+    val args = forms.flatMap { form -> columns.map { "%" + escapeLikePattern(form) + "%" } }
+    return SearchSql(clause, args)
+}
+
+/**
+ * The forms of [text] SQL is asked for, so that its full-width counterpart is found as well: [text] with full-width
+ * ASCII made half-width, and — when it holds any printable ASCII — that form made full-width as typed, in lower case
+ * and in upper case (only ASCII letters change case). `LIKE` folds the case of ASCII letters only, so a 2-character
+ * term finds full-width text written all in one case. In a title — `search_text` is stored folded, so its predicates
+ * need only the folded form — text that mixes widths within one term, or mixed-case full-width text under `LIKE`, is
+ * not found; that is a documented limitation.
+ */
+internal fun searchVariants(text: String): List<String> {
+    val half = text.map(::toHalfwidthAscii).joinToString("")
+    if (half.none { it in PRINTABLE_ASCII_NO_SPACE }) return listOf(half)
+    fun fullwidth(caseOf: (Char) -> Char) = half.map { toFullwidthAscii(if (it in PRINTABLE_ASCII_NO_SPACE) caseOf(it) else it) }.joinToString("")
+    return listOf(half, fullwidth { it }, fullwidth { it.lowercaseChar() }, fullwidth { it.uppercaseChar() }).distinct()
+}
+
 /** Escapes `\`, `%`, and `_` with a leading `\` so [term] is safe inside a `LIKE ... ESCAPE '\\'` pattern. */
 internal fun escapeLikePattern(term: String): String =
     term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 /**
- * Wraps every case-insensitive occurrence of any of [terms] in [text] with [FtsSearch.MARK_START]/
- * [FtsSearch.MARK_END]. Overlapping matches (e.g. a long term and a short term that occurs inside
- * it) are merged into their union before markers are inserted — the consumer
- * ([works.merc.keryx.app.ui.home.markedToAnnotatedString]) is a flat toggle, not a stack, so emitting
- * raw overlapping START/END pairs would close the highlight early partway through a longer match.
- * Adjacent (non-overlapping) matches are left as separate marked spans, same as FTS5's own
- * `highlight()` did.
+ * Wraps every occurrence of any of [terms] in [text] with [FtsSearch.MARK_START]/[FtsSearch.MARK_END], found the way
+ * the search matches them ([SearchQuery.Term.occurrencesIn]: case- and width-insensitive, word-bounded where the term
+ * is). Callers pass the query's positive terms only, so an excluded term is never highlighted. Overlapping matches
+ * (e.g. a long term and a short term that occurs inside it) are merged into their union before markers are inserted —
+ * the consumer ([works.merc.keryx.app.ui.home.markedToAnnotatedString]) is a flat toggle, not a stack, so emitting
+ * raw overlapping START/END pairs would close the highlight early partway through a longer match. Adjacent
+ * (non-overlapping) matches are left as separate marked spans, same as FTS5's own `highlight()` did.
  */
-internal fun markTerms(text: String, terms: List<String>): String {
-    val ranges = mutableListOf<IntRange>()
-    for (term in terms) {
-        if (term.isEmpty()) continue
-        var from = 0
-        while (from <= text.length) {
-            val index = text.indexOf(term, from, ignoreCase = true)
-            if (index < 0) break
-            ranges.add(index until (index + term.length))
-            from = index + 1
-        }
-    }
+internal fun markTerms(text: String, terms: List<SearchQuery.Term>): String {
+    val normalized = normalizeForSearch(text)
+    val ranges = terms.flatMapTo(mutableListOf()) { it.occurrencesIn(normalized) }
     if (ranges.isEmpty()) return text
-
     ranges.sortBy { it.first }
     val merged = mutableListOf<IntRange>()
     for (range in ranges) {
