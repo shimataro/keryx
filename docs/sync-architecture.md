@@ -1105,7 +1105,7 @@ Index maintenance is two-tier:
   cleared in the same transaction, since `'rebuild'` has just indexed those articles too. Once it has committed,
   `articles` listeners are notified, so a search on screen re-runs against the rebuilt index. The transaction is atomic and
   starts with a write (readers see only before or after), and searches wait on `busy_timeout`, so running searches
-  do not regress to zero results either — as long as the rebuild releases its write lock within `busy_timeout`. The
+  do not regress to zero results — as long as the rebuild releases its write lock within `busy_timeout`. The
   database runs in rollback-journal mode, so a search that waits longer fails with `SQLITE_BUSY`, and
   `ArticleRepository.search` then returns no results (its documented best-effort fallback, see
   [error-design.md](error-design.md)).

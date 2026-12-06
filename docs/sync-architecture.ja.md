@@ -1128,7 +1128,7 @@ ATTACH する前に、Apple の `migrateCloudIfOlder` は古いクラウドフ�
   `indexMissing()` が再計算して索引する。`'rebuild'` はそれらの記事も索引したばかりなので、`ks_search_awaiting_body` も
   同じトランザクションの中で空にする。コミット後に `articles` のリスナーへ通知するので、表示中の検索は再構築後の索引で
   やり直される。トランザクションは原子的で書き込みから始まり（読み手は再構築前後どちらかを
-  見るだけ）、検索は `busy_timeout` で待つため、実行中の検索も 0 件にならない——ただし再構築が `busy_timeout` 以内に
+  見るだけ）、検索は `busy_timeout` で待つため、実行中の検索が 0 件になることはない——ただし再構築が `busy_timeout` 以内に
   書き込みロックを手放す場合に限る。データベースは rollback journal モードで動くので、それより長く待った検索は
   `SQLITE_BUSY` で失敗し、`ArticleRepository.search` は結果なしを返す（文書化済みのベストエフォートの扱い。
   [error-design.ja.md](error-design.ja.md) を参照）。
