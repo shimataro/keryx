@@ -805,7 +805,13 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       Step 6.1 does, and skip it (`Skipped: thread changed since approval`) if the thread is now
       resolved or its comment list differs from the baseline. For a `Committed` reply, also run
       `reply-review`'s Step 3 pushed-and-intact check against the current PR head, and skip it if
-      the check fails. Follow those steps as `reply-review` defines them rather than restating
+      the check fails. For a `No action needed` reply (other than one the user declined at 8.5),
+      run `reply-review`'s Step 3 no-action recheck from the evaluated HEAD that Step 3.2 printed
+      for the URL whose pass produced the reply (the latest pass, per step 1; each URL of an
+      invocation has its own) to the current PR head, and skip it
+      (`Skipped: code changed since the reply was judged`) if it does not pass. For a combined
+      reply (step 1), every part is checked this way and any failing part skips the whole reply.
+      Follow those steps as `reply-review` defines them rather than restating
       them here. A failed request also skips the reply, so a failure never leads to a post.
    4. **Post** the drafted text (combined as in step 1, otherwise unchanged): write it to a file
       in the session's scratchpad, then
