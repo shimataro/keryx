@@ -749,7 +749,9 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    - `reply-review` replies only to unresolved threads that are No action needed or whose commit
      is already pushed to the PR. This skill never pushes, so a `Committed <sha>` item is left out
      unless its commit has already been pushed to the PR by the time `reply-review` runs; one
-     pushed later is replied to by running `/reply-review <pr-url>` again.
+     pushed later can be replied to by running `/reply-review <pr-url>` again — provided the
+     thread still passes its checks then (the fix is still intact at the PR head, and no newer
+     comment in the thread is left unevaluated).
    - `reply-review` covers every unresolved review thread of the PR, not only the ones this
      invocation drafted replies for: it judges the others from the code and may draft replies for
      them too. Every reply it would post, whichever its source, is listed for approval — with the
