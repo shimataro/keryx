@@ -792,8 +792,9 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
       loop that, every 30 seconds, re-reads the PR head and ends once
       `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
-      `ahead` for every `Committed <sha>` of this invocation. By default it checks every 30
-      seconds for at most 60 minutes; a start time the user named means checking starts then and
+      `ahead` for every `Committed <sha>` among this PR's replies; a PR with no such SHA does not
+      wait and goes straight to step 3. By default it checks every 30 seconds for at most 60
+      minutes; a start time the user named means checking starts then and
       runs for at most 60 minutes from it, and a limit the user named replaces the 60 minutes. If
       the limit is reached, post nothing, and say the replies can still be posted later with
       `/reply-review <pr-url>`.
