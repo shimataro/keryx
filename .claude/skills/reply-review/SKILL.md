@@ -154,6 +154,9 @@ Reasoning cites, and compare each at the evaluated HEAD and at `headRefOid` by b
 (`gh api repos/<owner>/<repo>/contents/<path>?ref=<rev> --jq .sha`). Both revisions are confirmed
 to exist, so a 404 means the file is absent at that revision: absent on both sides counts as
 unchanged. All unchanged → it passes. Any changed, or any other failure → it does not pass.
+A reason that rests on something not existing (no caller, no test, no doc covering it) cannot be
+confirmed by comparing the cited files, since a new file anywhere can change it: such a reason
+passes only when the evaluated HEAD equals `headRefOid`, and otherwise does not pass.
 
 **Judging from the code.** Read the thread, then what changed after the first comment's
 `originalCommit.oid` up to `headRefOid`:
@@ -246,7 +249,9 @@ For each approved reply, in order:
    compare the files its reason rests on (the thread's `path` and every file the reason cites)
    between the two heads by blob SHA, as in Step 3's no-action recheck: any changed, or a request
    fails → skip the reply (`Skipped: code changed since the reply was judged`), since the approved
-   text may no longer hold; all unchanged → continue. A reply that rests on the user's decision
+   text may no longer hold; all unchanged → continue. A reason that rests on something not
+   existing (Step 3's no-action recheck) is skipped the same way whenever the head moved, whether
+   session-carried or judged from the code. A reply that rests on the user's decision
    (declined by the user) is not rechecked. A push landing between these checks and the post
    cannot be excluded — GitHub's reply endpoint takes no precondition — which is why an Addressed
    reply always cites the commit's short SHA.
