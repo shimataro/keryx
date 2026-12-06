@@ -1,6 +1,6 @@
 ---
 name: evaluate-review
-description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. Invoke with /evaluate-review <url> [<url> ...].
+description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. At the end it offers to post the drafted thread replies with reply-review. Invoke with /evaluate-review <url> [<url> ...].
 model: opus
 effort: medium
 context: fork
@@ -25,7 +25,9 @@ context: fork
 > returns all of that as one report. **User decisions, runtime evidence (Step 7, gathered and
 > judged by `implementer`), plan approval and implementation happen in the main conversation**
 > after it receives the report, following the hand-off instructions at the end of the fork's
-> output.
+> output. Last of all, once every URL of the invocation is finished, the main conversation runs
+> 8.8 (offer to post replies) — however each URL ended, so the fork's report always closes by
+> saying so.
 
 Evaluate a GitHub pull-request review comment or review summary for technical validity, then act
 on it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the
@@ -709,6 +711,7 @@ conversation.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
      agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
      though the main conversation's model is not pinned by this skill.
+   - Once every URL of the invocation is finished, run 8.8.
 
 #### 8.6 — Fix, verify, commit each item
 
@@ -730,3 +733,24 @@ again.
 If more than one URL was given, after the last one finishes, output one final cross-URL summary
 — in the order the URLs were given — listing each URL and its URL outcome from the Outcomes
 table. This is in addition to each URL's own Step 8 output.
+
+#### 8.8 — Offer to post replies
+
+**Executed in the main conversation**, once per invocation, after every URL has finished (after
+the cross-URL summary, when there is one) — not while a URL is still pending, such as one waiting
+on Step 3's checkout-alignment decision. It runs however each URL ended, including the ends with
+no 8.5 hand-off block (8.3, 8.4, a Step 2 or Step 4 URL outcome): the fork's report therefore
+always ends with one line telling the main conversation to run 8.8 once every URL is finished.
+
+1. If no reply drafted in this invocation answers a review thread (a `#discussion_r…` URL), do
+   nothing.
+2. Otherwise ask with `AskUserQuestion` whether to post the replies now with `/reply-review`, or
+   not. The question states that:
+   - `reply-review` replies only to unresolved threads that are No action needed or whose commit
+     is already pushed to the PR. A `Committed <sha>` item is not pushed by this skill, so it is
+     left out; once pushed, `/reply-review <pr-url>` replies to it.
+   - A reply to a review summary (`#pullrequestreview-…`) is not posted by `reply-review`; it is
+     posted by hand.
+3. If the user chooses to post, invoke the `reply-review` skill once per PR involved, with that
+   PR's URL. It picks up the replies drafted here, and its own Step 5 has the user approve the
+   exact replies before anything is posted.
