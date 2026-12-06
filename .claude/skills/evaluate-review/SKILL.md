@@ -395,10 +395,27 @@ moved, or been force-pushed, since Step 3.1).
    (set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
-   The union of the two approximates the net diff and is not it. When the evaluated HEAD descends
-   from the PR head (`git merge-base --is-ancestor {pr_head_sha} {evaluated_head}` succeeds), it
-   is a superset: it may also hold a file a local commit undid, which is in both listings but not
-   in the net diff. The Reasoning says the scope is this approximate superset, and does not call a
+   The union of the two approximates the net diff and is not it. It is a superset of the net diff
+   only when `merge-base({pr_base_sha}, {evaluated_head})` equals the merge base of the base and
+   the PR head, which — without the base commit locally — holds when all three of these do:
+   - (a) the evaluated HEAD descends from the PR head
+     (`git merge-base --is-ancestor {pr_head_sha} {evaluated_head}` succeeds);
+   - (b) the local commits include no merge: `git rev-list --merges {pr_head_sha}..{evaluated_head}`
+     exits 0 and prints nothing (a base commit can only enter the local history through a merge);
+     any output, or a nonzero exit, means (b) does not hold;
+   - (c) the PR head is not already contained in the base: the `.status` the call below prints is
+     `ahead` or `diverged` (`behind` or `identical` means a local commit may be in the base too).
+
+   The compare listing above prints only `.files`, so `.status` (and `.merge_base_commit.sha`,
+   which the per-file check below uses) comes from one more call on the same pinned revisions:
+
+   ```bash
+   gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} --jq '.status, .merge_base_commit.sha'
+   ```
+
+   A check that fails to run counts as its condition not holding. Even when all three hold, the
+   superset may also hold a file a local commit undid, which is in both listings but not in the net diff.
+   Either way, the Reasoning says the scope is this approximate listing, and does not call a
    listed file part of the net diff on the listing alone.
 
    For each union file the verdict rests on (named by the body or cited by the Reasoning),
@@ -416,7 +433,7 @@ moved, or been force-pushed, since Step 3.1).
    only at the evaluated HEAD → deleted in it). Any other failure of that check leaves the file's
    membership unknown: the Reasoning says so and the Confidence is Medium at most.
 
-   Three cases leave that union possibly partial, and each is treated like a failed fallback
+   Four cases leave that union possibly partial, and each is treated like a failed fallback
    listing — the Reasoning says which files may be missing and the Confidence is Medium at most:
    - The compare API returns at most 300 changed files for the whole comparison (GitHub REST
      docs, "Compare two commits", "Working with large comparisons"), so when the compare listing
@@ -429,6 +446,12 @@ moved, or been force-pushed, since Step 3.1).
      union can also hold PR changes the evaluated HEAD lacks and miss net-diff files — a change
      made before `merge-base({pr_head_sha}, {evaluated_head})` and undone later on the PR side is
      in neither listing.
+   - When the evaluated HEAD descends from the PR head but (b) or (c) above does not hold — the
+     local commits include a merge, or the compare reports the PR head already contained in the
+     base — the union can miss net-diff files: a base change that a local merge resolved to the PR
+     side is in neither listing (the compare stops at the PR head, and the file is unchanged
+     between the PR head and the evaluated HEAD), yet it differs between the evaluated HEAD and
+     their actual merge base.
 
    With the failed-listing rule above and the live PR-files listing below, every listing that may
    be partial caps the Confidence at Medium, which sends the item through Step 7's "Confirming
@@ -477,9 +500,10 @@ moved, or been force-pushed, since Step 3.1).
    intended — never write the path into a command. Then read it at the review's `commit_id`
    ("Reading a file at a commit") and at the evaluated HEAD as for a listed file. "Untouched by
    the net diff" holds for the net-diff listing, and under the fallback only in the superset case
-   (the evaluated HEAD descends from the PR head and no listing is possibly partial). Where step 1
-   leaves the union possibly partial — a compare listing that may be truncated, or an evaluated
-   HEAD that does not descend from the PR head — a named file absent from every listing may still
+   (step 1's conditions (a), (b) and (c) all hold and no listing is possibly partial). Where step 1
+   leaves the union possibly partial — a compare listing that may be truncated, an evaluated HEAD
+   that does not descend from the PR head, local commits that include a merge, or a PR head the
+   compare reports already contained in the base — a named file absent from every listing may still
    be in the net diff: it is bound the same way, and the Reasoning does not call it untouched by
    the PR. An
    unlisted named file absent at both revisions is one the body names that does not exist — note
