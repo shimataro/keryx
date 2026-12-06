@@ -99,7 +99,7 @@ Each pending comment's outcome maps as follows:
 | Session outcome | Maps to |
 | --- | --- |
 | `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA is pushed (below); otherwise excluded as "not pushed" |
-| `No action needed` | **No action needed** |
+| `No action needed` | **No action needed**, carrying the reason the session's `evaluate-review` run recorded for the item (Invalid, valid but needing no code change, refuted by evidence, unconfirmed by evidence, declined by the user) |
 | Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
 
 The thread is then classified from its pending comments:
@@ -144,7 +144,10 @@ threads and their reasons, and stop.
 ## Step 5 — Confirm
 
 Show one table — # / thread URL / classification / basis (session outcome, or the evidence read
-in Step 3) / reply text — followed by the excluded threads and their reasons. Then ask with
+in Step 3) / reply text — followed by the excluded threads and their reasons. For a session
+`No action needed`, the basis names the reason Step 3 carried (e.g. "No action needed —
+unconfirmed by evidence"), so a point left unconfirmed is approved as such; a thread judged from
+the code shows its own reason. Then ask with
 `AskUserQuestion`: post all / post all except some (the user names the numbers via "Other") /
 cancel. Cancel: post nothing and stop. Posting is outward-facing and cannot be cleanly undone,
 so nothing is posted without this approval.
