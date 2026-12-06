@@ -383,10 +383,20 @@ moved, or been force-pushed, since Step 3.1).
    (set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
-   The Reasoning then says the scope is the union of the two and that the compare API lists at
-   most 300 files, so the remote part may be capped. If the PR head commit is not available
-   locally either (`git cat-file -e {pr_head_sha}^{commit}` fails), skip the local listing and say
-   in the Reasoning that the verdict rests on the remote listing only.
+   The Reasoning then says the scope is the union of the two. Two cases leave that union possibly
+   partial, and each is treated like a failed fallback listing — the Reasoning says which files
+   may be missing and the Confidence is Medium at most:
+   - The compare API returns at most 300 changed files for the whole comparison (GitHub REST
+     docs, "Compare two commits", "Working with large comparisons"), so when the compare listing
+     holds 300 or more entries the remote part may be truncated.
+   - If the PR head commit is not available locally either
+     (`git cat-file -e {pr_head_sha}^{commit}` fails), skip the local listing: the verdict rests
+     on the remote listing only, and the local commits' changes are unlisted (the evaluated HEAD,
+     being local, then necessarily differs from the PR head).
+
+   With the failed-listing rule above and the live PR-files listing below, every listing that may
+   be partial caps the Confidence at Medium, which sends the item through Step 7's "Confirming
+   Medium / Low confidence" (and to "Awaiting evidence" if it stays there).
 
    If Step 3.1 printed no PR base (its request failed) or Step 3.2 no evaluated HEAD, the scope
    cannot be pinned: list the live PR files instead (`--paginate --jq` would filter each page on
