@@ -103,16 +103,25 @@ Each pending comment's outcome maps as follows:
 | Session outcome | Maps to |
 | --- | --- |
 | `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA passes the pushed-and-intact check (below); otherwise excluded with that check's reason |
-| `No action needed` | **No action needed**, carrying the reason the session's `evaluate-review` run recorded for the item (Invalid, valid but needing no code change, refuted by evidence, unconfirmed by evidence, declined by the user) |
+| `No action needed` | **No action needed** with the item's recorded reason, if it passes the no-action recheck (below); otherwise **re-judged** from the code (below) |
 | Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
+
+A session `No action needed` carries the reason the session's `evaluate-review` run recorded for
+the item (Invalid, valid but needing no code change, refuted by evidence, unconfirmed by evidence,
+declined by the user). An outcome the user decided (declined by the user) is kept as is, without
+the recheck.
 
 The thread is then classified from its pending comments:
 
-- **Every pending comment has an outcome**: if any of them maps to excluded, the thread is
-  excluded with that reason (each such reason, if several); otherwise it is **Addressed** if any
-  maps to Addressed, else **No action needed**.
+- **Every pending comment has an outcome**: a comment whose outcome is to be re-judged is first
+  judged on its own from the code (below) against `headRefOid`, and the result (Addressed, No
+  action needed, or excluded as "could not be judged") becomes that comment's outcome. Then, if any
+  of them maps to excluded, the thread is excluded with that reason (each such reason, if
+  several); otherwise it is **Addressed** if any maps to Addressed, else **No action needed**.
 - **Some have an outcome and some do not** (for example a follow-up written after the
   evaluation): excluded as "a later comment was not evaluated — run `/evaluate-review` on it".
+  "Not having an outcome" means having none in the session at all; a comment sent to be re-judged
+  has one and does not count here.
 - **None has an outcome**: judge from the code (below), on what the pending comments raise.
 
 **Pushed-and-intact check.** Applied to a session `Committed <sha>` and to a commit recorded when
@@ -130,6 +139,17 @@ the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq 
   if it is not, or a request fails, exclude it as "fix changed after the commit".
 
 This compares blobs directly, so it does not rely on the compare API's capped `files` list.
+
+**No-action recheck.** Applied to a session `No action needed` (other than one the user decided),
+it confirms the code the outcome was judged on has not changed since. The `evaluate-review` run
+(the most recent one for the comment, per above) judged it on the tree whose HEAD it printed as
+the **evaluated HEAD** (its Step 3.2). If that SHA is not in the session, or
+`gh api repos/<owner>/<repo>/commits/<evaluated HEAD> --jq .sha` fails (for example a local commit
+never pushed), it does not pass. Otherwise take the comment's `path` and every file the item's
+Reasoning cites, and compare each at the evaluated HEAD and at `headRefOid` by blob SHA
+(`gh api repos/<owner>/<repo>/contents/<path>?ref=<rev> --jq .sha`). Both revisions are confirmed
+to exist, so a 404 means the file is absent at that revision: absent on both sides counts as
+unchanged. All unchanged → it passes. Any changed, or any other failure → it does not pass.
 
 **Judging from the code.** Read the thread, then the change to its `path` between the first
 comment's `originalCommit.oid` and `headRefOid`
