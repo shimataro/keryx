@@ -959,8 +959,10 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       - a `Committed` reply whose pushed-and-intact check is `ahead` with a file differing from the
         commit's blob: "is the fix still clearly there at the PR head?", given the commit SHA, the
         item's section of the approved plan, the PR head and the differing files' indexes in the
-        `commits/<sha>` listing — the agent binds each path by its index per `reply-review`'s
-        PR-controlled-path rule (Step 3), never retyping it;
+        `commits/<sha>` listing — a renamed entry's old path restored at the PR head included,
+        given by that entry's index and marked as its `previous_filename` — the agent binds each
+        path by its index per `reply-review`'s PR-controlled-path rule (Step 3; the old path
+        through its `previous_filename` binding), never retyping it;
       - a `No action needed` reply whose cited files are unchanged but whose evaluated HEAD differs
         from the PR head: "does the recorded reason rest on something not existing (no caller, no
         test, no doc covering it)?", given the reason.

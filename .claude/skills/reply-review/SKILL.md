@@ -169,6 +169,9 @@ The bindings:
   `review_path="$(set -o pipefail; gh api --paginate repos/<owner>/<repo>/commits/<sha> | jq -ejs --argjson i <index> '[.[].files[]] | .[$i].filename' && printf x)"` —
   then `printf 'review_path: %q\n' "$review_path"` and confirm it is the filename the listing
   showed for that index; if not, list the files again, as `evaluate-review`'s Step 6 does;
+- a renamed file's old path from `commits/<sha>`: by the renamed entry's index in that listing —
+  `review_path="$(set -o pipefail; gh api --paginate repos/<owner>/<repo>/commits/<sha> | jq -ejs --argjson i <index> '[.[].files[]] | .[$i].previous_filename' && printf x)"` —
+  then print and confirm it the same way, against the `previous_filename` the listing showed;
 - a file a session Reasoning cites (no API source): write the path to a file in the session's
   scratchpad with the Write tool, then `review_path="$(cat <file> && printf x)"`.
 
@@ -187,12 +190,18 @@ the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq 
 - `identical` → intact.
 - Anything other than `identical` or `ahead`, or a failed request → excluded as "not pushed".
 - `ahead` → list the files `<sha>` changed with their resulting blob SHAs
-  (`gh api --paginate repos/<owner>/<repo>/commits/<sha> --jq '.files[] | [.filename, .status, .sha]'`)
+  (`gh api --paginate repos/<owner>/<repo>/commits/<sha> --jq '.files[] | [.filename, .status, .sha, .previous_filename]'`)
   and compare each with the file at `headRefOid` (the contents block above, with the filename
   bound by its index, `<rev>` = `<headRefOid>`, `<filter>` = `.sha`; for a file `<sha>`
-  removed, a 404 means it is still removed). All identical → intact. Otherwise read the differing
-  files at `headRefOid` and keep the thread **Addressed** only if the fix is clearly still there;
-  if it is not, or a request fails, exclude it as "fix changed after the commit".
+  removed, a 404 means it is still removed). A `renamed` entry also removed its
+  `previous_filename`, so check that old path at `headRefOid` too (the contents block, with it
+  bound by the entry's index through the `previous_filename` binding above, `<rev>` =
+  `<headRefOid>`, `<filter>` = `.sha`): a 404 means it is still gone; present means a later
+  commit restored it, so treat it as a differing file; any other failure → exclude the thread as
+  "fix changed after the commit". All identical, and every old path still gone → intact.
+  Otherwise read the differing files (a restored old path included) at `headRefOid` and keep the
+  thread **Addressed** only if the fix is clearly still there; if it is not, or a request fails,
+  exclude it as "fix changed after the commit".
   `GET commits/<sha>` lists at most 3,000 files even when paginated (GitHub REST docs, "Get a
   commit"). If the listing holds 3,000 files or more, it may be incomplete: exclude the thread as
   "fix too large to verify" rather than judging from a partial list.
