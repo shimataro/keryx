@@ -408,11 +408,11 @@ moved, or been force-pushed, since Step 3.1).
    ```
 
 2. If the body names specific files or functions, read each of those files at the review's
-   `commit_id` (block above), and at the evaluated HEAD per "Every item" below (absent there =
-   deleted in the net diff), binding `review_path` by its step 1 `index` (digits, so written
-   directly as `{index}`) in the same Bash call — from the same listing command step 1 showed it
-   in, never retyping the filename from the review body or from step 1's output. For the net-diff
-   listing:
+   `commit_id` (block above), and at the evaluated HEAD per "Every item" below. A named file that
+   step 1 listed (absent at the evaluated HEAD = deleted in the net diff) is bound by its step 1
+   `index` (digits, so written directly as `{index}`) in the same Bash call — from the same
+   listing command step 1 showed it in, never retyping the filename from the review body or from
+   step 1's output. For the net-diff listing:
 
    ```bash
    review_path="$(set -o pipefail; git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
@@ -432,6 +432,18 @@ moved, or been force-pushed, since Step 3.1).
    listing; if not (only the live PR-files listing can change in between), start this item's
    step 1 again.
 
+   A named file absent from every step 1 listing — one the net diff does not touch, so it has no
+   index — is bound the way "Every item" binds a cited file with no API source: write its path to
+   a file in the session's scratchpad with the Write tool, then
+   `review_path="$(cat <file> && printf x)"` followed by the sentinel check and
+   `printf 'review_path: %q\n' "$review_path"` above, and confirm the printed path is the one
+   intended — never write the path into a command. Then read it at the review's `commit_id`
+   ("Reading a file at a commit") and at the evaluated HEAD as for a listed file. Under a compare
+   listing that may be truncated (step 1), a named file absent from it may still be in the net
+   diff: it is bound the same way, and the Reasoning does not call it untouched by the PR. An
+   unlisted named file absent at both revisions is one the body names that does not exist — note
+   it in the Reasoning.
+
 #### Every item
 
 The verdict is judged on the code at the **evaluated HEAD** Step 3.2 printed, not at the revision
@@ -448,8 +460,9 @@ git show "{evaluated_head}:$review_path"
 The evaluated HEAD is always a local commit, so there is no contents-API fallback; a nonzero exit
 for a missing path means the file is absent there — note it as such. Bind `review_path` in the
 same Bash call: a file the item points at the same way its line-comment or review-body step bound
-it (by comment id, or by its index in the net-diff or fallback listing); any other cited file, which has no API source, by
-writing its path to a file in the session's scratchpad with the Write tool, then
+it (by comment id; by its index in the net-diff or fallback listing; or, for a named file absent
+from every listing, through the scratchpad as below); any other cited file, which has no API
+source, by writing its path to a file in the session's scratchpad with the Write tool, then
 `review_path="$(cat <file> && printf x)"` followed by the sentinel check above.
 
 The reviewed revision shows what the reviewer saw; the verdict is judged on the evaluated HEAD's
