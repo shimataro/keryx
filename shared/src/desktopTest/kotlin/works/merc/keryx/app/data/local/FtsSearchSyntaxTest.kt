@@ -215,18 +215,21 @@ class FtsSearchSyntaxTest {
 
     /**
      * A row an earlier build stored unfolded whose only unfolded character folds into a letter the term's case forms
-     * never ask for — the Kelvin sign (into `k`), `ſ` (into `s`) — and that holds no ASCII capital is recognized as
-     * unfolded, so a 2-character term finds it before the daily rebuild folds it.
+     * never ask for — the Kelvin sign (into `k`), `ſ` (into `s`), the final sigma `ς` (into `σ`) — and that holds no
+     * ASCII capital is recognized as unfolded, so a 2-character term finds it before the daily rebuild folds it.
      */
     @Test
     fun aShortTermFindsAnUnfoldedBodyWhoseLetterTheCaseFormsCannotReach() = withDb { driver, db ->
         db.insertArticle("kelvin", "f1", "見出し", "Ka")
         db.insertArticle("longs", "f1", "見出し", "x ſa y")
+        db.insertArticle("sigma", "f1", "見出し", "x ςς y")
         ftsManagerIndexed(driver)
 
         assertEquals(listOf("kelvin"), driver.ids("ka"))
         assertEquals(listOf("kelvin"), driver.ids("KA"))
         assertEquals(listOf("longs"), driver.ids("sa"))
+        assertEquals(listOf("sigma"), driver.ids("σσ"))
+        assertEquals(listOf("sigma"), driver.ids("ΣΣ"))
     }
 
     @Test
