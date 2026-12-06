@@ -517,8 +517,10 @@ conversation.
      bounded by the checkout-identity check above to the evaluated HEAD plus this run's earlier
      commits.
    - If an earlier URL of this run has already committed fixes, run
-     `git diff --name-only --no-renames <evaluated HEAD> HEAD` (`--no-renames` so a renamed file
-     lists its old path too; `<evaluated HEAD>` is the one Step 3.3 printed). A listed path
+     `git diff --name-only --no-renames --ignore-submodules=none <evaluated HEAD> HEAD` (`--no-renames`
+     so a renamed file lists its old path too, and `--ignore-submodules=none` so a changed submodule
+     is listed whatever `diff.ignoreSubmodules` / `.gitmodules` say; `<evaluated HEAD>` is the one
+     Step 3.3 printed). A listed path
      matches a Premise files entry ending in `/` when it lies under that directory (`./` matches
      every path), and any other entry only when equal. If any path it lists matches an entry in
      any section's Premise files, the plan is stale: do not approve it; re-run

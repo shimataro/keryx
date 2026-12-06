@@ -1,6 +1,6 @@
 ---
 name: evaluate-review
-description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. Invoke with /evaluate-review <url> [<url> ...].
+description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. At the end it offers to post the drafted thread replies — now with reply-review, or once the fixes are pushed. Invoke with /evaluate-review <url> [<url> ...].
 model: opus
 effort: medium
 context: fork
@@ -15,8 +15,10 @@ context: fork
 > post-approval steps run in the main conversation on the session's model, which this
 > frontmatter does not pin; their precision is carried by the opus-pinned `implementer` and
 > `test-writer` agents the hand-off dispatches — including gathering and judging runtime evidence
-> and any re-measurement, which `implementer` does — and by the agent it pins to opus to run
-> `refine-plan` before plan approval (8.5).
+> and any re-measurement, which `implementer` does — by the agent it pins to opus to run
+> `refine-plan` before plan approval (8.5), and by the opus-pinned agent 8.8 delegates its
+> recheck judgments to (whether a fix is still intact, whether a reason rests on something not
+> existing) before it posts replies.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -25,7 +27,9 @@ context: fork
 > returns all of that as one report. **User decisions, runtime evidence (Step 7, gathered and
 > judged by `implementer`), plan approval and implementation happen in the main conversation**
 > after it receives the report, following the hand-off instructions at the end of the fork's
-> output.
+> output. Last of all, once every URL of the invocation is finished, the main conversation runs
+> 8.8 (offer to post replies) — however each URL ended, so the fork's report always closes by
+> saying so.
 
 Evaluate a GitHub pull-request review comment or review summary for technical validity, then act
 on it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the
@@ -74,7 +78,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
 | URL | `Invalid URL` | Step 2 |
-| URL | `Fetch failed: <reason>` | A Step 4 request failed |
+| URL | `Fetch failed: <reason>` | A Step 4 request failed, or a comment Step 4 fetched is missing from Step 5's listing |
 | URL | `Not in this PR` | The fetched comment/review belongs to another PR (Step 4) |
 | URL | `No actionable feedback` | A review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
@@ -135,10 +139,13 @@ into a shell variable and only ever use the variable, never the retyped name.
    pr_branch="$(jq -r '.head.ref' <<<"$pr_json")"
    pr_head_repo="$(jq -r '.head.repo.full_name' <<<"$pr_json")"
    pr_head_sha="$(jq -r '.head.sha' <<<"$pr_json")"
+   pr_base_sha="$(jq -r '.base.sha' <<<"$pr_json")"
    printf 'PR head: %s\n' "$pr_head_sha"
+   printf 'PR base: %s\n' "$pr_base_sha"
    ```
 
-   The printed `PR head` SHA is the one 8.6 compares against, so it stays in the transcript.
+   The printed `PR head` SHA is the one 8.6 compares against, so it stays in the transcript; the
+   printed `PR base` SHA, which Step 6's review-body listing diffs from, stays there likewise.
 
    If this fails (e.g. network error, bad credentials), output a warning and proceed to Step 4.
 2. Get the current local branch with `git branch --show-current`, print it, and save it for the
@@ -231,16 +238,42 @@ shifts the request, and any author push-back or reviewer concession.
 
 #### Line-comment items
 
-1. Fetch **all** review comments on the PR — once per URL, shared by every line-comment item:
+1. Fetch **all** review comments on the PR — once per URL, shared by every line-comment item —
+   saving the listing to a file in the session's scratchpad for step 4:
 
    ```bash
-   gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/comments
+   set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/comments | tee <file>
    ```
 
 2. Build the reply graph from `in_reply_to_id` (absent on a thread's first comment).
 3. For each item, follow the chain back to the thread's root, collect **all** comments in that
    thread (ancestors and descendants), and include them in chronological order in the item's
    analysis.
+4. For each item, first replace its `body` with the `body` of the entry with the same `id` in the
+   saved listing — the snapshot the digest below hashes — printed with `{comment_id}` the item's
+   own `id` (digits, written directly):
+
+   ```bash
+   jq -sj --argjson id {comment_id} 'add | map(select(.id == $id)) | if length == 1 then .[0].body else error("absent") end' <file>
+   ```
+
+   Step 4's `body` is not used before this point, so the evaluation and the digest always
+   describe the same body: the posting routes (8.8, `reply-review`) accept a draft only while the
+   current digest matches the recorded one, so the digest must describe the body that was
+   evaluated, not one edited between Step 4's fetch and this listing. A nonzero exit means the
+   comment was deleted after Step 4: end this URL
+   (`Fetch failed: comment <id> no longer exists`).
+
+   Then compute the item's **thread digest** from the same saved listing — the thread's
+   comments (the root `R`, and those with `in_reply_to_id == R`) sorted by id, each as id NUL
+   body NUL, hashed — with `{root_id}` the root's `id` (digits, written directly):
+
+   ```bash
+   jq -sj --argjson r {root_id} 'add | map(select(.id == $r or .in_reply_to_id == $r)) | sort_by(.id) | .[] | "\(.id)\u0000\(.body)\u0000"' <file> | git hash-object --stdin
+   ```
+
+   The printed SHA is the thread as this pass evaluated it; Step 7's detail block records it, so
+   8.8 and `reply-review` can tell whether the thread changed after the evaluation.
 
 #### Review-body item
 
@@ -262,6 +295,16 @@ not in a jq filter. A path is PR-controlled and can contain `'`, `$(`, a backtic
 would end a quoted string or the jq expression and run as shell syntax. Bind it from the API
 response into the shell variable `review_path` and use only that variable afterwards. (Not
 `path` — in zsh, `path` is tied to `$PATH`, so assigning it breaks every later command.)
+Command substitution strips trailing newlines, which a git path may end in, so every binding
+prints the path with nothing added (`jq -ej`, which also exits nonzero on a null or missing value
+that `-r` would print as `null`), appends a sentinel `x` only when the whole pipeline succeeded,
+and strips it again in the same call — a binding with no sentinel has failed: stop rather than
+use it:
+
+```bash
+review_path="$(set -o pipefail; <command printing the path> && printf x)"
+case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
+```
 
 **Reading a file at a commit** — given `$review_path` and a `commit_id`:
 
@@ -282,7 +325,8 @@ For each item, using **that item's own** `original_commit_id`, path and `origina
 1. Bind its path — `{comment_id}` is the item's own `id`:
 
    ```bash
-   review_path="$(gh api repos/{owner}/{repo}/pulls/comments/{comment_id} --jq '.path')"
+   review_path="$(set -o pipefail; gh api repos/{owner}/{repo}/pulls/comments/{comment_id} | jq -ej .path && printf x)"
+   case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
    ```
 
 2. Read the file at the item's `original_commit_id` (block above, with it as `{commit_id}`). If
@@ -298,47 +342,238 @@ For each item, using **that item's own** `original_commit_id`, path and `origina
 
 #### Review-body item
 
-There is no single path or line, so gather broader context:
+There is no single path or line, so gather broader context. The review body is judged on the
+net diff of the PR as of the evaluated HEAD — what GitHub's PR diff would show if the evaluated
+HEAD were the PR head — listed from pinned revisions, never from the live PR (whose head may have
+moved, or been force-pushed, since Step 3.1).
 
-1. Fetch all files changed in the PR, numbered from 0 (`--paginate --jq` would filter each page
-   on its own, so the pages are joined with `jq -s add` first):
+1. List the files of the net diff from the PR base to the evaluated HEAD, numbered from 0, with
+   `{pr_base_sha}` the `PR base` Step 3.1 printed and `{evaluated_head}` the evaluated HEAD Step
+   3.2 printed (both hex, written directly). The three dots diff from their merge base, as
+   GitHub's PR diff does, so a local commit that undoes a PR change drops that file, and the
+   listing holds under `--continue-unaligned` too:
 
    ```bash
-   gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -s 'add | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}'
+   (set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only {pr_base_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
+   ```
+
+   A file's patch, with `review_path` bound as in step 2:
+   `git --literal-pathspecs diff --ignore-submodules=none {pr_base_sha}...{evaluated_head} -- "$review_path"`.
+   `--literal-pathspecs` keeps a path holding `*`, `?` or `[` from also matching other files.
+   Porcelain `git diff` honors `diff.ignoreSubmodules` and a committed `.gitmodules` `ignore`
+   setting, which would hide a changed submodule, so every `git diff` in this step passes
+   `--ignore-submodules=none`.
+
+   Every listing in this step runs in a `set -o pipefail` subshell, as the bindings do: without
+   it, a failing `git diff` or `gh api` still leaves `jq` exiting 0 on an empty or partial input,
+   which would read as a successful listing of no files. A nonzero exit means the listing failed:
+   a failed net-diff listing → use the fallback below; a failed fallback listing (compare,
+   local-commits or live PR-files) → the Reasoning says which files could not be listed and the
+   Confidence is Medium at most — the review body is never silently judged on a partial list.
+
+   When the PR base is not available locally (`git cat-file -e {pr_base_sha}^{commit}` fails),
+   fetch that one commit from the base repository first, then run the net-diff listing as usual
+   (`{owner}` / `{repo}` validated in Step 2, `{pr_base_sha}` hex — all written directly):
+
+   ```bash
+   GIT_TERMINAL_PROMPT=0 git fetch --no-tags --no-write-fetch-head https://github.com/{owner}/{repo}.git {pr_base_sha}
+   ```
+
+   It creates no ref, writes no `FETCH_HEAD` and leaves the working tree alone — it only adds
+   objects to `.git` — so it is the fork's one write and keeps the tree read-only.
+   `GIT_TERMINAL_PROMPT=0` makes a credential prompt fail rather than block the non-interactive
+   fork. A failed or denied fetch is not an error: it leads to the fallback.
+
+   **Fallback** when that fetch failed, or the net-diff listing failed: list the
+   remote part with the compare API on the pinned revisions, numbered from 0 (`{pr_head_sha}` the
+   `PR head` Step 3.1 printed):
+
+   ```bash
+   (set -o pipefail; gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq '.files | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}')
+   ```
+
+   and, only when the evaluated HEAD differs from the PR head, the files the local commits on top
+   of it change, numbered from 0 on their own:
+
+   ```bash
+   (set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
+   ```
+
+   The union of the two approximates the net diff and is not it. It is a superset of the net diff
+   only when `merge-base({pr_base_sha}, {evaluated_head})` equals the merge base of the base and
+   the PR head, which — without the base commit locally — holds when all three of these do:
+   - (a) the evaluated HEAD descends from the PR head
+     (`git merge-base --is-ancestor {pr_head_sha} {evaluated_head}` succeeds);
+   - (b) the local commits include no merge: `git rev-list --merges {pr_head_sha}..{evaluated_head}`
+     exits 0 and prints nothing (a base commit can only enter the local history through a merge);
+     any output, or a nonzero exit, means (b) does not hold;
+   - (c) the PR head is not already contained in the base: the `.status` the call below prints is
+     `ahead` or `diverged` (`behind` or `identical` means a local commit may be in the base too).
+
+   The compare listing above prints only `.files`, so `.status` (and `.merge_base_commit.sha`,
+   which the per-file check below uses) comes from one more call on the same pinned revisions:
+
+   ```bash
+   gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} --jq '.status, .merge_base_commit.sha'
+   ```
+
+   A check that fails to run counts as its condition not holding. Even when all three hold, the
+   superset may also hold a file a local commit undid, which is in both listings but not in the net diff.
+   Either way, the Reasoning says the scope is this approximate listing, and does not call a
+   listed file part of the net diff on the listing alone.
+
+   For each union file the verdict rests on (named by the body or cited by the Reasoning),
+   membership is settled by comparing the file at the evaluated HEAD with it at
+   `merge-base({pr_base_sha}, {evaluated_head})` — the net diff's own merge base, not necessarily
+   the one the compare response reports for the PR head. Establish it first:
+   - When the PR base commit is available locally (`git cat-file -e {pr_base_sha}^{commit}`
+     succeeds), compute it with `git merge-base --all {pr_base_sha} {evaluated_head}`; a nonzero
+     exit, or more than one line of output, leaves membership unknown.
+   - Otherwise, use the `.merge_base_commit.sha` the extra compare call above printed only when
+     conditions (a), (b) and (c) all hold, since the two merge bases are then the same commit.
+   - Otherwise membership is unknown: the Reasoning says so and the Confidence is Medium at most.
+
+   Write the merge base established (hex) directly as `{merge_base_sha}`, with `review_path` bound
+   as in step 2 and in the same Bash call. When that merge base is available locally
+   (`git cat-file -e {merge_base_sha}^{commit}` succeeds), settle membership with git, which
+   compares contents and file mode, and covers an addition or a deletion, in one check:
+
+   ```bash
+   git --literal-pathspecs diff --quiet --no-renames --ignore-submodules=none {merge_base_sha} {evaluated_head} -- "$review_path"; echo "exit=$?"
+   git rev-parse "{evaluated_head}:$review_path"   # nonzero = absent at the evaluated HEAD
+   ```
+
+   `--literal-pathspecs` keeps a path holding `*`, `?` or `[` from being read as a glob. Exit 0 →
+   not in the net diff; exit 1 → in it (absent at the evaluated HEAD → deleted in it); any other
+   exit leaves the file's membership unknown.
+
+   Otherwise, compare blob SHAs through the contents API:
+
+   ```bash
+   enc="$(jq -rn --arg p "$review_path" '$p | split("/") | map(@uri) | join("/")')"
+   gh api "repos/{owner}/{repo}/contents/$enc?ref={merge_base_sha}" --jq '.sha'   # 404 = absent at the merge base
+   git rev-parse "{evaluated_head}:$review_path"                                 # nonzero = absent at the evaluated HEAD
+   ```
+
+   Absent at both → not in the net diff; different blob SHAs, or absent at exactly one side → in
+   it (absent only at the evaluated HEAD → deleted in it). The same blob SHA at both leaves
+   membership unknown: the contents API does not report the file's mode at the merge base, so a
+   mode-only change (which the net diff lists) cannot be told apart. Any unknown membership, and any
+   other failure of these checks, is said in the Reasoning, and the Confidence is Medium at most.
+
+   Four cases leave that union possibly partial, and each is treated like a failed fallback
+   listing — the Reasoning says which files may be missing and the Confidence is Medium at most:
+   - The compare API returns at most 300 changed files for the whole comparison (GitHub REST
+     docs, "Compare two commits", "Working with large comparisons"), so when the compare listing
+     holds 300 or more entries the remote part may be truncated.
+   - If the PR head commit is not available locally either
+     (`git cat-file -e {pr_head_sha}^{commit}` fails), skip the local listing: the verdict rests
+     on the remote listing only, and the local commits' changes are unlisted (the evaluated HEAD,
+     being local, then necessarily differs from the PR head).
+   - When the evaluated HEAD does not descend from the PR head (`--continue-unaligned`), the
+     union can also hold PR changes the evaluated HEAD lacks and miss net-diff files — a change
+     made before `merge-base({pr_head_sha}, {evaluated_head})` and undone later on the PR side is
+     in neither listing.
+   - When the evaluated HEAD descends from the PR head but (b) or (c) above does not hold — the
+     local commits include a merge, or the compare reports the PR head already contained in the
+     base — the union can miss net-diff files: a base change that a local merge resolved to the PR
+     side is in neither listing (the compare stops at the PR head, and the file is unchanged
+     between the PR head and the evaluated HEAD), yet it differs between the evaluated HEAD and
+     their actual merge base.
+
+   With the failed-listing rule above and the live PR-files listing below, every listing that may
+   be partial caps the Confidence at Medium, which sends the item through Step 7's "Confirming
+   Medium / Low confidence" (and to "Awaiting evidence" if it stays there).
+
+   If Step 3.1 printed no PR base (its request failed) or Step 3.2 no evaluated HEAD, the scope
+   cannot be pinned: list the live PR files instead (`--paginate --jq` would filter each page on
+   its own, so the pages are joined with `jq -s add` first), say so in the Reasoning, and record
+   the Confidence as Medium at most:
+
+   ```bash
+   (set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -s 'add | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}')
    ```
 
 2. If the body names specific files or functions, read each of those files at the review's
-   `commit_id` (block above), binding `review_path` by its step 1 `index` (digits, so written
-   directly as `{index}`) in the same Bash call — never retyping the filename from the review
-   body or from step 1's output:
+   `commit_id` (block above), and at the evaluated HEAD per "Every item" below. A named file that
+   step 1 listed (in the net-diff listing, absent at the evaluated HEAD = deleted in the net diff;
+   under the fallback, step 1's per-file check decides) is bound by its step 1
+   `index` (digits, so written directly as `{index}`) in the same Bash call — from the same
+   listing command step 1 showed it in, never retyping the filename from the review body or from
+   step 1's output. For the net-diff listing:
 
    ```bash
-   review_path="$(gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -rs --argjson i {index} 'add | .[$i].filename')"
-   printf 'review_path: %s\n' "$review_path"
+   review_path="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only {pr_base_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
+   case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
+   printf 'review_path: %q\n' "$review_path"
    ```
 
-   The list is fetched again here, so confirm the printed `review_path` is the `filename` step 1
-   showed for that index; if not, the PR changed in between — start this item's step 1 again.
+   For a fallback listing, the first line's command is instead:
+   - the compare listing —
+     `gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq -ej --argjson i {index} '.files[$i].filename'`;
+   - the local-commits listing —
+     `git diff -z --no-renames --ignore-submodules=none --name-only {pr_head_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]'`;
+   - the live PR-files listing —
+     `gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -ejs --argjson i {index} 'add | .[$i].filename'`.
+
+   Confirm the printed `review_path` is the `filename` step 1 showed for that index in that
+   listing; if not (only the live PR-files listing can change in between), start this item's
+   step 1 again.
+
+   A named file absent from every step 1 listing — one the net diff does not touch, so it has no
+   index — is bound the way "Every item" binds a cited file with no API source: write its path to
+   a file in the session's scratchpad with the Write tool, then
+   `review_path="$(cat <file> && printf x)"` followed by the sentinel check and
+   `printf 'review_path: %q\n' "$review_path"` above, and confirm the printed path is the one
+   intended — never write the path into a command. Then read it at the review's `commit_id`
+   ("Reading a file at a commit") and at the evaluated HEAD as for a listed file. "Untouched by
+   the net diff" holds for the net-diff listing, and under the fallback only in the superset case
+   (step 1's conditions (a), (b) and (c) all hold and no listing is possibly partial). Where step 1
+   leaves the union possibly partial — a compare listing that may be truncated, an evaluated HEAD
+   that does not descend from the PR head, local commits that include a merge, or a PR head the
+   compare reports already contained in the base — a named file absent from every listing may still
+   be in the net diff: it is bound the same way, and the Reasoning does not call it untouched by
+   the PR. An
+   unlisted named file absent at both revisions is one the body names that does not exist — note
+   it in the Reasoning.
 
 #### Every item
 
-Fetch the current PR head SHA once per URL:
+The verdict is judged on the code at the **evaluated HEAD** Step 3.2 printed, not at the revision
+the item was raised on: 8.8's recheck and `reply-review`'s no-action recheck take the evaluated
+HEAD as the code the verdict rests on. When the evaluated HEAD differs from that revision — a
+line comment's `original_commit_id`, a review body's `commit_id` (a review's own `commit_id`
+stays at the reviewed commit) — also read each file the item points at, and every file its
+Reasoning will cite, at the evaluated HEAD:
 
 ```bash
-gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'
+git show "{evaluated_head}:$review_path"
 ```
 
-If the head has advanced past the revision an item was raised on — a line comment's
-`original_commit_id`, a review body's `commit_id` (a review's own `commit_id` stays at the
-reviewed commit) — briefly check whether the issue that item raises has already been fixed in a
-later commit. If so, note this in its evaluation reasoning.
+The evaluated HEAD is always a local commit, so there is no contents-API fallback; a nonzero exit
+for a missing path means the file is absent there — note it as such. Bind `review_path` in the
+same Bash call: a file the item points at the same way its line-comment or review-body step bound
+it (by comment id; by its index in the net-diff or fallback listing; or, for a named file absent
+from every listing, through the scratchpad as below); any other cited file, which has no API
+source, by writing its path to a file in the session's scratchpad with the Write tool, then
+`review_path="$(cat <file> && printf x)"` followed by the sentinel check above.
+
+The reviewed revision shows what the reviewer saw; the verdict is judged on the evaluated HEAD's
+code, and the Reasoning notes where it differs (fixed since, or changed in a way that matters to
+the item). If Step 3.2 printed no evaluated HEAD (not a git repository), judge at the reviewed
+revision and say so in the Reasoning; `reply-review`'s no-action recheck then does not pass, as
+it requires that SHA.
 
 ### Step 7 — Evaluate validity
 
 Evaluate **every item independently** — is its claim true of the code it points at (a line
-comment: its lines; a review body: the PR diff or the files it names), and is the change it asks
-for worth making? A vague review body that only asks questions may need no code change. Beyond
-that, hold each item to:
+comment: its lines; a review body: the net diff from the PR base to the evaluated HEAD (Step 6; under its
+fallback, the approximation it describes) or the files it
+names) as that code stands at the
+evaluated HEAD (Step 6, "Every item" — 8.8's recheck and `reply-review`'s no-action recheck take
+the evaluated HEAD as the code the verdict rests on), and is the change it asks for worth making?
+A vague review body that only asks questions may need no code change. Beyond that, hold each item
+to:
 
 1. **Project conventions** — Does it align with the project's documented rules (check `.claude/CLAUDE.md` and `docs/*.md`)?
 2. **Language / library / framework / external-service correctness** — When the item concerns usage
@@ -369,6 +604,7 @@ per-item detail block:
 **Finding summary**: <one-line paraphrase of the item's point, not a verbatim quote>
 **Validity**: [Valid / Invalid / Partially Valid]
 **Confidence**: [High / Medium / Low]
+**Thread digest**: <sha — line-comment items only: Step 5 step 4's printed SHA>
 
 ### Reasoning
 [Your analysis. Cite specific lines or docs where applicable.]
@@ -580,8 +816,10 @@ conversation.
 
    The hand-off block's steps:
    - If an earlier URL of this run has already committed fixes, run
-     `git diff --name-only --no-renames <evaluated HEAD> HEAD`, with the evaluated HEAD Step 3.2
-     printed (`--no-renames` so a renamed file lists its old path too). A listed path matches a
+     `git diff --name-only --no-renames --ignore-submodules=none <evaluated HEAD> HEAD`, with the
+     evaluated HEAD Step 3.2 printed (`--no-renames` so a renamed file lists its old path too, and
+     `--ignore-submodules=none` so a changed submodule is listed whatever `diff.ignoreSubmodules` /
+     `.gitmodules` say). A listed path matches a
      **Premise files** entry ending in `/` when it lies under that directory (`./` matches every
      path), and any other entry only when equal. If any listed path matches an entry in any
      section's **Premise files**, the plan is stale: do not approve it; re-run
@@ -709,6 +947,7 @@ conversation.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
      agent; both have their own frontmatter pinning `model: opus`, so precision is preserved even
      though the main conversation's model is not pinned by this skill.
+   - Once every URL of the invocation is finished, run 8.8.
 
 #### 8.6 — Fix, verify, commit each item
 
@@ -730,3 +969,131 @@ again.
 If more than one URL was given, after the last one finishes, output one final cross-URL summary
 — in the order the URLs were given — listing each URL and its URL outcome from the Outcomes
 table. This is in addition to each URL's own Step 8 output.
+
+#### 8.8 — Offer to post replies
+
+**Executed in the main conversation**, once per invocation, after every URL has finished (after
+the cross-URL summary, when there is one) — not while a URL is still pending, such as one waiting
+on Step 3's checkout-alignment decision. It runs however each URL ended, including the ends with
+no 8.5 hand-off block (8.3, 8.4, a Step 2 or Step 4 URL outcome): the fork's report therefore
+always ends with one line telling the main conversation to run 8.8 once every URL is finished.
+
+1. If no reply drafted in this invocation answers a review thread (a `#discussion_r…` URL), do
+   nothing.
+2. Otherwise ask with `AskUserQuestion` which of these to do:
+   - **Wait for the push, then post these replies** (step 4) — offered, first, only when this
+     invocation has at least one `Committed <sha>` item. The user may name when to start checking or
+     a different limit through "Other" (e.g. "check from 11:35").
+   - **Run `/reply-review` now** (step 3).
+   - **Don't post**.
+
+   The question states that:
+   - `reply-review` replies only to unresolved threads that are No action needed or whose commit
+     is already pushed to the PR. This skill never pushes, so a `Committed <sha>` item is left out
+     unless its commit has already been pushed to the PR by the time `reply-review` runs; one
+     pushed later can be replied to by running `/reply-review <pr-url>` again — provided the
+     thread still passes its checks then (the fix is still intact at the PR head, and no newer
+     comment in the thread is left unevaluated).
+   - `reply-review` covers every unresolved review thread of the PR, not only the ones this
+     invocation drafted replies for: it judges the others from the code and may draft replies for
+     them too. Every reply it would post, whichever its source, is listed for approval — with the
+     option to leave some out — before anything is posted.
+   - A reply to a review summary (`#pullrequestreview-…`) is not posted by `reply-review`; it is
+     posted by hand.
+3. If the user chooses `/reply-review`, invoke the `reply-review` skill once per PR involved, with that
+   PR's URL. It picks up the replies drafted here, and its own Step 5 has the user approve the
+   exact replies before anything is posted.
+4. If the user chooses to wait, do the following once per PR involved. Choosing it approves the
+   replies exactly as drafted at 8.2; this step posts nothing else.
+   1. **Record the baseline** (before waiting). The replies to post are this invocation's drafted
+      replies to `#discussion_r…` comments — `Committed` and `No action needed` alike; a reply to a
+      review summary is left to be posted by hand. When the same comment was evaluated more than
+      once in this invocation (once by its own URL and once through its review's URL), only the
+      most recent pass's outcome and drafted reply count, as in `reply-review`'s Step 3; an earlier
+      pass's are superseded whatever they were, so a comment whose latest outcome is neither
+      `Committed` nor `No action needed` gets no reply here. Find each one's thread with `reply-review`'s
+      Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
+      node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
+      re-fetch does and record its comment list (`databaseId` and `body`, in order) as the
+      baseline. Save that re-fetch's output to a file in the session's scratchpad (append
+      `| tee <file>` to its command) and compute the baseline's thread digest from it, as Step 5
+      step 4 does:
+
+      ```bash
+      jq -j '.comments | sort_by(.databaseId) | .[] | "\(.databaseId)\u0000\(.body)\u0000"' <file> | git hash-object --stdin
+      ```
+
+      From that list, determine each thread's **pending comments** — those after the
+      authenticated user's last comment in it (`gh api user --jq .login`, as in `reply-review`'s
+      Step 2.4), every comment if the user has none there. Only a draft answering a pending
+      comment is used: a draft for a comment at or before the user's last comment has already been
+      answered and is dropped, as `reply-review`'s Step 3 ignores an outcome recorded for an
+      earlier comment, so no comment is answered twice. Leave out, with the reason, a thread that
+      is already resolved; one with no pending comments (the user's comment is its last) as
+      already answered, as `reply-review`'s Step 2.4 drops it; and one whose pending comments are
+      not all covered by a reply here — one has none because this invocation did not evaluate it
+      (a follow-up) or its latest outcome gets no reply (above). This mirrors `reply-review`'s
+      Step 3 classification, so a follow-up between two drafted comments is not silently skipped
+      over. Then leave out, with the reason "thread changed since evaluation — run
+      `/evaluate-review` on it again", a thread for which the thread digest recorded (Step 7's
+      detail block) by the latest pass of **any** item still kept for it differs from the
+      baseline's, or that pass recorded none: an edit, deletion or follow-up made between the
+      evaluation and the baseline would otherwise go unnoticed, since step 3 compares only against
+      the baseline. This errs on the side of not posting — a bot editing its own comment
+      (CodeRabbit's "Addressed in commits" note, say) also leaves the thread out. Group the
+      remaining replies by thread: a thread with several gets one reply combining
+      them in comment order, each part keeping its own `In reply to <url>:` lead-in when it
+      answers a comment other than the thread's first, as `reply-review`'s Step 4 does — no draft
+      for a pending comment is dropped.
+   2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
+      loop that, every 30 seconds, re-reads the PR head and ends once
+      `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
+      `ahead` for every `Committed <sha>` among this PR's replies that step 1 kept — a commit
+      whose reply step 1 left out, or whose reply answers a review summary, does not hold up the
+      others. If step 1 kept no reply for this PR, post nothing for it and skip the wait; a PR
+      whose kept replies hold no such SHA does not wait and goes straight to step 3. By default
+      it checks every 30 seconds for at most 60 minutes; a start time the user named means
+      checking starts then and runs for at most 60 minutes from it, and a limit the user named
+      replaces the 60 minutes. If the limit is reached, post nothing, and say the replies can
+      still be posted later with
+      `/reply-review <pr-url>`.
+   3. **Recheck each reply just before posting it.** Re-fetch its thread as `reply-review`'s
+      Step 6.1 does, and skip it (`Skipped: thread changed since approval`) if the thread is now
+      resolved or its comment list differs from the baseline. For a `Committed` reply, also run
+      `reply-review`'s Step 3 pushed-and-intact check against the current PR head, and skip it if
+      the check fails. For a `No action needed` reply (other than one the user declined at 8.5),
+      run `reply-review`'s Step 3 no-action recheck from the evaluated HEAD that Step 3.2 printed
+      for the URL whose pass produced the reply (the latest pass, per step 1; each URL of an
+      invocation has its own) to the current PR head, and skip it
+      (`Skipped: code changed since the reply was judged`) if it does not pass. For a combined
+      reply (step 1), every part is checked this way and any failing part skips the whole reply.
+      Follow those steps as `reply-review` defines them rather than restating
+      them here. A failed request also skips the reply, so a failure never leads to a post.
+
+      The mechanical parts of those checks — the compare status, the blob comparisons, whether the
+      evaluated HEAD equals the PR head — stay in the main conversation. Their two judgment
+      branches are judgment-bearing, so they are delegated through the Agent tool with
+      `model: "opus"` and `effort: "medium"` (as 8.5 does for `refine-plan`), to a general-purpose
+      agent, one call per branch reached:
+      - a `Committed` reply whose pushed-and-intact check is `ahead` with a file differing from the
+        commit's blob: "is the fix still clearly there at the PR head?", given the commit SHA, the
+        item's section of the approved plan, the PR head and the differing files' indexes in the
+        `commits/<sha>` listing — a renamed entry's old path restored at the PR head included,
+        given by that entry's index and marked as its `previous_filename` — the agent binds each
+        path by its index per `reply-review`'s PR-controlled-path rule (Step 3; the old path
+        through its `previous_filename` binding), never retyping it;
+      - a `No action needed` reply whose cited files are unchanged but whose evaluated HEAD differs
+        from the PR head: "does the recorded reason rest on something not existing (no caller, no
+        test, no doc covering it)?", given the reason.
+
+      The agent's verdict decides. Fix not clearly intact, a reason resting on something not
+      existing, an uncertain answer, or a failed request skips the reply as the failed check
+      above does — a failed pushed-and-intact check for the first branch,
+      `Skipped: code changed since the reply was judged` for the second.
+   4. **Post** the drafted text (combined as in step 1, otherwise unchanged): write it to a file
+      in the session's scratchpad, then
+      `gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<first-comment-databaseId>/replies -F body=@<file> --jq .html_url`.
+      Record a failure and go on with the next reply. Never resolve a thread.
+   5. **Report** one table, one row per thread: # / target comment URL (for a combined reply, the
+      thread's newest target) / `Posted <reply-url>`, `Skipped: <reason>` or
+      `Failed: <error summary>`.
