@@ -139,10 +139,13 @@ into a shell variable and only ever use the variable, never the retyped name.
    pr_branch="$(jq -r '.head.ref' <<<"$pr_json")"
    pr_head_repo="$(jq -r '.head.repo.full_name' <<<"$pr_json")"
    pr_head_sha="$(jq -r '.head.sha' <<<"$pr_json")"
+   pr_base_sha="$(jq -r '.base.sha' <<<"$pr_json")"
    printf 'PR head: %s\n' "$pr_head_sha"
+   printf 'PR base: %s\n' "$pr_base_sha"
    ```
 
-   The printed `PR head` SHA is the one 8.6 compares against, so it stays in the transcript.
+   The printed `PR head` SHA is the one 8.6 compares against, so it stays in the transcript; the
+   printed `PR base` SHA, which Step 6's review-body listing diffs from, stays there likewise.
 
    If this fails (e.g. network error, bad credentials), output a warning and proceed to Step 4.
 2. Get the current local branch with `git branch --show-current`, print it, and save it for the
@@ -339,54 +342,77 @@ For each item, using **that item's own** `original_commit_id`, path and `origina
 
 #### Review-body item
 
-There is no single path or line, so gather broader context:
+There is no single path or line, so gather broader context. The review body is judged on the
+net diff of the PR as of the evaluated HEAD — what GitHub's PR diff would show if the evaluated
+HEAD were the PR head — listed from pinned revisions, never from the live PR (whose head may have
+moved, or been force-pushed, since Step 3.1).
 
-1. Fetch all files changed in the PR, numbered from 0 (`--paginate --jq` would filter each page
-   on its own, so the pages are joined with `jq -s add` first):
+1. List the files of the net diff from the PR base to the evaluated HEAD, numbered from 0, with
+   `{pr_base_sha}` the `PR base` Step 3.1 printed and `{evaluated_head}` the evaluated HEAD Step
+   3.2 printed (both hex, written directly). The three dots diff from their merge base, as
+   GitHub's PR diff does, so a local commit that undoes a PR change drops that file, and the
+   listing holds under `--continue-unaligned` too:
+
+   ```bash
+   git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}'
+   ```
+
+   A file's patch, with `review_path` bound as in step 2:
+   `git diff {pr_base_sha}...{evaluated_head} -- "$review_path"`.
+
+   **Fallback** when the PR base is not available locally
+   (`git cat-file -e {pr_base_sha}^{commit}` fails): list the remote part with the compare API on
+   the pinned revisions, numbered from 0 (`{pr_head_sha}` the `PR head` Step 3.1 printed):
+
+   ```bash
+   gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq '.files | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}'
+   ```
+
+   and, only when the evaluated HEAD differs from the PR head, the files the local commits on top
+   of it change, numbered from 0 on their own:
+
+   ```bash
+   git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}'
+   ```
+
+   The Reasoning then says the scope is the union of the two and that the compare API lists at
+   most 300 files, so the remote part may be capped. If the PR head commit is not available
+   locally either (`git cat-file -e {pr_head_sha}^{commit}` fails), skip the local listing and say
+   in the Reasoning that the verdict rests on the remote listing only.
+
+   If Step 3.1 printed no PR base (its request failed) or Step 3.2 no evaluated HEAD, the scope
+   cannot be pinned: list the live
+   PR files instead (`--paginate --jq` would filter each page on its own, so the pages are joined
+   with `jq -s add` first), say so in the Reasoning, and record the Confidence as Medium at most:
 
    ```bash
    gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -s 'add | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}'
    ```
 
 2. If the body names specific files or functions, read each of those files at the review's
-   `commit_id` (block above), binding `review_path` by its step 1 `index` (digits, so written
-   directly as `{index}`) in the same Bash call — never retyping the filename from the review
-   body or from step 1's output:
+   `commit_id` (block above), and at the evaluated HEAD per "Every item" below (absent there =
+   deleted in the net diff), binding `review_path` by its step 1 `index` (digits, so written
+   directly as `{index}`) in the same Bash call — from the same listing command step 1 showed it
+   in, never retyping the filename from the review body or from step 1's output. For the net-diff
+   listing:
 
    ```bash
-   review_path="$(set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -ejs --argjson i {index} 'add | .[$i].filename' && printf x)"
+   review_path="$(set -o pipefail; git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
    case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
    printf 'review_path: %q\n' "$review_path"
    ```
 
-   The list is fetched again here, so confirm the printed `review_path` is the `filename` step 1
-   showed for that index; if not, the PR changed in between — start this item's step 1 again.
+   For a fallback listing, the first line's command is instead:
+   - the compare listing —
+     `gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq -ej --argjson i {index} '.files[$i].filename'`;
+   - the local-commits listing —
+     `git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]'`;
+   - the live PR-files listing —
+     `gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -ejs --argjson i {index} 'add | .[$i].filename'`.
 
-3. Step 1 lists the PR diff on GitHub (base → PR head), which omits local commits the evaluated
-   HEAD holds on top of the PR head. When the evaluated HEAD (Step 3.2) differs from the PR head
-   (Step 3.1), also list the files those local commits change, numbered from 0, and treat them as
-   part of the PR diff the review body is judged on (both SHAs hex, written directly):
-
-   ```bash
-   git diff -z --no-renames --name-only {pr_head_sha} {evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}'
-   ```
-
-   A file from this listing is bound by its index in the same Bash call, never retyped, then read
-   at the evaluated HEAD with "Every item"'s `git show` below (absent there = deleted by the local
-   commits):
-
-   ```bash
-   review_path="$(set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha} {evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
-   case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
-   printf 'review_path: %q\n' "$review_path"
-   ```
-
-   Confirm the printed `review_path` is the `filename` the listing showed for that index. Under
-   `--continue-unaligned` with the PR head not an ancestor of HEAD, write
-   `{pr_head_sha}...{evaluated_head}` in both commands instead (changes since the merge base) and
-   say in the Reasoning that the local part is relative to the merge base. If the PR head commit is
-   not available locally (`git cat-file -e {pr_head_sha}^{commit}` fails), skip this listing and say
-   in the Reasoning that the verdict rests on the remote listing only.
+   Confirm the printed `review_path` is the `filename` step 1 showed for that index in that
+   listing; if not (only the live PR-files listing can change in between), start this item's
+   step 1 again.
 
 #### Every item
 
@@ -404,7 +430,7 @@ git show "{evaluated_head}:$review_path"
 The evaluated HEAD is always a local commit, so there is no contents-API fallback; a nonzero exit
 for a missing path means the file is absent there — note it as such. Bind `review_path` in the
 same Bash call: a file the item points at the same way its line-comment or review-body step bound
-it (by comment id, or by PR-files or local-diff index); any other cited file, which has no API source, by
+it (by comment id, or by its index in the net-diff or fallback listing); any other cited file, which has no API source, by
 writing its path to a file in the session's scratchpad with the Write tool, then
 `review_path="$(cat <file> && printf x)"` followed by the sentinel check above.
 
@@ -417,7 +443,7 @@ it requires that SHA.
 ### Step 7 — Evaluate validity
 
 Evaluate **every item independently** — is its claim true of the code it points at (a line
-comment: its lines; a review body: the PR diff as of the evaluated HEAD (Step 6) or the files it
+comment: its lines; a review body: the net diff from the PR base to the evaluated HEAD (Step 6) or the files it
 names) as that code stands at the
 evaluated HEAD (Step 6, "Every item" — 8.8's recheck and `reply-review`'s no-action recheck take
 the evaluated HEAD as the code the verdict rests on), and is the change it asks for worth making?
