@@ -419,9 +419,18 @@ moved, or been force-pushed, since Step 3.1).
    listed file part of the net diff on the listing alone.
 
    For each union file the verdict rests on (named by the body or cited by the Reasoning),
-   membership is settled by comparing the file at the evaluated HEAD with it at the merge base the
-   compare response reports (`.merge_base_commit.sha`, hex, written directly as
-   `{merge_base_sha}`), with `review_path` bound as in step 2 and in the same Bash call:
+   membership is settled by comparing the file at the evaluated HEAD with it at
+   `merge-base({pr_base_sha}, {evaluated_head})` — the net diff's own merge base, not necessarily
+   the one the compare response reports for the PR head. Establish it first:
+   - When the PR base commit is available locally (`git cat-file -e {pr_base_sha}^{commit}`
+     succeeds), compute it with `git merge-base --all {pr_base_sha} {evaluated_head}`; a nonzero
+     exit, or more than one line of output, leaves membership unknown.
+   - Otherwise, use the `.merge_base_commit.sha` the extra compare call above printed only when
+     conditions (a), (b) and (c) all hold, since the two merge bases are then the same commit.
+   - Otherwise membership is unknown: the Reasoning says so and the Confidence is Medium at most.
+
+   Write the merge base established (hex) directly as `{merge_base_sha}`, with `review_path` bound
+   as in step 2 and in the same Bash call:
 
    ```bash
    enc="$(jq -rn --arg p "$review_path" '$p | split("/") | map(@uri) | join("/")')"
