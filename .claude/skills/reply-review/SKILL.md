@@ -98,7 +98,7 @@ Each pending comment's outcome maps as follows:
 
 | Session outcome | Maps to |
 | --- | --- |
-| `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA is pushed (below); otherwise excluded as "not pushed" |
+| `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA passes the pushed-and-intact check (below); otherwise excluded with that check's reason |
 | `No action needed` | **No action needed**, carrying the reason the session's `evaluate-review` run recorded for the item (Invalid, valid but needing no code change, refuted by evidence, unconfirmed by evidence, declined by the user) |
 | Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
 
@@ -111,16 +111,28 @@ The thread is then classified from its pending comments:
   evaluation): excluded as "a later comment was not evaluated — run `/evaluate-review` on it".
 - **None has an outcome**: judge from the code (below), on what the pending comments raise.
 
-**Pushed check.** The commit is pushed when
-`gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq .status` returns `identical` or
-`ahead`. Anything else, or a failed request, excludes the thread as "not pushed".
+**Pushed-and-intact check.** Applied to a session `Committed <sha>` and to a commit recorded when
+judging from the code (below), it confirms the commit is pushed and its fix is still in place at
+the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq .status`:
+
+- `identical` → intact.
+- Anything other than `identical` or `ahead`, or a failed request → excluded as "not pushed".
+- `ahead` → list the files `<sha>` changed with their resulting blob SHAs
+  (`gh api --paginate repos/<owner>/<repo>/commits/<sha> --jq '.files[] | [.filename, .status, .sha]'`)
+  and compare each with the file at `headRefOid`
+  (`gh api repos/<owner>/<repo>/contents/<path>?ref=<headRefOid> --jq .sha`; for a file `<sha>`
+  removed, a 404 means it is still removed). All identical → intact. Otherwise read the differing
+  files at `headRefOid` and keep the thread **Addressed** only if the fix is clearly still there;
+  if it is not, or a request fails, exclude it as "fix changed after the commit".
+
+This compares blobs directly, so it does not rely on the compare API's capped `files` list.
 
 **Judging from the code.** Read the thread, then the change to its `path` between the first
 comment's `originalCommit.oid` and `headRefOid`
 (`gh api repos/<owner>/<repo>/compare/<oid>...<headRefOid>`), and the file at `headRefOid`.
 Classify as **Addressed** only if the point is clearly resolved there — and record the commit that
-resolved it (from the compare's commit list) — or as **No action needed** only if the point
-clearly needs no change, with the reason. Anything unaddressed or uncertain is excluded as
+resolved it (from the compare's commit list), which must also pass the pushed-and-intact check —
+or as **No action needed** only if the point clearly needs no change, with the reason. Anything unaddressed or uncertain is excluded as
 "not addressed / could not be judged". Never guess.
 
 If no thread is Addressed or No action needed, report "no threads to reply to" with the excluded
