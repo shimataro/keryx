@@ -792,11 +792,14 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
       loop that, every 30 seconds, re-reads the PR head and ends once
       `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
-      `ahead` for every `Committed <sha>` among this PR's replies; a PR with no such SHA does not
-      wait and goes straight to step 3. By default it checks every 30 seconds for at most 60
-      minutes; a start time the user named means checking starts then and
-      runs for at most 60 minutes from it, and a limit the user named replaces the 60 minutes. If
-      the limit is reached, post nothing, and say the replies can still be posted later with
+      `ahead` for every `Committed <sha>` among this PR's replies that step 1 kept — a commit
+      whose reply step 1 left out, or whose reply answers a review summary, does not hold up the
+      others. If step 1 kept no reply for this PR, post nothing for it and skip the wait; a PR
+      whose kept replies hold no such SHA does not wait and goes straight to step 3. By default
+      it checks every 30 seconds for at most 60 minutes; a start time the user named means
+      checking starts then and runs for at most 60 minutes from it, and a limit the user named
+      replaces the 60 minutes. If the limit is reached, post nothing, and say the replies can
+      still be posted later with
       `/reply-review <pr-url>`.
    3. **Recheck each reply just before posting it.** Re-fetch its thread as `reply-review`'s
       Step 6.1 does, and skip it (`Skipped: thread changed since approval`) if the thread is now
