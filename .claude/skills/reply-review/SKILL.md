@@ -1,0 +1,134 @@
+---
+name: reply-review
+description: Reply to a GitHub PR's unresolved review threads whose points are already addressed (fixed in a commit that is pushed to the PR) or need no action. Picks up each thread's outcome and drafted reply from an earlier evaluate-review run in this session where there is one, otherwise judges the thread against the PR's code; shows every reply for one approval, then posts them with gh. Never resolves threads. Invoke with /reply-review <pr-url>.
+model: opus
+effort: medium
+---
+
+# Reply Review
+
+Post replies to the review threads of one pull request that are still unresolved although their
+point is settled — addressed by a pushed commit, or needing no change. Threads are only replied
+to, never resolved: resolving is left to the reviewer.
+
+## Usage
+
+```text
+/reply-review <github-pr-url>
+```
+
+Example:
+
+```text
+/reply-review https://github.com/shimataro/keryx/pull/3
+```
+
+User-facing output (tables, the confirmation question, the final report) follows the reply
+language of the session (`CLAUDE.md` "Working language", overridden by `CLAUDE.local.md` where
+present). The replies themselves follow Step 4.
+
+## Step 1 — Validate the URL
+
+Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything after it (`/files`,
+`#discussion_r…`, a query string). Anything else: say the URL is not a pull-request URL and stop.
+
+## Step 2 — Fetch the unresolved review threads
+
+1. Fetch the PR's head and every review thread, paginating:
+
+   ```bash
+   gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F number=<number> -f query='
+     query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+       repository(owner: $owner, name: $repo) {
+         pullRequest(number: $number) {
+           headRefOid
+           reviewThreads(first: 100, after: $endCursor) {
+             pageInfo { hasNextPage endCursor }
+             nodes {
+               id isResolved isOutdated path
+               comments(first: 100) {
+                 nodes { databaseId url author { login } body createdAt originalCommit { oid } }
+               }
+             }
+           }
+         }
+       }
+     }'
+   ```
+
+   A failed request: report its error and stop.
+2. Keep only threads with `isResolved == false` (outdated threads included).
+3. Get the authenticated user with `gh api user --jq .login`. Drop a thread whose **last**
+   comment is that user's: it has already been answered.
+4. Only review threads are handled. A review summary body or a PR conversation comment has no
+   resolved state, so it is out of scope.
+
+## Step 3 — Classify each thread
+
+Match a thread against this session by its comments' URLs (`#discussion_r<databaseId>`), looking
+for an `evaluate-review` outcome (its "Outcomes" labels) and a drafted reply for it.
+
+| Session state | Classification |
+| --- | --- |
+| `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA is pushed (below); otherwise excluded as "not pushed" |
+| `No action needed` | **No action needed** |
+| Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
+| No outcome in the session | Judge from the code (below) |
+
+**Pushed check.** The commit is pushed when
+`gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq .status` returns `identical` or
+`ahead`. Anything else, or a failed request, excludes the thread as "not pushed".
+
+**Judging from the code.** Read the thread, then the change to its `path` between the first
+comment's `originalCommit.oid` and `headRefOid`
+(`gh api repos/<owner>/<repo>/compare/<oid>...<headRefOid>`), and the file at `headRefOid`.
+Classify as **Addressed** only if the point is clearly resolved there — and record the commit that
+resolved it (from the compare's commit list) — or as **No action needed** only if the point
+clearly needs no change, with the reason. Anything unaddressed or uncertain is excluded as
+"not addressed / could not be judged". Never guess.
+
+If no thread is Addressed or No action needed, report "no threads to reply to" with the excluded
+threads and their reasons, and stop.
+
+## Step 4 — Prepare the replies
+
+- If the session holds a reply drafted for the thread (a code block under
+  `**Reply to**: <url>` naming one of its comments), use it. For an Addressed thread whose draft
+  does not mention the commit, add the short SHA.
+- Otherwise write one, following `evaluate-review`'s reply rules: in the reviewer's language,
+  natural prose for a public PR, a brief thanks, no internal labels (confidence, verdict names).
+  An Addressed reply states what was changed and cites the short SHA; a No action needed reply
+  says why no change is made.
+- If the reply answers a comment other than the thread's first, open the body with that comment's
+  URL (`In reply to <url>:` in English, `<url> への返信です：` in Japanese), since GitHub threads
+  are flat.
+
+## Step 5 — Confirm
+
+Show one table — # / thread URL / classification / basis (session outcome, or the evidence read
+in Step 3) / reply text — followed by the excluded threads and their reasons. Then ask with
+`AskUserQuestion`: post all / post all except some (the user names the numbers via "Other") /
+cancel. Cancel: post nothing and stop. Posting is outward-facing and cannot be cleanly undone,
+so nothing is posted without this approval.
+
+## Step 6 — Post
+
+For each approved reply, in order:
+
+1. Re-fetch the thread (by its node `id`) just before posting. Skip it if it is now resolved or
+   its last comment is the authenticated user's — the state may have changed during
+   confirmation, and this keeps a reply from being posted twice.
+2. Write the body to a file in the session's scratchpad and post it to the thread's first
+   comment:
+
+   ```bash
+   gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<first-comment-databaseId>/replies \
+     -F body=@<file> --jq .html_url
+   ```
+
+3. On failure, record the error and continue with the next reply.
+
+## Step 7 — Report
+
+One table — # / thread URL / result: `Posted <reply-url>`, `Skipped: <reason>` or
+`Failed: <error summary>`. No thread is resolved.
