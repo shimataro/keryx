@@ -233,16 +233,27 @@ shifts the request, and any author push-back or reviewer concession.
 
 #### Line-comment items
 
-1. Fetch **all** review comments on the PR — once per URL, shared by every line-comment item:
+1. Fetch **all** review comments on the PR — once per URL, shared by every line-comment item —
+   saving the listing to a file in the session's scratchpad for step 4:
 
    ```bash
-   gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/comments
+   set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/comments | tee <file>
    ```
 
 2. Build the reply graph from `in_reply_to_id` (absent on a thread's first comment).
 3. For each item, follow the chain back to the thread's root, collect **all** comments in that
    thread (ancestors and descendants), and include them in chronological order in the item's
    analysis.
+4. For each item, compute its **thread digest** from the same saved listing — the thread's
+   comments (the root `R`, and those with `in_reply_to_id == R`) sorted by id, each as id NUL
+   body NUL, hashed — with `{root_id}` the root's `id` (digits, written directly):
+
+   ```bash
+   jq -sj --argjson r {root_id} 'add | map(select(.id == $r or .in_reply_to_id == $r)) | sort_by(.id) | .[] | "\(.id)\u0000\(.body)\u0000"' <file> | git hash-object --stdin
+   ```
+
+   The printed SHA is the thread as this pass evaluated it; Step 7's detail block records it, so
+   8.8 and `reply-review` can tell whether the thread changed after the evaluation.
 
 #### Review-body item
 
@@ -412,6 +423,7 @@ per-item detail block:
 **Finding summary**: <one-line paraphrase of the item's point, not a verbatim quote>
 **Validity**: [Valid / Invalid / Partially Valid]
 **Confidence**: [High / Medium / Low]
+**Thread digest**: <sha — line-comment items only: Step 5 step 4's printed SHA>
 
 ### Reasoning
 [Your analysis. Cite specific lines or docs where applicable.]
@@ -820,7 +832,15 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
       node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
       re-fetch does and record its comment list (`databaseId` and `body`, in order) as the
-      baseline. From that list, determine each thread's **pending comments** — those after the
+      baseline. Save that re-fetch's output to a file in the session's scratchpad (append
+      `| tee <file>` to its command) and compute the baseline's thread digest from it, as Step 5
+      step 4 does:
+
+      ```bash
+      jq -j '.comments | sort_by(.databaseId) | .[] | "\(.databaseId)\u0000\(.body)\u0000"' <file> | git hash-object --stdin
+      ```
+
+      From that list, determine each thread's **pending comments** — those after the
       authenticated user's last comment in it (`gh api user --jq .login`, as in `reply-review`'s
       Step 2.4), every comment if the user has none there. Only a draft answering a pending
       comment is used: a draft for a comment at or before the user's last comment has already been
@@ -831,7 +851,14 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       not all covered by a reply here — one has none because this invocation did not evaluate it
       (a follow-up) or its latest outcome gets no reply (above). This mirrors `reply-review`'s
       Step 3 classification, so a follow-up between two drafted comments is not silently skipped
-      over. Group the remaining replies by thread: a thread with several gets one reply combining
+      over. Then leave out, with the reason "thread changed since evaluation — run
+      `/evaluate-review` on it again", a thread for which the thread digest recorded (Step 7's
+      detail block) by the latest pass of **any** item still kept for it differs from the
+      baseline's, or that pass recorded none: an edit, deletion or follow-up made between the
+      evaluation and the baseline would otherwise go unnoticed, since step 3 compares only against
+      the baseline. This errs on the side of not posting — a bot editing its own comment
+      (CodeRabbit's "Addressed in commits" note, say) also leaves the thread out. Group the
+      remaining replies by thread: a thread with several gets one reply combining
       them in comment order, each part keeping its own `In reply to <url>:` lead-in when it
       answers a comment other than the thread's first, as `reply-review`'s Step 4 does — no draft
       for a pending comment is dropped.

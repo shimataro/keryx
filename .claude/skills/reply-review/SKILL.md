@@ -37,7 +37,7 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
 1. Fetch the PR's head and every review thread, paginating:
 
    ```bash
-   gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F number=<number> -f query='
+   set -o pipefail; gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F number=<number> -f query='
      query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
        repository(owner: $owner, name: $repo) {
          pullRequest(number: $number) {
@@ -54,10 +54,11 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
            }
          }
        }
-     }'
+     }' | tee <file>
    ```
 
-   Keep `reviewThreads`' `pageInfo` ahead of its `nodes`, and give the nested comments'
+   The output is saved to a file in the session's scratchpad for Step 3's thread digest. Keep
+   `reviewThreads`' `pageInfo` ahead of its `nodes`, and give the nested comments'
    `pageInfo` no `endCursor`: `gh api --paginate` takes its cursor from the first `pageInfo`
    holding both `hasNextPage` and `endCursor`, which must stay the threads'. A failed request:
    report its error and stop.
@@ -66,7 +67,7 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
    that list in place of the truncated one (only unresolved threads cost this extra request):
 
    ```bash
-   gh api graphql --paginate -f id=<thread id> -f query='
+   set -o pipefail; gh api graphql --paginate -f id=<thread id> -f query='
      query($id: ID!, $endCursor: String) {
        node(id: $id) {
          ... on PullRequestReviewThread {
@@ -76,10 +77,11 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
            }
          }
        }
-     }'
+     }' | tee <thread file>
    ```
 
-   A failed request: report its error and stop.
+   Saved, like step 1's output, to its own file in the session's scratchpad. A failed request:
+   report its error and stop.
 4. Get the authenticated user with `gh api user --jq .login`. Drop a thread whose **last**
    comment is that user's: it has already been answered.
 5. Only review threads are handled. A review summary body or a PR conversation comment has no
@@ -97,6 +99,27 @@ exactly one item per run, but the same comment can be evaluated in more than one
 session (a re-run after a stop, or once by its own URL and once through its review's URL). Then
 only the **most recent** run's outcome and drafted reply for it count; an earlier run's are
 superseded, whatever they were.
+
+**Thread digest check.** Before mapping outcomes, compute the thread's digest from the comment
+list Step 2 classified it on — its comments sorted by `databaseId`, each as id NUL body NUL,
+hashed, the same digest `evaluate-review` records (its Step 5 step 4) — from the thread's Step 2.3
+file if it has one, otherwise from Step 2.1's (the thread id is GraphQL-generated, so written
+directly):
+
+```bash
+jq -sj '[.[].data.node.comments.nodes[]] | sort_by(.databaseId) | .[] | "\(.databaseId)\u0000\(.body)\u0000"' <thread file> | git hash-object --stdin
+jq -sj --arg t <thread id> '[.[].data.repository.pullRequest.reviewThreads.nodes[] | select(.id == $t) | .comments.nodes[]] | sort_by(.databaseId) | .[] | "\(.databaseId)\u0000\(.body)\u0000"' <file> | git hash-object --stdin
+```
+
+If any pending comment's session outcome comes from a run whose recorded **Thread digest**
+differs from this one, or that recorded none, exclude the thread as "thread changed since
+evaluation — run `/evaluate-review` on it again": the drafted reply and the outcome were made for
+the thread as it stood then, and an edit or deletion since can change what they should say. A new
+follow-up comment changes the digest too, so this exclusion takes precedence over "a later
+comment was not evaluated" below — both tell the user to re-run `/evaluate-review`. Like Step
+6.1's comparison, this errs on the side of not posting: a bot editing its own comment also
+excludes the thread. `evaluate-review`'s 8.8 applies the same check, so a draft written for an
+old body is posted by neither route.
 
 Each pending comment's outcome maps as follows:
 
