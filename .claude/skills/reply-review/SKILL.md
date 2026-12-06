@@ -92,7 +92,11 @@ every comment, if the user has none there. The list is never empty, since Step 2
 threads the user answered last. Only the pending comments are matched against this session, by
 their URLs (`#discussion_r<databaseId>`), looking for an `evaluate-review` outcome (its
 "Outcomes" labels) and a drafted reply for each; an outcome recorded for an earlier comment has
-already been answered and is ignored.
+already been answered and is ignored. `evaluate-review` turns one `#discussion_r…` comment into
+exactly one item per run, but the same comment can be evaluated in more than one run of the
+session (a re-run after a stop, or once by its own URL and once through its review's URL). Then
+only the **most recent** run's outcome and drafted reply for it count; an earlier run's are
+superseded, whatever they were.
 
 Each pending comment's outcome maps as follows:
 
