@@ -155,9 +155,19 @@ Reasoning cites, and compare each at the evaluated HEAD and at `headRefOid` by b
 to exist, so a 404 means the file is absent at that revision: absent on both sides counts as
 unchanged. All unchanged → it passes. Any changed, or any other failure → it does not pass.
 
-**Judging from the code.** Read the thread, then the change to its `path` between the first
-comment's `originalCommit.oid` and `headRefOid`
-(`gh api repos/<owner>/<repo>/compare/<oid>...<headRefOid>`), and the file at `headRefOid`.
+**Judging from the code.** Read the thread, then what changed after the first comment's
+`originalCommit.oid` up to `headRefOid`:
+
+- the commits in between, paginated — without pagination parameters the compare API returns at
+  most 250 commits:
+  `gh api --paginate 'repos/<owner>/<repo>/compare/<oid>...<headRefOid>?per_page=100' --jq '.commits[] | [.sha, .commit.message]'`;
+- the thread's `path`, read at both `<oid>` and `headRefOid` and compared, rather than taken from
+  the compare's `files` (first page only, at most 300 files)
+  (`gh api repos/<owner>/<repo>/contents/<path>?ref=<rev>`). Confirm `<oid>` exists first, and
+  treat a 404 as the file being absent at that revision, as in the no-action recheck.
+
+If any of these requests fails (for example `<oid>` was lost to a force push), the thread is
+excluded as "could not be judged".
 Classify as **Addressed** only if the point is clearly resolved there — and record the commit that
 resolved it (from the compare's commit list), which must also pass the pushed-and-intact check —
 or as **No action needed** only if the point clearly needs no change, with the reason. Anything unaddressed or uncertain is excluded as
