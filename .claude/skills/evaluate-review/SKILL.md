@@ -747,8 +747,9 @@ always ends with one line telling the main conversation to run 8.8 once every UR
 2. Otherwise ask with `AskUserQuestion` whether to post the replies now with `/reply-review`, or
    not. The question states that:
    - `reply-review` replies only to unresolved threads that are No action needed or whose commit
-     is already pushed to the PR. A `Committed <sha>` item is not pushed by this skill, so it is
-     left out; once pushed, `/reply-review <pr-url>` replies to it.
+     is already pushed to the PR. This skill never pushes, so a `Committed <sha>` item is left out
+     unless its commit has already been pushed to the PR by the time `reply-review` runs; one
+     pushed later is replied to by running `/reply-review <pr-url>` again.
    - A reply to a review summary (`#pullrequestreview-…`) is not posted by `reply-review`; it is
      posted by hand.
 3. If the user chooses to post, invoke the `reply-review` skill once per PR involved, with that
