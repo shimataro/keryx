@@ -151,16 +151,26 @@ The thread is then classified from its pending comments:
 file a Reasoning cites — is PR-controlled and can contain `'`, `$(`, a backtick or `;`, so it is
 never written into a command (not bare, not inside quotes, not in a jq filter). Bind it to the
 shell variable `review_path` (not `path`: zsh ties it to `$PATH`) in the same Bash call that uses
-it:
+it. Command substitution strips trailing newlines, which a git path may end in, so each binding
+below prints the path with nothing added (`jq -ej`, which also exits nonzero on a null or missing
+value that `-r` would print as `null`) and appends a sentinel `x` only when the whole pipeline
+succeeded; in the same call, follow it with this check, which strips the sentinel — a binding with
+no sentinel has failed, so stop rather than use it:
+
+```bash
+case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
+```
+
+The bindings:
 
 - the thread's `path`: from the thread node by its id —
-  `review_path="$(gh api graphql -f id=<thread id> -f query='query($id: ID!){ node(id:$id){ ... on PullRequestReviewThread { path } } }' --jq .data.node.path)"`;
+  `review_path="$(set -o pipefail; gh api graphql -f id=<thread id> -f query='query($id: ID!){ node(id:$id){ ... on PullRequestReviewThread { path } } }' | jq -ej .data.node.path && printf x)"`;
 - a filename from `commits/<sha>`: by its index in that listing —
-  `review_path="$(gh api --paginate repos/<owner>/<repo>/commits/<sha> | jq -rs --argjson i <index> '[.[].files[]] | .[$i].filename')"` —
-  then `printf 'review_path: %s\n' "$review_path"` and confirm it is the filename the listing
+  `review_path="$(set -o pipefail; gh api --paginate repos/<owner>/<repo>/commits/<sha> | jq -ejs --argjson i <index> '[.[].files[]] | .[$i].filename' && printf x)"` —
+  then `printf 'review_path: %q\n' "$review_path"` and confirm it is the filename the listing
   showed for that index; if not, list the files again, as `evaluate-review`'s Step 6 does;
 - a file a session Reasoning cites (no API source): write the path to a file in the session's
-  scratchpad with the Write tool, then `review_path="$(cat <file>)"`.
+  scratchpad with the Write tool, then `review_path="$(cat <file> && printf x)"`.
 
 Every contents request goes through this block, which URL-encodes each path component;
 `<rev>` and `<filter>` are given where it is used:

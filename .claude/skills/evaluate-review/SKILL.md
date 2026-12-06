@@ -277,6 +277,16 @@ not in a jq filter. A path is PR-controlled and can contain `'`, `$(`, a backtic
 would end a quoted string or the jq expression and run as shell syntax. Bind it from the API
 response into the shell variable `review_path` and use only that variable afterwards. (Not
 `path` — in zsh, `path` is tied to `$PATH`, so assigning it breaks every later command.)
+Command substitution strips trailing newlines, which a git path may end in, so every binding
+prints the path with nothing added (`jq -ej`, which also exits nonzero on a null or missing value
+that `-r` would print as `null`), appends a sentinel `x` only when the whole pipeline succeeded,
+and strips it again in the same call — a binding with no sentinel has failed: stop rather than
+use it:
+
+```bash
+review_path="$(set -o pipefail; <command printing the path> && printf x)"
+case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
+```
 
 **Reading a file at a commit** — given `$review_path` and a `commit_id`:
 
@@ -297,7 +307,8 @@ For each item, using **that item's own** `original_commit_id`, path and `origina
 1. Bind its path — `{comment_id}` is the item's own `id`:
 
    ```bash
-   review_path="$(gh api repos/{owner}/{repo}/pulls/comments/{comment_id} --jq '.path')"
+   review_path="$(set -o pipefail; gh api repos/{owner}/{repo}/pulls/comments/{comment_id} | jq -ej .path && printf x)"
+   case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
    ```
 
 2. Read the file at the item's `original_commit_id` (block above, with it as `{commit_id}`). If
@@ -328,8 +339,9 @@ There is no single path or line, so gather broader context:
    body or from step 1's output:
 
    ```bash
-   review_path="$(gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -rs --argjson i {index} 'add | .[$i].filename')"
-   printf 'review_path: %s\n' "$review_path"
+   review_path="$(set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -ejs --argjson i {index} 'add | .[$i].filename' && printf x)"
+   case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
+   printf 'review_path: %q\n' "$review_path"
    ```
 
    The list is fetched again here, so confirm the printed `review_path` is the `filename` step 1
@@ -349,8 +361,9 @@ There is no single path or line, so gather broader context:
    commits):
 
    ```bash
-   review_path="$(git diff -z --no-renames --name-only {pr_head_sha} {evaluated_head} | jq -Rrs --argjson i {index} 'split("\u0000")[$i]')"
-   printf 'review_path: %s\n' "$review_path"
+   review_path="$(set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha} {evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
+   case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
+   printf 'review_path: %q\n' "$review_path"
    ```
 
    Confirm the printed `review_path` is the `filename` the listing showed for that index. Under
@@ -378,7 +391,7 @@ for a missing path means the file is absent there — note it as such. Bind `rev
 same Bash call: a file the item points at the same way its line-comment or review-body step bound
 it (by comment id, or by PR-files or local-diff index); any other cited file, which has no API source, by
 writing its path to a file in the session's scratchpad with the Write tool, then
-`review_path="$(cat <file>)"`.
+`review_path="$(cat <file> && printf x)"` followed by the sentinel check above.
 
 The reviewed revision shows what the reviewer saw; the verdict is judged on the evaluated HEAD's
 code, and the Reasoning notes where it differs (fixed since, or changed in a way that matters to
