@@ -1,6 +1,6 @@
 ---
 name: evaluate-review
-description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. At the end it offers to post the drafted thread replies with reply-review. Invoke with /evaluate-review <url> [<url> ...].
+description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. At the end it offers to post the drafted thread replies — now with reply-review, or once the fixes are pushed. Invoke with /evaluate-review <url> [<url> ...].
 model: opus
 effort: medium
 context: fork
@@ -744,8 +744,14 @@ always ends with one line telling the main conversation to run 8.8 once every UR
 
 1. If no reply drafted in this invocation answers a review thread (a `#discussion_r…` URL), do
    nothing.
-2. Otherwise ask with `AskUserQuestion` whether to post the replies now with `/reply-review`, or
-   not. The question states that:
+2. Otherwise ask with `AskUserQuestion` which of these to do:
+   - **Wait for the push, then post these replies** (step 4) — offered, first, only when this
+     invocation has at least one `Committed <sha>` item. The user may name when to start checking or
+     a different limit through "Other" (e.g. "check from 11:35").
+   - **Run `/reply-review` now** (step 3).
+   - **Don't post**.
+
+   The question states that:
    - `reply-review` replies only to unresolved threads that are No action needed or whose commit
      is already pushed to the PR. This skill never pushes, so a `Committed <sha>` item is left out
      unless its commit has already been pushed to the PR by the time `reply-review` runs; one
@@ -758,6 +764,35 @@ always ends with one line telling the main conversation to run 8.8 once every UR
      option to leave some out — before anything is posted.
    - A reply to a review summary (`#pullrequestreview-…`) is not posted by `reply-review`; it is
      posted by hand.
-3. If the user chooses to post, invoke the `reply-review` skill once per PR involved, with that
+3. If the user chooses `/reply-review`, invoke the `reply-review` skill once per PR involved, with that
    PR's URL. It picks up the replies drafted here, and its own Step 5 has the user approve the
    exact replies before anything is posted.
+4. If the user chooses to wait, do the following once per PR involved. Choosing it approves the
+   replies exactly as drafted at 8.2; this step posts nothing else.
+   1. **Record the baseline** (before waiting). The replies to post are this invocation's drafted
+      replies to `#discussion_r…` comments — `Committed` and `No action needed` alike; a reply to a
+      review summary is left to be posted by hand. Find each one's thread with `reply-review`'s
+      Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
+      node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
+      re-fetch does and record its comment list (`databaseId` and `body`, in order) as the
+      baseline. Leave out, with the reason, a thread already resolved or holding a comment newer
+      than the reply's target.
+   2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
+      loop that, every 30 seconds, re-reads the PR head and ends once
+      `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
+      `ahead` for every `Committed <sha>` of this invocation. By default it checks every 30
+      seconds for at most 60 minutes; a start time the user named means checking starts then and
+      runs for at most 60 minutes from it, and a limit the user named replaces the 60 minutes. If
+      the limit is reached, post nothing, and say the replies can still be posted later with
+      `/reply-review <pr-url>`.
+   3. **Recheck each reply just before posting it.** Re-fetch its thread as `reply-review`'s
+      Step 6.1 does, and skip it (`Skipped: thread changed since approval`) if the thread is now
+      resolved or its comment list differs from the baseline. For a `Committed` reply, also run
+      `reply-review`'s Step 3 pushed-and-intact check against the current PR head, and skip it if
+      the check fails. Follow those steps as `reply-review` defines them rather than restating
+      them here. A failed request also skips the reply, so a failure never leads to a post.
+   4. **Post** the drafted text unchanged: write it to a file in the session's scratchpad, then
+      `gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<first-comment-databaseId>/replies -F body=@<file> --jq .html_url`.
+      Record a failure and go on with the next reply. Never resolve a thread.
+   5. **Report** one table: # / target comment URL / `Posted <reply-url>`, `Skipped: <reason>` or
+      `Failed: <error summary>`.
