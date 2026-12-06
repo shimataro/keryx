@@ -358,7 +358,8 @@ moved, or been force-pushed, since Step 3.1).
    ```
 
    A file's patch, with `review_path` bound as in step 2:
-   `git diff --ignore-submodules=none {pr_base_sha}...{evaluated_head} -- "$review_path"`.
+   `git --literal-pathspecs diff --ignore-submodules=none {pr_base_sha}...{evaluated_head} -- "$review_path"`.
+   `--literal-pathspecs` keeps a path holding `*`, `?` or `[` from also matching other files.
    Porcelain `git diff` honors `diff.ignoreSubmodules` and a committed `.gitmodules` `ignore`
    setting, which would hide a changed submodule, so every `git diff` in this step passes
    `--ignore-submodules=none`.
