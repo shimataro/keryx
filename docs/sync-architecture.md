@@ -73,7 +73,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   between main and the file): it is recorded for sending even inside the merge, since another device may never
   observe it itself (see "Identities of feeds and articles"). An edge is added only once per device, so it does not
   echo either. Nor is a local change sent once a merge has made it redundant — overwritten by a newer version, or
-  matched by the same one — since the cloud already carries what it would say (see "Receiving", step 4).
+  matched by the same one — since the cloud already carries what it would say (see "Receiving", step 4); an
+  article's row is still sent when the file holds it only under another id, since its own id is not in the cloud.
 - **No change is ever unreachable.** Every change is, at every moment, in at least one delta file or base in the
   cloud. Files are deleted only under the garbage-collection rules that keep this true (see "Bases and Garbage
   Collection").
@@ -368,7 +369,10 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    row equal to one in the cloud carries nothing the cloud's versions do not already add up to, and every receiver
    gets those (see "Design Philosophy"), so sending it would change nothing; a light row never replaces a body. So a
    local change another device's newer change overwrote is not sent, and when nothing else is left, nothing is
-   uploaded. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
+   uploaded. An article entry is compared only when the file holds that id itself: when the file holds the key
+   only under aliases the merge mapped onto this device's id (this device holds the key's smallest id), the row is
+   still sent, since an article id reaches other devices only in a row carrying it — unlike a feed, tag or folder
+   id, which travels in the identity edges — and without it they would stay on the alias. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
    body stamp have to reach every device), light when the other's body already won. Identity edge entries are never
    dropped, and the pre-delta merge (`MergeSql.all`) prunes nothing: `keryx.db.gz` never reaches a device that
    receives only deltas. The statements run inside the merge transaction, after the identity steps moved the

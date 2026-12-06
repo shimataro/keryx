@@ -441,6 +441,74 @@ class OutboxPruneTest {
     }
 
     /**
+     * The local row of an article key whose smallest id this device holds, merged with a file that carries the
+     * key only under a greater alias id: the merge maps the alias onto the local id, so its cloud view equals the
+     * local row in every column — yet no receiver has ever seen the local id (an article has no identity edges),
+     * so the entry must stay, or every other device remains on the alias for good.
+     */
+    @Test
+    fun anArticleEntryIsKeptWhenTheFileHoldsItsKeyOnlyUnderAGreaterAlias() {
+        for (heavy in listOf(0, 1)) {
+            val row = { id: String ->
+                TransportFixtures.article(id, "f1", guid = "g", title = "Same", content = "<p>body</p>", createdAt = 10, updatedAt = 20)
+            }
+            val local = TransportFixtures.localDb(
+                TransportFixtures.feed("f1", url = "https://ex.com/f1"),
+                row(SMALL_ID),
+                "UPDATE articles SET url = 'https://a/same'",
+                "DELETE FROM sync_outbox",
+                "INSERT INTO sync_outbox (tbl, pk, pk2, heavy) VALUES ('articles', '$SMALL_ID', NULL, $heavy)",
+            )
+            val transport = TransportFixtures.transportFile(
+                TransportFixtures.deltaName(TransportFixtures.DEV_A, 1),
+                TransportFixtures.feed("f1", url = "https://ex.com/f1"),
+                row(ALIAS_ID),
+                "UPDATE articles SET url = 'https://a/same'",
+            )
+
+            DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+
+            assertEquals(listOf(SMALL_ID), TransportFixtures.rows(local, "SELECT id FROM articles"), "heavy=$heavy: the alias maps onto the local id")
+            // A heavy entry may still be downgraded to light: the file carries the same body (under the alias),
+            // which the receiver folds onto the local id. What must not happen is the entry being dropped.
+            assertEquals(
+                listOf("articles|$SMALL_ID||0"),
+                TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY),
+                "heavy=$heavy: the local id has never been sent, so its entry stays",
+            )
+        }
+    }
+
+    /**
+     * End to end: B sends an article under the greater id, A created the same `(feed, guid)` under the smaller
+     * one with every column equal. A's merge maps B's id onto its own, and A must still send its id so that B
+     * converges onto it.
+     */
+    @Test
+    fun aReceiverHoldingOnlyTheGreaterAliasConvergesOntoTheSmallestArticleId() = slowTest {
+        val (a, b) = joined()
+        for ((d, id) in listOf(a to SMALL_ID, b to ALIAS_ID)) {
+            d.db.articlesQueries.insert(
+                id = id, feed_id = "f1", guid = "g-same", url = "https://site/same", title = "Same",
+                summary = DEFAULT_SUMMARY, content = DEFAULT_CONTENT, author = null, published_at = 1, thumbnail_url = null,
+                is_read = 0, read_at = null, is_starred = 0, starred_at = null, cached_at = now,
+                search_text = "body", updated_at = now, created_at = now,
+            )
+        }
+        b.syncOk()
+        tick()
+
+        val (outbox, creates) = syncObserving(a)
+
+        assertEquals(listOf(SMALL_ID), a.column("SELECT id FROM articles WHERE guid = 'g-same'"), "B's alias mapped onto a's id")
+        assertTrue(outbox.any { it.startsWith("articles|$SMALL_ID|") }, "a's id has never reached b: $outbox")
+        assertEquals(1, creates, "a sends its id")
+
+        b.syncOk()
+        assertEquals(listOf(SMALL_ID), b.column("SELECT id FROM articles WHERE guid = 'g-same'"), "b converges onto the smallest id")
+    }
+
+    /**
      * The scenario shared with the Apple and Android platform smoke tests ([OutboxPruneFixture]), run through
      * [DatabaseMerger.mergeTransport] on a plain local file and a transport file: every table's statement,
      * the article downgrade and the feed's raw-folder join included.
@@ -464,5 +532,9 @@ class OutboxPruneTest {
         const val TICK_MS = 1_000L
         const val DEFAULT_CONTENT = "<p>body</p>"
         const val DEFAULT_SUMMARY = "sum"
+
+        /** One article key's two ids: the smallest (canonical) one and a greater alias (byte-wise). */
+        const val SMALL_ID = "0ee8-article"
+        const val ALIAS_ID = "23ce-article"
     }
 }
