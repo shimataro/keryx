@@ -182,7 +182,10 @@ threads and their reasons, and stop.
   `**Reply to**: <url>` naming one of them), use them. When several pending comments have one,
   combine them into the one reply, in comment order, each part keeping its own `In reply to <url>:`
   lead-in (below) when it answers a comment other than the thread's first; no draft is dropped.
-  Add the short SHA to an Addressed part whose draft does not mention the commit.
+  Add the short SHA to an Addressed part whose draft does not mention the commit. A session draft
+  is used only for a comment whose session outcome stands: a comment re-judged in Step 3 (its
+  no-action recheck failed) gets its part written afresh from the re-judgment, per the next
+  bullet, and its old draft is not used.
 - Otherwise write one, following `evaluate-review`'s reply rules: in the reviewer's language,
   natural prose for a public PR, a brief thanks, no internal labels (confidence, verdict names).
   An Addressed reply states what was changed and cites the short SHA; a No action needed reply
@@ -197,7 +200,8 @@ Show one table — # / thread URL / classification / basis (session outcome, or 
 in Step 3) / reply text — followed by the excluded threads and their reasons. For a session
 `No action needed`, the basis names the reason Step 3 carried (e.g. "No action needed —
 unconfirmed by evidence"), so a point left unconfirmed is approved as such; a thread judged from
-the code shows its own reason. Then ask with
+the code shows its own reason, and so does a comment re-judged in Step 3: its basis names the
+re-judgment and the evidence read for it, not the superseded session outcome. Then ask with
 `AskUserQuestion`: post all / post all except some (the user names the numbers via "Other") /
 cancel. Cancel: post nothing and stop. Posting is outward-facing and cannot be cleanly undone,
 so nothing is posted without this approval.
