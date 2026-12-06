@@ -750,6 +750,10 @@ always ends with one line telling the main conversation to run 8.8 once every UR
      is already pushed to the PR. This skill never pushes, so a `Committed <sha>` item is left out
      unless its commit has already been pushed to the PR by the time `reply-review` runs; one
      pushed later is replied to by running `/reply-review <pr-url>` again.
+   - `reply-review` covers every unresolved review thread of the PR, not only the ones this
+     invocation drafted replies for: it judges the others from the code and may draft replies for
+     them too. Every reply it would post, whichever its source, is listed for approval — with the
+     option to leave some out — before anything is posted.
    - A reply to a review summary (`#pullrequestreview-…`) is not posted by `reply-review`; it is
      posted by hand.
 3. If the user chooses to post, invoke the `reply-review` skill once per PR involved, with that
