@@ -206,11 +206,34 @@ so nothing is posted without this approval.
 
 For each approved reply, in order:
 
-1. Re-fetch the thread (by its node `id`) just before posting — its `isResolved` and
-   `comments(last: 1) { nodes { author { login } } }`, so the last-comment check does not depend
-   on the thread's length — and, in the same GraphQL request, the PR's `headRefOid`. Skip it if
-   it is now resolved or its last comment is the authenticated user's — the state may have
-   changed during confirmation, and this keeps a reply from being posted twice. For an Addressed
+1. Re-fetch the thread (by its node `id`) just before posting — its `isResolved`, every comment,
+   and the PR's `headRefOid`, in one paginated query:
+
+   ```bash
+   gh api graphql --paginate -f id=<thread id> -f query='
+     query($id: ID!, $endCursor: String) {
+       node(id: $id) {
+         ... on PullRequestReviewThread {
+           isResolved
+           pullRequest { headRefOid }
+           comments(first: 100, after: $endCursor) {
+             pageInfo { hasNextPage endCursor }
+             nodes { databaseId author { login } body }
+           }
+         }
+       }
+     }' | jq -s '{isResolved: .[-1].data.node.isResolved,
+                 headRefOid: .[-1].data.node.pullRequest.headRefOid,
+                 comments: [.[].data.node.comments.nodes[]]}'
+   ```
+
+   `isResolved` and `headRefOid` are taken from the last page. A failed request: skip the reply
+   with the error. Skip it (`Skipped: thread changed since approval`) if it is now resolved, or
+   if its comment list — `databaseId` and `body`, in order — differs from the one Step 3
+   classified it on: a new follow-up, an edit or a deletion may change what the reply should
+   say, and a reply the authenticated user posted in the meantime shows up here too, so this also
+   keeps a reply from being posted twice. A bot's edit of its own comment's body skips the reply
+   as well; that errs on the side of not posting, which is acceptable. For an Addressed
    reply, if `headRefOid` differs from the head the reply was judged against, re-run the
    pushed-and-intact check (Step 3) against the new head: if it fails, skip the reply
    (`Skipped: fix no longer in the PR head`); if it passes, continue with the new head as the
