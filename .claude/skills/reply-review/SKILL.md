@@ -237,9 +237,15 @@ For each approved reply, in order:
    reply, if `headRefOid` differs from the head the reply was judged against, re-run the
    pushed-and-intact check (Step 3) against the new head: if it fails, skip the reply
    (`Skipped: fix no longer in the PR head`); if it passes, continue with the new head as the
-   reply's reference. A push landing between this check and the post cannot be excluded —
-   GitHub's reply endpoint takes no precondition — which is why an Addressed reply always cites
-   the commit's short SHA.
+   reply's reference. For a No action needed reply (session-carried or judged from the code —
+   both hold at the `headRefOid` Step 2 fetched), if the re-fetched `headRefOid` differs from it,
+   compare the files its reason rests on (the thread's `path` and every file the reason cites)
+   between the two heads by blob SHA, as in Step 3's no-action recheck: any changed, or a request
+   fails → skip the reply (`Skipped: code changed since the reply was judged`), since the approved
+   text may no longer hold; all unchanged → continue. A reply that rests on the user's decision
+   (declined by the user) is not rechecked. A push landing between these checks and the post
+   cannot be excluded — GitHub's reply endpoint takes no precondition — which is why an Addressed
+   reply always cites the commit's short SHA.
 2. Write the body to a file in the session's scratchpad and post it to the thread's first
    comment:
 
