@@ -15,8 +15,10 @@ context: fork
 > post-approval steps run in the main conversation on the session's model, which this
 > frontmatter does not pin; their precision is carried by the opus-pinned `implementer` and
 > `test-writer` agents the hand-off dispatches — including gathering and judging runtime evidence
-> and any re-measurement, which `implementer` does — and by the agent it pins to opus to run
-> `refine-plan` before plan approval (8.5).
+> and any re-measurement, which `implementer` does — by the agent it pins to opus to run
+> `refine-plan` before plan approval (8.5), and by the opus-pinned agent 8.8 delegates its
+> recheck judgments to (whether a fix is still intact, whether a reason rests on something not
+> existing) before it posts replies.
 >
 > **Two-phase workflow.** `context: fork` removes `AskUserQuestion`, `EnterPlanMode` and
 > `ExitPlanMode` from this subagent, so the fork phase is **read-only / non-interactive**: it
@@ -886,6 +888,25 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       reply (step 1), every part is checked this way and any failing part skips the whole reply.
       Follow those steps as `reply-review` defines them rather than restating
       them here. A failed request also skips the reply, so a failure never leads to a post.
+
+      The mechanical parts of those checks — the compare status, the blob comparisons, whether the
+      evaluated HEAD equals the PR head — stay in the main conversation. Their two judgment
+      branches are judgment-bearing, so they are delegated through the Agent tool with
+      `model: "opus"` and `effort: "medium"` (as 8.5 does for `refine-plan`), to a general-purpose
+      agent, one call per branch reached:
+      - a `Committed` reply whose pushed-and-intact check is `ahead` with a file differing from the
+        commit's blob: "is the fix still clearly there at the PR head?", given the commit SHA, the
+        item's section of the approved plan, the PR head and the differing files' indexes in the
+        `commits/<sha>` listing — the agent binds each path by its index per `reply-review`'s
+        PR-controlled-path rule (Step 3), never retyping it;
+      - a `No action needed` reply whose cited files are unchanged but whose evaluated HEAD differs
+        from the PR head: "does the recorded reason rest on something not existing (no caller, no
+        test, no doc covering it)?", given the reason.
+
+      The agent's verdict decides. Fix not clearly intact, a reason resting on something not
+      existing, an uncertain answer, or a failed request skips the reply as the failed check
+      above does — a failed pushed-and-intact check for the first branch,
+      `Skipped: code changed since the reply was judged` for the second.
    4. **Post** the drafted text (combined as in step 1, otherwise unchanged): write it to a file
       in the session's scratchpad, then
       `gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<first-comment-databaseId>/replies -F body=@<file> --jq .html_url`.
