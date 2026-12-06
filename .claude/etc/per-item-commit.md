@@ -128,9 +128,13 @@ labels and report too:
    ```bash
    tree="$(git write-tree)"
    printf 'tree: %s\n' "$tree"
-   git diff --quiet "<expected-sha>^{tree}" "$tree" && { echo "staged diff is empty — end the run" >&2; exit 1; }
-   git diff "<expected-sha>^{tree}" "$tree"   # must show this item's changes, and nothing else
+   git diff --quiet --ignore-submodules=none "<expected-sha>^{tree}" "$tree" && { echo "staged diff is empty — end the run" >&2; exit 1; }
+   git diff --ignore-submodules=none "<expected-sha>^{tree}" "$tree"   # must show this item's changes, and nothing else
    ```
+
+   Both diffs pass `--ignore-submodules=none`: porcelain `git diff` honors `diff.ignoreSubmodules` and
+   a committed `.gitmodules` `ignore` setting, which would hide a staged submodule change from the
+   empty and unrelated-changes checks.
 
    `write-tree` snapshots the index first, and the commit below is built from the tree it printed,
    so the diff judges exactly the tree the commit will carry — another process's switch to a

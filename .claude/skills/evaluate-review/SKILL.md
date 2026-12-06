@@ -354,11 +354,14 @@ moved, or been force-pushed, since Step 3.1).
    listing holds under `--continue-unaligned` too:
 
    ```bash
-   (set -o pipefail; git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
+   (set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only {pr_base_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
    A file's patch, with `review_path` bound as in step 2:
-   `git diff {pr_base_sha}...{evaluated_head} -- "$review_path"`.
+   `git diff --ignore-submodules=none {pr_base_sha}...{evaluated_head} -- "$review_path"`.
+   Porcelain `git diff` honors `diff.ignoreSubmodules` and a committed `.gitmodules` `ignore`
+   setting, which would hide a changed submodule, so every `git diff` in this step passes
+   `--ignore-submodules=none`.
 
    Every listing in this step runs in a `set -o pipefail` subshell, as the bindings do: without
    it, a failing `git diff` or `gh api` still leaves `jq` exiting 0 on an empty or partial input,
@@ -392,7 +395,7 @@ moved, or been force-pushed, since Step 3.1).
    of it change, numbered from 0 on their own:
 
    ```bash
-   (set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
+   (set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
    The union of the two approximates the net diff and is not it. It is a superset of the net diff
@@ -435,7 +438,7 @@ moved, or been force-pushed, since Step 3.1).
    compares contents and file mode, and covers an addition or a deletion, in one check:
 
    ```bash
-   git --literal-pathspecs diff --quiet --no-renames {merge_base_sha} {evaluated_head} -- "$review_path"; echo "exit=$?"
+   git --literal-pathspecs diff --quiet --no-renames --ignore-submodules=none {merge_base_sha} {evaluated_head} -- "$review_path"; echo "exit=$?"
    git rev-parse "{evaluated_head}:$review_path"   # nonzero = absent at the evaluated HEAD
    ```
 
@@ -499,7 +502,7 @@ moved, or been force-pushed, since Step 3.1).
    step 1's output. For the net-diff listing:
 
    ```bash
-   review_path="$(set -o pipefail; git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
+   review_path="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only {pr_base_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]' && printf x)"
    case $review_path in *x) review_path=${review_path%x} ;; *) echo 'review_path binding failed' >&2; exit 1 ;; esac
    printf 'review_path: %q\n' "$review_path"
    ```
@@ -508,7 +511,7 @@ moved, or been force-pushed, since Step 3.1).
    - the compare listing —
      `gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq -ej --argjson i {index} '.files[$i].filename'`;
    - the local-commits listing —
-     `git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]'`;
+     `git diff -z --no-renames --ignore-submodules=none --name-only {pr_head_sha}...{evaluated_head} | jq -Rejs --argjson i {index} 'split("\u0000")[:-1][$i]'`;
    - the live PR-files listing —
      `gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -ejs --argjson i {index} 'add | .[$i].filename'`.
 
@@ -812,8 +815,10 @@ conversation.
 
    The hand-off block's steps:
    - If an earlier URL of this run has already committed fixes, run
-     `git diff --name-only --no-renames <evaluated HEAD> HEAD`, with the evaluated HEAD Step 3.2
-     printed (`--no-renames` so a renamed file lists its old path too). A listed path matches a
+     `git diff --name-only --no-renames --ignore-submodules=none <evaluated HEAD> HEAD`, with the
+     evaluated HEAD Step 3.2 printed (`--no-renames` so a renamed file lists its old path too, and
+     `--ignore-submodules=none` so a changed submodule is listed whatever `diff.ignoreSubmodules` /
+     `.gitmodules` say). A listed path matches a
      **Premise files** entry ending in `/` when it lies under that directory (`./` matches every
      path), and any other entry only when equal. If any listed path matches an entry in any
      section's **Premise files**, the plan is stale: do not approve it; re-run
