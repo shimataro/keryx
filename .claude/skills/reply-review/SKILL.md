@@ -170,9 +170,15 @@ For each approved reply, in order:
 
 1. Re-fetch the thread (by its node `id`) just before posting — its `isResolved` and
    `comments(last: 1) { nodes { author { login } } }`, so the last-comment check does not depend
-   on the thread's length. Skip it if it is now resolved or its last comment is the authenticated
-   user's — the state may have changed during confirmation, and this keeps a reply from being
-   posted twice.
+   on the thread's length — and, in the same GraphQL request, the PR's `headRefOid`. Skip it if
+   it is now resolved or its last comment is the authenticated user's — the state may have
+   changed during confirmation, and this keeps a reply from being posted twice. For an Addressed
+   reply, if `headRefOid` differs from the head the reply was judged against, re-run the
+   pushed-and-intact check (Step 3) against the new head: if it fails, skip the reply
+   (`Skipped: fix no longer in the PR head`); if it passes, continue with the new head as the
+   reply's reference. A push landing between this check and the post cannot be excluded —
+   GitHub's reply endpoint takes no precondition — which is why an Addressed reply always cites
+   the commit's short SHA.
 2. Write the body to a file in the session's scratchpad and post it to the thread's first
    comment:
 
