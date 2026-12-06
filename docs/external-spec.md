@@ -189,8 +189,7 @@ automatically merged (imported) during the initial sync.
     Not covered: half-width katakana; and, in titles only, text that mixes the two widths within one term and,
     for a 2-character term, the case of non-ASCII letters (`É` and `é` are different there) and full-width
     text that mixes upper and lower case. Right after an update, articles stored by an earlier version can
-    still miss a body term of 3 or more characters written there in mixed widths or with a dotted capital `İ`
-    (such as `İstanbul`), until the daily search-index
+    still miss a body term of 3 or more characters written in mixed widths, until the daily search-index
     maintenance has run (usually within a day; later, for example, while the app is not running).
   - Syntax that cannot be read — an unclosed `"`, `title:` with nothing after it, a lone `-` — is searched
     as the text typed, never reported as an error. A term shorter than 2 characters is ignored.
