@@ -430,7 +430,20 @@ moved, or been force-pushed, since Step 3.1).
    - Otherwise membership is unknown: the Reasoning says so and the Confidence is Medium at most.
 
    Write the merge base established (hex) directly as `{merge_base_sha}`, with `review_path` bound
-   as in step 2 and in the same Bash call:
+   as in step 2 and in the same Bash call. When that merge base is available locally
+   (`git cat-file -e {merge_base_sha}^{commit}` succeeds), settle membership with git, which
+   compares contents and file mode, and covers an addition or a deletion, in one check:
+
+   ```bash
+   git --literal-pathspecs diff --quiet --no-renames {merge_base_sha} {evaluated_head} -- "$review_path"; echo "exit=$?"
+   git rev-parse "{evaluated_head}:$review_path"   # nonzero = absent at the evaluated HEAD
+   ```
+
+   `--literal-pathspecs` keeps a path holding `*`, `?` or `[` from being read as a glob. Exit 0 →
+   not in the net diff; exit 1 → in it (absent at the evaluated HEAD → deleted in it); any other
+   exit leaves the file's membership unknown.
+
+   Otherwise, compare blob SHAs through the contents API:
 
    ```bash
    enc="$(jq -rn --arg p "$review_path" '$p | split("/") | map(@uri) | join("/")')"
@@ -438,9 +451,11 @@ moved, or been force-pushed, since Step 3.1).
    git rev-parse "{evaluated_head}:$review_path"                                 # nonzero = absent at the evaluated HEAD
    ```
 
-   Absent at both, or the same blob SHA at both → not in the net diff; otherwise in it (absent
-   only at the evaluated HEAD → deleted in it). Any other failure of that check leaves the file's
-   membership unknown: the Reasoning says so and the Confidence is Medium at most.
+   Absent at both → not in the net diff; different blob SHAs, or absent at exactly one side → in
+   it (absent only at the evaluated HEAD → deleted in it). The same blob SHA at both leaves
+   membership unknown: the contents API does not report the file's mode at the merge base, so a
+   mode-only change (which the net diff lists) cannot be told apart. Any unknown membership, and any
+   other failure of these checks, is said in the Reasoning, and the Confidence is Medium at most.
 
    Four cases leave that union possibly partial, and each is treated like a failed fallback
    listing — the Reasoning says which files may be missing and the Confidence is Medium at most:
