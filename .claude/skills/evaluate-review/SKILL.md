@@ -78,7 +78,7 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
 | URL | `Invalid URL` | Step 2 |
-| URL | `Fetch failed: <reason>` | A Step 4 request failed |
+| URL | `Fetch failed: <reason>` | A Step 4 request failed, or a comment Step 4 fetched is missing from Step 5's listing |
 | URL | `Not in this PR` | The fetched comment/review belongs to another PR (Step 4) |
 | URL | `No actionable feedback` | A review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
@@ -246,7 +246,22 @@ shifts the request, and any author push-back or reviewer concession.
 3. For each item, follow the chain back to the thread's root, collect **all** comments in that
    thread (ancestors and descendants), and include them in chronological order in the item's
    analysis.
-4. For each item, compute its **thread digest** from the same saved listing — the thread's
+4. For each item, first replace its `body` with the `body` of the entry with the same `id` in the
+   saved listing — the snapshot the digest below hashes — printed with `{comment_id}` the item's
+   own `id` (digits, written directly):
+
+   ```bash
+   jq -sj --argjson id {comment_id} 'add | map(select(.id == $id)) | if length == 1 then .[0].body else error("absent") end' <file>
+   ```
+
+   Step 4's `body` is not used before this point, so the evaluation and the digest always
+   describe the same body: the posting routes (8.8, `reply-review`) accept a draft only while the
+   current digest matches the recorded one, so the digest must describe the body that was
+   evaluated, not one edited between Step 4's fetch and this listing. A nonzero exit means the
+   comment was deleted after Step 4: end this URL
+   (`Fetch failed: comment <id> no longer exists`).
+
+   Then compute the item's **thread digest** from the same saved listing — the thread's
    comments (the root `R`, and those with `in_reply_to_id == R`) sorted by id, each as id NUL
    body NUL, hashed — with `{root_id}` the root's `id` (digits, written directly):
 
