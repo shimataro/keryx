@@ -243,21 +243,27 @@ For each approved reply, in order:
    follow-up, an edit or a deletion may change what the reply should say, and a reply the
    authenticated user posted in the meantime shows up here too, so this also keeps a reply from
    being posted twice. A bot's edit of its own comment's body skips the reply as well; that errs
-   on the side of not posting, which is acceptable. For an Addressed
-   reply, if `headRefOid` differs from the head the reply was judged against, re-run the
-   pushed-and-intact check (Step 3) against the new head: if it fails, skip the reply
-   (`Skipped: fix no longer in the PR head`); if it passes, continue with the new head as the
-   reply's reference. For a No action needed reply (session-carried or judged from the code —
-   both hold at the `headRefOid` Step 2 fetched), if the re-fetched `headRefOid` differs from it,
-   compare the files its reason rests on (the thread's `path` and every file the reason cites)
-   between the two heads by blob SHA, as in Step 3's no-action recheck: any changed, or a request
-   fails → skip the reply (`Skipped: code changed since the reply was judged`), since the approved
-   text may no longer hold; all unchanged → continue. A reason that rests on something not
-   existing (Step 3's no-action recheck) is skipped the same way whenever the head moved, whether
-   session-carried or judged from the code. A reply that rests on the user's decision
-   (declined by the user) is not rechecked. A push landing between these checks and the post
-   cannot be excluded — GitHub's reply endpoint takes no precondition — which is why an Addressed
-   reply always cites the commit's short SHA.
+   on the side of not posting, which is acceptable.
+
+   If the re-fetched `headRefOid` differs from the head the reply was judged against (the
+   `headRefOid` Step 2 fetched), recheck **every part** of the reply — one per pending comment
+   it answers (a thread judged from the code as a whole is one part), so a combined reply mixing
+   Addressed and No action needed parts has each part checked by its own kind, not by the
+   thread's classification:
+   - an **Addressed** part: re-run the pushed-and-intact check (Step 3) for its commit against
+     the new head; if it fails, the part fails (`Skipped: fix no longer in the PR head`);
+   - a **No action needed** part (session-carried or judged from the code): compare the files its
+     reason rests on (the thread's `path` and every file the reason cites) between the two heads
+     by blob SHA, as in Step 3's no-action recheck; any changed, or a request fails, and the part
+     fails (`Skipped: code changed since the reply was judged`), since the approved text may no
+     longer hold. A reason that rests on something not existing (Step 3's no-action recheck)
+     fails the same way whenever the head moved. A part that rests on the user's decision
+     (declined by the user) is not rechecked.
+
+   If any part fails, skip the whole reply with that part's reason; if every part passes,
+   continue with the new head as the reply's reference. A push landing between these checks and
+   the post cannot be excluded — GitHub's reply endpoint takes no precondition — which is why an
+   Addressed reply always cites the commit's short SHA.
 2. Write the body to a file in the session's scratchpad and post it to the thread's first
    comment:
 
