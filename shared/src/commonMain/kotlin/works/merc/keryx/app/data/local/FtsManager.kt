@@ -126,9 +126,13 @@ class FtsManager internal constructor(
      *
      * Content edits to *existing* rows (e.g. a feed re-publishing edited text, or a sync merge
      * changing a body — whose `search_text` is recomputed here) are not re-indexed — that row keeps
-     * its old tokens until the next full [rebuildIndex] (the daily healing pass). This is the
-     * accepted "temporarily stale" trade-off; the row still matches its previous tokens, so search
-     * never regresses to zero hits.
+     * its old tokens until the next full [rebuildIndex] (the daily healing pass). Search judges every
+     * candidate on the live text ([FtsSearch] / `SearchQuery.matches`), so until then a term of 3 or
+     * more characters found only in the row's new text does not find it (the index does not hold it
+     * yet), and one found only in its old text no longer does (the live-text check rejects it); text
+     * the old and new versions share, and 2-character terms (matched on the live text with `LIKE`),
+     * still find it. See "Delta sync: a row's search tokens are not replaced when its text changes"
+     * in `docs/known-issues.md`.
      */
     suspend fun indexMissing(): Unit = indexWriteMutex.withLock {
         recomputePendingSearchText()

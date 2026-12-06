@@ -2,6 +2,7 @@ package works.merc.keryx.app.data.local
 
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.runBlocking
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.HtmlText
 import works.merc.keryx.app.core.SEARCH_FALLBACK_RESULT_LIMIT
@@ -107,6 +108,26 @@ class FtsSearchSyntaxTest {
         driver.execute(null, "UPDATE articles SET search_text = 'clean body' WHERE id = 'a1'", 0)
 
         assertEquals(listOf("a1"), driver.ids("Kotlin -広告"))
+    }
+
+    @Test
+    fun positiveTermIsJudgedOnTheLiveTextNotAStaleIndex() = withDb { driver, db ->
+        db.insertArticle("a1", "f1", "Kotlin release", "pangolin shared text")
+        val manager = ftsManagerIndexed(driver)
+        // The body changes after indexing; the index still holds the old text until the daily rebuild.
+        driver.execute(null, "UPDATE articles SET search_text = 'narwhal shared text' WHERE id = 'a1'", 0)
+
+        // Only in the old text: the stale index has it, but the live text does not.
+        assertEquals(emptyList(), driver.ids("pangolin"))
+        // In both texts: still found.
+        assertEquals(listOf("a1"), driver.ids("shared"))
+        // Only in the new text: not in the index until the rebuild.
+        assertEquals(emptyList(), driver.ids("narwhal"))
+
+        runBlocking { manager.rebuildIndex() }
+
+        assertEquals(listOf("a1"), driver.ids("narwhal"))
+        assertEquals(emptyList(), driver.ids("pangolin"))
     }
 
     @Test

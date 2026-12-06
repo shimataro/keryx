@@ -1052,7 +1052,7 @@ synced tables only, and the full send's `VACUUM INTO` copy is only read from.
 
 Index maintenance is two-tier:
 
-- **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild (acceptable; they still match old tokens so searches do not regress to zero results).
+- **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild. This is accepted: search judges every candidate on the live text, so until then the article is found by what its old and new text share (and by 2-character terms, matched on the live text); a term of 3 or more characters only in its new text waits for the rebuild, and one only in its old text no longer finds it — see "Delta sync: a row's search tokens are not replaced when its text changes" in [known-issues.md](known-issues.md).
 - **`search_text` after a merge.** `search_text` is not synced. The merge registers every article whose body it
   filled in or changed in `ks_search_pending` (in the merge transaction), and a newly inserted article starts with
   `search_text = ''`. `indexMissing()` itself recomputes `search_text` first — under its writer mutex, before it
