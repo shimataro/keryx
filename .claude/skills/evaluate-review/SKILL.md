@@ -322,6 +322,31 @@ There is no single path or line, so gather broader context:
    The list is fetched again here, so confirm the printed `review_path` is the `filename` step 1
    showed for that index; if not, the PR changed in between — start this item's step 1 again.
 
+3. Step 1 lists the PR diff on GitHub (base → PR head), which omits local commits the evaluated
+   HEAD holds on top of the PR head. When the evaluated HEAD (Step 3.2) differs from the PR head
+   (Step 3.1), also list the files those local commits change, numbered from 0, and treat them as
+   part of the PR diff the review body is judged on (both SHAs hex, written directly):
+
+   ```bash
+   git diff -z --no-renames --name-only {pr_head_sha} {evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}'
+   ```
+
+   A file from this listing is bound by its index in the same Bash call, never retyped, then read
+   at the evaluated HEAD with "Every item"'s `git show` below (absent there = deleted by the local
+   commits):
+
+   ```bash
+   review_path="$(git diff -z --no-renames --name-only {pr_head_sha} {evaluated_head} | jq -Rrs --argjson i {index} 'split("\u0000")[$i]')"
+   printf 'review_path: %s\n' "$review_path"
+   ```
+
+   Confirm the printed `review_path` is the `filename` the listing showed for that index. Under
+   `--continue-unaligned` with the PR head not an ancestor of HEAD, write
+   `{pr_head_sha}...{evaluated_head}` in both commands instead (changes since the merge base) and
+   say in the Reasoning that the local part is relative to the merge base. If the PR head commit is
+   not available locally (`git cat-file -e {pr_head_sha}^{commit}` fails), skip this listing and say
+   in the Reasoning that the verdict rests on the remote listing only.
+
 #### Every item
 
 The verdict is judged on the code at the **evaluated HEAD** Step 3.2 printed, not at the revision
@@ -338,7 +363,7 @@ git show "{evaluated_head}:$review_path"
 The evaluated HEAD is always a local commit, so there is no contents-API fallback; a nonzero exit
 for a missing path means the file is absent there — note it as such. Bind `review_path` in the
 same Bash call: a file the item points at the same way its line-comment or review-body step bound
-it (by comment id, or by PR-files index); any other cited file, which has no API source, by
+it (by comment id, or by PR-files or local-diff index); any other cited file, which has no API source, by
 writing its path to a file in the session's scratchpad with the Write tool, then
 `review_path="$(cat <file>)"`.
 
@@ -351,7 +376,8 @@ it requires that SHA.
 ### Step 7 — Evaluate validity
 
 Evaluate **every item independently** — is its claim true of the code it points at (a line
-comment: its lines; a review body: the PR diff or the files it names) as that code stands at the
+comment: its lines; a review body: the PR diff as of the evaluated HEAD (Step 6) or the files it
+names) as that code stands at the
 evaluated HEAD (Step 6, "Every item" — 8.8's recheck and `reply-review`'s no-action recheck take
 the evaluated HEAD as the code the verdict rests on), and is the change it asks for worth making?
 A vague review body that only asks questions may need no code change. Beyond that, hold each item
