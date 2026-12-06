@@ -779,8 +779,16 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
       node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
       re-fetch does and record its comment list (`databaseId` and `body`, in order) as the
-      baseline. Leave out, with the reason, a thread already resolved or holding a comment newer
-      than the reply's target.
+      baseline. Group the replies by thread: a thread with several gets one reply combining them
+      in comment order, each part keeping its own `In reply to <url>:` lead-in when it answers a
+      comment other than the thread's first, as `reply-review`'s Step 4 does — no draft is
+      dropped. Leave out, with the reason, a thread that is already resolved, or whose **pending
+      comments** — those after the authenticated user's last comment in it
+      (`gh api user --jq .login`, as in `reply-review`'s Step 2.4), every comment if the user has
+      none there — are not all covered by a reply here: none of them has one (already answered),
+      or one has none because this invocation did not evaluate it (a follow-up) or its latest
+      outcome gets no reply (above). This mirrors `reply-review`'s Step 3 classification, so a
+      follow-up between two drafted comments is not silently skipped over.
    2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
       loop that, every 30 seconds, re-reads the PR head and ends once
       `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
@@ -795,8 +803,10 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       `reply-review`'s Step 3 pushed-and-intact check against the current PR head, and skip it if
       the check fails. Follow those steps as `reply-review` defines them rather than restating
       them here. A failed request also skips the reply, so a failure never leads to a post.
-   4. **Post** the drafted text unchanged: write it to a file in the session's scratchpad, then
+   4. **Post** the drafted text (combined as in step 1, otherwise unchanged): write it to a file
+      in the session's scratchpad, then
       `gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<first-comment-databaseId>/replies -F body=@<file> --jq .html_url`.
       Record a failure and go on with the next reply. Never resolve a thread.
-   5. **Report** one table: # / target comment URL / `Posted <reply-url>`, `Skipped: <reason>` or
+   5. **Report** one table, one row per thread: # / target comment URL (for a combined reply, the
+      thread's newest target) / `Posted <reply-url>`, `Skipped: <reason>` or
       `Failed: <error summary>`.
