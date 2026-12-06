@@ -367,8 +367,20 @@ moved, or been force-pushed, since Step 3.1).
    local-commits or live PR-files) → the Reasoning says which files could not be listed and the
    Confidence is Medium at most — the review body is never silently judged on a partial list.
 
-   **Fallback** when the PR base is not available locally
-   (`git cat-file -e {pr_base_sha}^{commit}` fails) or the net-diff listing failed: list the
+   When the PR base is not available locally (`git cat-file -e {pr_base_sha}^{commit}` fails),
+   fetch that one commit from the base repository first, then run the net-diff listing as usual
+   (`{owner}` / `{repo}` validated in Step 2, `{pr_base_sha}` hex — all written directly):
+
+   ```bash
+   GIT_TERMINAL_PROMPT=0 git fetch --no-tags --no-write-fetch-head https://github.com/{owner}/{repo}.git {pr_base_sha}
+   ```
+
+   It creates no ref, writes no `FETCH_HEAD` and leaves the working tree alone — it only adds
+   objects to `.git` — so it is the fork's one write and keeps the tree read-only.
+   `GIT_TERMINAL_PROMPT=0` makes a credential prompt fail rather than block the non-interactive
+   fork. A failed or denied fetch is not an error: it leads to the fallback.
+
+   **Fallback** when that fetch failed, or the net-diff listing failed: list the
    remote part with the compare API on the pinned revisions, numbered from 0 (`{pr_head_sha}` the
    `PR head` Step 3.1 printed):
 
@@ -383,9 +395,29 @@ moved, or been force-pushed, since Step 3.1).
    (set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
-   The Reasoning then says the scope is the union of the two. Two cases leave that union possibly
-   partial, and each is treated like a failed fallback listing — the Reasoning says which files
-   may be missing and the Confidence is Medium at most:
+   The union of the two approximates the net diff and is not it. When the evaluated HEAD descends
+   from the PR head (`git merge-base --is-ancestor {pr_head_sha} {evaluated_head}` succeeds), it
+   is a superset: it may also hold a file a local commit undid, which is in both listings but not
+   in the net diff. The Reasoning says the scope is this approximate superset, and does not call a
+   listed file part of the net diff on the listing alone.
+
+   For each union file the verdict rests on (named by the body or cited by the Reasoning),
+   membership is settled by comparing the file at the evaluated HEAD with it at the merge base the
+   compare response reports (`.merge_base_commit.sha`, hex, written directly as
+   `{merge_base_sha}`), with `review_path` bound as in step 2 and in the same Bash call:
+
+   ```bash
+   enc="$(jq -rn --arg p "$review_path" '$p | split("/") | map(@uri) | join("/")')"
+   gh api "repos/{owner}/{repo}/contents/$enc?ref={merge_base_sha}" --jq '.sha'   # 404 = absent at the merge base
+   git rev-parse "{evaluated_head}:$review_path"                                 # nonzero = absent at the evaluated HEAD
+   ```
+
+   Absent at both, or the same blob SHA at both → not in the net diff; otherwise in it (absent
+   only at the evaluated HEAD → deleted in it). Any other failure of that check leaves the file's
+   membership unknown: the Reasoning says so and the Confidence is Medium at most.
+
+   Three cases leave that union possibly partial, and each is treated like a failed fallback
+   listing — the Reasoning says which files may be missing and the Confidence is Medium at most:
    - The compare API returns at most 300 changed files for the whole comparison (GitHub REST
      docs, "Compare two commits", "Working with large comparisons"), so when the compare listing
      holds 300 or more entries the remote part may be truncated.
@@ -393,6 +425,10 @@ moved, or been force-pushed, since Step 3.1).
      (`git cat-file -e {pr_head_sha}^{commit}` fails), skip the local listing: the verdict rests
      on the remote listing only, and the local commits' changes are unlisted (the evaluated HEAD,
      being local, then necessarily differs from the PR head).
+   - When the evaluated HEAD does not descend from the PR head (`--continue-unaligned`), the
+     union can also hold PR changes the evaluated HEAD lacks and miss net-diff files — a change
+     made before `merge-base({pr_head_sha}, {evaluated_head})` and undone later on the PR side is
+     in neither listing.
 
    With the failed-listing rule above and the live PR-files listing below, every listing that may
    be partial caps the Confidence at Medium, which sends the item through Step 7's "Confirming
@@ -409,7 +445,8 @@ moved, or been force-pushed, since Step 3.1).
 
 2. If the body names specific files or functions, read each of those files at the review's
    `commit_id` (block above), and at the evaluated HEAD per "Every item" below. A named file that
-   step 1 listed (absent at the evaluated HEAD = deleted in the net diff) is bound by its step 1
+   step 1 listed (in the net-diff listing, absent at the evaluated HEAD = deleted in the net diff;
+   under the fallback, step 1's per-file check decides) is bound by its step 1
    `index` (digits, so written directly as `{index}`) in the same Bash call — from the same
    listing command step 1 showed it in, never retyping the filename from the review body or from
    step 1's output. For the net-diff listing:
@@ -438,9 +475,13 @@ moved, or been force-pushed, since Step 3.1).
    `review_path="$(cat <file> && printf x)"` followed by the sentinel check and
    `printf 'review_path: %q\n' "$review_path"` above, and confirm the printed path is the one
    intended — never write the path into a command. Then read it at the review's `commit_id`
-   ("Reading a file at a commit") and at the evaluated HEAD as for a listed file. Under a compare
-   listing that may be truncated (step 1), a named file absent from it may still be in the net
-   diff: it is bound the same way, and the Reasoning does not call it untouched by the PR. An
+   ("Reading a file at a commit") and at the evaluated HEAD as for a listed file. "Untouched by
+   the net diff" holds for the net-diff listing, and under the fallback only in the superset case
+   (the evaluated HEAD descends from the PR head and no listing is possibly partial). Where step 1
+   leaves the union possibly partial — a compare listing that may be truncated, or an evaluated
+   HEAD that does not descend from the PR head — a named file absent from every listing may still
+   be in the net diff: it is bound the same way, and the Reasoning does not call it untouched by
+   the PR. An
    unlisted named file absent at both revisions is one the body names that does not exist — note
    it in the Reasoning.
 
@@ -474,7 +515,8 @@ it requires that SHA.
 ### Step 7 — Evaluate validity
 
 Evaluate **every item independently** — is its claim true of the code it points at (a line
-comment: its lines; a review body: the net diff from the PR base to the evaluated HEAD (Step 6) or the files it
+comment: its lines; a review body: the net diff from the PR base to the evaluated HEAD (Step 6; under its
+fallback, the approximation it describes) or the files it
 names) as that code stands at the
 evaluated HEAD (Step 6, "Every item" — 8.8's recheck and `reply-review`'s no-action recheck take
 the evaluated HEAD as the code the verdict rests on), and is the change it asks for worth making?
