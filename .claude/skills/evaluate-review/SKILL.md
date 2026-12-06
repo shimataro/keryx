@@ -354,25 +354,33 @@ moved, or been force-pushed, since Step 3.1).
    listing holds under `--continue-unaligned` too:
 
    ```bash
-   git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}'
+   (set -o pipefail; git diff -z --no-renames --name-only {pr_base_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
    A file's patch, with `review_path` bound as in step 2:
    `git diff {pr_base_sha}...{evaluated_head} -- "$review_path"`.
 
+   Every listing in this step runs in a `set -o pipefail` subshell, as the bindings do: without
+   it, a failing `git diff` or `gh api` still leaves `jq` exiting 0 on an empty or partial input,
+   which would read as a successful listing of no files. A nonzero exit means the listing failed:
+   a failed net-diff listing → use the fallback below; a failed fallback listing (compare,
+   local-commits or live PR-files) → the Reasoning says which files could not be listed and the
+   Confidence is Medium at most — the review body is never silently judged on a partial list.
+
    **Fallback** when the PR base is not available locally
-   (`git cat-file -e {pr_base_sha}^{commit}` fails): list the remote part with the compare API on
-   the pinned revisions, numbered from 0 (`{pr_head_sha}` the `PR head` Step 3.1 printed):
+   (`git cat-file -e {pr_base_sha}^{commit}` fails) or the net-diff listing failed: list the
+   remote part with the compare API on the pinned revisions, numbered from 0 (`{pr_head_sha}` the
+   `PR head` Step 3.1 printed):
 
    ```bash
-   gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq '.files | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}'
+   (set -o pipefail; gh api repos/{owner}/{repo}/compare/{pr_base_sha}...{pr_head_sha} | jq '.files | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}')
    ```
 
    and, only when the evaluated HEAD differs from the PR head, the files the local commits on top
    of it change, numbered from 0 on their own:
 
    ```bash
-   git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}'
+   (set -o pipefail; git diff -z --no-renames --name-only {pr_head_sha}...{evaluated_head} | jq -Rs 'split("\u0000")[:-1] | to_entries[] | {index: .key, filename: .value}')
    ```
 
    The Reasoning then says the scope is the union of the two and that the compare API lists at
@@ -381,12 +389,12 @@ moved, or been force-pushed, since Step 3.1).
    in the Reasoning that the verdict rests on the remote listing only.
 
    If Step 3.1 printed no PR base (its request failed) or Step 3.2 no evaluated HEAD, the scope
-   cannot be pinned: list the live
-   PR files instead (`--paginate --jq` would filter each page on its own, so the pages are joined
-   with `jq -s add` first), say so in the Reasoning, and record the Confidence as Medium at most:
+   cannot be pinned: list the live PR files instead (`--paginate --jq` would filter each page on
+   its own, so the pages are joined with `jq -s add` first), say so in the Reasoning, and record
+   the Confidence as Medium at most:
 
    ```bash
-   gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -s 'add | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}'
+   (set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/files | jq -s 'add | to_entries[] | {index: .key, filename: .value.filename, status: .value.status, patch: .value.patch}')
    ```
 
 2. If the body names specific files or functions, read each of those files at the review's
