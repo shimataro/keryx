@@ -87,15 +87,29 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
 
 ## Step 3 — Classify each thread
 
-Match a thread against this session by its comments' URLs (`#discussion_r<databaseId>`), looking
-for an `evaluate-review` outcome (its "Outcomes" labels) and a drafted reply for it.
+A thread's **pending comments** are those after the authenticated user's last comment in it —
+every comment, if the user has none there. The list is never empty, since Step 2.4 dropped the
+threads the user answered last. Only the pending comments are matched against this session, by
+their URLs (`#discussion_r<databaseId>`), looking for an `evaluate-review` outcome (its
+"Outcomes" labels) and a drafted reply for each; an outcome recorded for an earlier comment has
+already been answered and is ignored.
 
-| Session state | Classification |
+Each pending comment's outcome maps as follows:
+
+| Session outcome | Maps to |
 | --- | --- |
 | `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA is pushed (below); otherwise excluded as "not pushed" |
 | `No action needed` | **No action needed** |
 | Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
-| No outcome in the session | Judge from the code (below) |
+
+The thread is then classified from its pending comments:
+
+- **Every pending comment has an outcome**: if any of them maps to excluded, the thread is
+  excluded with that reason (each such reason, if several); otherwise it is **Addressed** if any
+  maps to Addressed, else **No action needed**.
+- **Some have an outcome and some do not** (for example a follow-up written after the
+  evaluation): excluded as "a later comment was not evaluated — run `/evaluate-review` on it".
+- **None has an outcome**: judge from the code (below), on what the pending comments raise.
 
 **Pushed check.** The commit is pushed when
 `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq .status` returns `identical` or
@@ -114,9 +128,11 @@ threads and their reasons, and stop.
 
 ## Step 4 — Prepare the replies
 
-- If the session holds a reply drafted for the thread (a code block under
-  `**Reply to**: <url>` naming one of its comments), use it. For an Addressed thread whose draft
-  does not mention the commit, add the short SHA.
+- If the session holds replies drafted for the thread's pending comments (a code block under
+  `**Reply to**: <url>` naming one of them), use them. When several pending comments have one,
+  combine them into the one reply, in comment order, each part keeping its own `In reply to <url>:`
+  lead-in (below) when it answers a comment other than the thread's first; no draft is dropped.
+  Add the short SHA to an Addressed part whose draft does not mention the commit.
 - Otherwise write one, following `evaluate-review`'s reply rules: in the reviewer's language,
   natural prose for a public PR, a brief thanks, no internal labels (confidence, verdict names).
   An Addressed reply states what was changed and cites the short SHA; a No action needed reply
