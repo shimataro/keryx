@@ -779,16 +779,21 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
       node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
       re-fetch does and record its comment list (`databaseId` and `body`, in order) as the
-      baseline. Group the replies by thread: a thread with several gets one reply combining them
-      in comment order, each part keeping its own `In reply to <url>:` lead-in when it answers a
-      comment other than the thread's first, as `reply-review`'s Step 4 does — no draft is
-      dropped. Leave out, with the reason, a thread that is already resolved, or whose **pending
-      comments** — those after the authenticated user's last comment in it
-      (`gh api user --jq .login`, as in `reply-review`'s Step 2.4), every comment if the user has
-      none there — are not all covered by a reply here: none of them has one (already answered),
-      or one has none because this invocation did not evaluate it (a follow-up) or its latest
-      outcome gets no reply (above). This mirrors `reply-review`'s Step 3 classification, so a
-      follow-up between two drafted comments is not silently skipped over.
+      baseline. From that list, determine each thread's **pending comments** — those after the
+      authenticated user's last comment in it (`gh api user --jq .login`, as in `reply-review`'s
+      Step 2.4), every comment if the user has none there. Only a draft answering a pending
+      comment is used: a draft for a comment at or before the user's last comment has already been
+      answered and is dropped, as `reply-review`'s Step 3 ignores an outcome recorded for an
+      earlier comment, so no comment is answered twice. Leave out, with the reason, a thread that
+      is already resolved; one with no pending comments (the user's comment is its last) as
+      already answered, as `reply-review`'s Step 2.4 drops it; and one whose pending comments are
+      not all covered by a reply here — one has none because this invocation did not evaluate it
+      (a follow-up) or its latest outcome gets no reply (above). This mirrors `reply-review`'s
+      Step 3 classification, so a follow-up between two drafted comments is not silently skipped
+      over. Group the remaining replies by thread: a thread with several gets one reply combining
+      them in comment order, each part keeping its own `In reply to <url>:` lead-in when it
+      answers a comment other than the thread's first, as `reply-review`'s Step 4 does — no draft
+      for a pending comment is dropped.
    2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
       loop that, every 30 seconds, re-reads the PR head and ends once
       `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
