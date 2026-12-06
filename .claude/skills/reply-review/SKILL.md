@@ -137,8 +137,12 @@ the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq 
   removed, a 404 means it is still removed). All identical → intact. Otherwise read the differing
   files at `headRefOid` and keep the thread **Addressed** only if the fix is clearly still there;
   if it is not, or a request fails, exclude it as "fix changed after the commit".
+  `GET commits/<sha>` lists at most 3,000 files even when paginated (GitHub REST docs, "Get a
+  commit"). If the listing holds 3,000 files or more, it may be incomplete: exclude the thread as
+  "fix too large to verify" rather than judging from a partial list.
 
-This compares blobs directly, so it does not rely on the compare API's capped `files` list.
+This compares blobs directly, so it does not rely on the compare API's capped `files` list (the
+commit API's own cap is handled above).
 
 **No-action recheck.** Applied to a session `No action needed` (other than one the user decided),
 it confirms the code the outcome was judged on has not changed since. The `evaluate-review` run
