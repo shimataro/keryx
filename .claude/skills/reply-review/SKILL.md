@@ -124,6 +124,29 @@ The thread is then classified from its pending comments:
   has one and does not count here.
 - **None has an outcome**: judge from the code (below), on what the pending comments raise.
 
+**PR-controlled paths.** A path below — the thread's `path`, a filename from `commits/<sha>`, a
+file a Reasoning cites — is PR-controlled and can contain `'`, `$(`, a backtick or `;`, so it is
+never written into a command (not bare, not inside quotes, not in a jq filter). Bind it to the
+shell variable `review_path` (not `path`: zsh ties it to `$PATH`) in the same Bash call that uses
+it:
+
+- the thread's `path`: from the thread node by its id —
+  `review_path="$(gh api graphql -f id=<thread id> -f query='query($id: ID!){ node(id:$id){ ... on PullRequestReviewThread { path } } }' --jq .data.node.path)"`;
+- a filename from `commits/<sha>`: by its index in that listing —
+  `review_path="$(gh api --paginate repos/<owner>/<repo>/commits/<sha> | jq -rs --argjson i <index> '[.[].files[]] | .[$i].filename')"` —
+  then `printf 'review_path: %s\n' "$review_path"` and confirm it is the filename the listing
+  showed for that index; if not, list the files again, as `evaluate-review`'s Step 6 does;
+- a file a session Reasoning cites (no API source): write the path to a file in the session's
+  scratchpad with the Write tool, then `review_path="$(cat <file>)"`.
+
+Every contents request goes through this block, which URL-encodes each path component;
+`<rev>` and `<filter>` are given where it is used:
+
+```bash
+enc="$(jq -rn --arg p "$review_path" '$p | split("/") | map(@uri) | join("/")')"
+gh api "repos/<owner>/<repo>/contents/$enc?ref=<rev>" --jq '<filter>'
+```
+
 **Pushed-and-intact check.** Applied to a session `Committed <sha>` and to a commit recorded when
 judging from the code (below), it confirms the commit is pushed and its fix is still in place at
 the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq .status`:
@@ -132,8 +155,8 @@ the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq 
 - Anything other than `identical` or `ahead`, or a failed request → excluded as "not pushed".
 - `ahead` → list the files `<sha>` changed with their resulting blob SHAs
   (`gh api --paginate repos/<owner>/<repo>/commits/<sha> --jq '.files[] | [.filename, .status, .sha]'`)
-  and compare each with the file at `headRefOid`
-  (`gh api repos/<owner>/<repo>/contents/<path>?ref=<headRefOid> --jq .sha`; for a file `<sha>`
+  and compare each with the file at `headRefOid` (the contents block above, with the filename
+  bound by its index, `<rev>` = `<headRefOid>`, `<filter>` = `.sha`; for a file `<sha>`
   removed, a 404 means it is still removed). All identical → intact. Otherwise read the differing
   files at `headRefOid` and keep the thread **Addressed** only if the fix is clearly still there;
   if it is not, or a request fails, exclude it as "fix changed after the commit".
@@ -151,7 +174,7 @@ the **evaluated HEAD** (its Step 3.2). If that SHA is not in the session, or
 `gh api repos/<owner>/<repo>/commits/<evaluated HEAD> --jq .sha` fails (for example a local commit
 never pushed), it does not pass. Otherwise take the comment's `path` and every file the item's
 Reasoning cites, and compare each at the evaluated HEAD and at `headRefOid` by blob SHA
-(`gh api repos/<owner>/<repo>/contents/<path>?ref=<rev> --jq .sha`). Both revisions are confirmed
+(the contents block above, `<filter>` = `.sha`). Both revisions are confirmed
 to exist, so a 404 means the file is absent at that revision: absent on both sides counts as
 unchanged. All unchanged → it passes. Any changed, or any other failure → it does not pass.
 A reason that rests on something not existing (no caller, no test, no doc covering it) cannot be
@@ -166,7 +189,7 @@ passes only when the evaluated HEAD equals `headRefOid`, and otherwise does not 
   `gh api --paginate 'repos/<owner>/<repo>/compare/<oid>...<headRefOid>?per_page=100' --jq '.commits[] | [.sha, .commit.message]'`;
 - the thread's `path`, read at both `<oid>` and `headRefOid` and compared, rather than taken from
   the compare's `files` (first page only, at most 300 files)
-  (`gh api repos/<owner>/<repo>/contents/<path>?ref=<rev>`). Confirm `<oid>` exists first, and
+  (the contents block above, `<filter>` = `.content | @base64d`). Confirm `<oid>` exists first, and
   treat a 404 as the file being absent at that revision, as in the no-action recheck.
 
 If any of these requests fails (for example `<oid>` was lost to a force push), the thread is
