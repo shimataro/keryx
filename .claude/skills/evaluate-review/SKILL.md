@@ -771,7 +771,11 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    replies exactly as drafted at 8.2; this step posts nothing else.
    1. **Record the baseline** (before waiting). The replies to post are this invocation's drafted
       replies to `#discussion_r…` comments — `Committed` and `No action needed` alike; a reply to a
-      review summary is left to be posted by hand. Find each one's thread with `reply-review`'s
+      review summary is left to be posted by hand. When the same comment was evaluated more than
+      once in this invocation (once by its own URL and once through its review's URL), only the
+      most recent pass's outcome and drafted reply count, as in `reply-review`'s Step 3; an earlier
+      pass's are superseded whatever they were, so a comment whose latest outcome is neither
+      `Committed` nor `No action needed` gets no reply here. Find each one's thread with `reply-review`'s
       Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
       node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
       re-fetch does and record its comment list (`databaseId` and `body`, in order) as the
