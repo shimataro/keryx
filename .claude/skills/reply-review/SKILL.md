@@ -47,6 +47,7 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
              nodes {
                id isResolved isOutdated path
                comments(first: 100) {
+                 pageInfo { hasNextPage }
                  nodes { databaseId url author { login } body createdAt originalCommit { oid } }
                }
              }
@@ -56,11 +57,32 @@ Accept `https://github.com/<owner>/<repo>/pull/<number>`, ignoring anything afte
      }'
    ```
 
-   A failed request: report its error and stop.
+   Keep `reviewThreads`' `pageInfo` ahead of its `nodes`, and give the nested comments'
+   `pageInfo` no `endCursor`: `gh api --paginate` takes its cursor from the first `pageInfo`
+   holding both `hasNextPage` and `endCursor`, which must stay the threads'. A failed request:
+   report its error and stop.
 2. Keep only threads with `isResolved == false` (outdated threads included).
-3. Get the authenticated user with `gh api user --jq .login`. Drop a thread whose **last**
+3. For a kept thread whose `comments.pageInfo.hasNextPage` is true, fetch all its comments and use
+   that list in place of the truncated one (only unresolved threads cost this extra request):
+
+   ```bash
+   gh api graphql --paginate -f id=<thread id> -f query='
+     query($id: ID!, $endCursor: String) {
+       node(id: $id) {
+         ... on PullRequestReviewThread {
+           comments(first: 100, after: $endCursor) {
+             pageInfo { hasNextPage endCursor }
+             nodes { databaseId url author { login } body createdAt originalCommit { oid } }
+           }
+         }
+       }
+     }'
+   ```
+
+   A failed request: report its error and stop.
+4. Get the authenticated user with `gh api user --jq .login`. Drop a thread whose **last**
    comment is that user's: it has already been answered.
-4. Only review threads are handled. A review summary body or a PR conversation comment has no
+5. Only review threads are handled. A review summary body or a PR conversation comment has no
    resolved state, so it is out of scope.
 
 ## Step 3 — Classify each thread
@@ -115,9 +137,11 @@ so nothing is posted without this approval.
 
 For each approved reply, in order:
 
-1. Re-fetch the thread (by its node `id`) just before posting. Skip it if it is now resolved or
-   its last comment is the authenticated user's — the state may have changed during
-   confirmation, and this keeps a reply from being posted twice.
+1. Re-fetch the thread (by its node `id`) just before posting — its `isResolved` and
+   `comments(last: 1) { nodes { author { login } } }`, so the last-comment check does not depend
+   on the thread's length. Skip it if it is now resolved or its last comment is the authenticated
+   user's — the state may have changed during confirmation, and this keeps a reply from being
+   posted twice.
 2. Write the body to a file in the session's scratchpad and post it to the thread's first
    comment:
 
