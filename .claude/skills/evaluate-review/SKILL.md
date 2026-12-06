@@ -324,23 +324,38 @@ There is no single path or line, so gather broader context:
 
 #### Every item
 
-Fetch the current PR head SHA once per URL:
+The verdict is judged on the code at the **evaluated HEAD** Step 3.2 printed, not at the revision
+the item was raised on: 8.8's recheck and `reply-review`'s no-action recheck take the evaluated
+HEAD as the code the verdict rests on. When the evaluated HEAD differs from that revision — a
+line comment's `original_commit_id`, a review body's `commit_id` (a review's own `commit_id`
+stays at the reviewed commit) — also read each file the item points at, and every file its
+Reasoning will cite, at the evaluated HEAD:
 
 ```bash
-gh api repos/{owner}/{repo}/pulls/{pull_number} --jq '.head.sha'
+git show "{evaluated_head}:$review_path"
 ```
 
-If the head has advanced past the revision an item was raised on — a line comment's
-`original_commit_id`, a review body's `commit_id` (a review's own `commit_id` stays at the
-reviewed commit) — briefly check whether the issue that item raises has already been fixed in a
-later commit. If so, note this in its evaluation reasoning.
+The evaluated HEAD is always a local commit, so there is no contents-API fallback; a nonzero exit
+for a missing path means the file is absent there — note it as such. Bind `review_path` in the
+same Bash call: a file the item points at the same way its line-comment or review-body step bound
+it (by comment id, or by PR-files index); any other cited file, which has no API source, by
+writing its path to a file in the session's scratchpad with the Write tool, then
+`review_path="$(cat <file>)"`.
+
+The reviewed revision shows what the reviewer saw; the verdict is judged on the evaluated HEAD's
+code, and the Reasoning notes where it differs (fixed since, or changed in a way that matters to
+the item). If Step 3.2 printed no evaluated HEAD (not a git repository), judge at the reviewed
+revision and say so in the Reasoning; `reply-review`'s no-action recheck then does not pass, as
+it requires that SHA.
 
 ### Step 7 — Evaluate validity
 
 Evaluate **every item independently** — is its claim true of the code it points at (a line
-comment: its lines; a review body: the PR diff or the files it names), and is the change it asks
-for worth making? A vague review body that only asks questions may need no code change. Beyond
-that, hold each item to:
+comment: its lines; a review body: the PR diff or the files it names) as that code stands at the
+evaluated HEAD (Step 6, "Every item" — 8.8's recheck and `reply-review`'s no-action recheck take
+the evaluated HEAD as the code the verdict rests on), and is the change it asks for worth making?
+A vague review body that only asks questions may need no code change. Beyond that, hold each item
+to:
 
 1. **Project conventions** — Does it align with the project's documented rules (check `.claude/CLAUDE.md` and `docs/*.md`)?
 2. **Language / library / framework / external-service correctness** — When the item concerns usage
