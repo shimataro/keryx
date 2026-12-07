@@ -337,7 +337,8 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     経過時間が不明な退避は残ること、引退した世代はこの同期が読んだポインタが 30 日経つのも待つこと（1 ミリ秒足りなければ
     残り、ポインタの経過時間が——Drive が並べたどのエントリのものでも——分からないとき、ポインタが別のリビジョンで
     見えるか見えないとき、ポインタのリビジョンを持っていないときも残る）、退避はポインタに関係なくそれ自身の経過時間で
-    消えること、1 回 50 件の上限。`ageByServerClock` は
+    消えること（より若い退避や経過時間の分からない退避と名前が同じ退避は残り、同じ名前の古い退避 2 つは 1 回だけ消す）、
+    1 回 50 件の上限。`ageByServerClock` は
     `AgeByServerClockTest` と各プロバイダーの `*StorageTest` — 一覧のページの `Date` からファイルのサーバー側の更新時刻を
     引いた値になり、どちらかが無いか読めなければ `null`。Drive の `fields` と Nextcloud の PROPFIND の本文がその時刻を
     求めること。`SyncDevice` を通したものは `StaleGenerationRetirementSyncTest`・`StaleCloudFilesGuardsSyncTest`・`StaleCloudFilesCapSyncTest`・`RetiredGenerationRepairSyncTest`（共通部分は `StaleCloudFilesSyncTestBase`）で、サーバーの時計は `FakeCloudStorage.serverClock`）:

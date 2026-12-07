@@ -176,6 +176,28 @@ class StaleCloudFilesTest {
     }
 
     @Test
+    fun anArchiveSharingItsNameWithAYoungerOneIsKept() {
+        val name = bak(0)
+        val listed = listOf(CloudFileEntry(name, "old", 1, grace), CloudFileEntry(name, "young", 1, grace - 1))
+        assertEquals(emptyList(), deletableSettled(listed), "deleting by path would take the young one too")
+        assertEquals(emptyList(), deletableSettled(listed.reversed()), "whichever is listed first")
+    }
+
+    @Test
+    fun twoOldArchivesOfOneNameAreDeletedOnce() {
+        val name = bak(0)
+        val listed = listOf(CloudFileEntry(name, "a", 1, grace), CloudFileEntry(name, "b", 1, grace + 1))
+        assertEquals(listOf(name), deletableSettled(listed))
+    }
+
+    @Test
+    fun anArchiveSharingItsNameWithOneOfUnknownAgeIsKept() {
+        val name = bak(0)
+        val listed = listOf(CloudFileEntry(name, "a", 1, grace), CloudFileEntry(name, "b", 1, null))
+        assertEquals(emptyList(), deletableSettled(listed))
+    }
+
+    @Test
     fun nothingIsDeletableWhileTwoPointersOfDifferentRevisionsAreListed() {
         val base = transport(old, TransportFileKind.BASE, 100)
         val backup = bak(0)

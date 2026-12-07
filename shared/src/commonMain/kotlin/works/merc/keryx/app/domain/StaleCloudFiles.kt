@@ -88,7 +88,9 @@ object StaleCloudFiles {
     /**
      * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named
      * by the pointer whose revision this sync holds, [pointerRev]: sorted, without duplicates (Drive can list a
-     * name twice), and at most [limit] of them — the rest are left to later syncs.
+     * name twice), and at most [limit] of them — the rest are left to later syncs. A name listed more than once goes
+     * only when every one of its entries would: on Google Drive the entries can be different files, and
+     * [StaleGenerationCollector.collect]'s delete by path removes every file of that name.
      *
      * A retired generation's transport files are chosen only while the listing shows the pointer at
      * [pointerRev] and [KS_STALE_GENERATION_GRACE_MS] old ([pointerSettled]; see the class KDoc for why). The
@@ -122,20 +124,22 @@ object StaleCloudFiles {
             }
         }
         val retired = markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
-        return entries.asSequence()
-            .filter { entry ->
-                val transport = TransportFileName.parse(entry.name)
-                if (transport != null) {
-                    generationsMayGo && transport.generation in retired
-                } else {
-                    cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
-                }
+        fun goes(entry: CloudFileEntry): Boolean {
+            val transport = TransportFileName.parse(entry.name)
+            return if (transport != null) {
+                generationsMayGo && transport.generation in retired
+            } else {
+                cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
             }
-            .map { it.name }
-            .distinct()
+        }
+        // A name goes only when every entry listed under it does: Google Drive can hold two files of one name, and
+        // deleting by path removes them all, so a young archive sharing an old one's name must keep both. (A transport
+        // file's verdict depends on its name alone, so this changes nothing for one.)
+        return entries.groupBy { it.name }
+            .filterValues { sameName -> sameName.all(::goes) }
+            .keys
             .sorted()
             .take(limit)
-            .toList()
     }
 
     /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */

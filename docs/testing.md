@@ -317,7 +317,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     by its generation's marker while an archive of unknown age stays, a retired generation also waiting for the pointer
     this sync read to be 30 days old (not a millisecond short; kept when the pointer's age is unknown — for any entry
     Drive lists — when it is listed at another revision or not at all, or with no pointer revision held), while an
-    archive goes by its own age whatever the pointer, the 50-file cap; `AgeByServerClockTest`
+    archive goes by its own age whatever the pointer — an archive sharing its name with a younger one or one of unknown
+    age kept, two old ones of one name deleted once —, the 50-file cap; `AgeByServerClockTest`
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest`, `StaleCloudFilesCapSyncTest` and `RetiredGenerationRepairSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as

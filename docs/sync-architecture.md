@@ -585,7 +585,9 @@ promise that nothing is deleted.
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that
   replaced it, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
-  one could be the newest — **and** the pointer this sync read is 30 days old too; an archive goes once it is itself.
+  one could be the newest — **and** the pointer this sync read is 30 days old too; an archive goes once it is itself —
+  every file listed under its name, since Google Drive can hold two files of one name and a delete by name removes
+  both, so an archive sharing its name with a younger one, or one of unknown age, stays.
   The pointer is written only when a generation becomes current (a first device's creation, a reset's or a
   self-repair's replacement, a re-creation where none exists), so every generation it does not name stopped being current at the latest when it was
   last written: its age bounds a retirement from below even while the reset's own marker has not arrived, or never
