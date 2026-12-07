@@ -187,6 +187,17 @@ const val KS_RECEIVE_STALE_MARGIN_MS = MILLIS_PER_DAY
  * syncs occasionally ever listed it. Smaller than [KS_RECEIVE_STALE_MARGIN_MS].
  */
 const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
+
+/**
+ * How long a cloud file of no current use — a transport file of a generation the pointer no longer
+ * names (left by a reset, or by a first device that lost the race to create the pointer), or a
+ * pre-delta `.bak` archive — stays before a sync deletes it ("Stale generations and archives" in
+ * `docs/sync-architecture.md`). Both clocks must agree it is this old: the writer's (the creation time
+ * in the name) and this device's (when it first listed the file as not current), so a generation that
+ * is still being created, or that a concurrent reset has just made current, is never deleted however
+ * far behind its writer's clock runs. Meanwhile the files stay recoverable by hand.
+ */
+const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 
@@ -329,6 +340,13 @@ const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"
+
+/**
+ * When this device first listed each cloud file of no current use (JSON object: file name → Unix
+ * millis, its own clock; see `domain/StaleCloudFiles`). Its `ks_` prefix clears it on a disconnect,
+ * which only restarts the grace period.
+ */
+const val SYNC_STATE_KS_STALE_SEEN = "ks_stale_seen"
 
 /**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search

@@ -36,6 +36,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_SEEN
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -70,6 +71,9 @@ internal enum class SyncHookPoint {
 
     /** A garbage-collection deletion of the named file is next. */
     BEFORE_GC_DELETE,
+
+    /** Deleting the named cloud file of no current use (another generation's, or a `.bak`) is next. */
+    BEFORE_STALE_DELETE,
 
     /** This device created the pointer; the rest of the sync is next. */
     AFTER_POINTER_CREATE,
@@ -176,8 +180,15 @@ internal class DeltaSync(
         data class Present(val generation: String, val rev: String) : Pointer
     }
 
-    /** The current generation's files, deduplicated by name (Drive can list a name twice). */
-    private class Listing(val deltas: Map<TransportFileName, CloudFileEntry>, val bases: MutableMap<TransportFileName, CloudFileEntry>) {
+    /**
+     * The current generation's files, deduplicated by name (Drive can list a name twice), and the
+     * files of no current use the same listing showed ([stale], see [StaleCloudFiles]).
+     */
+    private class Listing(
+        val deltas: Map<TransportFileName, CloudFileEntry>,
+        val bases: MutableMap<TransportFileName, CloudFileEntry>,
+        val stale: List<StaleCloudFile> = emptyList(),
+    ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
 
@@ -358,6 +369,7 @@ internal class DeltaSync(
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
             compact(cloud, generation, listing, downloads).valueOrElse { return it }
+            collectStaleFiles(cloud, listing.stale)
         } finally {
             exceptPath?.let(::deleteDb)
             downloads.deleteAll()
@@ -605,8 +617,13 @@ internal class DeltaSync(
 
     // ---- Step 2: listing and clones ----
 
+    /**
+     * Step 2's listing. It lists the whole folder — every provider fetches the whole folder for any
+     * prefix anyway, so this costs no extra request — and from it records when this device first saw
+     * each file of no current use ([recordStaleSightings]).
+     */
     private suspend fun list(cloud: CloudStorage, generation: String): Result<Listing> {
-        val entries = cloud.list(TransportFileName.prefixOf(generation)).valueOrElse {
+        val entries = cloud.list("").valueOrElse {
             Log.error(TAG, "Sync: listing failed: ${it.exception.message}")
             return it
         }
@@ -619,7 +636,17 @@ internal class DeltaSync(
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
         }
-        return Result.Ok(Listing(deltas, bases))
+        val stale = StaleCloudFiles.candidates(entries, generation)
+        recordStaleSightings(stale)
+        return Result.Ok(Listing(deltas, bases, stale))
+    }
+
+    /** Stores when this device first listed each of [stale] ([StaleCloudFiles.updateSightings]). */
+    private fun recordStaleSightings(stale: List<StaleCloudFile>) {
+        val previous = StaleCloudFiles.decode(state(SYNC_STATE_KS_STALE_SEEN))
+        val updated = StaleCloudFiles.updateSightings(previous, stale, clock.nowMillis())
+        if (updated == previous) return
+        if (updated.isEmpty()) deleteState(SYNC_STATE_KS_STALE_SEEN) else setState(SYNC_STATE_KS_STALE_SEEN, StaleCloudFiles.encode(updated))
     }
 
     /**
@@ -1482,6 +1509,37 @@ internal class DeltaSync(
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, delta.fileName)
             val r = cloud.delete("/${delta.fileName}")
             if (r is Result.Err) Log.warn(TAG, "GC: deleting delta $delta failed: ${r.exception.message}")
+        }
+    }
+
+    /**
+     * Deletes the files of no current use that are old enough by both clocks ([StaleCloudFiles]) —
+     * "Stale generations and archives". Runs only at the end of a sync that got that far, and like
+     * folding only while [compactionAllowed]. The pointer is read again first: if it is no longer the
+     * revision this sync read, another device may just have made one of these generations current,
+     * and nothing is deleted this time. Best effort: a failure is logged, and a later sync tries again.
+     */
+    private suspend fun collectStaleFiles(cloud: CloudStorage, stale: List<StaleCloudFile>) {
+        val doomed = StaleCloudFiles.deletable(stale, StaleCloudFiles.decode(state(SYNC_STATE_KS_STALE_SEEN)), clock.nowMillis())
+        if (doomed.isEmpty() || !compactionAllowed()) return
+        val pointerRev = state(SYNC_STATE_KS_POINTER_REV) ?: return
+        when (val pointer = cloud.metadata(SYNC_POINTER_PATH)) {
+            is Result.Err -> {
+                Log.warn(TAG, "Stale files: reading the pointer failed: ${pointer.exception.message}")
+                return
+            }
+            is Result.Ok -> if (pointer.value?.rev != pointerRev) {
+                Log.info(TAG, "Stale files: the pointer changed during this sync; deleting nothing")
+                return
+            }
+        }
+        for (name in doomed) {
+            currentCoroutineContext().ensureActive()
+            testHook?.invoke(SyncHookPoint.BEFORE_STALE_DELETE, name)
+            when (val r = cloud.delete("/$name")) {
+                is Result.Ok -> Log.info(TAG, "Stale files: deleted $name")
+                is Result.Err -> Log.warn(TAG, "Stale files: deleting $name failed: ${r.exception.message}")
+            }
         }
     }
 
