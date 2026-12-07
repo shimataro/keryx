@@ -41,6 +41,7 @@ import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.cloud.cloudError
 import works.merc.keryx.app.data.cloud.headerRevOrConflictOr
 import works.merc.keryx.app.data.cloud.okOrAbsentOr
+import works.merc.keryx.app.data.cloud.serverAgeMillis
 import works.merc.keryx.app.data.cloud.withCloudCredential
 import works.merc.keryx.app.data.cloud.writeBodyToFile
 import kotlin.uuid.Uuid
@@ -58,10 +59,13 @@ private val MOVE = HttpMethod("MOVE")
 private const val PROPFIND_ETAG_BODY =
     """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"""
 
-/** Asks a Depth-1 PROPFIND for what a listing needs of each member: its ETag, size and whether it is a folder. */
+/**
+ * Asks a Depth-1 PROPFIND for what a listing needs of each member: its ETag, size, last modification
+ * time (the server's) and whether it is a folder.
+ */
 private const val PROPFIND_LIST_BODY =
     """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop>""" +
-        """<d:getetag/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>"""
+        """<d:getetag/><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>"""
 
 /** Response headers carrying a written file's ETag, in the order they are read. */
 private val WRITE_REV_HEADERS = listOf("OC-ETag", HttpHeaders.ETag)
@@ -217,6 +221,8 @@ class NextcloudStorage(
      * every member in one multistatus (WebDAV has no pagination). The folder itself and any
      * sub-folder are skipped; a missing `/Keryx` (404) is an empty listing, and a failed status the
      * multistatus reports for `/Keryx` or a matching file is a storage error (see [propfindListing]).
+     * Each entry's server-side age comes from the response's `Date` header and the member's
+     * `getlastmodified` ([CloudFileEntry.serverAgeMillis]).
      */
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withCredentials(retryTransient = true) { credentials ->
         val response = client.request(folderUrl(credentials) + "/") {
@@ -226,7 +232,12 @@ class NextcloudStorage(
             setBody(TextContent(PROPFIND_LIST_BODY, ContentType.Application.Xml))
         }
         when (response.status.value) {
-            207 -> propfindListing(response.bodyAsText(), prefix, folderUrl(credentials))
+            207 -> propfindListing(
+                response.bodyAsText(),
+                prefix,
+                folderUrl(credentials),
+                responseDate = response.headers[HttpHeaders.Date],
+            )
             404 -> Result.Ok(emptyList())
             else -> mapError(response)
         }
@@ -326,10 +337,19 @@ internal fun propfindEtag(body: String): String? =
  *   percent-decoded. A matching file without an ETag or a size is a storage error; a non-matching
  *   one is ignored whatever it holds.
  *
+ * - A matching file's [CloudFileEntry.serverAgeMillis] is [responseDate] minus its
+ *   `getlastmodified` ([serverAgeMillis]); `null` when either is missing or unreadable.
+ *
  * @param folderPath The listed folder's URL path (`/remote.php/dav/files/{userId}/Keryx`, under any
  *   path the server is installed at), percent-encoded or not.
+ * @param responseDate The response's HTTP `Date` header (the server's current time), or `null`.
  */
-internal fun propfindListing(body: String, prefix: String, folderPath: String): Result<List<CloudFileEntry>> {
+internal fun propfindListing(
+    body: String,
+    prefix: String,
+    folderPath: String,
+    responseDate: String? = null,
+): Result<List<CloudFileEntry>> {
     val document = Ksoup.parse(html = body, parser = Parser.xmlParser())
     val listedFolder = normalizedHrefPath(folderPath)
     val entries = mutableListOf<CloudFileEntry>()
@@ -361,7 +381,8 @@ internal fun propfindListing(body: String, prefix: String, folderPath: String): 
             element.takeIf { it.hasLocalName("getcontentlength") }?.text()?.trim()?.toLongOrNull()
         }
             ?: return Result.Err(CloudStorageException("Missing size in listing"))
-        entries += CloudFileEntry(name, etag, size)
+        val modified = properties.firstOrNull { it.hasLocalName("getlastmodified") }?.text()
+        entries += CloudFileEntry(name, etag, size, serverAgeMillis(responseDate, modified))
     }
     return Result.Ok(entries)
 }

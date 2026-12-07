@@ -537,6 +537,61 @@ class NextcloudStorageTest {
         }
     }
 
+    private fun datedFileProps(etag: String, lastModified: String?) =
+        "<d:getetag>&quot;$etag&quot;</d:getetag><d:getcontentlength>1</d:getcontentlength>" +
+            (lastModified?.let { "<d:getlastmodified>$it</d:getlastmodified>" } ?: "") + "<d:resourcetype/>"
+
+    @Test
+    fun listAsksForGetLastModifiedAndReportsEachFilesAgeByTheResponsesDate() = runTest {
+        val body = listMultistatus(
+            listResponse("${folderHref}ks-a", datedFileProps("e1", "Mon, 07 Dec 2026 09:00:00 GMT")),
+            listResponse("${folderHref}ks-b", datedFileProps("e2", "Mon, 07 Dec 2026 09:30:00 GMT")),
+        )
+        val (s, history, verify) = storage(
+            credentials,
+            { respond(body, multiStatus, headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT")) },
+        )
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(
+            listOf(CloudFileEntry("ks-a", "\"e1\"", 1, 3_600_000L), CloudFileEntry("ks-b", "\"e2\"", 1, 1_800_000L)),
+            r.value,
+        )
+        val sent = (history.single().body as io.ktor.http.content.TextContent).text
+        assertTrue("getlastmodified" in sent, "the PROPFIND body asks for the modification time: $sent")
+        verify()
+    }
+
+    @Test
+    fun listReportsAnUnknownAgeWithoutADateHeader() = runTest {
+        val body = listMultistatus(listResponse("${folderHref}ks-a", datedFileProps("e1", "Mon, 07 Dec 2026 09:00:00 GMT")))
+        val (s, _, verify) = storage(credentials, { respond(body, multiStatus) })
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertNull(r.value.single().serverAgeMillis)
+        verify()
+    }
+
+    @Test
+    fun propfindListingReportsTheAgeFromTheResponseDate() {
+        val body = listMultistatus(
+            listResponse("${folderHref}ks-a", datedFileProps("e1", "Mon, 07 Dec 2026 09:00:00 GMT")),
+            listResponse("${folderHref}ks-none", datedFileProps("e2", null)),
+            listResponse("${folderHref}ks-bad", datedFileProps("e3", "not a date")),
+        )
+        val dated = propfindListing(body, "", folderHref, responseDate = "Mon, 07 Dec 2026 10:00:00 GMT")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(dated)
+        assertEquals(listOf(3_600_000L, null, null), dated.value.map { it.serverAgeMillis })
+
+        val undated = propfindListing(body, "", folderHref)
+        assertIs<Result.Ok<List<CloudFileEntry>>>(undated)
+        assertEquals(listOf(null, null, null), undated.value.map { it.serverAgeMillis }, "no Date")
+
+        val unreadable = propfindListing(body, "", folderHref, responseDate = "garbage")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(unreadable)
+        assertEquals(listOf(null, null, null), unreadable.value.map { it.serverAgeMillis }, "an unreadable Date")
+    }
+
     @Test
     fun listOfAMissingFolderIsEmpty() = runTest {
         val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.NotFound) })

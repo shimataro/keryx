@@ -22,6 +22,7 @@ import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudTransientException
 import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.DateTimeParser
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
@@ -46,8 +47,28 @@ class CloudFileMeta(val rev: String)
  *   [CloudStorage.upload] report for it (Dropbox `rev`; Google Drive `<id>:<version>`; OneDrive
  *   DriveItem `eTag`; Nextcloud WebDAV `ETag`, quotes included).
  * @property size The file's size in bytes.
+ * @property serverAgeMillis How long ago the server last modified the file, by the server's own clock:
+ *   the listing page's HTTP `Date` (the server's current time) minus the file's server-side
+ *   modification time (Dropbox `server_modified`, Google Drive `modifiedTime`, OneDrive
+ *   `lastModifiedDateTime`, Nextcloud `getlastmodified`). No upload sends a client-side time, so both
+ *   are the server's. `null` when either is missing or cannot be read — a caller must then treat the
+ *   file's age as unknown (see [serverAgeMillis]).
  */
-data class CloudFileEntry(val name: String, val rev: String, val size: Long)
+data class CloudFileEntry(val name: String, val rev: String, val size: Long, val serverAgeMillis: Long? = null)
+
+/**
+ * A listed file's age by the server's clock ([CloudFileEntry.serverAgeMillis]): [responseDate] (a
+ * listing response's HTTP `Date` header) minus [modified] (the file's server-side modification time),
+ * each parsed with [DateTimeParser.parseToEpochMillis]. `null` when either is missing or unreadable.
+ */
+internal fun serverAgeMillis(responseDate: String?, modified: String?): Long? {
+    val now = DateTimeParser.parseToEpochMillis(responseDate) ?: return null
+    val then = DateTimeParser.parseToEpochMillis(modified) ?: return null
+    return now - then
+}
+
+/** [serverAgeMillis] with this listing response's HTTP `Date` header. */
+internal fun HttpResponse.serverAgeOf(modified: String?): Long? = serverAgeMillis(headers[HttpHeaders.Date], modified)
 
 /**
  * Executes [block] with an access token and maps authentication or storage failures to [Result.Err].
@@ -398,6 +419,9 @@ interface CloudStorage {
      * The listing may be eventually consistent (Google Drive, OneDrive): a file written moments
      * ago can still be missing from it. Google Drive is name-addressed and permits duplicates, so
      * the same name can appear twice with different revisions. Callers must tolerate both.
+     *
+     * Each entry carries its age by the server's clock ([CloudFileEntry.serverAgeMillis]), taken from
+     * the same responses, so it costs no extra request.
      */
     suspend fun list(prefix: String): Result<List<CloudFileEntry>>
 

@@ -396,9 +396,77 @@ class OneDriveStorageTest {
         )
         val first = history[0].url
         assertEquals("/v1.0/me/drive/special/approot/children", first.encodedPath)
-        assertEquals("name,eTag,size,file,folder", first.parameters["\$select"])
+        assertEquals("name,eTag,size,file,folder,lastModifiedDateTime", first.parameters["\$select"])
         assertEquals("999", first.parameters["\$top"])
         assertEquals(nextLink, history[1].url.toString())
+        verify()
+    }
+
+    private fun datedItemEntry(name: String, lastModified: String?) =
+        """{"name":"$name","eTag":"e-$name","size":1,"file":{"mimeType":"application/octet-stream"}""" +
+            (lastModified?.let { ""","lastModifiedDateTime":"$it"""" } ?: "") + "}"
+
+    private fun jsonHeadersWithDate(date: String) =
+        headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Date to listOf(date))
+
+    @Test
+    fun listReportsEachFilesAgeByItsPagesDateAndLastModifiedDateTime() = runTest {
+        val nextLink = "https://graph.microsoft.com/v1.0/me/drive/special/approot/children?\$skiptoken=abc"
+        val (s, _, verify) = storage(
+            "tok",
+            {
+                respond(
+                    """{"@odata.nextLink":"$nextLink","value":[${datedItemEntry("ks-a", "2026-12-07T09:00:00Z")}]}""",
+                    HttpStatusCode.OK,
+                    jsonHeadersWithDate("Mon, 07 Dec 2026 10:00:00 GMT"),
+                )
+            },
+            {
+                respond(
+                    """{"value":[${datedItemEntry("ks-b", "2026-12-07T09:00:00.5Z")}]}""",
+                    HttpStatusCode.OK,
+                    jsonHeadersWithDate("Mon, 07 Dec 2026 11:00:00 GMT"),
+                )
+            },
+        )
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(
+            listOf(CloudFileEntry("ks-a", "e-ks-a", 1, 3_600_000L), CloudFileEntry("ks-b", "e-ks-b", 1, 7_199_500L)),
+            r.value,
+        )
+        verify()
+    }
+
+    @Test
+    fun listReportsAnUnknownAgeWithoutADateOrLastModifiedDateTime() = runTest {
+        val (s, _, verify) = storage(
+            "tok",
+            {
+                respond(
+                    """{"value":[${datedItemEntry("ks-none", null)},${datedItemEntry("ks-bad", "later")}]}""",
+                    HttpStatusCode.OK,
+                    jsonHeadersWithDate("Mon, 07 Dec 2026 10:00:00 GMT"),
+                )
+            },
+            { respond("""{"value":[${datedItemEntry("ks-a", "2026-12-07T09:00:00Z")}]}""", HttpStatusCode.OK, jsonHeaders) },
+            {
+                respond(
+                    """{"value":[${datedItemEntry("ks-a", "2026-12-07T09:00:00Z")}]}""",
+                    HttpStatusCode.OK,
+                    jsonHeadersWithDate("garbage"),
+                )
+            },
+        )
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(listOf(null, null), r.value.map { it.serverAgeMillis })
+        val r2 = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r2)
+        assertNull(r2.value.single().serverAgeMillis, "no Date header")
+        val r3 = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r3)
+        assertNull(r3.value.single().serverAgeMillis, "an unreadable Date header")
         verify()
     }
 
