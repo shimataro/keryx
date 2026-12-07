@@ -334,7 +334,7 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     選別、マーカーが 2 つあるときは古いほう、経過時間が不明なもの、1 回 50 件の上限。`ageByServerClock` は
     `AgeByServerClockTest` と各プロバイダーの `*StorageTest` — 一覧のページの `Date` からファイルのサーバー側の更新時刻を
     引いた値になり、どちらかが無いか読めなければ `null`。Drive の `fields` と Nextcloud の PROPFIND の本文がその時刻を
-    求めること。`SyncDevice` を通したものは `StaleCloudFilesSyncTest` で、サーバーの時計は `FakeCloudStorage.serverClock`）:
+    求めること。`SyncDevice` を通したものは `StaleGenerationRetirementSyncTest`・`StaleCloudFilesGuardsSyncTest`・`StaleCloudFilesCapSyncTest`（共通部分は `StaleCloudFilesSyncTestBase`）で、サーバーの時計は `FakeCloudStorage.serverClock`）:
     リセットで `ks-<old>-retired.json` が置かれ、引退した世代はマーカーから、`keryx-archive-…` の退避（`-N` 付きも）は
     書かれてから、サーバーの時計でちょうど 30 日で削除され、その 1 ミリ秒前には削除されない。端末の時計だけが進んでも
     何も削除されない。作成中の世代は削除されない — リセットしている端末とは**別の端末**が、リセットの途中（リセットする
