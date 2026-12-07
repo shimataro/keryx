@@ -5,6 +5,7 @@ import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
 import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 
@@ -32,9 +33,6 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  */
 object StaleCloudFiles {
     private const val MARKER_PREFIX = "ks-"
-
-    /** The length of a generation id, a lowercase UUID (8-4-4-4-12 hex digits). */
-    private const val SYNC_ID_LENGTH = 36
     private val POINTER_NAME = SYNC_POINTER_PATH.removePrefix("/")
 
     /**
@@ -62,17 +60,7 @@ object StaleCloudFiles {
      * The generation whose retirement marker — of either form ([markerName]) — is named [name], or `null` for any
      * other name. Ids are fixed-length UUIDs, so the separating `-` is never confused with one inside an id.
      */
-    fun markerGeneration(name: String): String? {
-        // The length check keeps the prefix and the suffix from overlapping (`ks-retired.json`).
-        if (name.length <= MARKER_PREFIX.length + KS_RETIRED_MARKER_SUFFIX.length) return null
-        if (!name.startsWith(MARKER_PREFIX) || !name.endsWith(KS_RETIRED_MARKER_SUFFIX)) return null
-        val ids = name.substring(MARKER_PREFIX.length, name.length - KS_RETIRED_MARKER_SUFFIX.length)
-        if (TransportFileName.isSyncId(ids)) return ids
-        if (ids.length != 2 * SYNC_ID_LENGTH + 1 || ids[SYNC_ID_LENGTH] != '-') return null
-        val generation = ids.substring(0, SYNC_ID_LENGTH)
-        val replacedBy = ids.substring(SYNC_ID_LENGTH + 1)
-        return generation.takeIf { TransportFileName.isSyncId(it) && TransportFileName.isSyncId(replacedBy) }
-    }
+    fun markerGeneration(name: String): String? = SyncFileNames.markerGeneration(name)
 
     /**
      * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named

@@ -92,11 +92,19 @@ class CloudBackupPathTest {
 
     @Test
     fun keryxSyncFileNamesAreOnlyWhatKeryxWrites() {
+        val gen = "0123abcd-0000-4000-8000-0123456789ab"
+        val dev = "fedcba98-1111-4111-8111-ba9876543210"
+        val next = "aaaaaaaa-2222-4222-8222-bbbbbbbbbbbb"
         for (name in listOf(
-            "ks-g-d-a-1-0123456789ab.db.gz", "ks-0123-retired.json", "keryx-sync.json", "keryx.db.gz",
+            "ks-$gen-d-$dev-1-0-0123456789ab.db.gz", "ks-$gen-b-$dev-12-1700000000000-0123456789ab.db.gz",
+            "ks-$gen-retired.json", "ks-$gen-$next-retired.json", "keryx-sync.json", "keryx.db.gz",
             "keryx-archive-20260811-103000.db.gz.bak", "keryx-20260811-103000-2.db.gz.bak",
         )) assertTrue(isKeryxSyncFileName(name), name)
-        for (name in listOf("keryx-notes.txt", "keryx.db.gz.txt", "notes.txt", "", "/keryx.db.gz")) {
+        for (name in listOf(
+            "keryx-notes.txt", "keryx.db.gz.txt", "notes.txt", "", "/keryx.db.gz",
+            "ks-notes.txt", "ks-", "ks-x-retired.json", "ks-0123-retired.json", "ks-g-d-a-1-0123456789ab.db.gz",
+            "ks-$gen-retired.json.txt", "ks-$gen-$next-$dev-retired.json", "ks-$gen-d-$dev-1-0-0123456789ab.db.gz.tmp",
+        )) {
             assertFalse(isKeryxSyncFileName(name), name)
         }
     }

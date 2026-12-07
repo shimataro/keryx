@@ -484,6 +484,9 @@ class NextcloudStorageTest {
 
     private val folderHref = "/nc/remote.php/dav/files/alice%20smith/Keryx/"
 
+    /** A transport file name exactly as Keryx writes it, so the listing treats it as a sync file. */
+    private val syncFile = "ks-0123abcd-0000-4000-8000-0123456789ab-d-fedcba98-1111-4111-8111-ba9876543210-1-0-0123456789ab.db.gz"
+
     private fun listResponse(href: String, props: String, prefix: String = "d") = """
           <$prefix:response>
             <$prefix:href>$href</$prefix:href>
@@ -604,7 +607,7 @@ class NextcloudStorageTest {
     @Test
     fun listMatchingFileWithoutAnEtagIsStorageError() = runTest {
         val body = listMultistatus(
-            listResponse("${folderHref}ks-a", "<d:getcontentlength>1</d:getcontentlength><d:resourcetype/>"),
+            listResponse("$folderHref$syncFile", "<d:getcontentlength>1</d:getcontentlength><d:resourcetype/>"),
         )
         val (s, _, verify) = storage(credentials, { respond(body, multiStatus) })
         val r = s.list("ks-")
@@ -658,9 +661,26 @@ class NextcloudStorageTest {
 
     @Test
     fun listFailedStatusForAMatchingFileIsStorageError() = runTest {
-        val r = listing(listMultistatus(failedResponse("${folderHref}ks-a", "HTTP/1.1 404 Not Found")))
+        val r = listing(listMultistatus(failedResponse("$folderHref$syncFile", "HTTP/1.1 404 Not Found")))
         assertIs<Result.Err>(r)
         assertIs<CloudStorageException>(r.exception)
+    }
+
+    @Test
+    fun aUsersOwnFileStartingWithKsDoesNotFailTheListingButARealSyncFileDoes() = runTest {
+        val usersOwn = listing(
+            listMultistatus(
+                listResponse(folderHref, "<d:resourcetype><d:collection/></d:resourcetype>"),
+                failedResponse("${folderHref}ks-notes.txt", "HTTP/1.1 403 Forbidden"),
+                listResponse("$folderHref$syncFile", fileProps("e1", 1)),
+            ),
+        )
+        assertIs<Result.Ok<List<CloudFileEntry>>>(usersOwn)
+        assertEquals(listOf(CloudFileEntry(syncFile, "\"e1\"", 1)), usersOwn.value)
+
+        val syncFileForbidden = listing(listMultistatus(failedResponse("$folderHref$syncFile", "HTTP/1.1 403 Forbidden")))
+        assertIs<Result.Err>(syncFileForbidden)
+        assertIs<CloudStorageException>(syncFileForbidden.exception)
     }
 
     @Test
@@ -709,7 +729,7 @@ class NextcloudStorageTest {
         // The ETag sits only in a failed propstat, so the file has none.
         val response = """
           <d:response>
-            <d:href>${folderHref}ks-a</d:href>
+            <d:href>$folderHref$syncFile</d:href>
             <d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
             <d:propstat><d:prop><d:getetag>&quot;stale&quot;</d:getetag></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
           </d:response>
