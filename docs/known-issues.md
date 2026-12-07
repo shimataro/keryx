@@ -1542,14 +1542,19 @@ iOS version, remove the workaround and delete this entry.
 
 ## Cloud sync: an earlier build can make a retired generation current again
 
-**Status**: not fixed — it needs a device still running a build older than the retirement markers, and closes once
-every device syncing to the folder is updated; such a build cannot be changed after the fact.
+**Status**: not fixed — the earlier-build case needs a device still running a build older than the retirement markers,
+and closes once every device syncing to the folder is updated; such a build cannot be changed after the fact. On Google Drive the duplicate-pointer case described under Symptom stays even then (see "Google Drive: an
+upload can overwrite another device's upload unnoticed").
 
 ### Symptom
 
 A sync deletes the files of a generation that carries a retirement marker once the marker is 30 days old ("Stale
-Generations and Archives" in [sync-architecture.md](sync-architecture.md)). This build never makes a marked generation
-current again, but a build older than the markers does not look for them. If the pointer is deleted from outside the
+Generations and Archives" in [sync-architecture.md](sync-architecture.md)). This build does not make a marked generation
+current again — except on Google Drive, where it too can create a pointer for its own retired generation while Drive's
+listing still hides both the other pointer and the marker, leaving two pointers (the pointer case in "What can be lost"
+under "Google Drive: an upload can overwrite another device's upload unnoticed"); while the listing shows two pointers
+no stale file is deleted, so that generation's files stay. A build older than the markers does not look for them at
+all. If the pointer is deleted from outside the
 app, such a device whose own generation was retired recreates the pointer for it (the "no pointer, own generation
 already sent into" branch of "Sync Flow"). Once that generation's base has been deleted, devices rejoin a generation
 with no base, and data only that device held never reaches them (it believes it has sent it).
