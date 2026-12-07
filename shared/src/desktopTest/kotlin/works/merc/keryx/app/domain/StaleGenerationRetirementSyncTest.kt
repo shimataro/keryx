@@ -15,6 +15,8 @@ import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
@@ -950,6 +952,101 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         a.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))
         assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * A first device stops after its base is committed and before it creates the pointer (a crash forced from
+     * [SyncHookPoint.AFTER_SEND_COMMIT]); b then creates the pointer for its own generation. a's next sync leaves the
+     * generation it sent into, which no pointer ever named, so it marks it before joining b's.
+     */
+    @Test
+    fun aFirstDeviceInterruptedBeforeItsPointerMarksItsGenerationWhenItJoinsAnother() = runTest {
+        val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.AFTER_SEND_COMMIT)
+        val cloud = a.cloud as FakeCloudStorage
+        assertTrue(transportsOf(cloud, own).isNotEmpty(), "a's base is in the cloud")
+        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(cloud))
+        assertEquals(gb, a.generation(), "a joined b's generation")
+        assertEquals(own, a.state(SYNC_STATE_KS_RETIRE_LOST), "kept until a sync after a left it")
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+    }
+
+    /** The same when a stopped in the middle of its base send (uploaded, not committed: `ks_attempt` left, seq 0). */
+    @Test
+    fun aFirstDeviceInterruptedMidBaseMarksItsGenerationWhenItJoinsAnother() = runTest {
+        val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.AFTER_SEND_UPLOAD)
+        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(a.cloud as FakeCloudStorage))
+        assertEquals(gb, a.generation())
+    }
+
+    /**
+     * A first device that joined its generation and sent nothing into it (the crash came before its base's send was
+     * recorded: `ks_attempt` is removed to model that, and seq is 0) leaves it unmarked — it holds no files.
+     */
+    @Test
+    fun aGenerationNothingWasSentIntoIsNotMarkedWhenLeft() = runTest {
+        val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.BEFORE_SEND_UPLOAD) { d ->
+            d.db.sync_stateQueries.delete(SYNC_STATE_KS_ATTEMPT)
+        }
+        val cloud = a.cloud as FakeCloudStorage
+        assertTrue(transportsOf(cloud, own).isEmpty())
+        assertTrue(markersIn(cloud).isEmpty(), "${cloud.names()}")
+        assertEquals(gb, a.generation())
+    }
+
+    /**
+     * A generation a pointer named (a created it, so `ks_pointer_rev` is known) and b's reset replaced: a joins the new
+     * one with only the reset's marker, never the fixed form for a generation nobody pointed at.
+     */
+    @Test
+    fun aGenerationAPointerNamedGetsNoFixedMarkerWhenLeft() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+
+        a.syncOk()
+        assertEquals(g2, a.generation())
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    /**
+     * A first device a crashes at [crashAt] in its base send, [afterCrash] adjusts its state, b syncs and creates
+     * the pointer for its own generation, then a restarts and syncs. Returns a, the generation a had created, and b's.
+     */
+    private suspend fun TestScope.firstDeviceInterruptedThenAnotherCreatesThePointer(
+        crashAt: SyncHookPoint,
+        afterCrash: (SyncDevice) -> Unit = {},
+    ): Triple<SyncDevice, String, String> {
+        val cloud = FakeCloudStorage()
+        var crash = true
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == crashAt && crash) {
+                crash = false
+                throw SimulatedCrash()
+            }
+        })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        b.db.insertFeed("fb", now = 2)
+        assertFailsWith<SimulatedCrash> { a.repo.sync() }
+        val own = a.generation()
+        assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        afterCrash(a)
+        b.syncOk()
+        val gb = generationOf(cloud)
+        assertNotEquals(own, gb)
+        a.restart()
+        a.syncOk()
+        return Triple(a, own, gb)
     }
 
     /**

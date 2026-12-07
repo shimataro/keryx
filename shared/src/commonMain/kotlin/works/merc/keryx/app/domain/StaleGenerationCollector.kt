@@ -22,8 +22,9 @@ import works.merc.keryx.app.platform.FileIO
  * under [SyncRepository]'s mutex, so nothing here runs concurrently with itself.
  *
  * A generation is marked only once it is known never to be pointed at again: the generation a reset
- * replaced (the pointer now names another), or the generation a first device created and lost the race
- * to point at (only this device ever knew of it). The marker is an empty file ([StaleCloudFiles.markerName]) —
+ * replaced (the pointer now names another), or a generation this device created that no pointer ever named and it
+ * is leaving — a first device's that lost the race to point at it, or whose pointer was never created or written
+ * before another generation took over (only this device ever knew of it). The marker is an empty file ([StaleCloudFiles.markerName]) —
  * `ks-<gen>-retired.json` for a generation nobody pointed at, `ks-<gen>-<new>-retired.json` for one a reset
  * replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
  * second write of the same name is merely "already there", and a device that finds one before pointing at its
@@ -223,7 +224,8 @@ internal class StaleGenerationCollector(
 
     /**
      * Marks [generation], which this device created and then lost the pointer write for (a first device's
-     * creation, or a reset's replacement) — so nothing ever pointed at it. Recorded in
+     * creation, or a reset's replacement), or is leaving with no pointer ever having named it — so nothing ever
+     * pointed at it. Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried, and forgotten only once the marker is placed **and**
      * this device has left the generation ([forgetIfPlacedAndLeft]): a failed marker is retried by the next sync's
      * [recoverRetireLost], and until then [isRecordedLost] keeps this device from pointing at the generation again —

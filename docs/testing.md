@@ -350,7 +350,10 @@ Project-wide, this is on top of the three Android instrumented suites above:
     on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
     recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
     pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
-    starting a fresh generation instead, the record kept until the sync after the device left it —, a disconnect dropping the record, and a malformed record dropped; a pointer
+    starting a fresh generation instead, the record kept until the sync after the device left it —; a first device
+    stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
+    finding another device's pointer marking its generation as it joins that one, while one that sent nothing is not
+    marked and a generation a pointer named (replaced by another device's reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked

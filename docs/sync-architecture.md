@@ -531,7 +531,12 @@ promise that nothing is deleted.
     that reset first moves the pair still pending to `ks_retire_confirmed`. Otherwise step 1 drops the pending record,
     as a disconnect drops both records — either way the old generation only stays;
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
-    they just created, with `ks-<gen>-retired.json`: only they knew of it. The generation is added to
+    they just created, with `ks-<gen>-retired.json`: only they knew of it. So does a device about to join the
+    generation the pointer names (step 1's rejoin) while leaving one of its own that no pointer ever named
+    (`ks_pointer_rev` is unset — every way its generation becomes the pointer's records that revision) and that it has
+    sent into (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`): a first device stopped after its base and before
+    creating the pointer, or a reset whose pointer write failed without a conflict. A generation a pointer once named is
+    never marked this way — the reset that replaced it places its own marker. The generation is added to
     `ks_retire_lost` before the marker is tried, and removed only once the marker is placed **and** this device has
     left the generation (it is no longer `ks_generation` — normally from the sync after the next attempt joins another
     generation); a marker that failed is tried again by every sync's step 1 (no winner needs checking — nothing ever
@@ -631,7 +636,9 @@ too deleted from outside the app — is in "Cloud sync: an earlier build can mak
   pointer (`create`) — so whenever a pointer is visible, its base exists. That base, `b-<dev>-1`, covers the device's
   own delta `1` through its vector (`ks_vector = {dev: 1}`) without a delta file of that number ever existing, so every
   base is still the fold of the deltas it covers. A device that loses a concurrent pointer creation marks the generation it
-  created as retired, sees the other generation on its next sync and rejoins; the base it sent is never pointed at.
+  created as retired, sees the other generation on its next sync and rejoins; the base it sent is never pointed at. One
+  stopped after its base and before creating the pointer, which finds another device's pointer on its next sync, marks
+  its generation as it rejoins ("Retirement marker" under "Stale Generations and Archives").
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked

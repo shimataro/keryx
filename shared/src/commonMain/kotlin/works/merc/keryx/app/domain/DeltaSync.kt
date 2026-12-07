@@ -323,7 +323,7 @@ internal class DeltaSync(
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
                 val attemptGeneration = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation
-                val own = ownGenerationUnlessRetired(cloud, attemptGeneration).valueOrElse { return it }
+                val own = ownGenerationUnlessRetired(cloud).valueOrElse { return it }
                 if (own != null && attemptGeneration == own) {
                     if (!resumeAttempt(cloud, own, bulkTransferAllowed).valueOrElse { return it }) {
                         return deferred("resuming a full send")
@@ -363,6 +363,7 @@ internal class DeltaSync(
                 if (pointer.generation != ownGeneration()) {
                     // Another device reset the cloud data: rejoining means its bases and a full send.
                     if (!bulkTransferAllowed()) return deferred("rejoining a new generation")
+                    retireOwnGenerationIfNeverPointedAt(cloud)
                     join(pointer.generation, pointer.rev)
                     joining = true
                 } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
@@ -468,18 +469,44 @@ internal class DeltaSync(
      * is then replaced by the next listing that shows the marker, this sync's own included
      * ([repairRetiredGeneration]); its files go only once the marker is 30 days old, long past any lag.
      *
-     * The marker is looked up only once this device has sent into the generation: it names the generation of
-     * [attemptGeneration] (a full send under way), or [lastSeq] is at least 1 (the first delta or base is
-     * seq 1, so a device below it has sent nothing and its generation was never anyone's but its own to name).
-     * Anything earlier holds no files that a marker could be about, and the lookup would be a wasted request.
+     * The marker is looked up only once this device has sent into the generation ([sentInto]). Anything earlier
+     * holds no files that a marker could be about, and the lookup would be a wasted request.
      */
-    private suspend fun ownGenerationUnlessRetired(cloud: CloudStorage, attemptGeneration: String?): Result<String?> {
+    private suspend fun ownGenerationUnlessRetired(cloud: CloudStorage): Result<String?> {
         val own = ownGeneration() ?: return Result.Ok(null)
-        if (attemptGeneration != own && lastSeq() < 1) return Result.Ok(own)
+        if (!sentInto(own)) return Result.Ok(own)
         // A generation this device lost the pointer write for is retired whether or not its marker got placed.
         if (!stale.isRecordedLost(own) && !stale.isRetired(cloud, own).valueOrElse { return it }) return Result.Ok(own)
         Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
         return Result.Ok(null)
+    }
+
+    /**
+     * Whether this device has sent into [generation], its own: `ks_attempt` names a file of it (a send under way,
+     * perhaps uploaded), or [lastSeq] is at least 1 (the first delta or base is seq 1, so a device below it has sent
+     * nothing and its generation was never anyone's but its own to name).
+     */
+    private fun sentInto(generation: String): Boolean =
+        SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == generation || lastSeq() >= 1
+
+    /**
+     * Before this device leaves its own generation for the one the pointer names: marks it as lost
+     * ([StaleGenerationCollector.markLostGeneration]) when no pointer ever named it and it holds files this device
+     * sent ([sentInto]) — a first device stopped after its base and before creating the pointer, or whose creation
+     * then lost, and a reset whose pointer write failed without a conflict. "Never named" is `ks_pointer_rev` being
+     * `null`: every way this device's generation becomes the pointer's — creating the pointer, reading it, a reset's
+     * or self-repair's successful write — records the revision, and joining a new generation clears it (true of every
+     * build since delta sync, v0.30.0). A generation once named keeps its revision and is never marked here: a reset
+     * that replaced it places its own marker. A pointer write that landed with its response lost leaves the revision
+     * unknown; should another device's reset then replace that generation, this adds one more fixed-form marker to a
+     * generation that is retired anyway, which can only postpone its deletion. A
+     * generation already recorded as lost is not marked twice.
+     */
+    private suspend fun retireOwnGenerationIfNeverPointedAt(cloud: CloudStorage) {
+        val own = ownGeneration() ?: return
+        if (state(SYNC_STATE_KS_POINTER_REV) != null || !sentInto(own) || stale.isRecordedLost(own)) return
+        Log.info(TAG, "Sync: generation $own was never pointed at; marking it retired before leaving it")
+        stale.markLostGeneration(cloud, own)
     }
 
     /**
