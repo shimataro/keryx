@@ -16,6 +16,7 @@ import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.map
@@ -162,7 +163,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val g3 = generationOf(cloud)
         val secondReset = now
         assertTrue(markersIn(cloud).none { it == StaleCloudFiles.markerName(g1, g3) }, "the reset's marker is missing")
-        assertTrue(a.state(SYNC_STATE_KS_RETIRE_PENDING) != null, "only a holds the record")
+        assertTrue(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED) != null, "only a holds the record")
 
         now += 60_000
         b.syncOk()
@@ -473,27 +474,35 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2)
         assertTrue(markersIn(cloud).isEmpty())
-        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING), "kept for the next sync")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING), "the write won, so the retirement is confirmed")
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "kept for the next sync")
 
         // The next marker write fails as well: the record stays.
         a.syncOk()
         assertTrue(markersIn(cloud).isEmpty())
-        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
 
         a.repo.testHook = null
         a.syncOk()
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
     }
 
 
+    /**
+     * a's reset sends its pointer write but never sees the outcome (it fails without a conflict, and here it did not
+     * land), so its retirement stays pending. b resets before a syncs again: a's next sync finds the pointer naming
+     * neither, so it cannot tell whether its write ever won and drops the record without placing its marker.
+     */
     @Test
     fun aPendingRetirementIsDroppedWhenThePointerNamesAnotherGenerationByThen() = runTest {
         val cloud = FakeCloudStorage()
-        var failMarker = true
+        var failPointerWrite = true
         val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && failMarker) {
-                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE && failPointerWrite) {
+                failPointerWrite = false
+                cloud.queueUpload(Result.Err(CloudStorageException("HTTP 500")))
             }
         })
         val b = device("b", cloud)
@@ -501,8 +510,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         b.syncOk()
         val g1 = generationOf(cloud)
         now += 60_000
-        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
-        val g2 = generationOf(cloud)
+        assertIs<Result.Err>(a.repo.resetCloudData())
+        val g2 = a.generation()
+        assertEquals(g1, generationOf(cloud), "the write did not land")
         assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
 
         // b resets before a syncs again: the pointer names b's generation.
@@ -510,12 +520,111 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
         val g3 = generationOf(cloud)
         assertNotEquals(g2, g3)
-        failMarker = false
 
         a.syncOk()
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING), "cleared")
-        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g1 }, "a, not knowing who won, marks nothing")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "never confirmed")
+        assertTrue(StaleCloudFiles.markerName(g1, g2) !in markersIn(cloud), "a, not knowing who won, places no marker of its own: ${markersIn(cloud)}")
         assertEquals(g3, a.generation())
+    }
+
+    /**
+     * a's reset g1 → g2 wins but its marker write fails, and a resets again (g2 → g3) before any sync. The second
+     * reset's record does not overwrite the first's retirement, which was confirmed by then: the next sync places
+     * both markers.
+     */
+    @Test
+    fun aConfirmedRetirementSurvivesALaterResetBeforeAnySync() = runTest {
+        val cloud = FakeCloudStorage()
+        var failMarker = true
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && failMarker) {
+                failMarker = false
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertEquals(setOf(StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "still there for the next sync")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+    }
+
+    /**
+     * a's reset g1 → g2 lands its pointer write, but the response is lost (an error other than a conflict), so a
+     * never sees it win and its record stays pending. a's next reset finds the pointer naming g2 and replaces it: that
+     * proves the first write won, so its retirement is confirmed rather than overwritten, and the next sync places both
+     * markers.
+     */
+    @Test
+    fun aResetWhoseLostResponseHidThatItWonIsConfirmedByTheNextReset() = runTest {
+        val cloud = FakeCloudStorage()
+        var loseResponse = true
+        lateinit var a: SyncDevice
+        a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE && loseResponse) {
+                loseResponse = false
+                cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(a.generation()).encodeToByteArray())
+                cloud.queueUpload(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Err>(a.repo.resetCloudData())
+        val g2 = a.generation()
+        assertEquals(g2, generationOf(cloud), "the write landed")
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING), "a never saw it win")
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertEquals(setOf(StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "confirmed, not overwritten")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+    }
+
+    @Test
+    fun aDisconnectForgetsTheConfirmedRetirements() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+        })
+        a.syncOk()
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertTrue(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED) != null)
+
+        a.repo.clearSyncFailureState()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+    }
+
+    @Test
+    fun aMalformedConfirmedRetirementsRecordIsDropped() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_CONFIRMED, "not-a-pair,x|y")
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+        assertTrue(markersIn(cloud).isEmpty())
     }
 
 
@@ -537,12 +646,13 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2, "the pointer write went through")
         assertTrue(markersIn(cloud).isEmpty())
-        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
 
         a.restart()
         a.syncOk()
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
     }
 
 
@@ -794,13 +904,13 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2)
         assertTrue(markersIn(cloud).isEmpty())
-        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING), "kept for the next sync")
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "kept for the next sync")
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_NAME)), "the pre-delta file was still replaced")
         assertTrue(cloud.names().any { it.startsWith("keryx-archive-") }, "and archived: ${cloud.names()}")
 
         blocker.deleteRecursively()
         a.syncOk()
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
     }
 }

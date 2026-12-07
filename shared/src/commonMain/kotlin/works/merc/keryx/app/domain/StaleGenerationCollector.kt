@@ -6,6 +6,7 @@ import kotlinx.io.IOException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SyncConflictException
@@ -112,9 +113,17 @@ internal class StaleGenerationCollector(
 
     // ---- A reset's retirement ----
 
-    /** Records, before a reset replaces the pointer naming [old] by one naming [new], that [old] is to be marked. */
+    /**
+     * Records, before a reset replaces the pointer naming [old] by one naming [new], that [old] is to be marked
+     * ([SYNC_STATE_KS_RETIRE_PENDING]). A record left by this device's previous reset whose new generation is [old]
+     * is moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] first rather than overwritten: the pointer names [old] now, so that
+     * reset's write won even though its outcome was never seen (its response lost, or the process ended).
+     */
     fun recordRetirePending(old: String, new: String) {
-        db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_PENDING, "$old$PENDING_SEPARATOR$new")
+        db.transaction {
+            pendingPair()?.let { previous -> if (previous.second == old) writeRetireConfirmed(retireConfirmed() + previous) }
+            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_PENDING, encodePair(old to new))
+        }
     }
 
     /** Forgets a recorded retirement without marking anything (the reset is known to have lost). */
@@ -123,30 +132,79 @@ internal class StaleGenerationCollector(
     }
 
     /**
-     * Marks [old] as replaced by [new] once the reset has replaced the pointer, and forgets the record if that
-     * worked. A failure keeps it, for the next sync's [recoverRetirePending].
+     * Once the reset's pointer write has won: moves the retirement of [old], replaced by [new], from
+     * [SYNC_STATE_KS_RETIRE_PENDING] to [SYNC_STATE_KS_RETIRE_CONFIRMED] in one transaction, then marks it and
+     * removes it from there if that worked. A failure keeps it confirmed, for every later sync's
+     * [recoverRetireConfirmed] — a later reset's record no longer overwrites it.
      */
     suspend fun completeRetirePending(cloud: CloudStorage, old: String, new: String) {
-        if (markRetiredBestEffort(cloud, old, replacedBy = new)) clearRetirePending()
+        confirm(old to new)
+        markConfirmed(cloud, old to new)
     }
 
     /**
-     * Step 1 of a sync, once the pointer is read: a retirement a reset recorded but did not mark (it
-     * failed, or the process ended, after the pointer write was sent) is marked only if [pointerGeneration]
-     * — `null` for no pointer — is the reset's new generation, so this device's reset won; otherwise
-     * nothing is known about who won, and the record is only cleared. A failed marker write keeps the
-     * record for the next sync.
+     * Step 1 of a sync, once the pointer is read: a retirement a reset recorded without seeing its write win (it
+     * failed, or the process ended, after the pointer write was sent) is confirmed only if [pointerGeneration]
+     * — `null` for no pointer — is the reset's new generation, so this device's reset won; otherwise nothing is
+     * known about who won, and the record is only cleared. [recoverRetireConfirmed] then places the marker.
      */
-    suspend fun recoverRetirePending(cloud: CloudStorage, pointerGeneration: String?) {
+    fun recoverRetirePending(pointerGeneration: String?) {
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_PENDING).executeAsOneOrNull() ?: return
-        val parts = raw.split(PENDING_SEPARATOR)
-        val old = parts.getOrNull(0)?.takeIf(TransportFileName::isSyncId)
-        val new = parts.getOrNull(1)?.takeIf(TransportFileName::isSyncId)
-        if (parts.size != 2 || old == null || new == null || pointerGeneration != new) {
+        val pair = decodePair(raw)
+        if (pair == null || pointerGeneration != pair.second) {
             clearRetirePending()
             return
         }
-        completeRetirePending(cloud, old, new)
+        confirm(pair)
+    }
+
+    /**
+     * Step 1 of a sync, after [recoverRetirePending]: retries the marker of every retirement known to have won
+     * ([SYNC_STATE_KS_RETIRE_CONFIRMED]) and forgets each one placed. No winner needs checking any more. An entry
+     * that is not a pair of generation ids is dropped.
+     */
+    suspend fun recoverRetireConfirmed(cloud: CloudStorage) {
+        val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_CONFIRMED).executeAsOneOrNull() ?: return
+        val confirmed = retireConfirmed()
+        if (confirmed.joinToString(LIST_SEPARATOR, transform = ::encodePair) != raw) writeRetireConfirmed(confirmed)
+        for (pair in confirmed) markConfirmed(cloud, pair)
+    }
+
+    private fun confirm(pair: Pair<String, String>) {
+        db.transaction {
+            writeRetireConfirmed(retireConfirmed() + pair)
+            clearRetirePending()
+        }
+    }
+
+    private suspend fun markConfirmed(cloud: CloudStorage, pair: Pair<String, String>) {
+        if (markRetiredBestEffort(cloud, pair.first, replacedBy = pair.second)) writeRetireConfirmed(retireConfirmed() - pair)
+    }
+
+    private fun pendingPair(): Pair<String, String>? =
+        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_PENDING).executeAsOneOrNull()?.let(::decodePair)
+
+    private fun retireConfirmed(): Set<Pair<String, String>> =
+        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_CONFIRMED).executeAsOneOrNull()
+            ?.split(LIST_SEPARATOR)
+            ?.mapNotNullTo(linkedSetOf(), ::decodePair)
+            .orEmpty()
+
+    private fun writeRetireConfirmed(pairs: Set<Pair<String, String>>) {
+        if (pairs.isEmpty()) {
+            db.sync_stateQueries.delete(SYNC_STATE_KS_RETIRE_CONFIRMED)
+        } else {
+            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_CONFIRMED, pairs.joinToString(LIST_SEPARATOR, transform = ::encodePair))
+        }
+    }
+
+    private fun encodePair(pair: Pair<String, String>): String = "${pair.first}$PENDING_SEPARATOR${pair.second}"
+
+    private fun decodePair(raw: String): Pair<String, String>? {
+        val parts = raw.split(PENDING_SEPARATOR)
+        val old = parts.getOrNull(0)?.takeIf(TransportFileName::isSyncId)
+        val new = parts.getOrNull(1)?.takeIf(TransportFileName::isSyncId)
+        return if (parts.size == 2 && old != null && new != null) old to new else null
     }
 
     // ---- A generation that lost the pointer write ----
@@ -171,7 +229,7 @@ internal class StaleGenerationCollector(
     suspend fun recoverRetireLost(cloud: CloudStorage) {
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull() ?: return
         val pending = retireLost()
-        if (pending.joinToString(LOST_SEPARATOR) != raw) writeRetireLost(pending)
+        if (pending.joinToString(LIST_SEPARATOR) != raw) writeRetireLost(pending)
         for (generation in pending) {
             if (markRetiredBestEffort(cloud, generation)) writeRetireLost(retireLost() - generation)
         }
@@ -182,7 +240,7 @@ internal class StaleGenerationCollector(
 
     private fun retireLost(): Set<String> =
         db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull()
-            ?.split(LOST_SEPARATOR)
+            ?.split(LIST_SEPARATOR)
             ?.filterTo(linkedSetOf(), TransportFileName::isSyncId)
             .orEmpty()
 
@@ -190,7 +248,7 @@ internal class StaleGenerationCollector(
         if (generations.isEmpty()) {
             db.sync_stateQueries.delete(SYNC_STATE_KS_RETIRE_LOST)
         } else {
-            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_LOST, generations.joinToString(LOST_SEPARATOR))
+            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_LOST, generations.joinToString(LIST_SEPARATOR))
         }
     }
 
@@ -228,6 +286,6 @@ internal class StaleGenerationCollector(
     private companion object {
         const val TAG = "Sync"
         const val PENDING_SEPARATOR = "|"
-        const val LOST_SEPARATOR = ","
+        const val LIST_SEPARATOR = ","
     }
 }

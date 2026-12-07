@@ -366,13 +366,22 @@ const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**
- * A reset's retirement still to be marked, `"<old>|<new>"`: recorded before the reset replaces the
- * pointer, cleared once the old generation's marker is placed. A later sync that finds it places the
- * marker only if the pointer names `<new>` (this device's reset won), and clears it either way (see
- * `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves the
- * old generation unmarked — never deletes anything.
+ * A reset's retirement whose pointer write has not been seen to win yet, `"<old>|<new>"`: recorded before the
+ * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
+ * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
+ * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
+
+/**
+ * Retirements whose pointer write is known to have won and whose marker is not placed yet: comma-separated
+ * `"<old>|<new>"` pairs, each removed once `ks-<old>-<new>-retired.json` is placed. Every sync retries each one, with
+ * no winner to check, so a later reset overwriting [SYNC_STATE_KS_RETIRE_PENDING] never loses one (see
+ * `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves those
+ * generations unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
 
 /**
  * Generations this device created and then lost the pointer write for — a first device's creation, or a

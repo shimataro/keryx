@@ -248,7 +248,9 @@ sent: its number, name, outbox high-water mark, and whether it is the full send)
 revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
 time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's, or a
-self-repair's, generation still to be marked retired — see "Stale Generations and Archives"), `ks_retire_lost` (comma-separated
+self-repair's, generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
+Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
+marker is still to be placed — same section), `ks_retire_lost` (comma-separated
 generations this device created and lost the pointer write for, whose marker is still to be placed — same section),
 `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
@@ -284,9 +286,9 @@ Everything below runs under `SyncRepository`'s `mutex`.
      pointer), which then creates the pointer for that generation, unless that generation carries a retirement
      marker ("Stale Generations and Archives").
    - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
-   - A recorded `ks_retire_pending` is finished: its old generation is marked retired if the pointer names the
-     reset's new one, and the record is dropped otherwise ("Stale Generations and Archives"). Every generation in
-     `ks_retire_lost` gets its marker tried again, and leaves the record once it is placed.
+   - A recorded `ks_retire_pending` is settled: it moves to `ks_retire_confirmed` if the pointer names the reset's new
+     generation, and is dropped otherwise ("Stale Generations and Archives"). Every pair in `ks_retire_confirmed` and
+     every generation in `ks_retire_lost` gets its marker tried again, and leaves the record once it is placed.
    - Its generation differs from `ks_generation` → rejoin ("Joining") — another device reset the cloud data.
    - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
@@ -518,10 +520,14 @@ promise that nothing is deleted.
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
     pointer's revision is `ks_pointer_rev`, else the downloaded pointer's, whose revision must be the one the write is
     checked against; an unreadable pointer — which the reset repairs — leaves it unknown and unmarked). Before the
-    pointer write it records `ks_retire_pending = <old>|<new>`; once the write succeeds it places the marker
-    `ks-<old>-<new>-retired.json` and drops the record. A marker that failed, or a process that stopped in between, is finished by the next sync's step 1:
-    the marker is placed if the pointer names `<new>` (this reset won), and the record is dropped otherwise, as it is by
-    a disconnect — either way the old generation only stays;
+    pointer write it records `ks_retire_pending = <old>|<new>`; once the write is known to have won, the pair moves to
+    `ks_retire_confirmed` (in one transaction), the marker `ks-<old>-<new>-retired.json` is tried, and the pair leaves
+    `ks_retire_confirmed` once it is placed. A confirmed pair is retried by every sync's step 1 with no winner to check,
+    and a later reset's record never overwrites it. The write is known to have won when it succeeds; when the next
+    sync's step 1 reads the pointer naming `<new>` (the write's outcome was never seen: its response lost, or the
+    process stopped); or when this device's next reset finds the pointer naming `<new>` and replaces it — recording
+    that reset first moves the pair still pending to `ks_retire_confirmed`. Otherwise step 1 drops the pending record,
+    as a disconnect drops both records — either way the old generation only stays;
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
     they just created, with `ks-<gen>-retired.json`: only they knew of it. The generation is added to
     `ks_retire_lost` before the marker is tried and removed once it is placed; a marker that failed is tried again by

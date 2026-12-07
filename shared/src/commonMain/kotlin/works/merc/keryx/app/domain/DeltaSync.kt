@@ -306,8 +306,10 @@ internal class DeltaSync(
         val generation: String
         var joining = false
         val pointer = readPointer(cloud).valueOrElse { return it }
-        // A reset's retirement left unmarked is marked only if its pointer is the one in place.
-        stale.recoverRetirePending(cloud, (pointer as? Pointer.Present)?.generation)
+        // A reset's retirement whose win was not seen is confirmed only if its pointer is the one in place; every
+        // confirmed retirement left unmarked is marked.
+        stale.recoverRetirePending((pointer as? Pointer.Present)?.generation)
+        stale.recoverRetireConfirmed(cloud)
         // So is the marker of a generation this device lost the pointer write for.
         stale.recoverRetireLost(cloud)
         when (pointer) {

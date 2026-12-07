@@ -336,8 +336,12 @@ Project-wide, this is on top of the three Android instrumented suites above:
     name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
     pointing at it without the marker); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
-    file — which neither fails the reset nor skips replacing the pre-delta file) placed by the next sync, and dropped
-    without a marker once the pointer names another generation; a reset over an unreadable pointer marking nothing;
+    file — which neither fails the reset nor skips replacing the pre-delta file) kept in `ks_retire_confirmed` and placed
+    by the next sync; a reset whose pointer write failed without a conflict dropped without a marker once the pointer
+    names another generation; a confirmed retirement surviving a second reset made before any sync, both markers placed
+    by the next sync — also when the first reset's write landed but its response was lost (the pointer rewritten from
+    `BEFORE_POINTER_REPLACE`, the upload failed), which the second reset, replacing that generation, confirms; a
+    disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking nothing;
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
     joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
