@@ -102,8 +102,8 @@ encoded in its name rather than in a folder.
 ```
 
 - `<gen>` is the current **generation**, named by the pointer. A cloud-data reset starts a new generation; files of
-  older generations are never read again; those this build retired stay as an archive for 30 days (see "Stale
-  Generations and Archives").
+  older generations are never read again; those retired by this build or a later one stay as an archive for 30 days (see
+  "Stale Generations and Archives").
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
@@ -1608,7 +1608,8 @@ running this version that finds no pointer but a `keryx.db.gz`:
    device migrated first), this is an ordinary join.
 3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak` (`create`; a name already taken in that second —
    possibly by different bytes — moves to `keryx-archive-YYYYMMDD-HHMMSS-1.db.gz.bak`, `-2`, …; any other
-   failure ends the sync before step 4, and the next one tries again) — a one-time manual way back.
+   failure ends the sync before step 4, and the next one tries again) — a manual way back, which a sync deletes about 30
+   days later ("Stale Generations and Archives"; an archive an earlier build made is kept).
 4. Replaces `keryx.db.gz`, **with a revision check against step 1's revision**, by an empty SQLite file whose
    `user_version` is 1000. It is not renamed away first: between checking it and renaming it, an older build could
    write data that would then be archived without ever being merged.

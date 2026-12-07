@@ -240,7 +240,7 @@
     <string name="settings_cloud_reset">同期データをリセット</string>
     <string name="settings_cloud_reconnect">連携し直す</string>
     <string name="settings_cloud_reset_confirm_title">クラウドの同期データをリセットしますか？</string>
-    <string name="settings_cloud_reset_confirm_body">この端末のデータでクラウドの同期データを作り直します。他の端末は次回の同期で自動的に新しいデータに合流します。それまでのクラウド上のデータは新しいデータには取り込まれません。そこにしかない内容は、それを持つ端末が同期したときにだけ戻ります。それまでのクラウド上のデータは、クラウドストレージに約 30 日間残り、その間は手作業で取り戻せます。その後、自動的に削除されます。</string>
+    <string name="settings_cloud_reset_confirm_body">この端末のデータでクラウドの同期データを作り直します。他の端末は次回の同期で自動的に新しいデータに合流します。それまでのクラウド上のデータは新しいデータには取り込まれません。そこにしかない内容は、それを持つ端末が同期したときにだけ戻ります。それまでのデータは約 30 日間クラウドストレージに残り、その間は手作業で取り戻せます。その後、自動的に削除されます。</string>
     <string name="settings_cloud_reset_confirm_action">リセット</string>
     <string name="settings_last_synced">最終同期: %1$s</string>
     <string name="settings_cloud_sync_metered_mode">モバイルデータ通信での自動同期</string>
