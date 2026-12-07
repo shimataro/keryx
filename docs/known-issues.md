@@ -605,7 +605,11 @@ the content, so two files with one name are the same file.
 
 - **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
   losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
-  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way. One case of this window can lose data: a first
+  device that lost the pointer's creation marks its own generation retired ("Stale Generations and Archives" in
+  [sync-architecture.md](sync-architecture.md)) and syncs again at once; if Drive's lookup still shows neither the
+  winner's pointer nor that marker, the device creates a second pointer for its own generation, and 30 days later
+  that generation's files can be deleted while that pointer names it.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
@@ -1534,36 +1538,28 @@ article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
 
-## Cloud sync: a generation made current after 30 days can have lost its files
+## Cloud sync: an earlier build can make a retired generation current again
 
-**Status**: not fixed — closing it needs a lock between devices, or a self-repair of a generation whose base is gone;
-both are a redesign beyond the deletion of stale generations that found it.
+**Status**: not fixed — it needs a device still running a build older than the retirement markers, and closes once
+every device syncing to the folder is updated; such a build cannot be changed after the fact.
 
 ### Symptom
 
-A sync deletes the files of a generation the pointer does not name once they are 30 days old by the writer's clock
-and this device has seen the generation as not current for 30 days ("Stale Generations and Archives" in
-[sync-architecture.md](sync-architecture.md)). Should that generation become current afterwards, its base may
-already be gone. Devices then rejoin a generation with no base, and data only the device that made it current held
-never reaches them (that device believes it has sent it). It needs a generation to be made current long after its
-files were written:
-
-- a device resetting the cloud data whose process stops for 30 days or more between uploading the new generation's
-  base and replacing the pointer (an iOS app suspended there, say), and that then replaces the pointer successfully;
-- a pointer deleted from outside the app, after which a device recreates it for its own old generation (the "no
-  pointer, own generation already sent into" branch of "Sync Flow").
+A sync deletes the files of a generation that carries a retirement marker once the marker is 30 days old ("Stale
+Generations and Archives" in [sync-architecture.md](sync-architecture.md)). This build never makes a marked generation
+current again, but a build older than the markers does not look for them. If the pointer is deleted from outside the
+app, such a device whose own generation was retired recreates the pointer for it (the "no pointer, own generation
+already sent into" branch of "Sync Flow"). Once that generation's base has been deleted, devices rejoin a generation
+with no base, and data only that device held never reaches them (it believes it has sent it).
 
 ### Why it is not closed
 
-Deleting and making a generation current are done by different devices with no lock between them, and no provider
-offers an operation spanning two files. Re-reading the pointer right before deleting (which the sync does) still
-leaves the gap between that read and the deletes, and a check by the device making the generation current, after its
-pointer write, leaves the same gap on its side. Both clocks must agree a file is old, so a writer's clock running
-behind alone never causes it.
+The check lives in the device that makes a generation current, and a device running an earlier build has none; no
+provider lets the cloud refuse its pointer write. It needs both an earlier build that stayed on the old generation for
+30 days and a pointer deleted from outside the app.
 
 ### What a real fix would need
 
-A generation whose base has gone missing would have to repair itself: for example the pointer names the generation's
-first base, and a device that finds the pointer's generation without it (or that finds its own committed files gone)
-takes a new sync identity and makes a full send — keeping every guarantee of "Sync Flow" and "Bases and Garbage
-Collection".
+Updating that device. Within this build, only a self-repair of a generation whose base has gone missing would cover
+it: for example the pointer names the generation's first base, and a device that finds the pointer's generation
+without it takes a new sync identity and makes a full send.

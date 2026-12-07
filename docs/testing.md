@@ -306,21 +306,31 @@ Project-wide, this is on top of the three Android instrumented suites above:
     not imply; folding skipped when the network does not allow it; a device away longer than the grace period
     fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
-  - Stale generations and archives (`StaleCloudFilesTest` for the pure rules, `StaleCloudFilesSyncTest` through
-    `SyncDevice`): an old generation and a `.bak` deleted exactly 30 days after first seen and not a millisecond
-    before; a file kept while either clock says it is younger; the current generation, the pointer, the stub and
-    foreign names never deleted; nothing deleted when the pointer's revision changes during the sync (forced through
-    `metadataHook`), while folding is not allowed, or by a sync that fails before its end; a failed delete not failing
-    the sync; and no extra request when there is nothing to delete. Also: a `-N` `.bak` deleted like any other; a
-    generation listed while a reset was creating it (forced from `AFTER_SEND_UPLOAD`) losing its sightings once
-    current, and waiting afresh once another reset moves the pointer on (a reset only ever names a fresh generation);
-    a disconnect clearing the sightings, so a file seen 29 days before it is kept a day after reconnecting; a rejoin
-    after another device's reset keeping the sightings already recorded; a sighting recorded while folding is not
-    allowed; nothing deleted by a sync deferred for the network before a base download or a full send, or when the
-    pointer's re-read fails or finds it gone (forced through `metadataHook`); a device left 30 days in a generation
-    since deleted rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and
-    two devices deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still
-    listed deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync.
+  - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, which files are
+    deletable by the server-side age, the older of two markers, an unknown age, the 50-file cap; `ServerAgeMillisTest`
+    and each provider's `*StorageTest` for `serverAgeMillis`, the listing page's `Date` minus the file's server-side
+    modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
+    body asking for that time; `StaleCloudFilesSyncTest` through `SyncDevice`, with `FakeCloudStorage.serverClock` as
+    the server's clock): a reset placing `ks-<old>-retired.json`, the retired generation going exactly 30 days after
+    its marker and a `keryx-archive-…` archive (`-N` included) 30 days after it was written, by the server's clock and
+    not a millisecond before, while the devices' clocks jumping ahead deletes nothing; a generation being created
+    never deleted — a different device lists it mid-reset (forced from the resetting device's `AFTER_SEND_UPLOAD`)
+    with its clock 60 days ahead; an unmarked generation (an earlier version's reset) and a `keryx-…` archive of the
+    earlier form kept for years; the current generation, the pointer, the stub, the markers and foreign names never
+    deleted; a device whose own generation is retired starting a fresh one when the pointer is gone, not pointing at
+    it again (and, as the control, pointing at it without the marker); a marker the reset failed to place (failed
+    from `BEFORE_RETIRED_MARKER`, or a crash there followed by `restart()`) placed by the next sync, and dropped
+    without a marker once the pointer names another generation; a reset over an unreadable pointer marking nothing;
+    a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
+    joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
+    30 days; at most 50 deletions per sync; files of unknown server-side age never deleted. Guards and costs carried
+    over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
+    `metadataHook`), while folding is not allowed, by a sync deferred for the network before a base download or a
+    full send, or by a sync that fails before its end; a failed delete not failing the sync; no extra request when
+    there is nothing to delete, one pointer read more when there is; a device left in a generation since deleted
+    rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and two devices
+    deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still listed
+    deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding

@@ -241,8 +241,8 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
 being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
-`ks_stale_seen` (JSON: when this device first listed each cloud file of no current use — another generation's, or a
-`.bak` — by its own clock), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
+`ks_retire_pending` (`<old>|<new>`: the generation a reset replaced, still to be marked retired once the pointer is
+known to name `<new>`), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
 
