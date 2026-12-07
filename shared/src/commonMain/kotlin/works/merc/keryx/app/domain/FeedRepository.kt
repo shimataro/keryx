@@ -89,6 +89,11 @@ class FeedRepository(
      * failure is logged.
      */
     private val publishIdRemaps: suspend () -> Unit = {},
+    /**
+     * The random id a subscription falls back to when its url's derived id is taken ([subscribeFeed]);
+     * a parameter only so a test can make it deterministic.
+     */
+    private val newId: () -> String = IdGenerator::newId,
 ) {
     private val feeds get() = db.feedsQueries
 
@@ -552,7 +557,7 @@ class FeedRepository(
             // (tags.sq's insertIfNameAbsent); it is decided from this transaction's own reads.
             val feedId = current?.id
                 ?: IdGenerator.feedId(effectiveUrl).takeUnless { feeds.isIdTaken(it).executeAsOne() }
-                ?: IdGenerator.newId()
+                ?: newId()
             val sortOrder = when {
                 current == null -> insertionSortOrderForNewFeed(feedId, folderId, afterFeedId, beforeFeedId, now)
                 current.deleted_at == null -> current.sort_order

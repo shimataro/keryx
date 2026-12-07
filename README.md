@@ -15,7 +15,8 @@ A local-first, cross-platform RSS reader
   your own Nextcloud server (see [Syncing with Nextcloud](#syncing-with-nextcloud))
 - **Lightweight sync**: usually only what changed is sent, so syncs finish quickly and use little data
 - **Local-first**: no central server; works fully offline without sync
-- **Fast local full-text search**: instantly search article titles and content by keyword
+- **Fast local full-text search**: instantly search article titles and content by keyword, with `OR`,
+  `-exclude`, `"exact phrases"` and `title:` searches (see the [search syntax](docs/external-spec.md#7-basic-features))
 - **Organize feeds with tags and folders**: tags for cross-cutting labels, folders for hierarchical grouping
 - **RSS 2.0 / Atom 1.0 support**: RSS 1.0/RDF is also loosely parsed
 - **OPML import & export**: migrate to or from other RSS readers and back up your subscriptions

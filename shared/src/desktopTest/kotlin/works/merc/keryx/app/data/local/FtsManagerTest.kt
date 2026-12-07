@@ -43,6 +43,37 @@ private fun KeryxDatabase.insertMergedArticle(id: String, feedId: String, title:
     )
 }
 
+/**
+ * Inserts an article whose `search_text` is [searchText] as given — e.g. the unfolded value an earlier build stored —
+ * rather than derived from [content].
+ */
+private fun KeryxDatabase.insertArticleWithSearchText(id: String, feedId: String, content: String, searchText: String) {
+    articlesQueries.insert(
+        id = id, feed_id = feedId, guid = id, url = "https://article/$id", title = "Title $id",
+        summary = null, content = content, author = null, published_at = null,
+        thumbnail_url = null, is_read = 0, read_at = null, is_starred = 0, starred_at = null,
+        cached_at = 0L, search_text = searchText, updated_at = 0L, created_at = 0L,
+    )
+}
+
+/** Whether `articles_fts` holds [articleId] under the FTS5 query [match]. */
+private fun SqlDriver.indexMatches(articleId: String, match: String): Boolean {
+    var found = false
+    executeQuery(
+        null,
+        "SELECT 1 FROM articles_fts JOIN articles a ON a.rowid = articles_fts.rowid WHERE articles_fts MATCH ? AND a.id = ?;",
+        { cursor ->
+            found = cursor.next().value
+            QueryResult.Unit
+        },
+        2,
+    ) {
+        bindString(0, match)
+        bindString(1, articleId)
+    }
+    return found
+}
+
 private fun SqlDriver.registerPending(articleId: String) {
     execute(null, "INSERT INTO ks_search_pending (rowid) SELECT rowid FROM articles WHERE id = ?;", 1) {
         bindString(0, articleId)
@@ -271,7 +302,7 @@ class FtsManagerTest {
                         driver.execute(null, "UPDATE articles SET content = '<p>newer narwhal</p>' WHERE id = 'a1';", 0)
                     }
                 },
-                toPlainText = HtmlText::toPlainText,
+                toSearchText = HtmlText::toSearchText,
             )
             manager.createTable()
 
@@ -485,7 +516,7 @@ class FtsManagerTest {
 
             runBlocking { manager.indexMissing() }
 
-            assertEquals("Hello zephyrine", driver.searchTextOf("a1"))
+            assertEquals("hello zephyrine", driver.searchTextOf("a1"))
             assertEquals("quokkasaurus", driver.searchTextOf("a2"))
             assertEquals("", driver.searchTextOf("a3"))
             assertEquals(0L, driver.countOf("SELECT COUNT(*) FROM ks_search_pending"))
@@ -493,6 +524,200 @@ class FtsManagerTest {
             val search = FtsSearch(driver)
             assertEquals(listOf("a1"), search.search("zephyrine", ArticleFilter.All).map { it.id })
             assertEquals(listOf("a2"), search.search("quokkasaurus", ArticleFilter.All).map { it.id })
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** A pending row's recomputed `search_text` is folded for search, like the one a refresh stores. */
+    @Test
+    fun recomputedSearchTextIsNormalized() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertMergedArticle("a1", "f1", "Merged", "<p>ＡＩ Tool</p>")
+            driver.registerPending("a1")
+            val manager = ftsManager(driver)
+            manager.createTable()
+
+            runBlocking { manager.indexMissing() }
+
+            assertEquals("ai tool", driver.searchTextOf("a1"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * The daily rebuild registers exactly the rows whose `search_text` an earlier build stored unfolded (an ASCII
+     * capital or a full-width ASCII character), recomputes them, and indexes their folded text; a row already folded
+     * is neither registered nor converted, so a second rebuild converts nothing.
+     */
+    @Test
+    fun rebuildIndexRecomputesOnlyRowsStoredUnnormalized() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("upper", "f1", "<p>Old Capital text</p>", "Old Capital text")
+            db.insertArticleWithSearchText("wide", "f1", "<p>wide ｓｐａｒｋ text</p>", "wide ｓｐａｒｋ text")
+            db.insertArticleWithSearchText("folded", "f1", "<p>Already Folded</p>", "already folded")
+            db.insertArticleWithSearchText("japanese", "f1", "<p>日本語の本文です。</p>", "日本語の本文です。")
+            val converted = mutableListOf<String>()
+            val manager = FtsManager(
+                driver,
+                beforePendingWrite = {},
+                toSearchText = { html -> converted += html; HtmlText.toSearchText(html) },
+            )
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            assertTrue(converted.isEmpty(), "nothing is pending before the rebuild")
+            assertFalse(driver.indexMatches("wide", "\"spark\""), "the unfolded text is what the index holds at first")
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals(listOf("<p>Old Capital text</p>", "<p>wide ｓｐａｒｋ text</p>"), converted)
+            assertEquals("old capital text", driver.searchTextOf("upper"))
+            assertEquals("wide spark text", driver.searchTextOf("wide"))
+            assertEquals("already folded", driver.searchTextOf("folded"))
+            assertEquals("日本語の本文です。", driver.searchTextOf("japanese"))
+            assertEquals(0L, driver.countOf("SELECT COUNT(*) FROM ks_search_pending"))
+            assertTrue(driver.indexMatches("wide", "\"spark\""), "the folded text is indexed")
+            driver.execute(null, "INSERT INTO articles_fts(articles_fts, rank) VALUES('integrity-check', 1);", 0)
+
+            converted.clear()
+            runBlocking { manager.rebuildIndex() }
+
+            assertTrue(converted.isEmpty(), "a folded row is never converted again: $converted")
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * The daily rebuild also folds a row whose only unfolded characters fold into a letter whose case forms do not
+     * give them back (the Kelvin sign, `ſ`, `İ`) and that holds no ASCII capital, and the search finds it before and
+     * after: a 2-character term through the unfolded-row check, then through its folded text; a 3+-character term
+     * through the index, which holds the folded text once the rebuild has run.
+     */
+    @Test
+    fun rebuildIndexFoldsRowsWhoseLettersTheCaseFormsCannotReach() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("kelvin", "f1", "<p>Ka note</p>", "Ka note")
+            db.insertArticleWithSearchText("longs", "f1", "<p>ſa note</p>", "ſa note")
+            db.insertArticleWithSearchText("dotted", "f1", "<p>İstanbul trip</p>", "İstanbul trip")
+            val manager = ftsManager(driver)
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            val search = FtsSearch(driver)
+            assertEquals(listOf("kelvin"), search.search("ka", ArticleFilter.All).map { it.id })
+            assertEquals(listOf("longs"), search.search("sa", ArticleFilter.All).map { it.id })
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals("ka note", driver.searchTextOf("kelvin"))
+            assertEquals("sa note", driver.searchTextOf("longs"))
+            assertEquals("istanbul trip", driver.searchTextOf("dotted"))
+            assertEquals(listOf("kelvin"), search.search("ka", ArticleFilter.All).map { it.id })
+            assertEquals(listOf("longs"), search.search("sa", ArticleFilter.All).map { it.id })
+            assertEquals(listOf("dotted"), search.search("istanbul", ArticleFilter.All).map { it.id })
+            assertEquals(0L, driver.countOf("SELECT COUNT(*) FROM ks_search_pending"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A row stored unfolded whose body changes between the fold pass's read and its write keeps its
+     * unfolded text — and stays in the index: the pass never registers it in `ks_search_pending`, so the
+     * rebuild's `'delete'` of rows still pending cannot take it out. Runs on a file DB, so the concurrent
+     * write goes through a connection of its own.
+     */
+    @Test
+    fun aRowStoredUnfoldedWhoseBodyChangesDuringTheFoldStaysIndexed() {
+        val (file, driver, db) = fileDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("legacy", "f1", "<p>Legacy Lynx text</p>", "Legacy Lynx text")
+            var interleaved = false
+            val manager = FtsManager(
+                driver,
+                beforePendingWrite = {
+                    if (!interleaved) {
+                        interleaved = true
+                        driver.execute(null, "UPDATE articles SET content = '<p>Changed Content</p>' WHERE id = 'legacy';", 0)
+                    }
+                },
+                toSearchText = HtmlText::toSearchText,
+            )
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            assertTrue(driver.isIndexed("legacy"))
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertTrue(interleaved)
+            assertEquals("Legacy Lynx text", driver.searchTextOf("legacy"), "the update missed, so the text is as it was")
+            assertFalse(driver.isPending("legacy"))
+            assertTrue(driver.isIndexed("legacy"), "a row the fold could not write stays in the index")
+            assertEquals(listOf("legacy"), FtsSearch(driver).search("title:legacy", ArticleFilter.All).map { it.id })
+            driver.execute(null, "INSERT INTO articles_fts(articles_fts, rank) VALUES('integrity-check', 1);", 0)
+        } finally {
+            driver.close()
+            file.delete()
+        }
+    }
+
+    /**
+     * The rebuild writes past SQLDelight's listeners, so it announces an `articles` change itself — once, after its
+     * commit, so a search re-run from the listener already sees the rebuilt index.
+     */
+    @Test
+    fun rebuildIndexNotifiesArticlesListenersAfterItCommits() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            val manager = ftsManagerIndexed(driver)
+            // Not indexed until the rebuild: inserted after the index caught up, with no indexMissing() since.
+            db.insertArticle("a1", "f1", "Plain title", "<p>wombat sighting</p>")
+            assertTrue(FtsSearch(driver).search("wombat", ArticleFilter.All).isEmpty())
+            val seen = mutableListOf<List<String>>()
+            driver.addListener("articles") {
+                seen += FtsSearch(driver).search("wombat", ArticleFilter.All).map { it.id }
+            }
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals(listOf(listOf("a1")), seen, "notified exactly once, after the rebuilt index was committed")
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** A row stored unfolded whose conversion throws keeps its unfolded text rather than getting `''`, and stays indexed. */
+    @Test
+    fun aRowStoredUnfoldedWhoseConversionFailsKeepsItsText() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticleWithSearchText("broken", "f1", "<p>Boom Text</p>", "Boom Text")
+            db.insertArticleWithSearchText("fine", "f1", "<p>Fine Text</p>", "Fine Text")
+            val manager = FtsManager(
+                driver,
+                beforePendingWrite = {},
+                toSearchText = { html -> if ("Boom" in html) error("conversion failed") else HtmlText.toSearchText(html) },
+            )
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+
+            runBlocking { manager.rebuildIndex() }
+
+            assertEquals("Boom Text", driver.searchTextOf("broken"))
+            assertEquals("fine text", driver.searchTextOf("fine"))
+            assertFalse(driver.isPending("broken"))
+            assertTrue(driver.isIndexed("broken"))
+            assertEquals(listOf("broken"), FtsSearch(driver).search("boom", ArticleFilter.All).map { it.id })
         } finally {
             driver.close()
         }
@@ -509,7 +734,7 @@ class FtsManagerTest {
             val manager = FtsManager(
                 driver,
                 beforePendingWrite = {},
-                toPlainText = { html -> if ("boom" in html) error("conversion failure") else HtmlText.toPlainText(html) },
+                toSearchText = { html -> if ("boom" in html) error("conversion failure") else HtmlText.toSearchText(html) },
             )
             manager.createTable()
 
@@ -549,7 +774,7 @@ class FtsManagerTest {
                         driver.execute(null, "UPDATE articles SET content = '<p>newer narwhal</p>' WHERE id = 'a1';", 0)
                     }
                 },
-                toPlainText = HtmlText::toPlainText,
+                toSearchText = HtmlText::toSearchText,
             )
             manager.createTable()
 
@@ -626,7 +851,7 @@ class FtsManagerTest {
             runBlocking { manager.indexMissing() }
 
             assertFalse(driver.isPending("a1"))
-            assertEquals(HtmlText.toPlainText(content), driver.searchTextOf("a1"))
+            assertEquals(HtmlText.toSearchText(content), driver.searchTextOf("a1"))
             assertEquals(listOf("a1"), FtsSearch(driver).search("xylophonics", ArticleFilter.All).map { it.id })
         } finally {
             driver.close()
@@ -687,7 +912,7 @@ class FtsManagerTest {
             runBlocking { manager.indexMissing() }
 
             assertFalse(driver.isPending("a1"))
-            assertEquals(HtmlText.toPlainText(content), driver.searchTextOf("a1"))
+            assertEquals(HtmlText.toSearchText(content), driver.searchTextOf("a1"))
             assertEquals(listOf("a1"), FtsSearch(driver).search("marmosetic", ArticleFilter.All).map { it.id })
         } finally {
             driver.close()
@@ -717,7 +942,7 @@ class FtsManagerTest {
             runBlocking { manager.indexMissing() }
 
             assertFalse(driver.isPending("a1"))
-            assertEquals(HtmlText.toPlainText(content), driver.searchTextOf("a1"))
+            assertEquals(HtmlText.toSearchText(content), driver.searchTextOf("a1"))
             assertTrue(driver.isIndexed("a1"))
         } finally {
             driver.close()
@@ -749,7 +974,7 @@ class FtsManagerTest {
 
             assertFalse(driver.isPending("a1"))
             val searchText = driver.searchTextOf("a1").orEmpty()
-            assertEquals(HtmlText.toPlainText(content), searchText)
+            assertEquals(HtmlText.toSearchText(content), searchText)
             assertTrue("zephyrine" in searchText, searchText)
             assertTrue("body-term" in searchText, searchText)
             assertTrue(driver.isIndexed("a1"))
@@ -774,7 +999,7 @@ class FtsManagerTest {
             runBlocking { manager.indexMissing() }
 
             assertFalse(driver.isPending("a1"))
-            assertEquals(HtmlText.toPlainText(content), driver.searchTextOf("a1"))
+            assertEquals(HtmlText.toSearchText(content), driver.searchTextOf("a1"))
             assertEquals(listOf("a1"), FtsSearch(driver).search("quokkaish", ArticleFilter.All).map { it.id })
         } finally {
             driver.close()
@@ -805,7 +1030,7 @@ class FtsManagerTest {
             assertEquals(3, batches)
             assertEquals(0L, driver.countOf("SELECT COUNT(*) FROM ks_search_pending"))
             contents.forEachIndexed { i, content ->
-                assertEquals(HtmlText.toPlainText(content), driver.searchTextOf("a${i + 1}"))
+                assertEquals(HtmlText.toSearchText(content), driver.searchTextOf("a${i + 1}"))
                 assertTrue(driver.isIndexed("a${i + 1}"))
             }
         } finally {
@@ -852,9 +1077,9 @@ class FtsManagerTest {
             // Batches: [a1] (cut short before a2), [a2] alone, [a3].
             assertEquals(listOf(listOf("a1", "a2", "a3"), listOf("a2", "a3"), listOf("a3")), pendingBeforeEachBatch)
             assertEquals(0L, driver.countOf("SELECT COUNT(*) FROM ks_search_pending"))
-            assertEquals(HtmlText.toPlainText(small1), driver.searchTextOf("a1"))
-            assertEquals(HtmlText.toPlainText(large), driver.searchTextOf("a2"))
-            assertEquals(HtmlText.toPlainText(small2), driver.searchTextOf("a3"))
+            assertEquals(HtmlText.toSearchText(small1), driver.searchTextOf("a1"))
+            assertEquals(HtmlText.toSearchText(large), driver.searchTextOf("a2"))
+            assertEquals(HtmlText.toSearchText(small2), driver.searchTextOf("a3"))
             assertEquals(listOf("a2"), FtsSearch(driver).search("hugeling", ArticleFilter.All).map { it.id })
         } finally {
             driver.close()
@@ -894,14 +1119,14 @@ private const val TINY_INLINE_BOUND = 16L
 private fun smallBoundManager(driver: SqlDriver, bound: Long = SMALL_INLINE_BOUND) = FtsManager(
     driver,
     beforePendingWrite = {},
-    toPlainText = HtmlText::toPlainText,
+    toSearchText = HtmlText::toSearchText,
     inlineBodyMaxBytes = bound,
 )
 
 private fun budgetManager(driver: SqlDriver, maxBytes: Long, inlineBound: Long, beforeWrite: suspend () -> Unit) = FtsManager(
     driver,
     beforePendingWrite = beforeWrite,
-    toPlainText = HtmlText::toPlainText,
+    toSearchText = HtmlText::toSearchText,
     inlineBodyMaxBytes = inlineBound,
     pendingBatchMaxBytes = maxBytes,
 )

@@ -106,6 +106,23 @@ class ArticleUpsertTest {
         }
     }
 
+    /** `search_text` is stored folded for search: full-width ASCII made half-width, then lower-cased. */
+    @Test
+    fun searchTextIsStoredNormalizedForSearch() {
+        val (driver, db) = inMemoryDb()
+        try {
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { 1L })
+            db.insertFeed("f1")
+            repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", content = "<p>ＡＩ Tool</p>")))
+            val a = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
+            assertEquals("ai tool", a.search_text)
+            // content itself stays as the feed wrote it, for rendering.
+            assertEquals("<p>ＡＩ Tool</p>", a.content)
+        } finally {
+            driver.close()
+        }
+    }
+
     @Test
     fun summaryIsDroppedWhenContentIsPresent() {
         val (driver, db) = inMemoryDb()
@@ -148,7 +165,7 @@ class ArticleUpsertTest {
 
             val a = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
             // Visible text kept; markup removed. content itself stays raw HTML for rendering.
-            assertEquals("Kotlin Multiplatform rocks", a.search_text)
+            assertEquals("kotlin multiplatform rocks", a.search_text)
             assertEquals(html, a.content)
             assertFalse(a.search_text.contains("div"))
             assertFalse(a.search_text.contains("class"))

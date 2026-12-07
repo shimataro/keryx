@@ -764,8 +764,13 @@ pre-delta migration change that exposed it. No synced data is affected.
 with exactly the values that were indexed, and those are not kept anywhere — a row whose text changed after it
 was indexed (a refresh or a merge changing its body) no longer holds them. `indexMissing()` therefore only adds
 rows that are not indexed yet and never revisits one that is. Normally that only leaves a row with its earlier
-tokens until the daily rebuild ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)) — stale, but
-still found by its earlier text.
+tokens until the daily rebuild ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)). Search judges
+every candidate on the live text — the current title and `search_text`. A refresh writes `search_text` with the
+body, but a merge that changes a body leaves the old text in `search_text` until `indexMissing()` recomputes it
+(right after the merge, or at its next call if that fails), and until then the row's body is judged on its old
+text. Once it is recomputed, until the rebuild a term of 3 or more characters found only in the row's new
+text does not find it (the index does not hold it yet), and one found only in its old text does not either (the
+live-text check rejects it); what the two share, and 2-character terms (matched on the live text), still find it.
 
 It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
 change) can reach a device before the file carrying the article's body, since an eventually consistent listing
@@ -788,7 +793,9 @@ A delta cannot tell a light row from a feed item that genuinely has no body, so 
 indexed by its title at the next daily rebuild (otherwise such an item could never be found by its title). If
 the body arrives only after that rebuild — the file carrying it listed more than about a day after the light
 row — the article is again indexed with `''` and unsearchable by its body until the following rebuild. The same
-root also keeps the accepted staleness of a body changed by a refresh or a merge.
+root also keeps the accepted staleness of a title or body changed by a refresh, or a body changed by a merge once
+its `search_text` is recomputed: until the next daily rebuild, such an article is not found by a term of 3 or more characters that only its new text has, nor by one that
+only its old text had — only by what the two share, and by 2-character terms.
 
 ### What a real fix would need
 

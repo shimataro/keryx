@@ -27,7 +27,9 @@ package works.merc.keryx.app.domain
  * are idempotent, commutative and associative — every field group's last-write-wins and every `RowFold`
  * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id`) picks a least upper bound
  * — and every cloud version reaches every receiver ("No change is ever unreachable"), so a receiver ends in
- * the same state whether R is sent or not. A downgraded light row can never erase C's body: the body rank
+ * the same state whether R is sent or not. That needs the receiver to reach C's canonical id from the ids it
+ * receives: a feed, tag or folder id travels in the identity edges, which are never dropped, but an article's
+ * only in its own row, so an article entry is dropped only when the file itself holds that id ([articles]). A downgraded light row can never erase C's body: the body rank
  * puts any body above none before the stamp ([SyncLww.ARTICLE_BODY]), and the body itself arrives in C's
  * file.
  *
@@ -38,7 +40,8 @@ package works.merc.keryx.app.domain
  * cannot fail a constraint when [MergeFailureClassifier] re-runs the remaining statements.
  *
  * **Left alone:** a key with no cloud row (or one the file holds only under an alias the merge did not map
- * onto it); identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
+ * onto it); an article key the file holds only under aliases, even ones the merge mapped onto it, whose entries are
+ * never deleted (a heavy one can still go light in step 2, which keeps the id in the delta); identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
  * design; and the pre-delta merge (`MergeSql.all`) — `keryx.db.gz` never reaches a device that receives only
  * deltas, so a row equal to it must still be sent.
  *
@@ -138,6 +141,11 @@ object OutboxPruneSql {
      * light row, whose `content` and `summary` are NULL, so they are not compared — a light row equals a
      * light C, and against a C with a body it ranks lower in the body group (no body below any body), so
      * it changes nothing either way. With a heavy entry the body is compared too.
+     *
+     * Only a key the file holds under that id itself is compared. An article has no identity edges, so a
+     * receiver learns an id only from a row carrying it: when the file holds the key only under an alias the
+     * merge mapped onto this id (this device holds the key's smallest id), C equals R yet no receiver has
+     * ever seen the id, and dropping the entry would leave every other device on the alias for good.
      */
     private val articles: String = deleteMatching(
         tbl = "articles",
@@ -147,6 +155,7 @@ object OutboxPruneSql {
         condition = """
             $lightComparableEqual
               AND (c.id NOT IN ($heavyArticleKeys) OR $bodyEqual)
+              AND EXISTS (SELECT 1 FROM cloud.articles x WHERE x.id = c.id)
         """.trimIndent(),
     )
 

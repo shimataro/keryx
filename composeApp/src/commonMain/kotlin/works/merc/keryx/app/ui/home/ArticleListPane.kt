@@ -62,7 +62,7 @@ import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.encode
-import works.merc.keryx.app.core.searchTerms
+import works.merc.keryx.app.core.SearchQueryKind
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.domain.displayTitle
 import works.merc.keryx.app.platform.NativeCheckMenuItem
@@ -99,6 +99,7 @@ import works.merc.keryx.app.resources.home_search_clear
 import works.merc.keryx.app.resources.home_search_no_results
 import works.merc.keryx.app.resources.home_search_placeholder
 import works.merc.keryx.app.resources.home_search
+import works.merc.keryx.app.resources.home_search_excluded_only
 import works.merc.keryx.app.resources.home_search_too_short
 import works.merc.keryx.app.resources.home_search_try_all_feeds
 import works.merc.keryx.app.resources.home_show_all_articles
@@ -371,10 +372,9 @@ fun ArticleListPane(
         // Rows and their highlights come as one value, so they are always from the same search.
         val display by vm.searchListDisplay.collectAsState()
         val searching by vm.searching.collectAsState()
-        // A query has usable terms once at least one word is 2+ characters (searched via the
-        // trigram index at 3+, or a LIKE fallback at exactly 2 — see FtsSearch). A lone 1-character
-        // word, or "a b" where every word is too short, count as no terms.
-        val hasValidTerms = searchTerms(query).isNotEmpty()
+        // Decided once by the ViewModel (shared with the SwiftUI app): a lone 1-character word, or "a b" where
+        // every word is too short, is EMPTY; a query of excluded terms only ("-ads") is EXCLUDED_ONLY.
+        val queryKind by vm.searchQueryKind.collectAsState()
 
         // Keep the keyboard-selected result in view — on the same rule as ArticleListPaneContent's
         // own effect for the base list: when the user selects (revealRequest) and when results first
@@ -399,8 +399,11 @@ fun ArticleListPane(
         titleMarkedById = display.titleMarkedById
         onShowAllArticles = null
         emptyContent = when {
-            !hasValidTerms -> {
+            queryKind == SearchQueryKind.EMPTY -> {
                 { CenteredHint(stringResource(Res.string.home_search_too_short)) }
+            }
+            queryKind == SearchQueryKind.EXCLUDED_ONLY -> {
+                { CenteredHint(stringResource(Res.string.home_search_excluded_only)) }
             }
             // Hold (blank) while the debounced search for the current query/filter is still in
             // flight, instead of flashing "no results" between keystrokes (or right after switching

@@ -148,7 +148,7 @@ class SyncSimulationTest {
         val feeds = FeedRepository(
             db, FeedFetcher(sim.client), FaviconResolver(sim.failingClient), articles, sync.fts, SyncScheduler {},
             NotificationCenter(), clock, Dispatchers.Unconfined, faviconMisses = InMemoryFaviconMissStore(),
-            driver = sync.driver,
+            driver = sync.driver, newId = sim.ids,
         )
         val folders = FolderRepository(db, feeds, SyncScheduler {}, clock, Dispatchers.Unconfined, newId = sim.ids)
         val tags = TagRepository(db, SyncScheduler {}, clock, Dispatchers.Unconfined, newId = sim.ids)

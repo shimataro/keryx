@@ -36,7 +36,8 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
-import works.merc.keryx.app.core.searchTerms
+import works.merc.keryx.app.core.SearchQueryKind
+import works.merc.keryx.app.core.classifySearchQuery
 import works.merc.keryx.app.core.decodeArticleFilter
 import works.merc.keryx.app.core.encode
 import works.merc.keryx.app.core.toDbFlag
@@ -351,14 +352,20 @@ class HomeViewModel(
     private val searchState = HomeSearchState()
     val searchQuery: StateFlow<String> = searchState.query
 
+    /**
+     * What the search field's text lets a search do: nothing usable ([SearchQueryKind.EMPTY]), only exclusions
+     * ([SearchQueryKind.EXCLUDED_ONLY]) or a term to look for. Both UIs choose their hint from it.
+     */
+    val searchQueryKind: StateFlow<SearchQueryKind> = searchState.queryKind
+
     val searchBarVisible: StateFlow<Boolean> = searchState.barVisible
 
     /** @see HomeSearchState.setBarVisible */
     fun setSearchBarVisible(visible: Boolean) = searchState.setBarVisible(visible)
 
     // Whether the article list is currently showing search results rather than `_filter`'s own
-    // list. Deliberately keyed on the query being non-empty (not on `searchTerms` having any valid
-    // ones) — a single short character still needs to show the "too short" hint instead of the
+    // list. Deliberately keyed on the query being non-empty (not on `parseSearchQuery` finding any usable
+    // term) — a single short character still needs to show the "too short" hint instead of the
     // filter's own list; see ArticleListPane's own 4-state body.
     val searchActive: StateFlow<Boolean> =
         combine(searchState.barVisible, searchState.query) { visible, query -> visible && query.isNotEmpty() }
@@ -864,7 +871,7 @@ class HomeViewModel(
             articleChangeSignal.debounce(SEARCH_ARTICLE_CHANGE_DEBOUNCE_MS),
         ) { q, f, _, _ -> q to f }
             .map { (q, f) ->
-                SearchSnapshot(q, f, if (searchTerms(q).isEmpty()) emptyList() else articleRepository.search(q, f))
+                SearchSnapshot(q, f, if (classifySearchQuery(q) != SearchQueryKind.SEARCHABLE) emptyList() else articleRepository.search(q, f))
             }
             .flowOn(dispatcher)
             .stateIn(viewModelScope, started, SearchSnapshot("", _filter.value, emptyList()))
@@ -875,10 +882,11 @@ class HomeViewModel(
     // results" between keystrokes (or right after switching filters) before the real results land.
     val searching: StateFlow<Boolean> =
         combine(searchState.query, _filter, _rawSearchResults) { live, filter, snapshot ->
-            searchTerms(live).isNotEmpty() && (live != snapshot.query || filter != snapshot.filter)
+            classifySearchQuery(live) == SearchQueryKind.SEARCHABLE && (live != snapshot.query || filter != snapshot.filter)
         }.stateIn(viewModelScope, started, false)
 
-    // _newestFirst is deliberately never consulted here (search order is always relevance-rank).
+    // _newestFirst is deliberately never consulted here (search order is FtsSearch's own: relevance rank, or
+    // newest first for a query with no rankable term).
     // Unlike `articles`, this also never merges pinned-but-absent-from-raw articles back in —
     // a changed query text means a new search, so leaving a pinned article from the previous
     // query stuck in results that no longer match would be surprising.
@@ -897,10 +905,29 @@ class HomeViewModel(
             ScopedSearchResults(emptyList(), ListScope(_rawSearchResults.value.filter, narrowing.value)),
         )
 
-    val searchResults: StateFlow<List<ArticleSearchResult>> = searchResultsSnapshot.derived { it.rows }
+    /**
+     * [searchResultsSnapshot] as the list may show it: as is while the query is
+     * [SearchQueryKind.SEARCHABLE], otherwise the same scope with no rows. The debounced search empties
+     * the snapshot only [SEARCH_DEBOUNCE_MS] after the query stops being searchable (an excluded-only or
+     * too-short query), so without this gate the previous query's rows would stay on screen — and stay
+     * reachable by the keyboard, the pager and "Mark all read" — until then. Every consumer of "what is
+     * shown" reads this one gate; a [DerivedStateFlow], so a synchronous read right after
+     * [setSearchQuery] already sees it. It reads only [HomeSearchState.queryKind], which is set before
+     * the query itself, so it is right even while [searchQuery] still holds the old text.
+     */
+    private val shownSearchResults: StateFlow<ScopedSearchResults> = DerivedStateFlow(
+        { gateSearchResults(searchResultsSnapshot.value, searchState.queryKind.value) },
+        combine(searchResultsSnapshot, searchState.queryKind, ::gateSearchResults),
+        areEquivalent = { old, new -> old.scope == new.scope && sameListOrBothEmpty(old.rows, new.rows) },
+    )
+
+    private fun gateSearchResults(results: ScopedSearchResults, kind: SearchQueryKind): ScopedSearchResults =
+        if (kind == SearchQueryKind.SEARCHABLE || results.rows.isEmpty()) results else results.copy(rows = emptyList())
+
+    val searchResults: StateFlow<List<ArticleSearchResult>> = shownSearchResults.derived { it.rows }
 
     /** [searchResults] paired with the filter the search was scoped to — see [FilteredSearchResults]. */
-    val searchResultsWithFilter: StateFlow<FilteredSearchResults> = searchResultsSnapshot.derived(
+    val searchResultsWithFilter: StateFlow<FilteredSearchResults> = shownSearchResults.derived(
         areEquivalent = { old, new -> old.filter == new.filter && sameListOrBothEmpty(old.rows, new.rows) },
     ) { it.toFilteredSearchResults() }
 
@@ -911,7 +938,7 @@ class HomeViewModel(
      * flow, so the article list can never render rows from one search update with highlights from
      * another, and does not map the results a second time.
      */
-    val searchListDisplay: StateFlow<SearchListDisplay> = searchResultsSnapshot.derived { it.display }
+    val searchListDisplay: StateFlow<SearchListDisplay> = shownSearchResults.derived { it.display }
 
     /** The scope of the rows on screen — see [ListScope]; null before the article list first loads. */
     private fun displayedScope(): ListScope? =
@@ -939,7 +966,7 @@ class HomeViewModel(
      * steps from where the user actually is, not from whatever a Flow last emitted).
      */
     val pagerArticles: StateFlow<List<ArticleListRow>> =
-        combine(searchActive, articles, searchResultsSnapshot) { active, rows, results ->
+        combine(searchActive, articles, shownSearchResults) { active, rows, results ->
             displayedRows(active, rows, results)
         }
             .flowOn(dispatcher)
@@ -958,7 +985,7 @@ class HomeViewModel(
      * whether that re-trim currently has anything left to do.
      */
     val canHideRead: StateFlow<Boolean> =
-        combine(unreadOnly, searchActive, articles, searchResultsSnapshot, _selectionCursor) { unread, active, rows, results, selectedId ->
+        combine(unreadOnly, searchActive, articles, shownSearchResults, _selectionCursor) { unread, active, rows, results, selectedId ->
             unread && hasHideableRead(displayedRows(active, rows, results), selectedId)
         }.stateIn(viewModelScope, started, false)
 
@@ -1496,15 +1523,25 @@ class HomeViewModel(
     /**
      * Provides the article rows currently displayed in the center pane.
      *
-     * @return Search-result rows while [searchActive], or the filtered article rows otherwise.
+     * @return Search-result rows while [searchActive] (none while the query is not searchable — see
+     *   [shownSearchResults]), or the filtered article rows otherwise.
      */
     fun currentArticles(): List<ArticleListRow> =
+        displayedRows(searchActive.value, articles.value, shownSearchResults.value)
+
+    /**
+     * [currentArticles] without [shownSearchResults]' gate: the last search's rows even while the query
+     * is not searchable. For looking up a known article's row (the selection's), never for "what is
+     * shown" — so typing an excluded-only query while a selection loads cannot turn a toggle into a
+     * no-op or drop that selection's read pin.
+     */
+    private fun ungatedArticles(): List<ArticleListRow> =
         displayedRows(searchActive.value, articles.value, searchResultsSnapshot.value)
 
     /**
      * The rows the article list shows: the search results' articles while [searchActive], the
      * filter's own [rows] otherwise. The one resolution [currentArticles], [pagerArticles] and
-     * [canHideRead] share, so they can never disagree.
+     * [canHideRead] share (each over [shownSearchResults]), so they can never disagree.
      */
     private fun displayedRows(
         searchActive: Boolean,
@@ -1615,7 +1652,7 @@ class HomeViewModel(
      */
     private fun cursorArticle(): ArticleListRow? {
         val cursor = selectionCursorId ?: return null
-        return currentArticles().firstOrNull { it.id == cursor } ?: selectedArticleRow.value?.takeIf { it.id == cursor }
+        return ungatedArticles().firstOrNull { it.id == cursor } ?: selectedArticleRow.value?.takeIf { it.id == cursor }
     }
 
     /**
@@ -2094,7 +2131,7 @@ class HomeViewModel(
             // being replaced. That selection is the one to keep: its own pin (selectArticle pins a
             // row that was unread) or, for a row that was already read, its row as listed — or it
             // disappears from an unread-only list for good, since its hydration never pins.
-            return pins[cursor] ?: currentArticles().firstOrNull { it.id == cursor && it.is_read == 1L }
+            return pins[cursor] ?: ungatedArticles().firstOrNull { it.id == cursor && it.is_read == 1L }
         }
         if (selected == null || selected.is_read != 1L) return null
         return selected.toListRow()

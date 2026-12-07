@@ -640,8 +640,8 @@ class FtsSearchTest {
             db.insertTag("t1", "Tag")
             db.insertFeed("f1", folderId = "d1")
             db.insertFeedTag("f1", "t1")
-            db.insertArticle("a1", "f1", "Kotlin one", "shared body", starred = true)
-            db.insertArticle("a2", "f1", "Kotlin two", "shared body")
+            db.insertArticle("a1", "f1", "Kotlin one", "shared body, ok", starred = true)
+            db.insertArticle("a2", "f1", "Kotlin two", "shared body, ok")
             driver.stampArticleDeleted("a2", deletedAt = 100L)
             ftsManagerIndexed(driver)
 
@@ -651,7 +651,7 @@ class FtsSearchTest {
             for (scope in scopes) {
                 // Both the FTS path and the short-term LIKE path.
                 assertEquals(listOf("a1"), FtsSearch(driver).search("Kotlin", scope).map { it.id }, "scope=$scope")
-                assertEquals(listOf("a1"), FtsSearch(driver).search("ot", scope).map { it.id }, "LIKE, scope=$scope")
+                assertEquals(listOf("a1"), FtsSearch(driver).search("ok", scope).map { it.id }, "LIKE, scope=$scope")
             }
         } finally {
             driver.close()
@@ -668,7 +668,7 @@ class FtsSearchTest {
             db.insertTag("t1", "Tag")
             db.insertFeed("f1", folderId = "d1")
             db.insertFeedTag("f1", "t1")
-            db.insertArticle("a1", "f1", "Kotlin one", "shared body", starred = true)
+            db.insertArticle("a1", "f1", "Kotlin one", "shared body, ok", starred = true)
             driver.stampArticleDeleted("a1", deletedAt = 100L)
             ftsManagerIndexed(driver)
 
@@ -678,7 +678,7 @@ class FtsSearchTest {
             )
             for (scope in scopes) {
                 assertEquals(listOf("a1"), FtsSearch(driver).search("Kotlin", scope).map { it.id }, "scope=$scope")
-                assertEquals(listOf("a1"), FtsSearch(driver).search("ot", scope).map { it.id }, "LIKE, scope=$scope")
+                assertEquals(listOf("a1"), FtsSearch(driver).search("ok", scope).map { it.id }, "LIKE, scope=$scope")
             }
         } finally {
             driver.close()
@@ -696,14 +696,14 @@ class FtsSearchTest {
         try {
             db.insertFeed("f-new")
             db.insertFeed("f-other")
-            db.insertArticle("a1", "f-new", "Kotlin one", "shared body")
-            db.insertArticle("a2", "f-other", "Kotlin two", "shared body")
+            db.insertArticle("a1", "f-new", "Kotlin one", "shared body, ok")
+            db.insertArticle("a2", "f-other", "Kotlin two", "shared body, ok")
             driver.execute(null, "INSERT INTO ks_id_remap (kind, old_id, new_id) VALUES ('feed', 'f-old', 'f-new')", 0)
             ftsManagerIndexed(driver)
 
             for (id in listOf("f-old", "f-new")) {
                 assertEquals(listOf("a1"), FtsSearch(driver).search("Kotlin", ArticleFilter.Feed(id)).map { it.id }, "id=$id")
-                assertEquals(listOf("a1"), FtsSearch(driver).search("ot", ArticleFilter.Feed(id)).map { it.id }, "LIKE, id=$id")
+                assertEquals(listOf("a1"), FtsSearch(driver).search("ok", ArticleFilter.Feed(id)).map { it.id }, "LIKE, id=$id")
             }
             assertEquals(listOf("a2"), FtsSearch(driver).search("Kotlin", ArticleFilter.Feed("f-other")).map { it.id })
         } finally {

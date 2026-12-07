@@ -3,6 +3,8 @@ package works.merc.keryx.app.presentation.home
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import works.merc.keryx.app.core.SearchQueryKind
+import works.merc.keryx.app.core.classifySearchQuery
 
 /**
  * The search pipeline's input state: the query, whether the search bar is open, and the latched
@@ -21,6 +23,16 @@ internal class HomeSearchState {
 
     /** The current search query. */
     val query: StateFlow<String> = _query
+
+    private val _queryKind = MutableStateFlow(SearchQueryKind.EMPTY)
+
+    /**
+     * What [query] lets a search do (see [SearchQueryKind]); the one place the query is parsed for the UIs' hints.
+     * Updated just before [query], as a separate flow, so the two are not atomic: a reader can see the new kind while
+     * [query] still holds the old text. `HomeViewModel`'s gate on the search results reads only this kind, so it is
+     * right in that moment too.
+     */
+    val queryKind: StateFlow<SearchQueryKind> = _queryKind.asStateFlow()
 
     // Whether the expanded search bar/field is open. At PaneLayout.Triple this is always true —
     // FeedListPane's own field is permanent there — kept true by HomeScreen's own
@@ -51,6 +63,7 @@ internal class HomeSearchState {
 
     /** Sets the search query. */
     fun setQuery(query: String) {
+        _queryKind.value = classifySearchQuery(query)
         _query.value = query
     }
 

@@ -73,7 +73,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   between main and the file): it is recorded for sending even inside the merge, since another device may never
   observe it itself (see "Identities of feeds and articles"). An edge is added only once per device, so it does not
   echo either. Nor is a local change sent once a merge has made it redundant — overwritten by a newer version, or
-  matched by the same one — since the cloud already carries what it would say (see "Receiving", step 4).
+  matched by the same one — since the cloud already carries what it would say (see "Receiving", step 4); an
+  article's row is still sent when the file holds it only under another id, since its own id is not in the cloud.
 - **No change is ever unreachable.** Every change is, at every moment, in at least one delta file or base in the
   cloud. Files are deleted only under the garbage-collection rules that keep this true (see "Bases and Garbage
   Collection").
@@ -368,7 +369,11 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    row equal to one in the cloud carries nothing the cloud's versions do not already add up to, and every receiver
    gets those (see "Design Philosophy"), so sending it would change nothing; a light row never replaces a body. So a
    local change another device's newer change overwrote is not sent, and when nothing else is left, nothing is
-   uploaded. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
+   uploaded. An article entry is deleted only when the file holds that id itself: when the file holds the key
+   only under aliases the merge mapped onto this device's id (this device holds the key's smallest id), the entry is
+   kept and the row still sent — a `heavy` entry whose body group equals the cloud row's may still be turned light,
+   which still carries the id — since an article id reaches other devices only in a row carrying it — unlike a feed, tag or folder
+   id, which travels in the identity edges — and without it they would stay on the alias. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
    body stamp have to reach every device), light when the other's body already won. Identity edge entries are never
    dropped, and the pre-delta merge (`MergeSql.all`) prunes nothing: `keryx.db.gz` never reaches a device that
    receives only deltas. The statements run inside the merge transaction, after the identity steps moved the
@@ -1052,13 +1057,13 @@ synced tables only, and the full send's `VACUUM INTO` copy is only read from.
 
 Index maintenance is two-tier:
 
-- **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild (acceptable; they still match old tokens so searches do not regress to zero results).
+- **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild. This is accepted: search judges every candidate on the live text — the current title and `search_text`. A refresh writes `search_text` with the body, but a merge that changes a body leaves the old text in `search_text` until `indexMissing()` recomputes it (right after the merge, or at its next call if that fails — see the next bullet), and until then the article's body is judged on its old text. Once it is recomputed, until the rebuild the article is found by what its old and new text share (and by 2-character terms, matched on the live text); a term of 3 or more characters only in its new text waits for the rebuild, and one only in its old text no longer finds it — see "Delta sync: a row's search tokens are not replaced when its text changes" in [known-issues.md](known-issues.md).
 - **`search_text` after a merge.** `search_text` is not synced. The merge registers every article whose body it
   filled in or changed in `ks_search_pending` (in the merge transaction), and a newly inserted article starts with
   `search_text = ''`. `indexMissing()` itself recomputes `search_text` first — under its writer mutex, before it
   indexes anything — so every caller (after a merge, a feed refresh, a subscription or an import, and at startup)
   catches up. It goes through `ks_search_pending` once, in rowid order, in batches: a batch is read outside any
-  transaction, converted with `HtmlText.toPlainText`, then written in one transaction whose statements are all
+  transaction, converted with `HtmlText.toSearchText`, then written in one transaction whose statements are all
   writes, each row's update conditional on its `content` and `summary` still being what was read, and the row
   removed from `ks_search_pending` only when that update matched. A body another writer changed in between stays
   pending for the next call, so text computed from an older body is never stored. A row whose conversion throws gets
@@ -1095,12 +1100,17 @@ Index maintenance is two-tier:
   existing rows (body text updated since incremental indexing). `'rebuild'` indexes every article's current
   `search_text`, so `rebuildIndex()` first recomputes the rows in `ks_search_pending`, as `indexMissing()` does —
   otherwise an article left pending with `''` would be indexed with it, and `indexMissing()` would then recompute it
-  but skip it as already indexed. A row still pending after that (its body changed meanwhile) is taken back out of the
+  but skip it as already indexed. It then folds every other row whose `search_text` an earlier build stored unfolded
+  (see `search_text` in [db-schema.md](db-schema.md)), in a pass of its own that never registers a row in
+  `ks_search_pending`, so it never takes a row out of the index: a row it could not fold (its body changed meanwhile,
+  or its conversion failed) keeps its unfolded text, is indexed from it, and is tried again by the next rebuild. A row
+  still pending after the recompute (its body changed meanwhile) is taken back out of the
   index (an external-content `'delete'`) in the same transaction as `'rebuild'`, where its values are exactly what
   `'rebuild'` just indexed, and the next `indexMissing()` recomputes and indexes it. `ks_search_awaiting_body` is
-  cleared in the same transaction, since `'rebuild'` has just indexed those articles too. The transaction is atomic and
+  cleared in the same transaction, since `'rebuild'` has just indexed those articles too. Once it has committed,
+  `articles` listeners are notified, so a search on screen re-runs against the rebuilt index. The transaction is atomic and
   starts with a write (readers see only before or after), and searches wait on `busy_timeout`, so running searches
-  do not regress to zero results either — as long as the rebuild releases its write lock within `busy_timeout`. The
+  do not regress to zero results — as long as the rebuild releases its write lock within `busy_timeout`. The
   database runs in rollback-journal mode, so a search that waits longer fails with `SQLITE_BUSY`, and
   `ArticleRepository.search` then returns no results (its documented best-effort fallback, see
   [error-design.md](error-design.md)).
