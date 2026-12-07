@@ -867,7 +867,7 @@ class SyncRepositoryTest {
         copy.syncOk()
         assertEquals(2, deltasOf(cloud, shared).size)
         cloud.listingDelay = { 0 }
-        cloud.files.replaceAll { _, f -> FakeCloudStorage.StoredFile(f.bytes, f.rev, 0) }
+        cloud.files.replaceAll { _, f -> FakeCloudStorage.StoredFile(f.bytes, f.rev, 0, f.modifiedAt) }
 
         a.syncOk()
         copy.syncOk()

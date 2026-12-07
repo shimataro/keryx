@@ -248,7 +248,7 @@
     <string name="settings_cloud_reset">Reset sync data</string>
     <string name="settings_cloud_reconnect">Reconnect</string>
     <string name="settings_cloud_reset_confirm_title">Reset the cloud sync data?</string>
-    <string name="settings_cloud_reset_confirm_body">The cloud sync data will be rebuilt from this device’s data. Other devices will join the new data automatically the next time they sync. The previous cloud data is not brought into the new data: anything only it holds comes back only when a device that still has it syncs. It stays in your cloud storage for about 30 days, where you can still recover it by hand, and is then deleted automatically.</string>
+    <string name="settings_cloud_reset_confirm_body">The cloud sync data will be rebuilt from this device’s data. Other devices will join the new data automatically the next time they sync. The previous cloud data is not brought into the new data: anything only it holds comes back only when a device that still has it syncs. The previous data stays in your cloud storage for about 30 days, where you can still recover it by hand, and is then deleted automatically.</string>
     <string name="settings_cloud_reset_confirm_action">Reset</string>
     <string name="settings_last_synced">Last synced: %1$s</string>
     <string name="settings_cloud_sync_metered_mode">Automatic sync over mobile data</string>
@@ -420,7 +420,7 @@
     <string name="error_cloud_storage_full">Your cloud storage is full. Free up space there, then sync again</string>
     <string name="error_sync_conflict">Couldn’t resolve a sync conflict</string>
     <string name="error_schema_version">The cloud sync data is an unsupported version. Update the app, or delete the cloud sync data.</string>
-    <string name="error_cloud_data_incompatible">The cloud sync data is corrupted or in an unsupported format. Automatic sync is suspended until you reset it. Reset the sync data to rebuild it (the original data will be kept as a backup for 30 days).</string>
+    <string name="error_cloud_data_incompatible">The cloud sync data is corrupted or in an unsupported format. Automatic sync is suspended until you reset it. Reset the sync data to rebuild it (the original data will be kept as a backup for about 30 days).</string>
     <string name="error_feed_gone">Feed removed</string>
     <string name="error_feed_not_found">Feed not found</string>
     <string name="error_generic">An error occurred</string>

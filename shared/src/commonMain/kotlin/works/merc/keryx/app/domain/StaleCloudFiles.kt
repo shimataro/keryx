@@ -1,72 +1,86 @@
 package works.merc.keryx.app.domain
 
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudBackupForm
+import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
+import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
-import works.merc.keryx.app.core.cloudBackupCreatedAt
+import works.merc.keryx.app.core.cloudBackupName
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 
 /**
- * A cloud file of no current use: a transport file of a generation other than the one the pointer
- * names, or a pre-delta `.bak` archive. [createdAt] is the creation time its name carries (the
- * writer's clock).
+ * The cloud path of the file a listing names [name] (a basename, as [CloudFileEntry.name] carries it).
+ * Every sync file lives at the folder's root, so this is the one place a listed name becomes a path.
  */
-data class StaleCloudFile(val name: String, val createdAt: Long)
+internal fun cloudPathOf(name: String): String = "/$name"
 
 /**
- * Which cloud files of no current use a sync deletes — "Stale generations and archives" in
- * `docs/sync-architecture.md`. A file goes only once it is [KS_STALE_GENERATION_GRACE_MS] old by both
- * clocks: by the creation time in its name, and by when this device first listed it as not current
- * (`sync_state.ks_stale_seen`). The second keeps a generation that is still being created (its base
- * uploaded, the pointer not yet written) or that a concurrent reset has just made current from being
- * taken for an old one when its writer's clock runs far behind.
+ * Which cloud files of no current use a sync deletes — "Stale Generations and Archives" in
+ * `docs/sync-architecture.md`. Pure: the cloud side (placing markers, deleting) is
+ * [StaleGenerationCollector]'s.
+ *
+ * Only two kinds of file ever go:
+ * - the transport files of a **retired** generation — one with a retirement marker
+ *   (`ks-<gen>-retired.json`, [markerName]) that is not the generation the pointer names — once the
+ *   marker is [KS_STALE_GENERATION_GRACE_MS] old by the server's clock;
+ * - an archive of this version's form (`keryx-archive-…`, [CloudBackupForm.CURRENT]) once it is itself
+ *   that old by the server's clock.
+ *
+ * Nothing else is touched: an unmarked generation (one still being created, or left by an earlier
+ * version, which promised to keep it), an archive of the earlier form, the marker itself, the pointer,
+ * the stub, the current generation and anything that is not ours. A file whose server-side age is
+ * unknown ([CloudFileEntry.serverAgeMillis] `null`) is not old enough.
  */
 object StaleCloudFiles {
-    private val json = Json
-    private val sightingsSerializer = MapSerializer(String.serializer(), Long.serializer())
+    private const val MARKER_PREFIX = "ks-"
+
+    /** The listed name of [generation]'s retirement marker. */
+    fun markerName(generation: String): String {
+        require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
+        return "$MARKER_PREFIX$generation$KS_RETIRED_MARKER_SUFFIX"
+    }
+
+    /** The generation whose retirement marker is named [name], or `null` for any other name. */
+    fun markerGeneration(name: String): String? {
+        // The length check keeps the prefix and the suffix from overlapping (`ks-retired.json`).
+        if (name.length <= MARKER_PREFIX.length + KS_RETIRED_MARKER_SUFFIX.length) return null
+        if (!name.startsWith(MARKER_PREFIX) || !name.endsWith(KS_RETIRED_MARKER_SUFFIX)) return null
+        return name.substring(MARKER_PREFIX.length, name.length - KS_RETIRED_MARKER_SUFFIX.length)
+            .takeIf(TransportFileName::isSyncId)
+    }
 
     /**
-     * The files in [entries] (a listing of the whole folder) that are of no current use with
-     * [currentGeneration] named by the pointer. Only names matching a strict pattern count, so the
-     * pointer, the stub and anything that is not ours (a user's own file in Nextcloud's folder) are
-     * never among them.
+     * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named
+     * by the pointer: sorted, without duplicates (Drive can list a name twice), and at most [limit] of
+     * them — the rest are left to later syncs.
      */
-    fun candidates(entries: List<CloudFileEntry>, currentGeneration: String): List<StaleCloudFile> =
-        entries.mapNotNull { entry ->
-            val transport = TransportFileName.parse(entry.name)
-            when {
-                transport != null ->
-                    if (transport.generation == currentGeneration) null else StaleCloudFile(entry.name, transport.createdAt)
-                else -> cloudBackupCreatedAt(entry.name)?.let { StaleCloudFile(entry.name, it) }
+    fun deletable(
+        entries: List<CloudFileEntry>,
+        currentGeneration: String,
+        limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
+    ): List<String> {
+        // Drive may list two markers of one generation: the older one (the larger age) dates the retirement.
+        val markerAges = mutableMapOf<String, Long>()
+        for (entry in entries) {
+            val generation = markerGeneration(entry.name) ?: continue
+            val age = entry.serverAgeMillis ?: continue
+            markerAges[generation] = maxOf(markerAges[generation] ?: Long.MIN_VALUE, age)
+        }
+        val retired = markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
+        return entries.asSequence()
+            .filter { entry ->
+                val transport = TransportFileName.parse(entry.name)
+                if (transport != null) {
+                    transport.generation in retired
+                } else {
+                    cloudBackupName(entry.name)?.form == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
+                }
             }
-        }.distinctBy { it.name }
-
-    /**
-     * The sightings to store after listing [candidates] at [now]: each candidate keeps when it was
-     * first seen, a new one is seen [now], and anything no longer a candidate (gone, or of the
-     * generation now current) is dropped — so a generation that becomes current starts its grace
-     * period over should it ever stop being current again. A sighting dated after [now] (this
-     * device's clock was set back) is moved to [now]: kept, it would hold the file until the clock
-     * caught up with it.
-     */
-    fun updateSightings(previous: Map<String, Long>, candidates: List<StaleCloudFile>, now: Long): Map<String, Long> =
-        candidates.associate { file -> file.name to (previous[file.name]?.coerceAtMost(now) ?: now) }
-
-    /** The names among [candidates] to delete at [now], given the stored [sightings]. */
-    fun deletable(candidates: List<StaleCloudFile>, sightings: Map<String, Long>, now: Long): List<String> {
-        val cutoff = now - KS_STALE_GENERATION_GRACE_MS
-        return candidates
-            .filter { file -> file.createdAt <= cutoff && (sightings[file.name] ?: return@filter false) <= cutoff }
             .map { it.name }
+            .distinct()
             .sorted()
+            .take(limit)
+            .toList()
     }
 
-    /** Decodes stored sightings; anything unreadable is none (which only restarts the grace period). */
-    fun decode(text: String?): Map<String, Long> {
-        if (text.isNullOrEmpty()) return emptyMap()
-        return runCatching { json.decodeFromString(sightingsSerializer, text) }.getOrDefault(emptyMap())
-    }
-
-    fun encode(sightings: Map<String, Long>): String = json.encodeToString(sightingsSerializer, sightings.entries.sortedBy { it.key }.associate { it.key to it.value })
+    private fun isOld(serverAgeMillis: Long?): Boolean = serverAgeMillis != null && serverAgeMillis >= KS_STALE_GENERATION_GRACE_MS
 }

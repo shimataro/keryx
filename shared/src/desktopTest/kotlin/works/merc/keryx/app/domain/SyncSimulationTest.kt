@@ -984,7 +984,7 @@ class SyncSimulationTest {
         sim.cloud.ghostListings = { 0L }
         sim.cloud.duplicateNames = false
         sim.cloud.clearQueues()
-        sim.cloud.files.replaceAll { _, f -> FakeCloudStorage.StoredFile(f.bytes, f.rev, 0) }
+        sim.cloud.files.replaceAll { _, f -> FakeCloudStorage.StoredFile(f.bytes, f.rev, 0, f.modifiedAt) }
         var quietRounds = 0
         repeat(12) { round ->
             val writesBefore = sim.cloud.written.size + sim.cloud.deleteCount

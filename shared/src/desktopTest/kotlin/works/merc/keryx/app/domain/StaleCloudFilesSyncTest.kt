@@ -11,12 +11,16 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
+import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.map
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
-import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_SEEN
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.insertFeed
@@ -24,6 +28,7 @@ import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -31,9 +36,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * A sync deleting cloud files of no current use — another generation's transport files and `.bak`
- * archives — once they are [KS_STALE_GENERATION_GRACE_MS] old by both clocks ("Stale generations and
- * archives" in `docs/sync-architecture.md`), end to end against [FakeCloudStorage].
+ * A sync deleting cloud files of no current use — a retired generation's transport files and `.bak`
+ * archives of this version's form — once they are [KS_STALE_GENERATION_GRACE_MS] old by the server's
+ * clock ("Stale Generations and Archives" in `docs/sync-architecture.md`), end to end against
+ * [FakeCloudStorage]. Here the server's clock is the devices' ([now]).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class StaleCloudFilesSyncTest {
@@ -62,8 +68,9 @@ class StaleCloudFilesSyncTest {
         onStaleDelete: suspend (String) -> Unit = {},
         automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
         hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> },
-    ): SyncDevice =
-        SyncDevice(
+    ): SyncDevice {
+        cloud.serverClock = { now }
+        return SyncDevice(
             label, cloud, clock, backgroundScope, ids,
             compactionAllowed = compactionAllowed,
             automaticSyncScopeFlow = automaticSyncScopeFlow,
@@ -78,12 +85,10 @@ class StaleCloudFilesSyncTest {
             }
             devices += d
         }
+    }
 
     /** The names [label]'s syncs announced deleting. */
     private fun deletedBy(label: String) = staleDeletesBy.filter { it.first == label }.map { it.second }
-
-    /** [d]'s stored sightings (`ks_stale_seen`). */
-    private fun seen(d: SyncDevice): Map<String, Long> = StaleCloudFiles.decode(d.state(SYNC_STATE_KS_STALE_SEEN))
 
     private fun feedIds(d: SyncDevice): Set<String> =
         d.db.feedsQueries.getAllIncludingDeleted().executeAsList().filter { it.deleted_at == null }.map { it.id }.toSet()
@@ -98,6 +103,9 @@ class StaleCloudFilesSyncTest {
     private fun transportsOf(cloud: FakeCloudStorage, generation: String) =
         cloud.transportNames().filter { it.generation == generation }.map { it.fileName }.toSet()
 
+    /** Plants [generation]'s retirement marker, written now by the server's clock. */
+    private fun FakeCloudStorage.plantMarker(generation: String) = put(StaleCloudFiles.markerName(generation), byteArrayOf())
+
     /** Plants a file of [generation] whose name says it was created at [createdAt] (never downloaded). */
     private fun FakeCloudStorage.plantNamed(generation: String, createdAt: Long): String {
         val name = TransportFileName(generation, TransportFileKind.BASE, ids(), 1, createdAt, "0123456789ab").fileName
@@ -106,8 +114,8 @@ class StaleCloudFilesSyncTest {
     }
 
     /**
-     * Device a syncs, a `.bak` is planted, then a resets: the first generation's files and the `.bak`
-     * are of no current use. Returns the device and those files.
+     * Device a syncs, a `.bak` is planted, then a resets: the first generation is retired (marked) and
+     * its files and the `.bak` are of no current use. Returns the device and those files.
      */
     private suspend fun TestScope.afterReset(
         cloud: FakeCloudStorage,
@@ -135,74 +143,79 @@ class StaleCloudFilesSyncTest {
     // ---- The grace period ----
 
     @Test
-    fun anOldGenerationAndABackupGoOnceThirtyDaysHavePassedSinceFirstSeen() = runTest {
+    fun anOldGenerationAndABackupGoOnceThirtyDaysHavePassedSinceTheMarker() = runTest {
         val cloud = FakeCloudStorage()
         val (a, oldFiles) = afterReset(cloud)
+        val markedAt = now
+        val marker = StaleCloudFiles.markerName(checkNotNull(oldFiles.firstNotNullOfOrNull { TransportFileName.parse(it) }).generation)
+        assertTrue(marker in cloud.names(), "the reset marks the replaced generation")
 
+        // afterReset planted the .bak a minute before the reset.
+        val bak = oldFiles.single { it.endsWith(".bak") }
+        val bakWritten = markedAt - 60_000
         now += 60_000
-        val firstSeen = now
         a.syncOk()
         assertTrue(cloud.names().containsAll(oldFiles), "kept right after the reset")
-        assertTrue(a.state(SYNC_STATE_KS_STALE_SEEN)!!.isNotEmpty())
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS - 1
+        now = bakWritten + KS_STALE_GENERATION_GRACE_MS - 1
         a.syncOk()
         assertTrue(cloud.names().containsAll(oldFiles), "kept one millisecond before the grace period ends")
         assertEquals(emptyList(), staleDeletes)
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS
+        now = bakWritten + KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
-        assertEquals(oldFiles.sorted(), staleDeletes, "every stale file, in name order")
+        assertEquals(listOf(bak), staleDeletes, "the .bak goes by its own age")
+
+        now = markedAt + KS_STALE_GENERATION_GRACE_MS - 1
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(oldFiles - bak), "the generation is kept until its marker is old enough")
+
+        now = markedAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertEquals(oldFiles.sorted(), staleDeletes.sorted(), "every stale file")
         assertTrue(cloud.names().none { it in oldFiles }, "deleted: ${cloud.names()}")
         val current = generationOf(cloud)
         assertTrue(transportsOf(cloud, current).isNotEmpty(), "the current generation stays")
-
-        a.syncOk()
-        assertNull(a.state(SYNC_STATE_KS_STALE_SEEN), "sightings of deleted files are dropped")
+        assertTrue(marker in cloud.names(), "the marker stays")
     }
 
     @Test
-    fun aFileFirstSeenRecentlySurvivesHoweverOldItsNameSays() = runTest {
-        // The writer's clock ran far behind: the name claims a year ago, but this device first saw it now.
+    fun aBackupGoesByItsServerSideAgeHoweverOldItsNameSays() = runTest {
+        // The writer's clock ran far behind: the name claims a year ago, but the server wrote it now.
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.syncOk()
         val bak = bakName(now - 365 * MILLIS_PER_DAY)
         cloud.put(bak, byteArrayOf(1))
 
-        val firstSeen = now
+        val written = now
         a.syncOk()
         assertTrue(bak in cloud.names())
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS - 1
+        now = written + KS_STALE_GENERATION_GRACE_MS - 1
         a.syncOk()
-        assertTrue(bak in cloud.names(), "only $now - $firstSeen since this device first saw it")
+        assertTrue(bak in cloud.names(), "only ${now - written} ms old by the server's clock")
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS
+        now = written + KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
         assertTrue(bak !in cloud.names())
         assertEquals(listOf(bak), staleDeletes)
     }
 
     @Test
-    fun aFileSeenLongAgoSurvivesWhileItsNameIsRecent() = runTest {
-        // The writer's clock ran ahead: this device has known the file for 30 days, but its name says 10.
+    fun anUnmarkedGenerationAndAnOldFormBackupAreNeverDeleted() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.syncOk()
-        val firstSeen = now
-        val other = ids()
-        val named = cloud.plantNamed(other, createdAt = firstSeen + 20 * MILLIS_PER_DAY)
+        val unmarked = cloud.plantNamed(ids(), createdAt = now - 365 * MILLIS_PER_DAY)
+        val oldForm = "keryx-20230101-000000.db.gz.bak"
+        cloud.put(oldForm, byteArrayOf(1))
         a.syncOk()
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS
+        now += 10 * KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
-        assertTrue(named in cloud.names(), "its name says it is only 10 days old")
-
-        now = firstSeen + 20 * MILLIS_PER_DAY + KS_STALE_GENERATION_GRACE_MS
-        a.syncOk()
-        assertTrue(named !in cloud.names())
-        assertEquals(listOf(named), staleDeletes)
+        assertTrue(cloud.names().containsAll(listOf(unmarked, oldForm)), "${cloud.names()}")
+        assertEquals(emptyList(), staleDeletes)
     }
 
     // ---- What is never deleted ----
@@ -217,13 +230,19 @@ class StaleCloudFilesSyncTest {
         a.syncOk()
         val current = generationOf(cloud)
         val currentFiles = transportsOf(cloud, current)
-        val stale = cloud.plantNamed(ids(), createdAt = now - 365 * MILLIS_PER_DAY)
+        val retired = ids()
+        val stale = cloud.plantNamed(retired, createdAt = now - 365 * MILLIS_PER_DAY)
+        cloud.plantMarker(retired)
+        cloud.plantMarker(current)
         cloud.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.stub())
         val foreign = listOf(
             "notes.txt",
             bakName(now - 365 * MILLIS_PER_DAY) + ".txt",
-            "keryx-20230231-000000.db.gz.bak",
-            "keryx-20230101-000000-0.db.gz.bak",
+            "keryx-archive-20230231-000000.db.gz.bak",
+            "keryx-archive-20230101-000000-0.db.gz.bak",
+            "keryx-20230101-000000.db.gz.bak",
+            StaleCloudFiles.markerName(retired),
+            StaleCloudFiles.markerName(current),
         )
         foreign.forEach { cloud.put(it, byteArrayOf(9)) }
         a.syncOk()
@@ -232,7 +251,7 @@ class StaleCloudFilesSyncTest {
         a.syncOk()
         a.syncOk()
 
-        assertEquals(listOf(stale), staleDeletes, "only the other generation's file")
+        assertEquals(listOf(stale), staleDeletes, "only the retired generation's file")
         assertEquals(current, generationOf(cloud))
         assertTrue(SYNC_POINTER_PATH.removePrefix("/") in cloud.names())
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_NAME)), "the stub stays")
@@ -382,145 +401,26 @@ class StaleCloudFilesSyncTest {
         a.syncOk()
         val suffixed = bakName(now - MILLIS_PER_DAY).removeSuffix(".db.gz.bak") + "-1.db.gz.bak"
         cloud.put(suffixed, byteArrayOf(1))
-        val firstSeen = now
+        val written = now
         a.syncOk()
-        assertEquals(firstSeen, seen(a)[suffixed], "a `-N` archive is a candidate")
+        assertTrue(suffixed in cloud.names())
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS
+        now = written + KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
         assertEquals(listOf(suffixed), staleDeletes)
         assertTrue(suffixed !in cloud.names())
     }
 
-    /**
-     * A reset only ever points at a fresh generation, so the pointer cannot move back to an earlier one.
-     * What can happen is a generation listed as a candidate becoming current: device b lists a's new
-     * base while a's reset is between uploading it and writing the pointer (forced from a's
-     * [SyncHookPoint.AFTER_SEND_UPLOAD]). Once b joins it, its sightings go; once another reset moves
-     * the pointer away from it, its wait starts over from b's next listing, not from the earlier sighting.
-     */
     @Test
-    fun aCandidateThatBecomesCurrentLosesItsSightingsAndWaitsAfreshOnceNoLongerCurrent() = runTest {
-        val cloud = FakeCloudStorage()
-        var duringReset: (suspend () -> Unit)? = null
-        val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) duringReset?.let { duringReset = null; it() }
-        })
-        val b = device("b", cloud)
-        a.db.insertFeed("fa", now = 1)
-        a.syncOk()
-        b.syncOk()
-        val g1 = generationOf(cloud)
-
-        now += 60_000
-        val t1 = now
-        duringReset = { b.syncOk() }
-        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
-        assertNull(duringReset, "b synced while a's reset was between its base and the pointer")
-        val g2 = generationOf(cloud)
-        assertNotEquals(g1, g2)
-        val g2Base = transportsOf(cloud, g2).single()
-        assertEquals(t1, seen(b)[g2Base], "b listed the generation being created as a candidate")
-
-        now += 60_000
-        b.syncOk() // joins g2
-        assertTrue(seen(b).keys.none { TransportFileName.parse(it)?.generation == g2 }, "current: no sightings ${seen(b)}")
-        assertTrue(transportsOf(cloud, g1).all { seen(b)[it] == now }, "the old generation is now the candidate")
-
-        now = t1 + 20 * MILLIS_PER_DAY
-        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
-        val g3 = generationOf(cloud)
-        assertTrue(g3 != g1 && g3 != g2, "a reset names a fresh generation")
-        b.syncOk() // joins g3; g2 is a candidate again
-        val g2Files = transportsOf(cloud, g2)
-        assertTrue(g2Base in g2Files)
-        assertTrue(g2Files.all { seen(b)[it] == now }, "the wait starts over: ${seen(b)}")
-
-        // Past 30 days from b's first sighting of g2's base (t1): kept, since that sighting was dropped.
-        now = t1 + KS_STALE_GENERATION_GRACE_MS + 60_000
-        b.syncOk()
-        assertTrue(transportsOf(cloud, g1).isEmpty(), "g1 went: ${cloud.names()}")
-        assertTrue(deletedBy("b").none { TransportFileName.parse(it)?.generation == g2 }, "${deletedBy("b")}")
-        assertTrue(cloud.names().containsAll(g2Files))
-
-        now = t1 + 20 * MILLIS_PER_DAY + KS_STALE_GENERATION_GRACE_MS
-        b.syncOk()
-        assertTrue(cloud.names().none { it in g2Files }, "30 days after the new sighting: ${cloud.names()}")
-    }
-
-    @Test
-    fun aDisconnectClearsTheSightingsAndTheWaitStartsOverAfterReconnecting() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = device("a", cloud)
-        a.syncOk()
-        val bak = bakName(now - 365 * MILLIS_PER_DAY)
-        cloud.put(bak, byteArrayOf(1))
-        val firstSeen = now
-        a.syncOk()
-        now = firstSeen + 29 * MILLIS_PER_DAY
-        a.syncOk()
-        assertEquals(firstSeen, seen(a)[bak])
-
-        a.repo.clearSyncFailureState()
-        assertNull(a.state(SYNC_STATE_KS_STALE_SEEN), "a disconnect clears the sightings")
-
-        now = firstSeen + 30 * MILLIS_PER_DAY
-        a.syncOk() // reconnected
-        assertTrue(bak in cloud.names(), "seen 29 days before the disconnect, 1 day after: kept")
-        assertEquals(now, seen(a)[bak], "a new first sighting")
-        val reseen = now
-
-        now = reseen + KS_STALE_GENERATION_GRACE_MS - 1
-        a.syncOk()
-        assertTrue(bak in cloud.names())
-
-        now = reseen + KS_STALE_GENERATION_GRACE_MS
-        a.syncOk()
-        assertTrue(bak !in cloud.names())
-    }
-
-    @Test
-    fun rejoiningAfterAnotherDevicesResetKeepsTheSightingsAlreadyRecorded() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = device("a", cloud)
-        val b = device("b", cloud)
-        a.syncOk()
-        b.syncOk()
-        val g1 = generationOf(cloud)
-        val bak = bakName(now - MILLIS_PER_DAY)
-        cloud.put(bak, byteArrayOf(1))
-        val tb = now
-        b.syncOk()
-        assertEquals(mapOf(bak to tb), seen(b))
-
-        now += 10 * MILLIS_PER_DAY
-        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
-        now += 60_000
-        val rejoinedAt = now
-        b.syncOk() // rejoins
-        assertEquals(tb, seen(b)[bak], "unchanged by the rejoin")
-        val g1Files = transportsOf(cloud, g1)
-        assertTrue(g1Files.all { seen(b)[it] == rejoinedAt })
-
-        now = tb + KS_STALE_GENERATION_GRACE_MS
-        b.syncOk()
-        assertEquals(listOf(bak), deletedBy("b"), "the .bak keeps its earlier sighting; g1 is not yet due")
-        assertTrue(cloud.names().containsAll(g1Files))
-    }
-
-    @Test
-    fun aSightingIsRecordedWhileFoldingIsNotAllowedAndDeletedOnceItIs() = runTest {
+    fun aBackupIsDeletedOnceFoldingIsAllowedAgain() = runTest {
         val cloud = FakeCloudStorage()
         var allowed = false
         val a = device("a", cloud, compactionAllowed = { allowed })
         a.syncOk()
         val bak = bakName(now - MILLIS_PER_DAY)
         cloud.put(bak, byteArrayOf(1))
-        val firstSeen = now
-        a.syncOk()
-        assertEquals(firstSeen, seen(a)[bak], "recorded though folding is not allowed")
 
-        now = firstSeen + KS_STALE_GENERATION_GRACE_MS
+        now += KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
         assertTrue(bak in cloud.names())
 
@@ -631,9 +531,9 @@ class StaleCloudFilesSyncTest {
     }
 
     /**
-     * The case the "both clocks" rule exists for: b stays in the old generation, with a change it never
-     * sent, while a resets and — 30 days on — deletes that generation. b's next sync rejoins the new one
-     * with a full send, and nothing is lost on either side.
+     * b stays in the old generation, with a change it never sent, while a resets and — 30 days on —
+     * deletes that generation. b's next sync rejoins the new one with a full send, and nothing is lost
+     * on either side.
      */
     @Test
     fun aDeviceLeftInADeletedGenerationRejoinsWithItsUnsentChangeAndNothingIsLost() = runTest {
@@ -681,7 +581,7 @@ class StaleCloudFilesSyncTest {
 
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
-        b.syncOk() // rejoins; sees g1 as a candidate
+        b.syncOk() // rejoins
         a.syncOk()
         now += KS_STALE_GENERATION_GRACE_MS
 
@@ -715,7 +615,6 @@ class StaleCloudFilesSyncTest {
 
         a.syncOk()
         assertEquals(2 * oldFiles.size, staleDeletes.size, "no longer listed")
-        assertNull(a.state(SYNC_STATE_KS_STALE_SEEN))
     }
 
     @Test
@@ -746,5 +645,377 @@ class StaleCloudFilesSyncTest {
         a.syncOk()
         assertEquals(sorted.drop(1), staleDeletes)
         assertTrue(cloud.names().none { it in oldFiles })
+    }
+
+    // ---- The server's clock, markers and their recovery ----
+
+    private val markerSuffix = KS_RETIRED_MARKER_SUFFIX
+
+    private fun markersIn(cloud: FakeCloudStorage) = cloud.names().filter { it.endsWith(markerSuffix) }.toSet()
+
+    private fun SyncDevice.generation() = checkNotNull(state(SYNC_STATE_KS_GENERATION))
+
+    @Test
+    fun theGracePeriodIsCountedOnTheServersClockAloneNotTheDevices() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, oldFiles) = afterReset(cloud)
+        var serverNow = now
+        cloud.serverClock = { serverNow }
+        val markedAt = serverNow
+
+        now += 10 * KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertEquals(emptyList(), staleDeletes, "the device's clock jumping ahead deletes nothing")
+
+        serverNow = markedAt + KS_STALE_GENERATION_GRACE_MS - 1
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(oldFiles - oldFiles.filter { it.endsWith(".bak") }.toSet()))
+
+        serverNow = markedAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertTrue(cloud.names().none { it in oldFiles }, "${cloud.names()}")
+    }
+
+    /**
+     * #1: a generation still being created has no marker, so it is never deleted however far a device's
+     * clock jumps. Device b — not the device resetting — lists a's new generation while a's reset is
+     * between uploading its base and writing the pointer (forced from a's [SyncHookPoint.AFTER_SEND_UPLOAD]),
+     * with its own clock 60 days ahead; the reset then crashes there, so the generation stays half-made.
+     */
+    @Test
+    fun aGenerationBeingCreatedIsNeverDeletedHoweverFarADevicesClockJumps() = runTest {
+        val cloud = FakeCloudStorage()
+        var duringReset: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) duringReset?.let { duringReset = null; it() }
+        })
+        val b = device("b", cloud)
+        val serverNow = now
+        cloud.serverClock = { serverNow }
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.syncOk()
+        val g1 = generationOf(cloud)
+
+        duringReset = {
+            now += 60 * MILLIS_PER_DAY
+            b.syncOk()
+            throw SimulatedCrash()
+        }
+        assertFailsWith<SimulatedCrash> { a.repo.resetCloudData() }
+        assertEquals(g1, generationOf(cloud), "the pointer was never replaced")
+        val halfMade = cloud.transportNames().map { it.generation }.toSet() - g1
+        assertEquals(1, halfMade.size, "the base of the generation being created")
+        val halfMadeFiles = transportsOf(cloud, halfMade.single())
+
+        now += 60 * MILLIS_PER_DAY
+        b.syncOk()
+        b.syncOk()
+        assertTrue(cloud.names().containsAll(halfMadeFiles), "${cloud.names()}")
+        assertTrue(markersIn(cloud).isEmpty(), "nothing marks a generation being created")
+        assertEquals(emptyList(), staleDeletes)
+    }
+
+    @Test
+    fun aGenerationAnEarlierVersionsResetLeftUnmarkedAndAnOldFormBackupStayForYears() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, oldFiles) = afterReset(cloud)
+        // An earlier version's reset placed no marker; its archives had the earlier form.
+        markersIn(cloud).forEach { cloud.files.remove(it) }
+        val oldForm = "keryx-20231114-221320.db.gz.bak"
+        val oldFormSuffixed = "keryx-20231114-221320-1.db.gz.bak"
+        cloud.put(oldForm, byteArrayOf(1))
+        cloud.put(oldFormSuffixed, byteArrayOf(1))
+        val bak = oldFiles.single { it.endsWith(".bak") }
+        a.syncOk()
+
+        now += 5 * 365 * MILLIS_PER_DAY // both clocks: the server's is the devices' here
+        a.syncOk()
+        a.syncOk()
+        assertEquals(listOf(bak), staleDeletes, "only the new-form archive")
+        assertTrue(cloud.names().containsAll(oldFiles - bak + oldForm + oldFormSuffixed), "${cloud.names()}")
+    }
+
+    /**
+     * A retired generation is never pointed at again: with the pointer gone, a device whose own
+     * generation carries a marker (and that already sent into it) starts a fresh generation instead of
+     * recreating the pointer for it. [control] removes the marker, and the device then does point at it.
+     */
+    private suspend fun TestScope.pointerGoneWithOwnGeneration(control: Boolean): Triple<SyncDevice, String, String> {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.syncOk()
+        val g1 = generationOf(cloud)
+        assertTrue(checkNotNull(a.state(works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ)).toLong() >= 1)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertTrue(StaleCloudFiles.markerName(g1) in cloud.names())
+        if (control) cloud.files.remove(StaleCloudFiles.markerName(g1))
+        // The pointer removed by hand, before a ever saw the reset.
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fa"))
+        return Triple(a, g1, g2)
+    }
+
+    @Test
+    fun aDeviceWhoseOwnGenerationIsRetiredStartsAFreshOneWhenThePointerIsGone() = runTest {
+        val (a, g1, g2) = pointerGoneWithOwnGeneration(control = false)
+        val cloud = a.cloud as FakeCloudStorage
+        val g3 = generationOf(cloud)
+        assertTrue(g3 != g1 && g3 != g2, "a fresh generation: $g3")
+        assertEquals(g3, a.generation())
+        assertTrue(transportsOf(cloud, g3).isNotEmpty(), "its full send is the base")
+    }
+
+    @Test
+    fun withoutTheMarkerTheDeviceRecreatesThePointerForItsOwnGeneration() = runTest {
+        val (a, g1, _) = pointerGoneWithOwnGeneration(control = true)
+        assertEquals(g1, generationOf(a.cloud as FakeCloudStorage), "the control: an unmarked generation is pointed at again")
+        assertEquals(g1, a.generation())
+    }
+
+    @Test
+    fun aMarkerTheResetFailedToPlaceIsPlacedByTheNextSync() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+        })
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData(), "the reset still succeeds")
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING), "kept for the next sync")
+
+        // The next marker write fails as well: the record stays.
+        a.syncOk()
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        a.repo.testHook = null
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+    }
+
+    @Test
+    fun aPendingRetirementIsDroppedWhenThePointerNamesAnotherGenerationByThen() = runTest {
+        val cloud = FakeCloudStorage()
+        var failMarker = true
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && failMarker) {
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        val b = device("b", cloud)
+        a.syncOk()
+        b.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        // b resets before a syncs again: the pointer names b's generation.
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertNotEquals(g2, g3)
+        failMarker = false
+
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING), "cleared")
+        assertTrue(StaleCloudFiles.markerName(g1) !in cloud.names(), "a, not knowing who won, marks nothing")
+        assertEquals(g3, a.generation())
+    }
+
+    @Test
+    fun aCrashBetweenThePointerWriteAndTheMarkerIsRecoveredAfterARestart() = runTest {
+        val cloud = FakeCloudStorage()
+        var crash = true
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && crash) {
+                crash = false
+                throw SimulatedCrash()
+            }
+        })
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+
+        assertFailsWith<SimulatedCrash> { a.repo.resetCloudData() }
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2, "the pointer write went through")
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        a.restart()
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+    }
+
+    @Test
+    fun aResetOverAnUnreadablePointerSucceedsAndMarksNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1Files = transportsOf(cloud, generationOf(cloud))
+        cloud.put(SYNC_POINTER_PATH, "not json".encodeToByteArray())
+        now += 60_000
+
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertTrue(markersIn(cloud).isEmpty(), "the replaced generation is unknown: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        a.syncOk()
+
+        now += 2 * KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(g1Files), "an unmarked generation only stays")
+        assertEquals(emptyList(), staleDeletes)
+    }
+
+    /**
+     * A reset that loses its pointer write to another device's reset (forced: b resets from inside a's
+     * reset, between a's base upload and its pointer write) marks the generation it created, which nothing
+     * will ever point at, and joins b's; the base goes 30 days after the marker by the server's clock.
+     */
+    @Test
+    fun aResetLosingThePointerWriteMarksItsOwnGenerationAndJoinsTheWinners() = runTest {
+        val cloud = FakeCloudStorage()
+        var duringReset: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) duringReset?.let { duringReset = null; it() }
+        })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        var winner: String? = null
+        duringReset = {
+            assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+            winner = generationOf(cloud)
+        }
+
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val gb = checkNotNull(winner)
+        assertEquals(gb, generationOf(cloud), "b's reset won")
+        assertEquals(gb, a.generation(), "a joined the winner's generation")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        val lost = (cloud.transportNames().map { it.generation }.toSet() - g1 - gb).single()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1), StaleCloudFiles.markerName(lost)), markersIn(cloud))
+        val lostFiles = transportsOf(cloud, lost)
+        val markedAt = now
+
+        now = markedAt + KS_STALE_GENERATION_GRACE_MS - 1
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(lostFiles))
+
+        now = markedAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertTrue(cloud.names().none { it in lostFiles }, "${cloud.names()}")
+        assertTrue(transportsOf(cloud, gb).isNotEmpty())
+        b.syncOk()
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * Two first devices: b creates the pointer while a is between uploading its first base and creating
+     * the pointer (forced from a's [SyncHookPoint.AFTER_SEND_UPLOAD]). a marks the generation it lost
+     * with, joins b's, and its lost base goes after 30 days.
+     */
+    @Test
+    fun aFirstDeviceLosingThePointersCreationMarksItsGenerationWhichGoesAfterThirtyDays() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+        })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        b.db.insertFeed("fb", now = 2)
+        inside = { b.syncOk() }
+
+        a.syncOk()
+        assertNull(inside)
+        val gb = generationOf(cloud)
+        assertEquals(gb, a.generation(), "a joined b's generation")
+        val lost = (cloud.transportNames().map { it.generation }.toSet() - gb).single()
+        assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud))
+        val lostFiles = transportsOf(cloud, lost)
+        val markedAt = now
+
+        now = markedAt + KS_STALE_GENERATION_GRACE_MS - 1
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(lostFiles))
+        now = markedAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertTrue(cloud.names().none { it in lostFiles })
+        b.syncOk()
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    @Test
+    fun aSyncDeletesAtMostTheCapAndTheNextSyncTheRest() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val retired = ids()
+        val files = (1..60).map { cloud.plantNamed(retired, createdAt = now) }.toSet()
+        cloud.plantMarker(retired)
+        now += KS_STALE_GENERATION_GRACE_MS
+
+        a.syncOk()
+        assertEquals(KS_STALE_DELETE_MAX_PER_SYNC, staleDeletes.size)
+        assertEquals(files.sorted().take(KS_STALE_DELETE_MAX_PER_SYNC), staleDeletes)
+        assertEquals(60 - KS_STALE_DELETE_MAX_PER_SYNC, cloud.names().count { it in files })
+
+        a.syncOk()
+        assertEquals(files.sorted(), staleDeletes)
+        assertTrue(cloud.names().none { it in files })
+    }
+
+    /** A cloud whose listing carries no server-side age, as when a provider's response has no `Date`. */
+    private class NoAgeCloud(val inner: FakeCloudStorage) : works.merc.keryx.app.data.cloud.CloudStorage by inner {
+        override suspend fun list(prefix: String) = inner.list(prefix).map { entries -> entries.map { it.copy(serverAgeMillis = null) } }
+    }
+
+    @Test
+    fun filesWhoseServerSideAgeIsUnknownAreNeverDeleted() = runTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = SyncDevice("a", NoAgeCloud(cloud), clock, backgroundScope, ids).also { d ->
+            d.repo.testHook = { point, name -> if (point == SyncHookPoint.BEFORE_STALE_DELETE) staleDeletes += name }
+            devices += d
+        }
+        a.syncOk()
+        val retired = ids()
+        val retiredFile = cloud.plantNamed(retired, createdAt = now)
+        cloud.plantMarker(retired)
+        val bak = bakName(now)
+        cloud.put(bak, byteArrayOf(1))
+        a.syncOk()
+
+        now += 10 * 365 * MILLIS_PER_DAY
+        a.syncOk()
+        assertEquals(emptyList(), staleDeletes)
+        assertTrue(cloud.names().containsAll(listOf(retiredFile, bak)))
     }
 }

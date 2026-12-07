@@ -8,9 +8,9 @@ import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import kotlin.test.assertNull
 
-/** The pure rules behind deleting cloud files of no current use ("Stale generations and archives"). */
+/** The pure rules behind deleting cloud files of no current use ("Stale Generations and Archives"). */
 class StaleCloudFilesTest {
 
     private val current = "11111111-1111-1111-1111-111111111111"
@@ -18,174 +18,132 @@ class StaleCloudFilesTest {
     private val older = "33333333-3333-3333-3333-333333333333"
     private val device = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
-    private val now = 1_800_000_000_000L
-    private val cutoff = now - KS_STALE_GENERATION_GRACE_MS
+    private val grace = KS_STALE_GENERATION_GRACE_MS
 
     private fun transport(generation: String, kind: TransportFileKind, createdAt: Long, number: Long = 1) =
         TransportFileName(generation, kind, device, number, createdAt, "0123456789ab").fileName
 
     private fun bak(createdAt: Long) = cloudBackupPath(createdAt).removePrefix("/")
 
-    private fun entries(vararg names: String) = names.map { CloudFileEntry(it, "rev-$it", 1) }
+    /** Entries listed with the server-side age [age] (unknown when `null`). */
+    private fun entries(vararg names: String, age: Long? = grace) = names.map { CloudFileEntry(it, "rev-$it", 1, age) }
 
-    // ---- candidates ----
+    private fun marker(generation: String, age: Long? = grace) = CloudFileEntry(StaleCloudFiles.markerName(generation), "m", 0, age)
+
+    // ---- marker names ----
 
     @Test
-    fun candidatesAreOtherGenerationsTransportFilesAndBackups() {
-        val oldBase = transport(old, TransportFileKind.BASE, 100)
-        val oldDelta = transport(old, TransportFileKind.DELTA, 200, number = 3)
-        val olderDelta = transport(older, TransportFileKind.DELTA, 300)
-        val backup = bak(1_786_444_200_000L)
-
-        val result = StaleCloudFiles.candidates(entries(oldBase, oldDelta, olderDelta, backup), current)
-
-        assertEquals(
-            listOf(
-                StaleCloudFile(oldBase, 100),
-                StaleCloudFile(oldDelta, 200),
-                StaleCloudFile(olderDelta, 300),
-                StaleCloudFile(backup, 1_786_444_200_000L),
-            ),
-            result,
-        )
+    fun aMarkerNameRoundTripsItsGeneration() {
+        assertEquals("ks-$old-retired.json", StaleCloudFiles.markerName(old))
+        assertEquals(old, StaleCloudFiles.markerGeneration(StaleCloudFiles.markerName(old)))
     }
 
     @Test
-    fun aBackupWithATakenNameSuffixIsACandidate() {
-        // 2026-08-11T10:30:00Z, the second name taken that second (`LegacyCloudFile.backup`).
-        val suffixed = "keryx-20260811-103000-1.db.gz.bak"
-        val result = StaleCloudFiles.candidates(entries(suffixed, bak(1_786_444_200_000L)), current)
-        assertEquals(
-            listOf(StaleCloudFile(suffixed, 1_786_444_200_000L), StaleCloudFile(bak(1_786_444_200_000L), 1_786_444_200_000L)),
-            result,
-        )
+    fun aMarkerIsNotATransportFileName() {
+        assertNull(TransportFileName.parse(StaleCloudFiles.markerName(old)))
     }
 
     @Test
-    fun theCurrentGenerationIsNeverACandidate() {
-        val names = arrayOf(
-            transport(current, TransportFileKind.BASE, 100),
-            transport(current, TransportFileKind.DELTA, 100, number = 7),
-        )
-        assertEquals(emptyList(), StaleCloudFiles.candidates(entries(*names), current))
-    }
-
-    @Test
-    fun thePointerTheStubAndForeignNamesAreNeverCandidates() {
-        val names = arrayOf(
-            SYNC_POINTER_PATH.removePrefix("/"),
-            CLOUD_DB_GZ_PATH.removePrefix("/"),
-            CLOUD_DB_PATH.removePrefix("/"),
-            "notes.txt",
-            "keryx-20260811-103000.db.gz.bak.txt",
-            "keryx-20260231-103000.db.gz.bak",
-            "/" + transport(old, TransportFileKind.BASE, 100),
-            transport(old, TransportFileKind.BASE, 100) + ".tmp",
-            "ks-not-a-generation-b-x-1-1-0123456789ab.db.gz",
-        )
-        assertEquals(emptyList(), StaleCloudFiles.candidates(entries(*names), current))
-    }
-
-    @Test
-    fun aNameListedTwiceIsOneCandidate() {
-        val name = transport(old, TransportFileKind.BASE, 100)
-        val listed = listOf(CloudFileEntry(name, "r1", 1), CloudFileEntry(name, "r1-dup", 2))
-        assertEquals(listOf(StaleCloudFile(name, 100)), StaleCloudFiles.candidates(listed, current))
-    }
-
-    // ---- updateSightings ----
-
-    @Test
-    fun aNewCandidateIsFirstSeenNow() {
-        val file = StaleCloudFile("a", 1)
-        assertEquals(mapOf("a" to now), StaleCloudFiles.updateSightings(emptyMap(), listOf(file), now))
-    }
-
-    @Test
-    fun aKnownCandidateKeepsItsFirstSighting() {
-        val file = StaleCloudFile("a", 1)
-        assertEquals(mapOf("a" to now - 5), StaleCloudFiles.updateSightings(mapOf("a" to now - 5), listOf(file), now))
-    }
-
-    @Test
-    fun aSightingNoLongerACandidateIsDropped() {
-        val result = StaleCloudFiles.updateSightings(
-            mapOf("gone" to now - 10, "kept" to now - 20),
-            listOf(StaleCloudFile("kept", 1), StaleCloudFile("new", 2)),
-            now,
-        )
-        assertEquals(mapOf("kept" to now - 20, "new" to now), result)
-    }
-
-    @Test
-    fun noCandidatesLeavesNoSightings() {
-        assertEquals(emptyMap(), StaleCloudFiles.updateSightings(mapOf("a" to now - 1), emptyList(), now))
-    }
-
-    @Test
-    fun aSightingInTheFutureIsClampedToNow() {
-        val result = StaleCloudFiles.updateSightings(mapOf("a" to now + 1_000_000), listOf(StaleCloudFile("a", 1)), now)
-        assertEquals(mapOf("a" to now), result)
+    fun otherNamesAreNotMarkers() {
+        assertNull(StaleCloudFiles.markerGeneration("ks-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks--retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-not-a-generation-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("/ks-$old-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-retired.json.tmp"))
+        assertNull(StaleCloudFiles.markerGeneration(transport(old, TransportFileKind.BASE, 100)))
     }
 
     // ---- deletable ----
 
     @Test
-    fun aFileOldByBothClocksIsDeletable() {
-        val file = StaleCloudFile("a", cutoff)
-        assertEquals(listOf("a"), StaleCloudFiles.deletable(listOf(file), mapOf("a" to cutoff), now), "exactly the grace period")
-        val older = StaleCloudFile("b", cutoff - 1)
-        assertEquals(listOf("b"), StaleCloudFiles.deletable(listOf(older), mapOf("b" to cutoff - 1), now))
+    fun aRetiredGenerationsTransportFilesAndANewFormBackupAreDeletable() {
+        val oldBase = transport(old, TransportFileKind.BASE, 100)
+        val oldDelta = transport(old, TransportFileKind.DELTA, 200, number = 3)
+        val backup = bak(1_786_444_200_000L)
+
+        val result = StaleCloudFiles.deletable(entries(oldBase, oldDelta, backup) + marker(old), current)
+
+        assertEquals(listOf(backup, oldBase, oldDelta).sorted(), result)
     }
 
     @Test
-    fun aFileFirstSeenRecentlyIsNotDeletableHoweverOldItsName() {
-        // The writer's clock ran far behind: the name says ancient, this device only just saw it.
-        val file = StaleCloudFile("a", 0)
-        assertEquals(emptyList(), StaleCloudFiles.deletable(listOf(file), mapOf("a" to cutoff + 1), now))
+    fun aBackupWithATakenNameSuffixIsDeletable() {
+        val suffixed = "keryx-archive-20260811-103000-1.db.gz.bak"
+        assertEquals(listOf(suffixed), StaleCloudFiles.deletable(entries(suffixed), current))
     }
 
     @Test
-    fun aFileWhoseNameIsRecentIsNotDeletableHoweverLongAgoItWasSeen() {
-        val file = StaleCloudFile("a", cutoff + 1)
-        assertEquals(emptyList(), StaleCloudFiles.deletable(listOf(file), mapOf("a" to 0), now))
+    fun anOldFormBackupIsNeverDeletable() {
+        val names = arrayOf("keryx-20260811-103000.db.gz.bak", "keryx-20260811-103000-1.db.gz.bak")
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names, age = Long.MAX_VALUE), current))
     }
 
     @Test
-    fun aFileWithNoSightingIsNotDeletable() {
-        val file = StaleCloudFile("a", 0)
-        assertEquals(emptyList(), StaleCloudFiles.deletable(listOf(file), emptyMap(), now))
-        assertEquals(emptyList(), StaleCloudFiles.deletable(listOf(file), mapOf("other" to 0), now))
+    fun anUnmarkedGenerationIsNeverDeletable() {
+        val names = arrayOf(transport(older, TransportFileKind.BASE, 0), transport(older, TransportFileKind.DELTA, 0))
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names, age = Long.MAX_VALUE), current))
     }
 
     @Test
-    fun deletableIsSortedAndOnlyTheOldEnough() {
-        val files = listOf(StaleCloudFile("c", 0), StaleCloudFile("a", 0), StaleCloudFile("b", now))
-        val sightings = mapOf("a" to 0L, "b" to 0L, "c" to 0L)
-        assertEquals(listOf("a", "c"), StaleCloudFiles.deletable(files, sightings, now))
-    }
-
-    // ---- decode / encode ----
-
-    @Test
-    fun encodeAndDecodeRoundTrip() {
-        val sightings = mapOf("b" to 2L, "a" to 1_800_000_000_000L)
-        val text = StaleCloudFiles.encode(sightings)
-        assertEquals(sightings, StaleCloudFiles.decode(text))
-        assertTrue(text.indexOf("\"a\"") < text.indexOf("\"b\""), "encoded in name order: $text")
+    fun theCurrentGenerationIsNeverDeletableEvenWithAMarker() {
+        val names = arrayOf(
+            transport(current, TransportFileKind.BASE, 100),
+            transport(current, TransportFileKind.DELTA, 100, number = 7),
+        )
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names) + marker(current, Long.MAX_VALUE), current))
     }
 
     @Test
-    fun nothingStoredDecodesToNoSightings() {
-        assertEquals(emptyMap(), StaleCloudFiles.decode(null))
-        assertEquals(emptyMap(), StaleCloudFiles.decode(""))
+    fun thePointerTheStubTheMarkerAndForeignNamesAreNeverDeletable() {
+        val names = arrayOf(
+            SYNC_POINTER_PATH.removePrefix("/"),
+            CLOUD_DB_GZ_PATH.removePrefix("/"),
+            CLOUD_DB_PATH.removePrefix("/"),
+            "notes.txt",
+            "keryx-archive-20260811-103000.db.gz.bak.txt",
+            "keryx-archive-20260231-103000.db.gz.bak",
+            "/" + transport(old, TransportFileKind.BASE, 100),
+            transport(old, TransportFileKind.BASE, 100) + ".tmp",
+            "ks-not-a-generation-b-x-1-1-0123456789ab.db.gz",
+        )
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names, age = Long.MAX_VALUE) + marker(old), current))
     }
 
     @Test
-    fun unreadableTextDecodesToNoSightings() {
-        assertEquals(emptyMap(), StaleCloudFiles.decode("not json"))
-        assertEquals(emptyMap(), StaleCloudFiles.decode("{\"a\":"))
-        assertEquals(emptyMap(), StaleCloudFiles.decode("[1,2]"))
-        assertEquals(emptyMap(), StaleCloudFiles.decode("{\"a\":\"x\"}"))
+    fun aNameListedTwiceIsDeletedOnce() {
+        val name = transport(old, TransportFileKind.BASE, 100)
+        val listed = listOf(CloudFileEntry(name, "r1", 1, grace), CloudFileEntry(name, "r1-dup", 2, grace), marker(old))
+        assertEquals(listOf(name), StaleCloudFiles.deletable(listed, current))
+    }
+
+    @Test
+    fun theGracePeriodIsCountedByTheServerClock() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        assertEquals(listOf(base), StaleCloudFiles.deletable(entries(base, age = null) + marker(old, grace), current), "exactly the grace period")
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, grace - 1), current), "a millisecond short")
+        val backup = bak(0)
+        assertEquals(listOf(backup), StaleCloudFiles.deletable(entries(backup, age = grace), current))
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(backup, age = grace - 1), current))
+    }
+
+    @Test
+    fun anUnknownServerAgeIsNotOldEnough() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, null), current))
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(bak(0), age = null), current))
+    }
+
+    @Test
+    fun theOlderOfTwoMarkersDatesTheRetirement() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val listed = entries(base) + marker(old, 1) + marker(old, grace) + marker(old, null)
+        assertEquals(listOf(base), StaleCloudFiles.deletable(listed, current))
+    }
+
+    @Test
+    fun deletableIsSortedAndCapped() {
+        val names = (1..5).map { transport(old, TransportFileKind.DELTA, 100, number = it.toLong()) }
+        val result = StaleCloudFiles.deletable(entries(*names.reversed().toTypedArray()) + marker(old), current, limit = 3)
+        assertEquals(names.sorted().take(3), result)
     }
 }

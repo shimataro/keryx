@@ -167,7 +167,7 @@ internal class LegacyCloudFile(
      * [absorb] it, and a full database is stubbed the same way.
      *
      * Before the first stub this device places or sees ([stubRev] absent), the full database is the
-     * original pre-delta data, so it is archived first as `keryx-YYYYMMDD-HHMMSS.db.gz.bak` (`create`;
+     * original pre-delta data, so it is archived first as `keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak` (`create`;
      * a name collision is ignored, any other failure stops here and the next sync tries again). This
      * covers a migration interrupted before its archive as well as the migration itself. A full
      * database found after a stub was known is an older build's later write, merged and not archived.
@@ -247,7 +247,7 @@ internal class LegacyCloudFile(
      * The reset's step for `keryx.db.gz` ("Resetting (Archiving) Cloud Data"), run once the new
      * generation's pointer is in place: nothing when the file is absent; a stub has its revision
      * recorded; anything else — a corrupt file, a full database, one that cannot be read — is archived
-     * as it is (its raw, still-compressed bytes) as `keryx-YYYYMMDD-HHMMSS.db.gz.bak` and replaced by
+     * as it is (its raw, still-compressed bytes) as `keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak` and replaced by
      * the stub. Nothing is merged: a reset replaces the cloud by this device's state, and the archive
      * keeps the file recoverable.
      *
@@ -349,7 +349,7 @@ internal class LegacyCloudFile(
         deleteDb(plain)
     }
 
-    /** Archives the compressed pre-delta file at [gzPath] as `keryx-YYYYMMDD-HHMMSS.db.gz.bak`. */
+    /** Archives the compressed pre-delta file at [gzPath] as `keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak`. */
     private suspend fun backup(cloud: CloudStorage, gzPath: String): Result<Unit> {
         setPhase(SyncPhase.ARCHIVING)
         val base = cloudBackupPath(clock.nowMillis())

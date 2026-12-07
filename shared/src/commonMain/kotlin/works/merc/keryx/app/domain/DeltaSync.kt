@@ -36,7 +36,6 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
-import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_SEEN
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -72,8 +71,11 @@ internal enum class SyncHookPoint {
     /** A garbage-collection deletion of the named file is next. */
     BEFORE_GC_DELETE,
 
-    /** Deleting the named cloud file of no current use (another generation's, or a `.bak`) is next. */
+    /** Deleting the named cloud file of no current use (a retired generation's, or a `.bak`) is next. */
     BEFORE_STALE_DELETE,
+
+    /** Placing the named retirement marker (`ks-<gen>-retired.json`) is next. */
+    BEFORE_RETIRED_MARKER,
 
     /** This device created the pointer; the rest of the sync is next. */
     AFTER_POINTER_CREATE,
@@ -175,6 +177,14 @@ internal class DeltaSync(
         testHook = { testHook },
     )
 
+    /** Retirement markers and the deletion of retired generations and archives ("Stale Generations and Archives"). */
+    private val stale = StaleGenerationCollector(
+        db = db,
+        tempDir = tempDir,
+        compactionAllowed = compactionAllowed,
+        testHook = { testHook },
+    )
+
     private sealed interface Pointer {
         data object Absent : Pointer
         data class Present(val generation: String, val rev: String) : Pointer
@@ -182,12 +192,13 @@ internal class DeltaSync(
 
     /**
      * The current generation's files, deduplicated by name (Drive can list a name twice), and the
-     * files of no current use the same listing showed ([stale], see [StaleCloudFiles]).
+     * names of the retired generations' files and archives the same listing showed old enough to delete
+     * ([doomed], see [StaleCloudFiles.deletable]).
      */
     private class Listing(
         val deltas: Map<TransportFileName, CloudFileEntry>,
         val bases: MutableMap<TransportFileName, CloudFileEntry>,
-        val stale: List<StaleCloudFile> = emptyList(),
+        val doomed: List<String> = emptyList(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
@@ -282,7 +293,10 @@ internal class DeltaSync(
         setPhase(SyncPhase.CHECKING)
         val generation: String
         var joining = false
-        when (val pointer = readPointer(cloud).valueOrElse { return it }) {
+        val pointer = readPointer(cloud).valueOrElse { return it }
+        // A reset's retirement left unmarked is marked only if its pointer is the one in place.
+        stale.recoverRetirePending(cloud, (pointer as? Pointer.Present)?.generation)
+        when (pointer) {
             Pointer.Absent -> {
                 // No pointer but a pre-delta database ("Migration"): merge it first, so the full
                 // send below — the first base, or an ordinary join's — carries its rows.
@@ -291,8 +305,16 @@ internal class DeltaSync(
                     val found = legacy.absorb(cloud).valueOrElse { return it }
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
-                val own = ownGeneration()
-                if (own != null && SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == own) {
+                val attemptGeneration = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation
+                var own = ownGeneration()
+                // Before either branch below points at this device's own generation: a retired one (its
+                // pointer replaced, perhaps since removed by hand) is never pointed at again, so this
+                // device starts a new generation instead, whose full send carries everything it holds.
+                if (own != null && (attemptGeneration == own || lastSeq() >= 1) && stale.isRetired(cloud, own).valueOrElse { return it }) {
+                    Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
+                    own = null
+                }
+                if (own != null && attemptGeneration == own) {
                     if (!resumeAttempt(cloud, own, bulkTransferAllowed).valueOrElse { return it }) {
                         return deferred("resuming a full send")
                     }
@@ -313,8 +335,14 @@ internal class DeltaSync(
                     sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse { return it }
                     when (val created = createPointer(cloud, fresh)) {
                         // Another device created the pointer first: the next read sees its generation
-                        // and this device rejoins there. The base just sent is never pointed at.
-                        is Result.Err -> return if (created.exception is SyncConflictException) null else created
+                        // and this device rejoins there. The base just sent is never pointed at, so
+                        // its generation is retired.
+                        is Result.Err -> return if (created.exception is SyncConflictException) {
+                            stale.markRetiredBestEffort(cloud, fresh)
+                            null
+                        } else {
+                            created
+                        }
                         is Result.Ok -> Unit
                     }
                     generation = fresh
@@ -369,7 +397,7 @@ internal class DeltaSync(
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
             compact(cloud, generation, listing, downloads).valueOrElse { return it }
-            collectStaleFiles(cloud, listing.stale)
+            stale.collect(cloud, listing.doomed, state(SYNC_STATE_KS_POINTER_REV))
         } finally {
             exceptPath?.let(::deleteDb)
             downloads.deleteAll()
@@ -397,27 +425,37 @@ internal class DeltaSync(
     /**
      * `resetCloudData()`: a new generation whose base is this device's full state, then the pointer
      * replaced with a revision check. Losing that check to another device's reset aborts and syncs
-     * into the generation it created instead. Once the pointer is in place, an unusable pre-delta
-     * `keryx.db.gz` is archived and replaced by the stub ([LegacyCloudFile.replaceOnReset]), so the
-     * legacy watch stops failing every sync on it.
+     * into the generation it created instead. Once the pointer is in place, the generation it named
+     * before is marked retired ([StaleGenerationCollector]) — recorded first, so a marker the reset did
+     * not place is placed by a later sync — and an unusable pre-delta `keryx.db.gz` is archived and
+     * replaced by the stub ([LegacyCloudFile.replaceOnReset]), so the legacy watch stops failing every
+     * sync on it.
      */
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
         val current = cloud.metadata(SYNC_POINTER_PATH).valueOrElse { return it }
+        val replaced = current?.let { replacedGeneration(cloud, it.rev) }
         val generation = newId()
         join(generation, pointerRev = null)
         sendFull(cloud, generation, exceptPath = null, asBase = true).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)
+        if (replaced != null) stale.recordRetirePending(old = replaced, new = generation)
         val written = writePointer(cloud, generation, expectedRev = current?.rev, createOnly = current == null)
         return when (written) {
             is Result.Ok -> {
                 setState(SYNC_STATE_KS_POINTER_REV, written.value)
+                if (replaced != null) stale.completeRetirePending(cloud, replaced)
                 legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)
             }
             is Result.Err -> if (written.exception is SyncConflictException) {
                 Log.warn(TAG, "Reset: another device reset the cloud data first; joining its generation")
+                // The pointer was not replaced, so the generation it names is not retired by this reset.
+                stale.clearRetirePending()
+                // The generation this reset created is never pointed at, as with a first device that
+                // lost the pointer's creation: mark it, so its base goes after the grace period.
+                stale.markRetiredBestEffort(cloud, generation)
                 // Every transfer is allowed here, so the sync never stops before one.
                 when (val synced = sync(cloud)) {
                     is Result.Ok -> Result.Ok(Unit)
@@ -466,6 +504,13 @@ internal class DeltaSync(
         } ?: return Result.Ok(Pointer.Absent)
         val own = ownGeneration()
         if (own != null && meta.rev == state(SYNC_STATE_KS_POINTER_REV)) return Result.Ok(Pointer.Present(own, meta.rev))
+        val downloaded = downloadPointer(cloud).valueOrElse { return it }
+        if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
+        return Result.Ok(downloaded)
+    }
+
+    /** Downloads and parses the pointer: the generation it names, with the revision downloaded. */
+    private suspend fun downloadPointer(cloud: CloudStorage): Result<Pointer.Present> {
         val path = FileIO.join(tempDir, "ks-pointer.json")
         try {
             val downloaded = cloud.download(SYNC_POINTER_PATH, path).valueOrElse { return it }
@@ -474,10 +519,28 @@ internal class DeltaSync(
                 return Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: too large"))
             }
             val generation = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
-            if (generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
             return Result.Ok(Pointer.Present(generation, downloaded.rev))
         } finally {
             FileIO.delete(path)
+        }
+    }
+
+    /**
+     * The generation the pointer at revision [rev] names, which a reset is about to replace: this
+     * device's own when [rev] is the one it last read or wrote, otherwise read from the pointer itself.
+     * `null` when it cannot be told — the pointer unreadable (a broken pointer is what a reset repairs),
+     * or changed since [rev] (the reset's revision-checked write then fails anyway) — and the reset
+     * then retires nothing: the old generation only stays in the cloud.
+     */
+    private suspend fun replacedGeneration(cloud: CloudStorage, rev: String): String? {
+        val own = ownGeneration()
+        if (own != null && rev == state(SYNC_STATE_KS_POINTER_REV)) return own
+        return when (val downloaded = downloadPointer(cloud)) {
+            is Result.Ok -> downloaded.value.takeIf { it.rev == rev }?.generation
+            is Result.Err -> {
+                Log.warn(TAG, "Reset: the replaced pointer cannot be read, so its generation stays unmarked: ${downloaded.exception.message}")
+                null
+            }
         }
     }
 
@@ -619,8 +682,8 @@ internal class DeltaSync(
 
     /**
      * Step 2's listing. It lists the whole folder — every provider fetches the whole folder for any
-     * prefix anyway, so this costs no extra request — and from it records when this device first saw
-     * each file of no current use ([recordStaleSightings]).
+     * prefix anyway, so this costs no extra request — and from it also selects the retired
+     * generations' files and archives old enough to delete in step 6 ([StaleCloudFiles.deletable]).
      */
     private suspend fun list(cloud: CloudStorage, generation: String): Result<Listing> {
         val entries = cloud.list("").valueOrElse {
@@ -636,17 +699,7 @@ internal class DeltaSync(
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
         }
-        val stale = StaleCloudFiles.candidates(entries, generation)
-        recordStaleSightings(stale)
-        return Result.Ok(Listing(deltas, bases, stale))
-    }
-
-    /** Stores when this device first listed each of [stale] ([StaleCloudFiles.updateSightings]). */
-    private fun recordStaleSightings(stale: List<StaleCloudFile>) {
-        val previous = StaleCloudFiles.decode(state(SYNC_STATE_KS_STALE_SEEN))
-        val updated = StaleCloudFiles.updateSightings(previous, stale, clock.nowMillis())
-        if (updated == previous) return
-        if (updated.isEmpty()) deleteState(SYNC_STATE_KS_STALE_SEEN) else setState(SYNC_STATE_KS_STALE_SEEN, StaleCloudFiles.encode(updated))
+        return Result.Ok(Listing(deltas, bases, StaleCloudFiles.deletable(entries, generation)))
     }
 
     /**
@@ -1031,10 +1084,10 @@ internal class DeltaSync(
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
             val entry = listing.deltas[name] ?: listing.bases[name]
-            val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download("/${name.fileName}", part)
+            val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download(cloudPathOf(name.fileName), part)
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
-                val gone = cloud.metadata("/${name.fileName}").let { it is Result.Ok && it.value == null }
+                val gone = cloud.metadata(cloudPathOf(name.fileName)).let { it is Result.Ok && it.value == null }
                 if (gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone
@@ -1316,7 +1369,7 @@ internal class DeltaSync(
     private suspend fun uploadAndCommit(cloud: CloudStorage, attempt: SendAttempt, pending: String): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
-        when (val created = cloud.create("/$name", pending)) {
+        when (val created = cloud.create(cloudPathOf(name), pending)) {
             is Result.Ok -> Unit
             // The same name means the same content: the file is already there.
             is Result.Err -> if (created.exception !is SyncConflictException) {
@@ -1461,7 +1514,7 @@ internal class DeltaSync(
             if (!compactionAllowed()) return Result.Ok(null)
             setPhase(SyncPhase.UPLOADING)
             testHook?.invoke(SyncHookPoint.BEFORE_BASE_UPLOAD, name.fileName)
-            when (val created = cloud.create("/${name.fileName}", gz)) {
+            when (val created = cloud.create(cloudPathOf(name.fileName), gz)) {
                 is Result.Ok -> Unit
                 is Result.Err -> if (created.exception !is SyncConflictException) return created
             }
@@ -1483,7 +1536,7 @@ internal class DeltaSync(
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()
         suspend fun exists(base: BaseCoverage): Boolean = confirmed.getOrPut(base.name) {
-            cloud.metadata("/${base.name}").let { it is Result.Ok && it.value != null }
+            cloud.metadata(cloudPathOf(base.name)).let { it is Result.Ok && it.value != null }
         }
         val deleted = mutableSetOf<String>()
         for (base in bases.sortedBy { it.name }) {
@@ -1491,7 +1544,7 @@ internal class DeltaSync(
             val dominator = bases.firstOrNull { it.name !in deleted && it.dominates(base) } ?: continue
             if (!exists(dominator)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, base.name)
-            when (val r = cloud.delete("/${base.name}")) {
+            when (val r = cloud.delete(cloudPathOf(base.name))) {
                 is Result.Ok -> deleted += base.name
                 is Result.Err -> Log.warn(TAG, "GC: deleting base ${base.name} failed: ${r.exception.message}")
             }
@@ -1507,39 +1560,8 @@ internal class DeltaSync(
             val base = alive.firstOrNull { it.coveredBefore(delta, cutoff) } ?: continue
             if (!exists(base)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, delta.fileName)
-            val r = cloud.delete("/${delta.fileName}")
+            val r = cloud.delete(cloudPathOf(delta.fileName))
             if (r is Result.Err) Log.warn(TAG, "GC: deleting delta $delta failed: ${r.exception.message}")
-        }
-    }
-
-    /**
-     * Deletes the files of no current use that are old enough by both clocks ([StaleCloudFiles]) —
-     * "Stale generations and archives". Runs only at the end of a sync that got that far, and like
-     * folding only while [compactionAllowed]. The pointer is read again first: if it is no longer the
-     * revision this sync read, another device may just have made one of these generations current,
-     * and nothing is deleted this time. Best effort: a failure is logged, and a later sync tries again.
-     */
-    private suspend fun collectStaleFiles(cloud: CloudStorage, stale: List<StaleCloudFile>) {
-        val doomed = StaleCloudFiles.deletable(stale, StaleCloudFiles.decode(state(SYNC_STATE_KS_STALE_SEEN)), clock.nowMillis())
-        if (doomed.isEmpty() || !compactionAllowed()) return
-        val pointerRev = state(SYNC_STATE_KS_POINTER_REV) ?: return
-        when (val pointer = cloud.metadata(SYNC_POINTER_PATH)) {
-            is Result.Err -> {
-                Log.warn(TAG, "Stale files: reading the pointer failed: ${pointer.exception.message}")
-                return
-            }
-            is Result.Ok -> if (pointer.value?.rev != pointerRev) {
-                Log.info(TAG, "Stale files: the pointer changed during this sync; deleting nothing")
-                return
-            }
-        }
-        for (name in doomed) {
-            currentCoroutineContext().ensureActive()
-            testHook?.invoke(SyncHookPoint.BEFORE_STALE_DELETE, name)
-            when (val r = cloud.delete("/$name")) {
-                is Result.Ok -> Log.info(TAG, "Stale files: deleted $name")
-                is Result.Err -> Log.warn(TAG, "Stale files: deleting $name failed: ${r.exception.message}")
-            }
         }
     }
 
