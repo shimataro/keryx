@@ -5,14 +5,8 @@ import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
 import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
-import works.merc.keryx.app.core.cloudBackupName
+import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.data.cloud.CloudFileEntry
-
-/**
- * The cloud path of the file a listing names [name] (a basename, as [CloudFileEntry.name] carries it).
- * Every sync file lives at the folder's root, so this is the one place a listed name becomes a path.
- */
-internal fun cloudPathOf(name: String): String = "/$name"
 
 /**
  * Which cloud files of no current use a sync deletes — "Stale Generations and Archives" in
@@ -80,7 +74,7 @@ object StaleCloudFiles {
                 if (transport != null) {
                     transport.generation in retired
                 } else {
-                    cloudBackupName(entry.name)?.form == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
+                    cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
                 }
             }
             .map { it.name }

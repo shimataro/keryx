@@ -240,6 +240,7 @@ class OneDriveStorage(
                 return@withToken mapError(response)
             }
             first = false
+            val serverNow = response.serverNowMillis()
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed children response"))
             val items = page["value"] as? JsonArray
@@ -254,7 +255,7 @@ class OneDriveStorage(
                     ?: return@withToken Result.Err(CloudStorageException("Missing eTag in children entry"))
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("Missing size in children entry"))
-                val age = response.serverAgeOf(obj["lastModifiedDateTime"]?.jsonPrimitive?.contentOrNull)
+                val age = ageByServerClock(serverNow, obj["lastModifiedDateTime"]?.jsonPrimitive?.contentOrNull)
                 entries += CloudFileEntry(name, eTag, size, age)
             }
             pageUrl = page["@odata.nextLink"]?.jsonPrimitive?.content

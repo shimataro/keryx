@@ -354,6 +354,7 @@ class GoogleDriveStorage(
             if (!response.status.isSuccess()) {
                 return@withToken mapError(response)
             }
+            val serverNow = response.serverNowMillis()
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed files.list response"))
             val files = page["files"] as? JsonArray
@@ -366,7 +367,7 @@ class GoogleDriveStorage(
                 val file = parseDriveFile(obj).valueOrElse { return@withToken it }
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("File metadata missing size"))
-                val age = response.serverAgeOf(obj["modifiedTime"]?.jsonPrimitive?.contentOrNull)
+                val age = ageByServerClock(serverNow, obj["modifiedTime"]?.jsonPrimitive?.contentOrNull)
                 entries += CloudFileEntry(name, file.rev, size, age)
             }
             pageToken = page["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }

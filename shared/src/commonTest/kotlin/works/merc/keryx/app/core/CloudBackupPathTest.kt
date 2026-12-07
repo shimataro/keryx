@@ -34,71 +34,60 @@ class CloudBackupPathTest {
         assertFalse(path.substringAfterLast('/') == CLOUD_DB_PATH.substringAfterLast('/'))
     }
 
-    // ---- cloudBackupName ----
+    // ---- cloudBackupForm ----
 
     @Test
-    fun createdAtRoundTripsTheBasenameCloudBackupPathWrites() {
-        for (t in listOf(0L, 55_000L, 1_767_323_045_000L, 1_786_444_200_000L)) {
-            assertEquals(CloudBackupName(CloudBackupForm.CURRENT, t), cloudBackupName(cloudBackupPath(t).removePrefix("/")), "t=$t")
+    fun formRecognizesTheBasenameCloudBackupPathWrites() {
+        for (t in listOf(0L, 1_786_444_200_000L, 4_102_444_799_000L)) {
+            assertEquals(CloudBackupForm.CURRENT, cloudBackupForm(cloudBackupPath(t).removePrefix("/")), "t=$t")
         }
     }
 
     @Test
-    fun createdAtDropsMillisecondsBecauseTheNameCarriesWholeSeconds() {
-        assertEquals(1_786_444_200_000L, cloudBackupName(cloudBackupPath(1_786_444_200_999L).removePrefix("/"))?.createdAt)
+    fun formTellsTheEarlierVersionsArchiveApart() {
+        assertEquals(CloudBackupForm.LEGACY, cloudBackupForm("keryx-20260811-103000.db.gz.bak"))
     }
 
     @Test
-    fun createdAtAcceptsTheTakenNameSuffix() {
-        assertEquals(CloudBackupName(CloudBackupForm.LEGACY, 1_786_444_200_000L), cloudBackupName("keryx-20260811-103000-1.db.gz.bak"))
-        assertEquals(CloudBackupName(CloudBackupForm.LEGACY, 1_786_444_200_000L), cloudBackupName("keryx-20260811-103000-42.db.gz.bak"))
-        assertEquals(CloudBackupName(CloudBackupForm.LEGACY, 1_786_444_200_000L), cloudBackupName("keryx-20260811-103000-999999999.db.gz.bak"))
+    fun formAcceptsTheTakenNameSuffix() {
+        assertEquals(CloudBackupForm.LEGACY, cloudBackupForm("keryx-20260811-103000-1.db.gz.bak"))
+        assertEquals(CloudBackupForm.CURRENT, cloudBackupForm("keryx-archive-20260811-103000-42.db.gz.bak"))
+        assertEquals(CloudBackupForm.LEGACY, cloudBackupForm("keryx-20260811-103000-999999999.db.gz.bak"))
     }
 
     @Test
-    fun createdAtRejectsASuffixOfZeroALeadingZeroOrTooManyDigits() {
-        assertNull(cloudBackupName("keryx-20260811-103000-0.db.gz.bak"))
-        assertNull(cloudBackupName("keryx-20260811-103000-01.db.gz.bak"))
-        assertNull(cloudBackupName("keryx-20260811-103000-1000000000.db.gz.bak"))
-        assertNull(cloudBackupName("keryx-20260811-103000-.db.gz.bak"))
-        assertNull(cloudBackupName("keryx-20260811-103000--1.db.gz.bak"))
+    fun formRejectsASuffixOfZeroALeadingZeroOrTooManyDigits() {
+        assertNull(cloudBackupForm("keryx-20260811-103000-0.db.gz.bak"))
+        assertNull(cloudBackupForm("keryx-20260811-103000-01.db.gz.bak"))
+        assertNull(cloudBackupForm("keryx-20260811-103000-1000000000.db.gz.bak"))
+        assertNull(cloudBackupForm("keryx-20260811-103000-.db.gz.bak"))
+        assertNull(cloudBackupForm("keryx-20260811-103000--1.db.gz.bak"))
     }
 
     @Test
-    fun createdAtRejectsThePathFormWithItsLeadingSlash() {
-        assertNull(cloudBackupName(cloudBackupPath(1_786_444_200_000L)))
+    fun formRejectsThePathFormWithItsLeadingSlash() {
+        assertNull(cloudBackupForm(cloudBackupPath(1_786_444_200_000L)))
     }
 
     @Test
-    fun createdAtRejectsADateOrTimeThatDoesNotExist() {
-        assertNull(cloudBackupName("keryx-20260231-103000.db.gz.bak"), "February 31st")
-        assertNull(cloudBackupName("keryx-20261301-103000.db.gz.bak"), "month 13")
-        assertNull(cloudBackupName("keryx-20260800-103000.db.gz.bak"), "day 0")
-        assertNull(cloudBackupName("keryx-20260811-243000.db.gz.bak"), "hour 24")
-        assertNull(cloudBackupName("keryx-20260811-106000.db.gz.bak"), "minute 60")
-        assertNull(cloudBackupName("keryx-20260811-103060.db.gz.bak"), "second 60")
-        assertNull(cloudBackupName("keryx-20250229-000000.db.gz.bak"), "not a leap year")
+    fun formDoesNotReadTheStamp() {
+        // The name's date is never used: an archive goes by its server-side age.
+        assertEquals(CloudBackupForm.CURRENT, cloudBackupForm("keryx-archive-20260231-103000.db.gz.bak"))
     }
 
     @Test
-    fun createdAtAcceptsALeapDay() {
-        // 2024-02-29T00:00:00Z
-        assertEquals(CloudBackupName(CloudBackupForm.LEGACY, 1_709_164_800_000L), cloudBackupName("keryx-20240229-000000.db.gz.bak"))
-    }
-
-    @Test
-    fun createdAtRejectsAnyOtherName() {
-        assertNull(cloudBackupName(CLOUD_DB_GZ_PATH.removePrefix("/")))
-        assertNull(cloudBackupName(CLOUD_DB_PATH.removePrefix("/")))
-        assertNull(cloudBackupName("keryx-sync.json"))
-        assertNull(cloudBackupName("keryx-20260811-103000.db.gz.bak.txt"), "trailing characters")
-        assertNull(cloudBackupName("xkeryx-20260811-103000.db.gz.bak"), "leading characters")
-        assertNull(cloudBackupName("keryx-20260811-103000.db.gz"), "no .bak")
-        assertNull(cloudBackupName("keryx-2026811-103000.db.gz.bak"), "short date")
-        assertNull(cloudBackupName("keryx-20260811-10300.db.gz.bak"), "short time")
-        assertNull(cloudBackupName("keryx-20260811103000.db.gz.bak"), "no separator")
-        assertNull(cloudBackupName("KERYX-20260811-103000.DB.GZ.BAK"), "case")
-        assertNull(cloudBackupName(""))
+    fun formRejectsAnyOtherName() {
+        assertNull(cloudBackupForm(CLOUD_DB_GZ_PATH.removePrefix("/")))
+        assertNull(cloudBackupForm(CLOUD_DB_PATH.removePrefix("/")))
+        assertNull(cloudBackupForm("keryx-sync.json"))
+        assertNull(cloudBackupForm("keryx-20260811-103000.db.gz.bak.txt"), "trailing characters")
+        assertNull(cloudBackupForm("xkeryx-20260811-103000.db.gz.bak"), "leading characters")
+        assertNull(cloudBackupForm("keryx-20260811-103000.db.gz"), "no .bak")
+        assertNull(cloudBackupForm("keryx-2026811-103000.db.gz.bak"), "short date")
+        assertNull(cloudBackupForm("keryx-20260811-10300.db.gz.bak"), "short time")
+        assertNull(cloudBackupForm("keryx-20260811103000.db.gz.bak"), "no separator")
+        assertNull(cloudBackupForm("KERYX-20260811-103000.DB.GZ.BAK"), "case")
+        assertNull(cloudBackupForm(""))
     }
 
     @Test
@@ -107,7 +96,7 @@ class CloudBackupPathTest {
             "ks-g-d-a-1-0123456789ab.db.gz", "ks-0123-retired.json", "keryx-sync.json", "keryx.db.gz",
             "keryx-archive-20260811-103000.db.gz.bak", "keryx-20260811-103000-2.db.gz.bak",
         )) assertTrue(isKeryxSyncFileName(name), name)
-        for (name in listOf("keryx-notes.txt", "keryx.db.gz.txt", "notes.txt", "", "keryx-20261311-103000.db.gz.bak", "/keryx.db.gz")) {
+        for (name in listOf("keryx-notes.txt", "keryx.db.gz.txt", "notes.txt", "", "/keryx.db.gz")) {
             assertFalse(isKeryxSyncFileName(name), name)
         }
     }

@@ -307,8 +307,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
   - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, which files are
-    deletable by the server-side age, the older of two markers, an unknown age, the 50-file cap; `ServerAgeMillisTest`
-    and each provider's `*StorageTest` for `serverAgeMillis`, the listing page's `Date` minus the file's server-side
+    deletable by the server-side age, the older of two markers, an unknown age, the 50-file cap; `AgeByServerClockTest`
+    and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleCloudFilesSyncTest` through `SyncDevice`, with `FakeCloudStorage.serverClock` as
     the server's clock): a reset placing `ks-<old>-retired.json`, the retired generation going exactly 30 days after

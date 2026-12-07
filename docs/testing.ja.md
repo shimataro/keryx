@@ -331,8 +331,8 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     取得すること。支配するベースを確認できない間は支配されたベースを残すこと。同時に畳み込む 2 台（片方の畳み込みの
     中で強制する）が互いのベースを消さずに収束すること。
   - 古い世代と退避ファイル（純粋な規則は `StaleCloudFilesTest` — マーカーの名前、サーバー側の経過時間による削除対象の
-    選別、マーカーが 2 つあるときは古いほう、経過時間が不明なもの、1 回 50 件の上限。`serverAgeMillis` は
-    `ServerAgeMillisTest` と各プロバイダーの `*StorageTest` — 一覧のページの `Date` からファイルのサーバー側の更新時刻を
+    選別、マーカーが 2 つあるときは古いほう、経過時間が不明なもの、1 回 50 件の上限。`ageByServerClock` は
+    `AgeByServerClockTest` と各プロバイダーの `*StorageTest` — 一覧のページの `Date` からファイルのサーバー側の更新時刻を
     引いた値になり、どちらかが無いか読めなければ `null`。Drive の `fields` と Nextcloud の PROPFIND の本文がその時刻を
     求めること。`SyncDevice` を通したものは `StaleCloudFilesSyncTest` で、サーバーの時計は `FakeCloudStorage.serverClock`）:
     リセットで `ks-<old>-retired.json` が置かれ、引退した世代はマーカーから、`keryx-archive-…` の退避（`-N` 付きも）は

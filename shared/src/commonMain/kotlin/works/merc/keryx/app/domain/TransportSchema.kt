@@ -291,6 +291,12 @@ enum class TransportFileKind(
 }
 
 /**
+ * The cloud path of the file a listing names [name] (a basename, as [CloudFileEntry.name] carries it).
+ * Every sync file lives at the folder's root, so this is the one place a listed name becomes a path.
+ */
+internal fun cloudPathOf(name: String): String = "/$name"
+
+/**
  * A transport file's name, `ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz` (delta) or
  * `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz` (base).
  *

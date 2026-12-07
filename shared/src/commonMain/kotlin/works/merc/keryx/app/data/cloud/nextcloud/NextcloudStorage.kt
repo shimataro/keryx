@@ -42,7 +42,8 @@ import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.cloud.cloudError
 import works.merc.keryx.app.data.cloud.headerRevOrConflictOr
 import works.merc.keryx.app.data.cloud.okOrAbsentOr
-import works.merc.keryx.app.data.cloud.serverAgeMillis
+import works.merc.keryx.app.data.cloud.ageByServerClock
+import works.merc.keryx.app.data.cloud.parseServerTime
 import works.merc.keryx.app.data.cloud.withCloudCredential
 import works.merc.keryx.app.data.cloud.writeBodyToFile
 import kotlin.uuid.Uuid
@@ -340,7 +341,7 @@ internal fun propfindEtag(body: String): String? =
  *   matching or non-matching file lacking one is ignored, as is a non-matching one whatever it holds.
  *
  * - A matching file's [CloudFileEntry.serverAgeMillis] is [responseDate] minus its
- *   `getlastmodified` ([serverAgeMillis]); `null` when either is missing or unreadable.
+ *   `getlastmodified` ([ageByServerClock]); `null` when either is missing or unreadable.
  *
  * @param folderPath The listed folder's URL path (`/remote.php/dav/files/{userId}/Keryx`, under any
  *   path the server is installed at), percent-encoded or not.
@@ -352,6 +353,7 @@ internal fun propfindListing(
     folderPath: String,
     responseDate: String? = null,
 ): Result<List<CloudFileEntry>> {
+    val serverNow = parseServerTime(responseDate)
     val document = Ksoup.parse(html = body, parser = Parser.xmlParser())
     val listedFolder = normalizedHrefPath(folderPath)
     val entries = mutableListOf<CloudFileEntry>()
@@ -386,7 +388,7 @@ internal fun propfindListing(
         }
             ?: if (isKeryxSyncFileName(name)) return Result.Err(CloudStorageException("Missing size in listing")) else continue
         val modified = properties.firstOrNull { it.hasLocalName("getlastmodified") }?.text()
-        entries += CloudFileEntry(name, etag, size, serverAgeMillis(responseDate, modified))
+        entries += CloudFileEntry(name, etag, size, ageByServerClock(serverNow, modified))
     }
     return Result.Ok(entries)
 }

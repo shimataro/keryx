@@ -262,6 +262,7 @@ class DropboxStorage(
                 }
                 return@withToken mapError(response)
             }
+            val serverNow = response.serverNowMillis()
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed list_folder response"))
             val items = page["entries"] as? JsonArray
@@ -275,7 +276,7 @@ class DropboxStorage(
                     ?: return@withToken Result.Err(CloudStorageException("Missing rev in list_folder entry"))
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("Missing size in list_folder entry"))
-                val age = response.serverAgeOf(obj["server_modified"]?.jsonPrimitive?.contentOrNull)
+                val age = ageByServerClock(serverNow, obj["server_modified"]?.jsonPrimitive?.contentOrNull)
                 entries += CloudFileEntry(name, rev, size, age)
             }
             if (page["has_more"]?.jsonPrimitive?.booleanOrNull != true) break

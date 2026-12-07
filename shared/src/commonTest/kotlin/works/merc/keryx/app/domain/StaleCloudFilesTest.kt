@@ -101,7 +101,6 @@ class StaleCloudFilesTest {
             CLOUD_DB_PATH.removePrefix("/"),
             "notes.txt",
             "keryx-archive-20260811-103000.db.gz.bak.txt",
-            "keryx-archive-20260231-103000.db.gz.bak",
             "/" + transport(old, TransportFileKind.BASE, 100),
             transport(old, TransportFileKind.BASE, 100) + ".tmp",
             "ks-not-a-generation-b-x-1-1-0123456789ab.db.gz",

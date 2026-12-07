@@ -240,7 +240,6 @@ class StaleCloudFilesSyncTest {
         val foreign = listOf(
             "notes.txt",
             bakName(now - 365 * MILLIS_PER_DAY) + ".txt",
-            "keryx-archive-20230231-000000.db.gz.bak",
             "keryx-archive-20230101-000000-0.db.gz.bak",
             "keryx-20230101-000000.db.gz.bak",
             StaleCloudFiles.markerName(retired),

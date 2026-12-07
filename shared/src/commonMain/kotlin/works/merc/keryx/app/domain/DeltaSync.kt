@@ -198,7 +198,7 @@ internal class DeltaSync(
     private class Listing(
         val deltas: Map<TransportFileName, CloudFileEntry>,
         val bases: MutableMap<TransportFileName, CloudFileEntry>,
-        val doomed: List<String> = emptyList(),
+        val doomed: List<String>,
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
@@ -306,14 +306,7 @@ internal class DeltaSync(
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
                 val attemptGeneration = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation
-                var own = ownGeneration()
-                // Before either branch below points at this device's own generation: a retired one (its
-                // pointer replaced, perhaps since removed by hand) is never pointed at again, so this
-                // device starts a new generation instead, whose full send carries everything it holds.
-                if (own != null && (attemptGeneration == own || lastSeq() >= 1) && stale.isRetired(cloud, own).valueOrElse { return it }) {
-                    Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
-                    own = null
-                }
+                val own = ownGenerationUnlessRetired(cloud, attemptGeneration).valueOrElse { return it }
                 if (own != null && attemptGeneration == own) {
                     if (!resumeAttempt(cloud, own, bulkTransferAllowed).valueOrElse { return it }) {
                         return deferred("resuming a full send")
@@ -405,6 +398,25 @@ internal class DeltaSync(
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
         return Result.Ok(SyncOutcome.Completed)
+    }
+
+    /**
+     * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
+     * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired]), so the caller starts a new
+     * one whose full send carries everything this device holds. A retired generation (its pointer replaced,
+     * perhaps since removed by hand) is never made current again.
+     *
+     * The marker is looked up only once this device has sent into the generation: it names the generation of
+     * [attemptGeneration] (a full send under way), or [lastSeq] is at least 1 (the first delta or base is
+     * seq 1, so a device below it has sent nothing and its generation was never anyone's but its own to name).
+     * Anything earlier holds no files that a marker could be about, and the lookup would be a wasted request.
+     */
+    private suspend fun ownGenerationUnlessRetired(cloud: CloudStorage, attemptGeneration: String?): Result<String?> {
+        val own = ownGeneration() ?: return Result.Ok(null)
+        if (attemptGeneration != own && lastSeq() < 1) return Result.Ok(own)
+        if (!stale.isRetired(cloud, own).valueOrElse { return it }) return Result.Ok(own)
+        Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
+        return Result.Ok(null)
     }
 
     /**

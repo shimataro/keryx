@@ -6,6 +6,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.datetime.format.DateTimeComponents
 import kotlinx.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -22,11 +23,12 @@ import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudTransientException
 import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.CloudStorageException
-import works.merc.keryx.app.core.DateTimeParser
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
 import kotlin.random.Random
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 /**
@@ -57,18 +59,38 @@ class CloudFileMeta(val rev: String)
 data class CloudFileEntry(val name: String, val rev: String, val size: Long, val serverAgeMillis: Long? = null)
 
 /**
- * A listed file's age by the server's clock ([CloudFileEntry.serverAgeMillis]): [responseDate] (a
- * listing response's HTTP `Date` header) minus [modified] (the file's server-side modification time),
- * each parsed with [DateTimeParser.parseToEpochMillis]. `null` when either is missing or unreadable.
+ * A server timestamp as Unix millis: an HTTP `Date` or a WebDAV `getlastmodified` (RFC 1123, always with a
+ * comma), or an ISO 8601 instant (Dropbox, Google Drive, OneDrive). Strict — one parser per form, so a
+ * listing of many files throws nothing per entry. `null` when [raw] is missing or unreadable.
  */
-internal fun serverAgeMillis(responseDate: String?, modified: String?): Long? {
-    val now = DateTimeParser.parseToEpochMillis(responseDate) ?: return null
-    val then = DateTimeParser.parseToEpochMillis(modified) ?: return null
+@OptIn(ExperimentalTime::class)
+internal fun parseServerTime(raw: String?): Long? {
+    val s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return null
+    return try {
+        if (',' in s) {
+            DateTimeComponents.Formats.RFC_1123.parse(s).toInstantUsingOffset().toEpochMilliseconds()
+        } else {
+            Instant.parse(s).toEpochMilliseconds()
+        }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/**
+ * A listed file's age by the server's clock ([CloudFileEntry.serverAgeMillis]): [serverNowMillis] (the listing
+ * page's HTTP `Date`, parsed once per page with [parseServerTime]) minus [modified] (the file's server-side
+ * modification time). `null` when either is missing or unreadable.
+ */
+internal fun ageByServerClock(serverNowMillis: Long?, modified: String?): Long? {
+    val now = serverNowMillis ?: return null
+    val then = parseServerTime(modified) ?: return null
     return now - then
 }
 
-/** [serverAgeMillis] with this listing response's HTTP `Date` header. */
-internal fun HttpResponse.serverAgeOf(modified: String?): Long? = serverAgeMillis(headers[HttpHeaders.Date], modified)
+/** This listing response's HTTP `Date` header (the server's current time), parsed once for the whole page. */
+internal fun HttpResponse.serverNowMillis(): Long? = parseServerTime(headers[HttpHeaders.Date])
 
 /**
  * Executes [block] with an access token and maps authentication or storage failures to [Result.Err].
