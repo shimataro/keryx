@@ -607,7 +607,12 @@ promise that nothing is deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
   it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
-  go in one sync; the rest go in the next.
+  go in one sync; the rest go in the next. That re-read does not cover a pointer rewritten during the deletions that
+  follow it: no provider offers a delete conditional on another file's revision. This build never points again at a
+  generation whose marker is 30 days old — a device makes its own generation current again only with no pointer in
+  place, and a marker that old is long visible to the check ("Never pointed at again") — so only an earlier build, or a
+  pointer removed or rewritten by hand, can name such a generation in that window. The self-repair, or "Cloud sync: an
+  earlier build can make a retired generation current again" in [known-issues.md](known-issues.md), covers that case.
 - **Best effort.** A delete or a marker that fails is logged and left to a later sync; it never fails the sync or the
   reset.
 

@@ -280,6 +280,11 @@ internal class StaleGenerationCollector(
      * sync that got past folding, and like folding only while [compactionAllowed]. The pointer is read
      * again first: if it is no longer [pointerRev], the revision this sync worked with, nothing is
      * deleted this time. Best effort: a failure is logged, and a later sync tries again.
+     *
+     * The re-read does not cover a pointer rewritten during the deletions: no provider offers a delete conditional
+     * on another file's revision. This build never points again at a generation whose marker is 30 days old (it
+     * re-creates a pointer only where none exists, and [isRetired] long sees so old a marker), so only an earlier
+     * build or a hand-made change can name one meanwhile — left to [DeltaSync]'s self-repair and `docs/known-issues.md`.
      */
     suspend fun collect(cloud: CloudStorage, doomed: List<String>, pointerRev: String?) {
         if (doomed.isEmpty() || !compactionAllowed()) return
