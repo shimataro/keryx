@@ -23,6 +23,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.cloudBackupPath
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -779,6 +781,62 @@ class StaleCloudFilesSyncTest {
         val (a, g1, _) = pointerGoneWithOwnGeneration(control = true)
         assertEquals(g1, generationOf(a.cloud as FakeCloudStorage), "the control: an unmarked generation is pointed at again")
         assertEquals(g1, a.generation())
+    }
+
+    /**
+     * Google Drive is name-addressed: a pointer create that does not see the existing pointer makes a
+     * second one. Here a loses the creation race to b and marks its generation retired, but its retry
+     * reads neither b's pointer nor the marker (listing lag), so it points at its own, retired generation
+     * again — and Drive makes a second pointer. Thirty days later nothing is deleted while the listing
+     * shows both pointers, since the retired generation is the one the second names; once only one is
+     * listed the files go.
+     */
+    @Test
+    fun nothingIsDeletedWhileTwoPointersAreListed() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var lostMarker = false
+        var pointerHidden = false
+        var markerHidden = false
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) lostMarker = true
+        })
+        val b = device("b", cloud)
+        cloud.metadataHook = { path ->
+            // After a lost the creation: its next read of the pointer, and of the marker, miss once.
+            if (path == SYNC_POINTER_PATH && lostMarker && !pointerHidden) {
+                pointerHidden = true
+                cloud.queueMetadata(Result.Ok(null))
+            }
+            if (path.endsWith(markerSuffix) && !markerHidden) {
+                markerHidden = true
+                cloud.queueMetadata(Result.Ok(null))
+                cloud.queueCreate(Result.Ok(CloudFileMeta("duplicate-pointer")))
+            }
+        }
+        a.db.insertFeed("fa", now = 1)
+        b.db.insertFeed("fb", now = 2)
+        inside = { b.syncOk() }
+        a.syncOk()
+        cloud.metadataHook = null
+        val gb = generationOf(cloud)
+        val lost = (cloud.transportNames().map { it.generation }.toSet() - gb).single()
+        assertTrue(pointerHidden && markerHidden, "the listing lag was forced")
+        assertEquals(lost, a.generation(), "a pointed at its own retired generation again")
+        val lostFiles = transportsOf(cloud, lost)
+        assertTrue(lostFiles.isNotEmpty())
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        val real = (cloud.list("") as Result.Ok).value
+        val pointer = real.single { "/" + it.name == SYNC_POINTER_PATH }
+        cloud.queueList(Result.Ok(real + CloudFileEntry(pointer.name, "duplicate-pointer", pointer.size, pointer.serverAgeMillis)))
+        b.syncOk()
+        assertEquals(emptyList(), staleDeletes, "two pointers are listed")
+        assertTrue(cloud.names().containsAll(lostFiles))
+
+        b.syncOk()
+        assertEquals(lostFiles.sorted(), staleDeletes.sorted(), "one pointer is listed again")
     }
 
     @Test

@@ -4,6 +4,7 @@ import works.merc.keryx.app.core.CloudBackupForm
 import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
 import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.cloudBackupName
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 
@@ -25,6 +26,11 @@ internal fun cloudPathOf(name: String): String = "/$name"
  * - an archive of this version's form (`keryx-archive-…`, [CloudBackupForm.CURRENT]) once it is itself
  *   that old by the server's clock.
  *
+ * Nothing is deleted while the listing shows two pointers of different revisions ([hasDuplicatePointer]):
+ * Google Drive, being name-addressed, can create a second `keryx-sync.json` when a create does not see the
+ * first, and which of them a device reads is not defined — so a generation a retired marker names may still
+ * be the one the other pointer names. The files stay until a later sync lists one pointer.
+ *
  * Nothing else is touched: an unmarked generation (one still being created, or left by an earlier
  * version, which promised to keep it), an archive of the earlier form, the marker itself, the pointer,
  * the stub, the current generation and anything that is not ours. A file whose server-side age is
@@ -32,6 +38,7 @@ internal fun cloudPathOf(name: String): String = "/$name"
  */
 object StaleCloudFiles {
     private const val MARKER_PREFIX = "ks-"
+    private val POINTER_NAME = SYNC_POINTER_PATH.removePrefix("/")
 
     /** The listed name of [generation]'s retirement marker. */
     fun markerName(generation: String): String {
@@ -58,6 +65,7 @@ object StaleCloudFiles {
         currentGeneration: String,
         limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
     ): List<String> {
+        if (hasDuplicatePointer(entries)) return emptyList()
         // Drive may list two markers of one generation: the older one (the larger age) dates the retirement.
         val markerAges = mutableMapOf<String, Long>()
         for (entry in entries) {
@@ -81,6 +89,10 @@ object StaleCloudFiles {
             .take(limit)
             .toList()
     }
+
+    /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */
+    private fun hasDuplicatePointer(entries: List<CloudFileEntry>): Boolean =
+        entries.filter { it.name == POINTER_NAME }.mapTo(mutableSetOf()) { it.rev }.size > 1
 
     private fun isOld(serverAgeMillis: Long?): Boolean = serverAgeMillis != null && serverAgeMillis >= KS_STALE_GENERATION_GRACE_MS
 }

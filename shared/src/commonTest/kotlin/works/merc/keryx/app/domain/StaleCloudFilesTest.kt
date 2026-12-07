@@ -117,6 +117,24 @@ class StaleCloudFilesTest {
     }
 
     @Test
+    fun nothingIsDeletableWhileTwoPointersOfDifferentRevisionsAreListed() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val pointer = SYNC_POINTER_PATH.removePrefix("/")
+        val listed = entries(base, age = grace) + marker(old)
+        assertEquals(listOf(base), StaleCloudFiles.deletable(listed + CloudFileEntry(pointer, "p1", 1, 0), current), "one pointer")
+        assertEquals(
+            listOf(base),
+            StaleCloudFiles.deletable(listed + CloudFileEntry(pointer, "p1", 1, 0) + CloudFileEntry(pointer, "p1", 1, 0), current),
+            "the same pointer listed twice",
+        )
+        assertEquals(
+            emptyList(),
+            StaleCloudFiles.deletable(listed + CloudFileEntry(pointer, "p1", 1, 0) + CloudFileEntry(pointer, "p2", 1, 0), current),
+            "two pointers",
+        )
+    }
+
+    @Test
     fun theGracePeriodIsCountedByTheServerClock() {
         val base = transport(old, TransportFileKind.BASE, 100)
         assertEquals(listOf(base), StaleCloudFiles.deletable(entries(base, age = null) + marker(old, grace), current), "exactly the grace period")

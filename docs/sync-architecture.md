@@ -518,6 +518,9 @@ promise that nothing is deleted.
   this sync read from the pointer, and an archive named `keryx-archive-YYYYMMDD-HHMMSS(-N).db.gz.bak`. The marker
   itself, the pointer, the `keryx.db.gz` stub, the current generation, a generation without a marker, an archive in
   the earlier form and anything else (a user's own file in Nextcloud's folder) are never touched.
+  Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
+  create a second pointer (see "What can be lost" in [known-issues.md](known-issues.md)), and the generation a marker
+  names may be the one it names. The files stay until a later sync lists one pointer.
 - **The cloud storage's clock.** Age is the listing response's `Date` header minus the file's server-side
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its marker is 30 days old (the older one, should

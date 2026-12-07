@@ -605,11 +605,13 @@ the content, so two files with one name are the same file.
 
 - **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
   losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
-  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way. One case of this window can lose data: a first
-  device that lost the pointer's creation marks its own generation retired ("Stale Generations and Archives" in
-  [sync-architecture.md](sync-architecture.md)) and syncs again at once; if Drive's lookup still shows neither the
-  winner's pointer nor that marker, the device creates a second pointer for its own generation, and 30 days later
-  that generation's files can be deleted while that pointer names it.
+  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+  - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
+    generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
+    again at once; if Drive's lookup still shows neither the winner's pointer nor that marker, the device creates
+    a second pointer for its own generation. No data is lost: while the listing shows two pointers of different
+    revisions a sync deletes no stale file, so the retired generation's files only stay, for as long as the
+    duplicate pointer does.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
