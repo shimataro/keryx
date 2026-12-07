@@ -311,7 +311,16 @@ Project-wide, this is on top of the three Android instrumented suites above:
     before; a file kept while either clock says it is younger; the current generation, the pointer, the stub and
     foreign names never deleted; nothing deleted when the pointer's revision changes during the sync (forced through
     `metadataHook`), while folding is not allowed, or by a sync that fails before its end; a failed delete not failing
-    the sync; and no extra request when there is nothing to delete.
+    the sync; and no extra request when there is nothing to delete. Also: a `-N` `.bak` deleted like any other; a
+    generation listed while a reset was creating it (forced from `AFTER_SEND_UPLOAD`) losing its sightings once
+    current, and waiting afresh once another reset moves the pointer on (a reset only ever names a fresh generation);
+    a disconnect clearing the sightings, so a file seen 29 days before it is kept a day after reconnecting; a rejoin
+    after another device's reset keeping the sightings already recorded; a sighting recorded while folding is not
+    allowed; nothing deleted by a sync deferred for the network before a base download or a full send, or when the
+    pointer's re-read fails or finds it gone (forced through `metadataHook`); a device left 30 days in a generation
+    since deleted rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and
+    two devices deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still
+    listed deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding

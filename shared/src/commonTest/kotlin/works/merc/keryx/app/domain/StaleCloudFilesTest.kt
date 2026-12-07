@@ -51,6 +51,17 @@ class StaleCloudFilesTest {
     }
 
     @Test
+    fun aBackupWithATakenNameSuffixIsACandidate() {
+        // 2026-08-11T10:30:00Z, the second name taken that second (`LegacyCloudFile.backup`).
+        val suffixed = "keryx-20260811-103000-1.db.gz.bak"
+        val result = StaleCloudFiles.candidates(entries(suffixed, bak(1_786_444_200_000L)), current)
+        assertEquals(
+            listOf(StaleCloudFile(suffixed, 1_786_444_200_000L), StaleCloudFile(bak(1_786_444_200_000L), 1_786_444_200_000L)),
+            result,
+        )
+    }
+
+    @Test
     fun theCurrentGenerationIsNeverACandidate() {
         val names = arrayOf(
             transport(current, TransportFileKind.BASE, 100),
