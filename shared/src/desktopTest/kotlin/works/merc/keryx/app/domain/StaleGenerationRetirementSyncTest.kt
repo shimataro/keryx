@@ -16,6 +16,7 @@ import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.insertFeed
@@ -547,5 +548,123 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         b.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))
         assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+
+    /** Whether [name] is the fixed-form marker a generation that lost the pointer write gets. */
+    private fun isLostMarker(name: String): Boolean =
+        StaleCloudFiles.markerGeneration(name)?.let { name == StaleCloudFiles.markerName(it) } == true
+
+    /**
+     * A first device loses the pointer's creation to b (forced from a's [SyncHookPoint.AFTER_SEND_UPLOAD]) and
+     * its marker write fails. The lost generation stays recorded, so when the pointer then looks absent (removed
+     * here, as Drive's lag could hide it) a does not point at that generation again but starts a fresh one; the
+     * next sync whose marker write works places the marker and drops the record.
+     */
+    @Test
+    fun aFirstDevicesFailedLostMarkerIsRetriedAndItsGenerationNeverPointedAt() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var failLostMarker = true
+        var hidePointer = true
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && isLostMarker(name) && failLostMarker) {
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+                if (hidePointer) {
+                    hidePointer = false
+                    cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+                }
+            }
+        })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        b.db.insertFeed("fb", now = 2)
+        val created = mutableListOf<String>()
+        inside = { created += a.generation(); b.syncOk() }
+
+        a.syncOk()
+        val lost = created.single()
+        assertTrue(markersIn(cloud).isEmpty(), "every marker write failed: ${cloud.names()}")
+        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "the lost generation is recorded")
+        assertNotEquals(lost, a.generation(), "a did not point at the generation it lost again")
+        assertNotEquals(lost, generationOf(cloud))
+
+        failLostMarker = false
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the marker is placed")
+        b.syncOk()
+        a.syncOk()
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * A reset loses its pointer write to b's reset (forced inside it) and the marker for the generation it
+     * created fails, during the reset and its follow-up sync. The record stays; the next sync places the marker.
+     */
+    @Test
+    fun aResetsFailedLostMarkerIsRetriedByTheNextSync() = runTest {
+        val cloud = FakeCloudStorage()
+        var duringReset: (suspend () -> Unit)? = null
+        var failLostMarker = true
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) duringReset?.let { duringReset = null; it() }
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && isLostMarker(name) && failLostMarker) {
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        val b = device("b", cloud)
+        a.syncOk()
+        b.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        var lost: String? = null
+        duringReset = {
+            lost = a.generation()
+            assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        }
+
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val gb = generationOf(cloud)
+        assertEquals(gb, a.generation())
+        assertEquals(checkNotNull(lost), a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, gb)), markersIn(cloud), "only b's marker")
+
+        failLostMarker = false
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, gb), StaleCloudFiles.markerName(lost!!)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    @Test
+    fun aDisconnectForgetsTheLostGenerationsRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && isLostMarker(name)) {
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        val b = device("b", cloud)
+        inside = { b.syncOk() }
+        a.syncOk()
+        assertTrue(a.state(SYNC_STATE_KS_RETIRE_LOST) != null)
+
+        a.repo.clearSyncFailureState()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    @Test
+    fun aMalformedLostGenerationsRecordIsDropped() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_LOST, "not-a-generation,")
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertTrue(markersIn(cloud).isEmpty())
     }
 }

@@ -248,7 +248,9 @@ sent: its number, name, outbox high-water mark, and whether it is the full send)
 revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
 time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's
-generation still to be marked retired — see "Stale Generations and Archives"), `ks_legacy_stub_rev`, `sync_index_pending` (present
+generation still to be marked retired — see "Stale Generations and Archives"), `ks_retire_lost` (comma-separated
+generations this device created and lost the pointer write for, whose marker is still to be placed — same section),
+`ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -283,7 +285,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
      marker ("Stale Generations and Archives").
    - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
    - A recorded `ks_retire_pending` is finished: its old generation is marked retired if the pointer names the
-     reset's new one, and the record is dropped otherwise ("Stale Generations and Archives").
+     reset's new one, and the record is dropped otherwise ("Stale Generations and Archives"). Every generation in
+     `ks_retire_lost` gets its marker tried again, and leaves the record once it is placed.
    - Its generation differs from `ks_generation` → rejoin ("Joining") — another device reset the cloud data.
    - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
@@ -512,7 +515,11 @@ promise that nothing is deleted.
     the marker is placed if the pointer names `<new>` (this reset won), and the record is dropped otherwise, as it is by
     a disconnect — either way the old generation only stays;
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
-    they just created, with `ks-<gen>-retired.json`: only they knew of it.
+    they just created, with `ks-<gen>-retired.json`: only they knew of it. The generation is added to
+    `ks_retire_lost` before the marker is tried and removed once it is placed; a marker that failed is tried again by
+    every sync's step 1 (no winner needs checking — nothing ever pointed at it), and while the generation is listed
+    there this device never points at it again, even when a pointer hidden by Google Drive's listing lag and the
+    missing marker would otherwise let it. A disconnect drops the record, which only leaves the generation unmarked.
 - **Never pointed at again.** In step 1's `Pointer.Absent` case, before a device points at its own generation again
   (resuming its first send or re-creating the pointer, "Sync Flow"), it looks for that generation's markers of either
   form (a listing of `ks-<gen>-`, since a reset's marker names a generation this device may not know); if there is one

@@ -374,6 +374,15 @@ const val SYNC_STATE_KS_BASES = "ks_bases"
 const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
 
 /**
+ * Generations this device created and then lost the pointer write for — a first device's creation, or a
+ * reset's replacement — whose retirement marker is not placed yet: comma-separated ids, added before the
+ * marker is tried and removed once it is placed. Every sync retries the marker for each one, and this device
+ * never points at a generation listed here again (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * clears it on a disconnect, which only leaves those generations unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
+
+/**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
  * index has caught up with it (`FtsManager.indexMissing()`), so an indexing failure after the commit is
  * retried by the next sync even when it has nothing to merge. No `ks_` prefix: the work belongs to the

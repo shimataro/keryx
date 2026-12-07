@@ -5,6 +5,7 @@ import kotlinx.coroutines.ensureActive
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.valueOrElse
@@ -125,6 +126,51 @@ internal class StaleGenerationCollector(
         completeRetirePending(cloud, old, new)
     }
 
+    // ---- A generation that lost the pointer write ----
+
+    /**
+     * Marks [generation], which this device created and then lost the pointer write for (a first device's
+     * creation, or a reset's replacement) — so nothing ever pointed at it. Recorded in
+     * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried and forgotten once it is placed: a failed marker
+     * is retried by the next sync's [recoverRetireLost], and meanwhile [isRecordedLost] keeps this device
+     * from pointing at the generation again even if the marker is not there to find.
+     */
+    suspend fun markLostGeneration(cloud: CloudStorage, generation: String) {
+        writeRetireLost(retireLost() + generation)
+        if (markRetiredBestEffort(cloud, generation)) writeRetireLost(retireLost() - generation)
+    }
+
+    /**
+     * Step 1 of a sync: retries the marker of every generation [markLostGeneration] left unmarked, and forgets
+     * each one placed. No winner needs checking: nothing ever pointed at such a generation. An entry that is
+     * not a generation id is dropped.
+     */
+    suspend fun recoverRetireLost(cloud: CloudStorage) {
+        val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull() ?: return
+        val pending = retireLost()
+        if (pending.joinToString(LOST_SEPARATOR) != raw) writeRetireLost(pending)
+        for (generation in pending) {
+            if (markRetiredBestEffort(cloud, generation)) writeRetireLost(retireLost() - generation)
+        }
+    }
+
+    /** Whether [generation] lost the pointer write here and its marker may not be placed yet ([markLostGeneration]). */
+    fun isRecordedLost(generation: String): Boolean = generation in retireLost()
+
+    private fun retireLost(): Set<String> =
+        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull()
+            ?.split(LOST_SEPARATOR)
+            ?.filterTo(linkedSetOf(), TransportFileName::isSyncId)
+            .orEmpty()
+
+    private fun writeRetireLost(generations: Set<String>) {
+        if (generations.isEmpty()) {
+            db.sync_stateQueries.delete(SYNC_STATE_KS_RETIRE_LOST)
+        } else {
+            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_LOST, generations.joinToString(LOST_SEPARATOR))
+        }
+    }
+
     // ---- Deleting ----
 
     /**
@@ -159,5 +205,6 @@ internal class StaleGenerationCollector(
     private companion object {
         const val TAG = "Sync"
         const val PENDING_SEPARATOR = "|"
+        const val LOST_SEPARATOR = ","
     }
 }

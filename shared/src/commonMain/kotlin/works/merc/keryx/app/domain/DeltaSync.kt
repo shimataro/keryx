@@ -296,6 +296,8 @@ internal class DeltaSync(
         val pointer = readPointer(cloud).valueOrElse { return it }
         // A reset's retirement left unmarked is marked only if its pointer is the one in place.
         stale.recoverRetirePending(cloud, (pointer as? Pointer.Present)?.generation)
+        // So is the marker of a generation this device lost the pointer write for.
+        stale.recoverRetireLost(cloud)
         when (pointer) {
             Pointer.Absent -> {
                 // No pointer but a pre-delta database ("Migration"): merge it first, so the full
@@ -331,7 +333,7 @@ internal class DeltaSync(
                         // and this device rejoins there. The base just sent is never pointed at, so
                         // its generation is retired.
                         is Result.Err -> return if (created.exception is SyncConflictException) {
-                            stale.markRetiredBestEffort(cloud, fresh)
+                            stale.markLostGeneration(cloud, fresh)
                             null
                         } else {
                             created
@@ -402,8 +404,9 @@ internal class DeltaSync(
 
     /**
      * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
-     * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired]), so the caller starts a new
-     * one whose full send carries everything this device holds. A retired generation (its pointer replaced,
+     * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired], or lost the pointer write
+     * here with its marker perhaps still unplaced, [StaleGenerationCollector.isRecordedLost]), so the caller
+     * starts a new one whose full send carries everything this device holds. A retired generation (its pointer replaced,
      * perhaps since removed by hand) is never made current again.
      *
      * The marker is looked up only once this device has sent into the generation: it names the generation of
@@ -414,7 +417,8 @@ internal class DeltaSync(
     private suspend fun ownGenerationUnlessRetired(cloud: CloudStorage, attemptGeneration: String?): Result<String?> {
         val own = ownGeneration() ?: return Result.Ok(null)
         if (attemptGeneration != own && lastSeq() < 1) return Result.Ok(own)
-        if (!stale.isRetired(cloud, own).valueOrElse { return it }) return Result.Ok(own)
+        // A generation this device lost the pointer write for is retired whether or not its marker got placed.
+        if (!stale.isRecordedLost(own) && !stale.isRetired(cloud, own).valueOrElse { return it }) return Result.Ok(own)
         Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
         return Result.Ok(null)
     }
@@ -467,7 +471,7 @@ internal class DeltaSync(
                 stale.clearRetirePending()
                 // The generation this reset created is never pointed at, as with a first device that
                 // lost the pointer's creation: mark it, so its base goes after the grace period.
-                stale.markRetiredBestEffort(cloud, generation)
+                stale.markLostGeneration(cloud, generation)
                 // Every transfer is allowed here, so the sync never stops before one.
                 when (val synced = sync(cloud)) {
                     is Result.Ok -> Result.Ok(Unit)

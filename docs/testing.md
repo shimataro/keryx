@@ -328,7 +328,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
     without a marker once the pointer names another generation; a reset over an unreadable pointer marking nothing;
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
     joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
-    30 days; at most 50 deletions per sync; files of unknown server-side age never deleted. Guards and costs carried
+    30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
+    `ks_retire_lost` until a later sync places it, the first device not pointing at its lost generation while it is
+    recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; at most 50 deletions per sync; files of unknown server-side age never deleted. Guards and costs carried
     over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
     `metadataHook`), while folding is not allowed, by a sync deferred for the network before a base download or a
     full send, or by a sync that fails before its end; a failed delete not failing the sync; no extra request when
