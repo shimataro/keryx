@@ -534,13 +534,15 @@ promise that nothing is deleted.
   it joins a fresh generation as a first device instead. Every other way to a pointer
   names a new id, so this build makes a generation with a marker current only through the gap between this check and
   the pointer's creation — a marker placed in between, since no provider can make the creation conditional on the
-  marker's absence — or Google Drive's duplicate pointer ("What can be lost" under "Google Drive: an upload can
-  overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md)). Either way the self-repair
+  marker's absence —, a marker placed just before the check that Google Drive's or OneDrive's listing lag still hides
+  from it, or Google Drive's duplicate pointer ("What can be lost" under "Google Drive: an upload can
+  overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md)). Each way the self-repair
   below replaces that generation as soon as a listing shows its marker — the creating device's own in the same sync,
-  or any later sync of this build. The marker exists 30 days before any file of its generation goes, and stays, so a
-  marker placed before the check is always found.
-- **Self-repair.** A pointer can still name a generation that must not be current: through the gap and Google
-  Drive's duplicate pointer above, or a device running an earlier build re-creating a removed pointer for its own
+  or any later sync of this build. No file of a generation goes before its marker is 30 days old, and the marker
+  stays, so by the time any file could go the marker is long past any listing lag: the lag can only delay the check's
+  answer, never let a generation whose files are already gone be made current unseen.
+- **Self-repair.** A pointer can still name a generation that must not be current: through the gap, the listing lag and
+  Google Drive's duplicate pointer above, or a device running an earlier build re-creating a removed pointer for its own
   retired generation. Its files may already be gone, and a receive waits for a base until a listing shows it, so the
   devices would wait for ever. So when step 2's listing shows a marker of either form for the generation the pointer
   names, or that generation is in this device's `ks_retire_lost`, the sync replaces it exactly as a reset does ("Joining,

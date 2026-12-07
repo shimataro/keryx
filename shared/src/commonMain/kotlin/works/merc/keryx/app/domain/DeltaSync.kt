@@ -457,11 +457,12 @@ internal class DeltaSync(
      * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
      * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired], or lost the pointer write
      * here with its marker perhaps still unplaced, [StaleGenerationCollector.isRecordedLost]), so the caller
-     * starts a new one whose full send carries everything this device holds. A generation retired before this check
-     * (its pointer replaced, perhaps since removed by hand) is not made current again; one whose marker lands between
-     * this check and [createPointer] can be, since no provider can make the creation conditional on the marker's
-     * absence — and is then replaced by the next listing that shows the marker, this sync's own included
-     * ([repairRetiredGeneration]).
+     * starts a new one whose full send carries everything this device holds. A generation whose marker the listing
+     * shows (its pointer replaced, perhaps since removed by hand) is not made current again. One can still be: its
+     * marker placed just before this check but hidden by Google Drive's or OneDrive's listing lag, or landing between
+     * this check and [createPointer], since no provider can make the creation conditional on the marker's absence. It
+     * is then replaced by the next listing that shows the marker, this sync's own included
+     * ([repairRetiredGeneration]); its files go only once the marker is 30 days old, long past any lag.
      *
      * The marker is looked up only once this device has sent into the generation: it names the generation of
      * [attemptGeneration] (a full send under way), or [lastSeq] is at least 1 (the first delta or base is
