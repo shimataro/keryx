@@ -28,8 +28,10 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  *
  * Nothing else is touched: an unmarked generation (one still being created, or left by an earlier
  * version, which promised to keep it), an archive of the earlier form, the marker itself, the pointer,
- * the stub, the current generation and anything that is not ours. A file whose server-side age is
- * unknown ([CloudFileEntry.serverAgeMillis] `null`) is not old enough.
+ * the stub, the current generation and anything that is not ours. Only a marker's or an archive's own
+ * server-side age counts ([CloudFileEntry.serverAgeMillis]): a retired generation's transport files go by
+ * its markers' age even when their own is unknown, while a marker or an archive of unknown age (`null`) is
+ * not old enough.
  */
 object StaleCloudFiles {
     private const val MARKER_PREFIX = "ks-"

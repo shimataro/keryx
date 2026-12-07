@@ -312,7 +312,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
   - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, which files are
     deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-retired.json`
-    beside an older one, and a marker of unknown age keeping its generation), an unknown age, the 50-file cap; `AgeByServerClockTest`
+    beside an older one, and a marker of unknown age keeping its generation), a transport file of unknown age still going
+    by its generation's marker while an archive of unknown age stays, the 50-file cap; `AgeByServerClockTest`
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest` and `StaleCloudFilesCapSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
@@ -333,7 +334,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
     `ks_retire_lost` until a later sync places it, the first device not pointing at its lost generation while it is
-    recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; at most 50 deletions per sync; files of unknown server-side age never deleted. Guards and costs carried
+    recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; at most 50 deletions per sync; nothing deleted from a listing that reports no server-side age at all (neither the
+    markers' nor the archives'). Guards and costs carried
     over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
     `metadataHook`), while folding is not allowed, by a sync deferred for the network before a base download or a
     full send, or by a sync that fails before its end; a failed delete not failing the sync; no extra request when

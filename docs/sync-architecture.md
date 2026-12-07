@@ -541,7 +541,9 @@ promise that nothing is deleted.
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that
   replaced it, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
-  one could be the newest —, an archive once it is. A file whose age cannot be read is not deleted.
+  one could be the newest —, an archive once it is. Only a marker's or an archive's own age counts: a generation's
+  transport files go by its markers' age, even when their own cannot be read, while a generation whose markers' age
+  cannot be read, and an archive whose own age cannot be read, are not deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
   it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
