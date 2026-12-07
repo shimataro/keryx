@@ -348,13 +348,15 @@ Project-wide, this is on top of the three Android instrumented suites above:
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
     `ks_retire_lost` until a later sync places it — so does a conflict on the marker's `create` with no marker there,
     on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
-    recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; a pointer
+    recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
+    pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
+    starting a fresh generation instead, the record kept until the sync after the device left it —, a disconnect dropping the record, and a malformed record dropped; a pointer
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
     generation whose base only the listing lag hides; two devices repairing at once (one's whole sync forced inside the
     other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
-    record; a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
+    record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
     marker placed after the check and before the pointer's creation (forced from `AFTER_POINTER_CREATE`) repaired in the
     same sync; a generation known to be retired only from `ks_retire_lost` repaired; the replaced generation kept until

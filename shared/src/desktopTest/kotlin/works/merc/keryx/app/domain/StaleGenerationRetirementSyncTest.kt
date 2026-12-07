@@ -21,6 +21,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.map
+import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.insertFeed
 
 /**
@@ -883,6 +884,68 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         a.syncOk()
         assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the marker is placed")
+        b.syncOk()
+        a.syncOk()
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * A first device loses the pointer's creation to b (forced from a's [SyncHookPoint.AFTER_SEND_UPLOAD]) and its
+     * marker is placed — but listed only after a lag, and a's retry does not see b's pointer either. a still holds the
+     * lost generation in `ks_retire_lost` (it has not left it), so it does not point at it again — a pointer create
+     * there would pass, as Drive's duplicate does — but starts a fresh generation. The first sync after a has left the
+     * lost generation forgets it, and a then joins b's.
+     */
+    @Test
+    fun aLostGenerationWhoseMarkerIsPlacedButNotListedYetIsNotPointedAtAgain() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var lagMarker = true
+        var pointerHidden = false
+        var duplicateQueued = false
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) {
+                inside?.let { inside = null; it() }
+                // A base sent after the missed pointer read: the pointer create that follows passes (Drive's duplicate).
+                if (pointerHidden && !duplicateQueued) {
+                    duplicateQueued = true
+                    cloud.queueCreate(Result.Ok(CloudFileMeta("duplicate-pointer")))
+                }
+            }
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && isLostMarker(name) && lagMarker) {
+                lagMarker = false
+                // The marker is placed, but the next listings do not show it yet.
+                cloud.listingDelay = { 10 }
+            }
+        })
+        val b = device("b", cloud)
+        cloud.metadataHook = { path ->
+            if (path == SYNC_POINTER_PATH && !lagMarker && !pointerHidden) {
+                pointerHidden = true
+                cloud.listingDelay = { 0 }
+                // The retry misses b's pointer.
+                cloud.queueMetadata(Result.Ok(null))
+            }
+        }
+        a.db.insertFeed("fa", now = 1)
+        b.db.insertFeed("fb", now = 2)
+        val created = mutableListOf<String>()
+        inside = { created += a.generation(); b.syncOk() }
+
+        a.syncOk()
+        cloud.metadataHook = null
+        val lost = created.single()
+        val gb = generationOf(cloud)
+        assertTrue(pointerHidden, "the lag was forced")
+        assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud), "the marker is placed")
+        assertNotEquals(lost, a.generation(), "a did not point at the generation it lost again")
+        assertNotEquals(gb, a.generation(), "but started a fresh one")
+        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "kept until a leaves the generation")
+
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once a has left it")
+        assertEquals(gb, a.generation(), "a joined b's generation")
         b.syncOk()
         a.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))

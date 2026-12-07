@@ -164,10 +164,11 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(StaleCloudFiles.markerName(g1, winner) in markers)
         assertFalse(StaleCloudFiles.markerName(g1, lost) in markers, "a's replacement never happened")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "kept until a sync after a left the lost generation")
 
         b.syncOk()
         a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten by a's next sync, in the winner's generation")
         b.syncOk()
         assertEquals(winner, generationOf(cloud), "no ping-pong")
         assertEquals(setOf("fa", "fb"), feedIds(a))

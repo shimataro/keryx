@@ -188,6 +188,7 @@ internal class DeltaSync(
         db = db,
         tempDir = tempDir,
         compactionAllowed = compactionAllowed,
+        ownGeneration = { ownGeneration() },
         testHook = { testHook },
     )
 
@@ -458,7 +459,8 @@ internal class DeltaSync(
     /**
      * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
      * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired], or lost the pointer write
-     * here with its marker perhaps still unplaced, [StaleGenerationCollector.isRecordedLost]), so the caller
+     * here, [StaleGenerationCollector.isRecordedLost] — recorded until this device leaves it, so neither an unplaced
+     * marker nor one the listing does not show yet lets it be pointed at again), so the caller
      * starts a new one whose full send carries everything this device holds. A generation whose marker the listing
      * shows (its pointer replaced, perhaps since removed by hand) is not made current again. One can still be: its
      * marker placed just before this check but hidden by Google Drive's or OneDrive's listing lag, or landing between

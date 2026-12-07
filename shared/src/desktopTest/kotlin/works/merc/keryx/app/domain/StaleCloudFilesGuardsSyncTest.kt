@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -372,11 +373,10 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * Google Drive is name-addressed: a pointer create that does not see the existing pointer makes a
      * second one. Here a loses the creation race to b and marks its generation retired, but its retry
-     * reads neither b's pointer nor the marker (listing lag), so it points at its own, retired generation
-     * again — and Drive makes a second pointer. The same lag hides the marker from that sync's own listing too, so
-     * it does not replace the generation (a later sync of a would). Thirty days later nothing is deleted while the
-     * listing shows both pointers, since the retired generation is the one the second names; once only one is
-     * listed the files go.
+     * does not read b's pointer (listing lag), so it creates a pointer of its own — and Drive makes a second one. a
+     * still holds the lost generation in `ks_retire_lost`, so that pointer names a fresh generation rather than the
+     * retired one. Thirty days later nothing is deleted while the listing shows both pointers, since a marker could
+     * name the generation the second pointer names; once only one is listed the retired generation's files go.
      */
     @Test
     fun nothingIsDeletedWhileTwoPointersAreListed() = runTest {
@@ -384,29 +384,24 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
         var inside: (suspend () -> Unit)? = null
         var lostMarker = false
         var pointerHidden = false
-        var markerHidden = false
+        var duplicateQueued = false
         val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) {
+                inside?.let { inside = null; it() }
+                // The retry's base is up: its pointer create does not see b's pointer and makes a second one.
+                if (pointerHidden && !duplicateQueued) {
+                    duplicateQueued = true
+                    cloud.queueCreate(Result.Ok(CloudFileMeta("duplicate-pointer")))
+                }
+            }
             if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) lostMarker = true
         })
         val b = device("b", cloud)
         cloud.metadataHook = { path ->
-            // After a lost the creation: its next read of the pointer, and its listing of the generation's
-            // markers, miss once.
+            // After a lost the creation: its next read of the pointer misses once.
             if (path == SYNC_POINTER_PATH && lostMarker && !pointerHidden) {
                 pointerHidden = true
                 cloud.queueMetadata(Result.Ok(null))
-                markerHidden = true
-                cloud.queueList(Result.Ok(emptyList()))
-                cloud.queueCreate(Result.Ok(CloudFileMeta("duplicate-pointer")))
-                // Step 2's listing, made right after: every file but the markers.
-                val serverNow = cloud.serverClock()
-                cloud.queueList(
-                    Result.Ok(
-                        cloud.files.filterKeys { StaleCloudFiles.markerGeneration(it) == null }
-                            .map { (name, f) -> CloudFileEntry(name, f.rev, f.bytes.size.toLong(), serverNow - f.modifiedAt) },
-                    ),
-                )
             }
         }
         a.db.insertFeed("fa", now = 1)
@@ -415,9 +410,10 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         cloud.metadataHook = null
         val gb = generationOf(cloud)
-        val lost = (cloud.transportNames().map { it.generation }.toSet() - gb).single()
-        assertTrue(pointerHidden && markerHidden, "the listing lag was forced")
-        assertEquals(lost, a.generation(), "a pointed at its own retired generation again")
+        assertTrue(pointerHidden && duplicateQueued, "the listing lag and the duplicate pointer were forced")
+        val lost = cloud.names().mapNotNull(StaleCloudFiles::markerGeneration).single()
+        assertNotEquals(lost, a.generation(), "a did not point at its own retired generation again")
+        assertNotEquals(gb, a.generation(), "a made a fresh generation, which the second pointer names")
         val lostFiles = transportsOf(cloud, lost)
         assertTrue(lostFiles.isNotEmpty())
 

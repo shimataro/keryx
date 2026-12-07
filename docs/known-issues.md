@@ -608,12 +608,13 @@ the content, so two files with one name are the same file.
   with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
-    again at once; if Drive's lookup still shows neither the winner's pointer nor that marker, the device creates
-    a second pointer for its own generation. No data is lost: while the listing shows two pointers of different
-    revisions a sync deletes no stale file, so the retired generation's files only stay, for as long as the
-    duplicate pointer does. A device of this build that reads the pointer naming the retired generation, and lists
-    its marker, replaces that generation ("Self-repair" under "Stale Generations and Archives"); a device reading the
-    other pointer is not affected.
+    again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
+    It keeps the lost generation recorded (`ks_retire_lost`) until it has left it, so that pointer names a fresh
+    generation, never the retired one, whether or not the marker is listed yet. No data is lost: while the listing
+    shows two pointers of different revisions a sync deletes no stale file, so the retired generation's files only
+    stay, for as long as the duplicate pointer does, and a device reading either pointer syncs into a generation that
+    is not retired. Should a pointer still name a retired generation (an earlier build), a device of this build that
+    lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
