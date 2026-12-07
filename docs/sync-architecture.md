@@ -96,11 +96,11 @@ encoded in its name rather than in a folder.
 /ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz     ← base: every synced row folded together (immutable)
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
-/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive of the pre-delta file (never pruned)
+/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive of the pre-delta file (deleted after 30 days)
 ```
 
 - `<gen>` is the current **generation**, named by the pointer. A cloud-data reset starts a new generation; files of
-  older generations are left in place as an archive and never read again.
+  older generations are never read again, and stay as an archive for 30 days (see "Stale Generations and Archives").
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
@@ -243,7 +243,8 @@ move from the same edges.
 sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
 revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_legacy_stub_rev`, `sync_index_pending` (present
+time — so it can tell what a base covers without downloading it), `ks_stale_seen` (when this device first listed each
+file of no current use, by its own clock — see "Stale Generations and Archives"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -281,7 +282,9 @@ Everything below runs under `SyncRepository`'s `mutex`.
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
      wrote a full database there, which is absorbed ("Migration").
-2. **List** `ks-<gen>-*` (`CloudStorage.list`, every page). A file carrying this device's own `<dev>` that it did not
+2. **List** the folder (`CloudStorage.list("")`, every page) — every provider lists the whole folder whatever the
+   prefix, so this costs no more than listing `ks-<gen>-*` — and take the current generation's `ks-<gen>-*` files from
+   it; the files of no current use it shows are recorded for step 6. A file carrying this device's own `<dev>` that it did not
    write — a `seq ≤ ks_last_seq` whose name is not in `sync_applied`, or a `seq > ks_last_seq` that is not the
    `ks_attempt` name — means the database was cloned (restored from a backup, or copied to another machine) and both
    copies are writing as the same device: this device rejoins under a new identity. A delta of its own that a known
@@ -293,10 +296,11 @@ Everything below runs under `SyncRepository`'s `mutex`.
 3. **Receive** (see "Receiving").
 4. **Send** (see "Sending").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
-6. Record `last_synced_at`.
+6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
+7. Record `last_synced_at`.
 
 An automatic sync on a network that allows deltas only stops before any bulk transfer these steps would start, and
-records nothing in step 6 (see "Network Gate" below).
+records nothing in step 7 (see "Network Gate" below).
 
 A sync with nothing to do costs three requests (two `metadata` calls and one listing page) and no payload. The
 `keryx.db.gz` watch goes away with the rest of the
@@ -475,6 +479,35 @@ extended, is read by the same rule: it implies no delta file of that number crea
 **Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
 thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
 
+### Stale Generations and Archives
+
+The files of a generation the pointer no longer names — left by a reset, or by a first device that lost the race to
+create the pointer — and the pre-delta `keryx-YYYYMMDD-HHMMSS(-N).db.gz.bak` archives are never read again. A sync
+deletes them once they are `KS_STALE_GENERATION_GRACE_MS` (30 days) old (`domain/StaleCloudFiles`); until then they
+stay recoverable by hand.
+
+- **What.** Only names matching a strict pattern: a transport file name of a generation other than the one this
+  sync read from the pointer, or an archive name. The pointer, the `keryx.db.gz` stub, the current generation and
+  anything else (a user's own file in Nextcloud's folder) are never touched.
+- **Old by both clocks.** A file goes only when the creation time in its name (the writer's clock) **and** the time
+  this device first listed it as not current (`ks_stale_seen`, its own clock) are both at least 30 days ago. The
+  second is what keeps a generation that is still being created (its base uploaded, the pointer not yet written), or
+  that a concurrent reset has just made current, from being taken for an old one when its writer's clock runs far
+  behind: a generation newly in the listing is kept for 30 days whatever its names say. A name stops being recorded
+  once it is gone from the listing or belongs to the generation now current, so a generation that becomes current
+  starts over should it stop being current again; a sighting dated in this device's future (its clock set back) is
+  moved to now, and an unreadable record counts as none. A disconnect clears the record (a `ks_*` key), which only
+  restarts the wait.
+- **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
+  and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
+  it is no longer `ks_pointer_rev`, another device may just have made one of these generations current, and nothing is
+  deleted this time.
+- **Best effort.** A delete that fails is logged and left to a later sync; it never fails the sync.
+
+Deleting runs without any lock between devices, so one race remains: a generation that this device has seen as not
+current for 30 days and that becomes current afterwards — see "Cloud sync: a generation made current after 30 days
+can have lost its files" in [known-issues.md](known-issues.md).
+
 ### Joining, Reset, Disconnect
 
 - **Joining** (connecting, switching provider, a generation change, a detected clone): issue a new `ks_device_id`
@@ -488,7 +521,8 @@ thresholds; deltas a base covers are not downloaded. That is at most about 1.25�
   generation on its next sync and rejoins; the base it sent is never pointed at.
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check. A revision mismatch (another device reset
-  first) aborts and re-reads the pointer. The old generation's files are left in place as an archive. Every other
+  first) aborts and re-reads the pointer. The old generation's files stay as an archive for 30 days (see "Stale
+  Generations and Archives"). Every other
   device sees the new generation and rejoins, sending its own full state — so data only another device held comes
   back, as it did when other devices merged the re-created file before. Once the pointer is replaced, a pre-delta
   `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data").
@@ -1601,10 +1635,11 @@ removed at v1.0.0.
 
 ## Resetting (Archiving) Cloud Data
 
-`SyncRepository.resetCloudData()` is the recovery path for cloud data the app cannot use. It deletes nothing: the
+`SyncRepository.resetCloudData()` is the recovery path for cloud data the app cannot use. It deletes nothing itself: the
 device joins a **new generation**, uploads its local full state as that generation's base, and replaces the pointer
 with a revision check (a mismatch — another device reset first — aborts and re-reads the pointer). The previous
-generation's files stay in place, unread, as the archive. Every other device sees the new generation on its next
+generation's files stay in place, unread, as the archive, until a sync deletes them 30 days later ("Stale Generations
+and Archives"). Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.
 
 Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
@@ -1620,7 +1655,7 @@ use (corrupt, a full database failing validation, one that cannot be read) stops
    in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
 
 Nothing in it is merged: a reset replaces the cloud data by this device's state, and the archive keeps the file
-recoverable by hand. Existing `.bak` archives and a valid stub are left alone. Each step is decided again from the
+recoverable by hand for 30 days. Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
 cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
 next reset finishes the job (archiving again under its own name); after the upload but before its revision is
 recorded, the next sync's legacy watch downloads the stub and records it.

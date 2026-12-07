@@ -153,7 +153,8 @@ It works differently from the three providers above, so here is what that means:
 - **What that app password can reach:** unlike the other providers' app-only folders, a Nextcloud app
   password can access **your whole Nextcloud account**. Keryx itself only ever reads and writes the
   `Keryx` folder in your files — the sync files, a temporary upload file it may leave there if an upload
-  is interrupted, and the archives a reset of the sync data leaves (see "Data retention & deletion"). You
+  is interrupted, and the archives a reset of the sync data leaves, which Keryx deletes after 30 days (see "Data
+  retention & deletion"). You
   can see and revoke the app password at any time in your server's Settings ▸ Security ▸ Devices &
   sessions; on Nextcloud 36 or later you can also limit it to file access there.
 - **What syncs, and what never syncs,** is the same as for the providers above.

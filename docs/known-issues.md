@@ -1534,39 +1534,36 @@ article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
 
-## Cloud sync: a reset leaves the previous data in the cloud for good
+## Cloud sync: a generation made current after 30 days can have lost its files
 
-**Status**: not fixed — deliberately deferred. Removing it needs a design decision (automatic or manual) and a
-change to the sync design, outside the scope of the reset itself.
+**Status**: not fixed — closing it needs a lock between devices, or a self-repair of a generation whose base is gone;
+both are a redesign beyond the deletion of stale generations that found it.
 
 ### Symptom
 
-Every reset (`SyncRepository.resetCloudData()`) starts a new generation and leaves the previous generation's files
-(`ks-<old gen>-*`) in the cloud, together with any `keryx-YYYYMMDD-HHMMSS.db.gz.bak` archive of a pre-delta
-`keryx.db.gz`. Nothing in the app ever deletes them, so each reset adds roughly a full copy of the synced data to
-the user's storage. The only way to remove them is by hand, in the cloud provider's own UI.
+A sync deletes the files of a generation the pointer does not name once they are 30 days old by the writer's clock
+and this device has seen the generation as not current for 30 days ("Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)). Should that generation become current afterwards, its base may
+already be gone. Devices then rejoin a generation with no base, and data only the device that made it current held
+never reaches them (that device believes it has sent it). It needs a generation to be made current long after its
+files were written:
 
-### Why they are kept
+- a device resetting the cloud data whose process stops for 30 days or more between uploading the new generation's
+  base and replacing the pointer (an iOS app suspended there, say), and that then replaces the pointer successfully;
+- a pointer deleted from outside the app, after which a device recreates it for its own old generation (the "no
+  pointer, own generation already sent into" branch of "Sync Flow").
 
-A reset is the recovery for cloud data the app cannot use, so it deletes nothing: the old files are the only copy
-of what the app could not read, and stay recoverable by hand (see "Resetting (Archiving) Cloud Data" in
-[sync-architecture.md](sync-architecture.md)). Once the pointer names the new generation they are never read again.
+### Why it is not closed
+
+Deleting and making a generation current are done by different devices with no lock between them, and no provider
+offers an operation spanning two files. Re-reading the pointer right before deleting (which the sync does) still
+leaves the gap between that read and the deletes, and a check by the device making the generation current, after its
+pointer write, leaves the same gap on its side. Both clocks must agree a file is old, so a writer's clock running
+behind alone never causes it.
 
 ### What a real fix would need
 
-Whichever approach is taken, it deletes only names matching the strict file patterns, of a generation other than
-the one the pointer names as read in the same run, and is best effort like step 0's sweep (`CloudStorage.delete`;
-a failed delete is logged and retried later, never failing a sync). "Not named by the pointer" alone is not "old":
-a generation can be one a first device is still creating (base uploaded, pointer not yet created), or one another
-device's concurrent reset has just made current after the pointer was read. Each file's `<createdAt>` gives the age
-to judge by, through a grace period long enough to cover both — subject to the writer's clock (see "Delta sync
-measures a delta's age by the clock of the device that wrote it" above).
-
-- **Automatic:** after a successful sync, delete the files of other generations older than the grace period (e.g.
-  30 days). `.bak` archives are either kept for manual recovery or deleted after the same period by their name's
-  timestamp. The reset confirmation then says when the old data goes.
-- **Manual:** a "Delete old sync data" action in the Cloud Sync settings tab that asks first (it loses data —
-  "Least surprise" in [external-spec.md](external-spec.md) §9), with the same deletion rules and grace period. The
-  reset confirmation then points to it.
-
-Which one to take is decided with the user when this is implemented.
+A generation whose base has gone missing would have to repair itself: for example the pointer names the generation's
+first base, and a device that finds the pointer's generation without it (or that finds its own committed files gone)
+takes a new sync identity and makes a full send — keeping every guarantee of "Sync Flow" and "Bases and Garbage
+Collection".
