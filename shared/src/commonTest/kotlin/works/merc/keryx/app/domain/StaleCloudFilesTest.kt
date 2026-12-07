@@ -9,7 +9,9 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** The pure rules behind deleting cloud files of no current use ("Stale Generations and Archives"). */
 class StaleCloudFilesTest {
@@ -52,6 +54,22 @@ class StaleCloudFilesTest {
     /** The marker a reset that replaced [generation] by [replacedBy] places. */
     private fun resetMarker(generation: String, replacedBy: String, age: Long? = grace) =
         CloudFileEntry(StaleCloudFiles.markerName(generation, replacedBy), "m-$replacedBy", 0, age)
+
+    // ---- isRetiredIn ----
+
+    @Test
+    fun aGenerationIsRetiredInAListingThatShowsItsMarkerOfEitherForm() {
+        assertTrue(StaleCloudFiles.isRetiredIn(listOf(marker(old)), old), "the fixed form")
+        assertTrue(StaleCloudFiles.isRetiredIn(listOf(resetMarker(old, current)), old), "a reset's form")
+        assertTrue(StaleCloudFiles.isRetiredIn(entries(transport(old, TransportFileKind.BASE, 1)) + resetMarker(old, current, age = null), old), "whatever its age")
+    }
+
+    @Test
+    fun aGenerationIsNotRetiredByAnotherGenerationsMarkerOrWithoutOne() {
+        assertFalse(StaleCloudFiles.isRetiredIn(listOf(marker(older), resetMarker(older, old)), old), "markers of another generation, one naming it as the replacement")
+        assertFalse(StaleCloudFiles.isRetiredIn(entries(transport(old, TransportFileKind.BASE, 1), bak(0)) + pointer(), old), "no marker")
+        assertFalse(StaleCloudFiles.isRetiredIn(emptyList(), old), "an empty listing")
+    }
 
     // ---- marker names ----
 

@@ -611,7 +611,9 @@ the content, so two files with one name are the same file.
     again at once; if Drive's lookup still shows neither the winner's pointer nor that marker, the device creates
     a second pointer for its own generation. No data is lost: while the listing shows two pointers of different
     revisions a sync deletes no stale file, so the retired generation's files only stay, for as long as the
-    duplicate pointer does.
+    duplicate pointer does. A device of this build that reads the pointer naming the retired generation, and lists
+    its marker, replaces that generation ("Self-repair" under "Stale Generations and Archives"); a device reading the
+    other pointer is not affected.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
@@ -1542,70 +1544,36 @@ iOS version, remove the workaround and delete this entry.
 
 ## Cloud sync: an earlier build can make a retired generation current again
 
-**Status**: not fixed — the earlier-build case needs a device still running a build older than the retirement markers,
-and closes once every device syncing to the folder is updated; such a build cannot be changed after the fact. On Google Drive the duplicate-pointer case described under Symptom stays even then (see "Google Drive: an
-upload can overwrite another device's upload unnoticed").
+**Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
+generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)). What remains needs a device still running a build older than the
+markers, and closes once every device syncing to the folder is updated; such a build cannot be changed after the fact.
 
 ### Symptom
 
-A sync deletes the files of a generation that carries a retirement marker once the marker, and the pointer it read,
-are 30 days old ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). This build does not make a marked generation
-current again — except on Google Drive, where it too can create a pointer for its own retired generation while Drive's
-listing still hides both the other pointer and the marker, leaving two pointers (the pointer case in "What can be lost"
-under "Google Drive: an upload can overwrite another device's upload unnoticed"); while the listing shows two pointers
-no stale file is deleted, so that generation's files stay. It can also do so in the gap between its marker check and
-the pointer's creation (see "Cloud sync: a retired generation can be made current again between the marker check and the pointer's creation"). A build older than the markers does not look for them at
-all. If the pointer is deleted from outside the
-app, such a device whose own generation was retired recreates the pointer for it (the "no pointer, own generation
-already sent into" branch of "Sync Flow"). Once that generation's base has been deleted, devices rejoin a generation
-with no base, and data only that device held never reaches them (it believes it has sent it).
+A build older than the retirement markers does not look for them. If the pointer is deleted from outside the app, such
+a device whose own generation was retired recreates the pointer for it (the "no pointer, own generation already sent
+into" branch of "Sync Flow"). A sync deletes a marked generation's files once the marker and the pointer it read are 30
+days old, so that generation's base may be gone: devices that join it wait for a base that never appears, and data only
+that device held does not reach them (it believes it has sent it).
+
+The next sync of a device running this build lists the generation's marker, which is never deleted, and replaces the
+generation as a reset does; every device, the earlier build's included, then rejoins the new generation with a full
+send, and that data comes back. The state lasts only while:
+
+- no device running this build syncs after the pointer was re-created (every device syncing to the folder runs an
+  earlier build, say); or
+- the marker too was deleted from outside the app, so nothing tells a sync that the generation was retired.
 
 ### Why it is not closed
 
-The check lives in the device that makes a generation current, and a device running an earlier build has none; no
-provider lets the cloud refuse its pointer write. It needs both an earlier build that stayed on the old generation for
-30 days and a pointer deleted from outside the app.
+The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair needs a
+device of this build to sync and to see the marker. Either remaining case also needs the earlier build to have stayed
+on the old generation for 30 days and a pointer deleted from outside the app.
 
 ### What a real fix would need
 
-Updating that device. Within this build, only a self-repair of a generation whose base has gone missing would cover
-it: for example the pointer names the generation's first base, and a device that finds the pointer's generation
-without it takes a new sync identity and makes a full send.
-
-## Cloud sync: a retired generation can be made current again between the marker check and the pointer's creation
-
-**Status**: not fixed — no provider offers a write that creates the pointer only while another file (the retirement
-marker) is absent, so the gap between the check and the write cannot be closed within this build's pointer format.
-Nothing is lost when it happens; see "Consequence".
-
-### Symptom
-
-With no pointer in the cloud, a device that has already sent into its own generation looks for that generation's
-retirement markers and, finding none, creates the pointer for it (step 1 of "Sync Flow" and "Never pointed at again"
-under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). If the generation is retired
-after that check and before the creation lands — another device's reset replaced it and its marker write is still on
-its way (or is being retried by that device's next sync), with the pointer gone again by hand or hidden by Google
-Drive's listing lag — the device makes the retired generation current again, with its marker in place or about to be.
-
-### Consequence
-
-No data is lost. The pointer's own generation is never deleted, so its files stay for as long as it is current. A
-later reset that replaces it writes the pointer, and a retired generation's files go only once the pointer a sync read
-is 30 days old as well as its newest marker, so the generation stays for 30 days from that later reset like any other —
-even while that reset's own marker (`ks-<gen>-<new>-retired.json`) has not arrived or never does, when the only marker
-listed is the older one, possibly past 30 days already. The devices that had joined
-the reset's generation see the pointer name another generation and rejoin it with a full send.
-
-### Why it is not closed
-
-The check runs before the write, and the providers' conditional writes test only the pointer itself (its absence for
-a `create`, its revision for a replacement), never another file. Checking again after the pointer is created still
-leaves a gap, since the other device's marker write can land later still. This is a different cause from "Cloud sync:
-an earlier build can make a retired generation current again", where the device does not check at all.
-
-### What a real fix would need
-
-A provider-side write conditional on another file's absence, which none of the four offers; or a change to the pointer
-format so the pointer itself carries whether a generation is retired — for example a pointer that names, with the
-current generation, the generations it replaced — so that pointing at a retired generation becomes a revision-checked
-write on the one file that decides it. Either is a change to the sync algorithm (constraint #5), outside this build.
+Updating that device. A deleted marker could only be covered by a repair that recognizes a generation whose base has
+gone missing — for example the pointer names the generation's first base, and a device that finds the pointer's
+generation without it replaces the generation. That is a change to the pointer format: with today's pointer, a base
+missing from a listing cannot be told apart from Google Drive's and OneDrive's listing lag.

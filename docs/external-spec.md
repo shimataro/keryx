@@ -49,7 +49,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   deltas are periodically folded into a full copy, which a newly connected device starts from. A sync with
   nothing to send or receive transfers no data. The file layout, OAuth details, token storage, and merge behavior
   are described in [sync-architecture.md](sync-architecture.md).
-- Resetting the cloud sync data, or migrating an earlier-format sync file, keeps the previous data in the cloud
+- Resetting the cloud sync data, migrating an earlier-format sync file, or a sync replacing sync data that should no
+  longer be in use (which an earlier version can leave current), keeps the previous data in the cloud
   storage for about 30 days, recoverable by hand, and then deletes it automatically when a device next syncs with that
   storage. It stays, to be removed by hand, if no device syncs there any more (every device disconnected, say) or a
   reset could not tell which earlier data it replaced (its sync pointer was unreadable); what a reset or migration made

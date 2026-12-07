@@ -69,7 +69,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     /**
      * A retired generation made current again with its marker left in place (here the pointer is rewritten in the
      * fake cloud, as an earlier build or a hand edit could) and then replaced by a later reset stays for 30 days
-     * from that later reset — its own marker dates it, not the first reset's.
+     * from that later reset — its own marker dates it, not the first reset's. The reset comes before a syncs: a
+     * sync would itself replace the retired generation (see [RetiredGenerationRepairSyncTest]).
      */
     @Test
     fun aGenerationRetiredAgainByALaterResetStaysThirtyDaysFromThatReset() = runTest {
@@ -87,8 +88,6 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         // g1 made current again, its marker left in place.
         now = firstReset + 20 * MILLIS_PER_DAY
         cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g1).encodeToByteArray())
-        a.syncOk()
-        assertEquals(g1, a.generation(), "a rejoined g1")
 
         now = firstReset + 25 * MILLIS_PER_DAY
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
@@ -113,9 +112,10 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
 
     /**
-     * Retires g1 by a reset to g2, makes g1 current again on [a] with that marker left in place (the pointer
-     * rewritten in the fake cloud, as an earlier build or Google Drive's duplicate pointer could) until the marker
-     * is past the grace period, and returns g1 and its files. [a] is the device the caller resets next.
+     * Retires g1 by a reset to g2, makes g1 current again with that marker left in place (the pointer rewritten in
+     * the fake cloud, as an earlier build or Google Drive's duplicate pointer could) until the marker is past the
+     * grace period, and returns g1 and its files. [a] is the device the caller resets next, before any sync — a sync
+     * would itself replace the retired generation (see [RetiredGenerationRepairSyncTest]).
      */
     private suspend fun TestScope.generationMadeCurrentAgainPastItsMarkersGrace(
         cloud: FakeCloudStorage,
@@ -132,8 +132,6 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         now = firstReset + 40 * MILLIS_PER_DAY
         cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g1).encodeToByteArray())
-        a.syncOk()
-        assertEquals(g1, a.generation(), "a rejoined g1")
         val g1Files = transportsOf(cloud, g1)
         assertTrue(g1Files.isNotEmpty())
         now += MILLIS_PER_DAY

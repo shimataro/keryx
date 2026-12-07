@@ -23,13 +23,14 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  *   that old by the server's clock.
  *
  * Why the pointer's own age counts too: the pointer is written only when a generation becomes current (a
- * first device's creation, a reset's replacement, a re-creation where none exists), so every generation it
+ * first device's creation, a reset's or a self-repair's replacement, a re-creation where none exists), so every generation it
  * does not name stopped being current at the latest when the pointer was last written. A reset places its
  * marker only after its pointer write, best effort, and the record that finishes a failed one is on the
  * resetting device alone — so for a while, possibly for good, every other device lists the new pointer with
  * only the replaced generation's **older** markers. If that generation had been made current again after an
- * earlier retirement (an earlier build, Google Drive's duplicate pointer, the gap between the marker check and
- * the pointer's creation — `docs/known-issues.md`), such a marker can already be past the grace period, and
+ * earlier retirement (an earlier build, Google Drive's duplicate pointer, the gap after checking for the marker and
+ * before creating the pointer — and then replaced by a reset, or by a sync's self-repair of a pointer naming a retired
+ * generation, see [DeltaSync]), such a marker can already be past the grace period, and
  * dating the retirement by it would delete the files at once, breaking the reset's promise of 30 days. The
  * pointer's age bounds the retirement from below whether or not the reset's own marker has arrived.
  *
@@ -75,6 +76,14 @@ object StaleCloudFiles {
      * other name. Ids are fixed-length UUIDs, so the separating `-` is never confused with one inside an id.
      */
     fun markerGeneration(name: String): String? = SyncFileNames.markerGeneration(name)
+
+    /**
+     * Whether [entries] (a listing) shows a retirement marker of either form ([markerName]) for [generation]. A
+     * marker is positive evidence: a listing that lags can miss one (the answer is then `false` until a later
+     * listing shows it) but never shows one that is not there, so a `true` is never a listing artefact.
+     */
+    fun isRetiredIn(entries: List<CloudFileEntry>, generation: String): Boolean =
+        entries.any { markerGeneration(it.name) == generation }
 
     /**
      * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named

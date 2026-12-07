@@ -44,7 +44,6 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
         val retired = ids()
         val stale = cloud.plantNamed(retired, createdAt = now - 365 * MILLIS_PER_DAY)
         cloud.plantMarker(retired)
-        cloud.plantMarker(current)
         cloud.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.stub())
         val foreign = listOf(
             "notes.txt",
@@ -52,7 +51,6 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
             "keryx-archive-20230101-000000-0.db.gz.bak",
             "keryx-20230101-000000.db.gz.bak",
             StaleCloudFiles.markerName(retired),
-            StaleCloudFiles.markerName(current),
         )
         foreign.forEach { cloud.put(it, byteArrayOf(9)) }
         a.syncOk()
@@ -375,8 +373,9 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
      * Google Drive is name-addressed: a pointer create that does not see the existing pointer makes a
      * second one. Here a loses the creation race to b and marks its generation retired, but its retry
      * reads neither b's pointer nor the marker (listing lag), so it points at its own, retired generation
-     * again — and Drive makes a second pointer. Thirty days later nothing is deleted while the listing
-     * shows both pointers, since the retired generation is the one the second names; once only one is
+     * again — and Drive makes a second pointer. The same lag hides the marker from that sync's own listing too, so
+     * it does not replace the generation (a later sync of a would). Thirty days later nothing is deleted while the
+     * listing shows both pointers, since the retired generation is the one the second names; once only one is
      * listed the files go.
      */
     @Test
@@ -400,6 +399,14 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
                 markerHidden = true
                 cloud.queueList(Result.Ok(emptyList()))
                 cloud.queueCreate(Result.Ok(CloudFileMeta("duplicate-pointer")))
+                // Step 2's listing, made right after: every file but the markers.
+                val serverNow = cloud.serverClock()
+                cloud.queueList(
+                    Result.Ok(
+                        cloud.files.filterKeys { StaleCloudFiles.markerGeneration(it) == null }
+                            .map { (name, f) -> CloudFileEntry(name, f.rev, f.bytes.size.toLong(), serverNow - f.modifiedAt) },
+                    ),
+                )
             }
         }
         a.db.insertFeed("fa", now = 1)

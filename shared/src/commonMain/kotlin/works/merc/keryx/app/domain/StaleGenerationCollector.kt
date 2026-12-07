@@ -28,9 +28,9 @@ import works.merc.keryx.app.platform.FileIO
  * second write of the same name is merely "already there", and a device that finds one before pointing at its
  * own generation again ([isRetired]) never does — the files go only once the newest marker is 30 days old, by
  * which time it has long been visible. A marker placed after that check but before the pointer's creation lands is
- * not seen: no provider can make the creation conditional on another file's absence, so that gap stays open
- * ("Cloud sync: a retired generation can be made current again between the marker check and the pointer's
- * creation" in `docs/known-issues.md`; nothing is lost, see there).
+ * not seen: no provider can make the creation conditional on another file's absence. The pointer then names a
+ * retired generation, which the next listing that shows the marker — this device's own in the same sync, or any
+ * later sync of this build — repairs by replacing the generation as a reset does ([DeltaSync]'s self-repair).
  */
 internal class StaleGenerationCollector(
     private val db: KeryxDatabase,
@@ -105,7 +105,7 @@ internal class StaleGenerationCollector(
             Log.error(TAG, "Sync: checking whether generation $generation is retired failed: ${it.exception.message}")
             return it
         }
-        return Result.Ok(listed.any { StaleCloudFiles.markerGeneration(it.name) == generation })
+        return Result.Ok(StaleCloudFiles.isRetiredIn(listed, generation))
     }
 
     // ---- A reset's retirement ----

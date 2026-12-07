@@ -310,7 +310,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     not imply; folding skipped when the network does not allow it; a device away longer than the grace period
     fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
-  - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, which files are
+  - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, whether a listing
+    shows a generation's marker (`isRetiredIn`: either form, whatever its age, never another generation's), which files are
     deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-retired.json`
     beside an older one, and a marker of unknown age keeping its generation), a transport file of unknown age still going
     by its generation's marker while an archive of unknown age stays, a retired generation also waiting for the pointer
@@ -319,7 +320,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
     archive goes by its own age whatever the pointer, the 50-file cap; `AgeByServerClockTest`
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
-    body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest` and `StaleCloudFilesCapSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
+    body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest`, `StaleCloudFilesCapSyncTest` and `RetiredGenerationRepairSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
     the server's clock): a reset placing `ks-<old>-<new>-retired.json`, the retired generation going exactly 30 days after
     its marker and a `keryx-archive-…` archive (`-N` included) 30 days after it was written, by the server's clock and
     not a millisecond before, while the devices' clocks jumping ahead deletes nothing; a generation being created
@@ -327,7 +328,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
     with its clock 60 days ahead; an unmarked generation (an earlier version's reset) and a `keryx-…` archive of the
     earlier form kept for years; the current generation, the pointer, the stub, the markers and foreign names never
     deleted; a generation made current again with its marker left (the pointer rewritten in the fake) and replaced by a
-    later reset staying 30 days from that reset — also when that reset's own marker never arrives (its write failed
+    later reset — made before any sync, which would replace the generation itself — staying 30 days from that reset — also when that reset's own marker never arrives (its write failed
     from `BEFORE_RETIRED_MARKER` and the resetting device not syncing again), with another device keeping the
     generation until exactly 30 days after the reset's pointer write and deleting it then, and when another device
     syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
@@ -341,7 +342,19 @@ Project-wide, this is on top of the three Android instrumented suites above:
     joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
     `ks_retire_lost` until a later sync places it, the first device not pointing at its lost generation while it is
-    recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; at most 50 deletions per sync; nothing deleted from a listing that reports no server-side age at all (neither the
+    recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; a pointer
+    naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
+    generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
+    full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
+    generation whose base only the listing lag hides; two devices repairing at once (one's whole sync forced inside the
+    other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
+    record; a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
+    repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
+    marker placed after the check and before the pointer's creation (forced from `AFTER_POINTER_CREATE`) repaired in the
+    same sync; a generation known to be retired only from `ks_retire_lost` repaired; the replaced generation kept until
+    exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
+    marker removed); and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
+    pending record and repairing again; at most 50 deletions per sync; nothing deleted from a listing that reports no server-side age at all (neither the
     markers' nor the archives'). Guards and costs carried
     over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
     `metadataHook`) — and after a rewrite, the retired generation waiting 30 days from it —, while folding is not allowed, by a sync deferred for the network before a base download or a
