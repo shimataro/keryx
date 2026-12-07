@@ -324,7 +324,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     later reset staying 30 days from that reset; a device whose own generation is retired — by a reset's marker, whose
     name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
     pointing at it without the marker); a marker the reset failed to place (failed
-    from `BEFORE_RETIRED_MARKER`, or a crash there followed by `restart()`) placed by the next sync, and dropped
+    from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
+    file — which neither fails the reset nor skips replacing the pre-delta file) placed by the next sync, and dropped
     without a marker once the pointer names another generation; a reset over an unreadable pointer marking nothing;
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
     joining the winner's, and a first device losing the pointer's creation marking its generation, each going after

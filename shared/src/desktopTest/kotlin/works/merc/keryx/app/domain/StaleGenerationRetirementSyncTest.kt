@@ -667,4 +667,35 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertTrue(markersIn(cloud).isEmpty())
     }
+
+    /**
+     * The local file the marker upload reads cannot be written or removed (a non-empty directory sits at its
+     * path). The reset still succeeds and goes on to replace an unusable pre-delta `keryx.db.gz` with the stub;
+     * the retirement stays recorded, and the next sync — once the path is free — places the marker.
+     */
+    @Test
+    fun aLocalIoFailureWritingTheMarkerDoesNotStopTheReset() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val blocker = java.io.File(a.tempDir, "ks-retired-marker.json")
+        check(blocker.mkdirs())
+        java.io.File(blocker, "inside").writeText("x")
+        cloud.put(CLOUD_DB_GZ_NAME, byteArrayOf(1, 2, 3))
+        now += 60_000
+
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING), "kept for the next sync")
+        assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_NAME)), "the pre-delta file was still replaced")
+        assertTrue(cloud.names().any { it.startsWith("keryx-archive-") }, "and archived: ${cloud.names()}")
+
+        blocker.deleteRecursively()
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+    }
 }

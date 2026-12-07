@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.io.IOException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
@@ -38,7 +39,8 @@ internal class StaleGenerationCollector(
     /**
      * Places [generation]'s retirement marker — the reset's form naming [replacedBy] when given, else the fixed
      * one. `Ok` once it is there — written now, or already there (a conflict on `create`); any other failure is
-     * returned for the caller to log.
+     * returned for the caller to log. Writing the empty local file the upload reads can throw an [IOException];
+     * failing to remove it afterwards is only logged, so it never replaces the outcome.
      */
     suspend fun markRetired(cloud: CloudStorage, generation: String, replacedBy: String? = null): Result<Unit> {
         val name = if (replacedBy == null) {
@@ -58,19 +60,34 @@ internal class StaleGenerationCollector(
                 is Result.Err -> if (created.exception is SyncConflictException) Result.Ok(Unit) else created
             }
         } finally {
-            FileIO.delete(path)
+            try {
+                FileIO.delete(path)
+            } catch (e: IOException) {
+                Log.warn(TAG, "Stale files: removing the marker's temporary file failed: ${e.message}")
+            }
         }
     }
 
-    /** [markRetired], logging a failure instead of returning it: a missing marker only keeps the files. */
-    suspend fun markRetiredBestEffort(cloud: CloudStorage, generation: String, replacedBy: String? = null): Boolean =
-        when (val marked = markRetired(cloud, generation, replacedBy)) {
+    /**
+     * [markRetired], logging a failure instead of returning it: a missing marker only keeps the files. A local
+     * I/O failure counts as one too, so it never stops the reset or sync around it (a reset's record then stays
+     * for the next sync); anything else unexpected still propagates.
+     */
+    suspend fun markRetiredBestEffort(cloud: CloudStorage, generation: String, replacedBy: String? = null): Boolean {
+        val marked = try {
+            markRetired(cloud, generation, replacedBy)
+        } catch (e: IOException) {
+            Log.warn(TAG, "Stale files: writing generation $generation's marker locally failed: ${e.message}")
+            return false
+        }
+        return when (marked) {
             is Result.Ok -> true
             is Result.Err -> {
                 Log.warn(TAG, "Stale files: marking generation $generation as retired failed: ${marked.exception.message}")
                 false
             }
         }
+    }
 
     /**
      * Whether [generation] carries a retirement marker of either form — checked before this device points at
