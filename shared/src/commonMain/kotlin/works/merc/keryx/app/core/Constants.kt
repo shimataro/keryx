@@ -200,8 +200,9 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
  * How long a retired generation's transport files, and an archive of this version's form
  * ([CLOUD_DB_BACKUP_PREFIX]), stay in the cloud before a sync deletes them ("Stale Generations and
  * Archives" in `docs/sync-architecture.md`). Counted by the server's clock
- * (`CloudFileEntry.serverAgeMillis`): for a generation from when its newest retirement marker
- * ([KS_RETIRED_MARKER_SUFFIX]) was written, for an archive from when it was. This only decides how long
+ * (`CloudFileEntry.serverAgeMillis`): for a generation from the later of when its newest retirement marker
+ * ([KS_RETIRED_MARKER_SUFFIX]) was written and when the pointer the sync read ([SYNC_POINTER_PATH]) was last
+ * written, for an archive from when it was. This only decides how long
  * the files stay recoverable by hand; which files may go at all is decided by the marker and the name,
  * never by a clock.
  */

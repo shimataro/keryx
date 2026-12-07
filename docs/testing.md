@@ -313,7 +313,10 @@ Project-wide, this is on top of the three Android instrumented suites above:
   - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, which files are
     deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-retired.json`
     beside an older one, and a marker of unknown age keeping its generation), a transport file of unknown age still going
-    by its generation's marker while an archive of unknown age stays, the 50-file cap; `AgeByServerClockTest`
+    by its generation's marker while an archive of unknown age stays, a retired generation also waiting for the pointer
+    this sync read to be 30 days old (not a millisecond short; kept when the pointer's age is unknown — for any entry
+    Drive lists — when it is listed at another revision or not at all, or with no pointer revision held), while an
+    archive goes by its own age whatever the pointer, the 50-file cap; `AgeByServerClockTest`
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest` and `StaleCloudFilesCapSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
@@ -324,7 +327,11 @@ Project-wide, this is on top of the three Android instrumented suites above:
     with its clock 60 days ahead; an unmarked generation (an earlier version's reset) and a `keryx-…` archive of the
     earlier form kept for years; the current generation, the pointer, the stub, the markers and foreign names never
     deleted; a generation made current again with its marker left (the pointer rewritten in the fake) and replaced by a
-    later reset staying 30 days from that reset; a device whose own generation is retired — by a reset's marker, whose
+    later reset staying 30 days from that reset — also when that reset's own marker never arrives (its write failed
+    from `BEFORE_RETIRED_MARKER` and the resetting device not syncing again), with another device keeping the
+    generation until exactly 30 days after the reset's pointer write and deleting it then, and when another device
+    syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
+    listed marker past 30 days in both; a device whose own generation is retired — by a reset's marker, whose
     name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
     pointing at it without the marker); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
@@ -337,7 +344,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
     recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; at most 50 deletions per sync; nothing deleted from a listing that reports no server-side age at all (neither the
     markers' nor the archives'). Guards and costs carried
     over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
-    `metadataHook`), while folding is not allowed, by a sync deferred for the network before a base download or a
+    `metadataHook`) — and after a rewrite, the retired generation waiting 30 days from it —, while folding is not allowed, by a sync deferred for the network before a base download or a
     full send, or by a sync that fails before its end; a failed delete not failing the sync; no extra request when
     there is nothing to delete, one pointer read more when there is; a device left in a generation since deleted
     rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and two devices

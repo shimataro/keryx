@@ -1548,8 +1548,8 @@ upload can overwrite another device's upload unnoticed").
 
 ### Symptom
 
-A sync deletes the files of a generation that carries a retirement marker once the marker is 30 days old ("Stale
-Generations and Archives" in [sync-architecture.md](sync-architecture.md)). This build does not make a marked generation
+A sync deletes the files of a generation that carries a retirement marker once the marker, and the pointer it read,
+are 30 days old ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). This build does not make a marked generation
 current again — except on Google Drive, where it too can create a pointer for its own retired generation while Drive's
 listing still hides both the other pointer and the marker, leaving two pointers (the pointer case in "What can be lost"
 under "Google Drive: an upload can overwrite another device's upload unnoticed"); while the listing shows two pointers
@@ -1590,8 +1590,10 @@ Drive's listing lag — the device makes the retired generation current again, w
 ### Consequence
 
 No data is lost. The pointer's own generation is never deleted, so its files stay for as long as it is current. A
-later reset that replaces it places a marker of its own (`ks-<gen>-<new>-retired.json`), and the newest marker dates
-the retirement, so the generation stays for 30 days from that later reset like any other. The devices that had joined
+later reset that replaces it writes the pointer, and a retired generation's files go only once the pointer a sync read
+is 30 days old as well as its newest marker, so the generation stays for 30 days from that later reset like any other —
+even while that reset's own marker (`ks-<gen>-<new>-retired.json`) has not arrived or never does, when the only marker
+listed is the older one, possibly past 30 days already. The devices that had joined
 the reset's generation see the pointer name another generation and rejoin it with a full send.
 
 ### Why it is not closed

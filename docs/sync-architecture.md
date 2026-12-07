@@ -506,7 +506,11 @@ promise that nothing is deleted.
   the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
   generation places a marker of its own, dated by that reset: a generation made current again with its marker left in
   place (by an earlier build, a pointer removed by hand, or the window in "Never pointed at again") and then replaced
-  once more is kept for 30 days from the later reset. It is placed only when that is known:
+  once more is kept for 30 days from the later reset. The markers alone do not guarantee that, though: a reset's
+  marker is written after its pointer, best effort, and only the resetting device holds the record that finishes a
+  failed one, so for a while — or for good — other devices list the new pointer with only the generation's older
+  marker, which can already be past 30 days. The pointer's own age covers that (see "The cloud storage's clock"
+  below). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
     pointer's revision is `ks_pointer_rev`, else the downloaded pointer's, whose revision must be the one the write is
     checked against; an unreadable pointer — which the reset repairs — leaves it unknown and unmarked). Before the
@@ -541,9 +545,19 @@ promise that nothing is deleted.
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that
   replaced it, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
-  one could be the newest —, an archive once it is. Only a marker's or an archive's own age counts: a generation's
-  transport files go by its markers' age, even when their own cannot be read, while a generation whose markers' age
-  cannot be read, and an archive whose own age cannot be read, are not deleted.
+  one could be the newest — **and** the pointer this sync read is 30 days old too; an archive goes once it is itself.
+  The pointer is written only when a generation becomes current (a first device's creation, a reset's replacement, a
+  re-creation where none exists), so every generation it does not name stopped being current at the latest when it was
+  last written: its age bounds a retirement from below even while the reset's own marker has not arrived, or never
+  will, and an older marker of a generation made current again (see "Retirement marker" above) cannot date it. The
+  pointer counts only when the listing shows it with one revision, the one this sync read (`ks_pointer_rev`), and its
+  age (every entry's, if Google Drive lists it twice) is known: Google Drive's and OneDrive's listings lag and can still
+  show the pointer as it was before its last write, with that older write's age, and "When" below checks that the
+  pointer is still at that revision right before deleting, so the age measured is the age of the pointer in place
+  when the files go. While pointer writes (resets) keep coming less than 30 days apart, no generation is deleted
+  until 30 days after the last one. Only a marker's, the pointer's or an archive's own age counts: a generation's
+  transport files go by the markers' and the pointer's age, even when their own cannot be read, while a generation
+  whose markers' or pointer's age cannot be read, and an archive whose own age cannot be read, are not deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
   it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files

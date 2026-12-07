@@ -718,7 +718,7 @@ internal class DeltaSync(
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
         }
-        return Result.Ok(Listing(deltas, bases, StaleCloudFiles.deletable(entries, generation)))
+        return Result.Ok(Listing(deltas, bases, StaleCloudFiles.deletable(entries, generation, state(SYNC_STATE_KS_POINTER_REV))))
     }
 
     /**

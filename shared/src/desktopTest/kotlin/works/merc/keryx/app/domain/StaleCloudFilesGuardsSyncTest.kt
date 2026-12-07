@@ -96,8 +96,15 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(cloud.names().containsAll(oldFiles))
 
         cloud.metadataHook = null
+        val rewrittenAt = now
         a.syncOk()
-        assertEquals(oldFiles.sorted(), staleDeletes, "the next sync, reading the new revision, deletes them")
+        val bak = oldFiles.single { it.endsWith(".bak") }
+        assertEquals(listOf(bak), staleDeletes, "the next sync, reading the new revision, deletes the archive")
+        assertTrue(cloud.names().containsAll(oldFiles - bak), "the generation waits for the rewritten pointer to age")
+
+        now = rewrittenAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertEquals(oldFiles.sorted(), staleDeletes.sorted(), "and goes once the rewritten pointer is 30 days old")
     }
 
 

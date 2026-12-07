@@ -31,6 +31,24 @@ class StaleCloudFilesTest {
 
     private fun marker(generation: String, age: Long? = grace) = CloudFileEntry(StaleCloudFiles.markerName(generation), "m", 0, age)
 
+    /** The revision of the pointer this sync holds, and the name the pointer is listed under. */
+    private val pointerRev = "p1"
+    private val pointerName = SYNC_POINTER_PATH.removePrefix("/")
+
+    /** The pointer listed at [rev], [age] old by the server's clock (unknown when `null`). */
+    private fun pointer(rev: String = pointerRev, age: Long? = grace) = CloudFileEntry(pointerName, rev, 1, age)
+
+    /**
+     * [StaleCloudFiles.deletable] on [listed] plus a pointer at [pointerRev] that has stood the grace period, so a
+     * case about the markers or the archives is not decided by the pointer's age.
+     */
+    private fun deletableSettled(listed: List<CloudFileEntry>, limit: Int? = null): List<String> =
+        if (limit == null) {
+            StaleCloudFiles.deletable(listed + pointer(), current, pointerRev)
+        } else {
+            StaleCloudFiles.deletable(listed + pointer(), current, pointerRev, limit)
+        }
+
     /** The marker a reset that replaced [generation] by [replacedBy] places. */
     private fun resetMarker(generation: String, replacedBy: String, age: Long? = grace) =
         CloudFileEntry(StaleCloudFiles.markerName(generation, replacedBy), "m-$replacedBy", 0, age)
@@ -85,7 +103,7 @@ class StaleCloudFilesTest {
         val oldDelta = transport(old, TransportFileKind.DELTA, 200, number = 3)
         val backup = bak(1_786_444_200_000L)
 
-        val result = StaleCloudFiles.deletable(entries(oldBase, oldDelta, backup) + marker(old), current)
+        val result = deletableSettled(entries(oldBase, oldDelta, backup) + marker(old))
 
         assertEquals(listOf(backup, oldBase, oldDelta).sorted(), result)
     }
@@ -93,19 +111,19 @@ class StaleCloudFilesTest {
     @Test
     fun aBackupWithATakenNameSuffixIsDeletable() {
         val suffixed = "keryx-archive-20260811-103000-1.db.gz.bak"
-        assertEquals(listOf(suffixed), StaleCloudFiles.deletable(entries(suffixed), current))
+        assertEquals(listOf(suffixed), deletableSettled(entries(suffixed)))
     }
 
     @Test
     fun anOldFormBackupIsNeverDeletable() {
         val names = arrayOf("keryx-20260811-103000.db.gz.bak", "keryx-20260811-103000-1.db.gz.bak")
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names, age = Long.MAX_VALUE), current))
+        assertEquals(emptyList(), deletableSettled(entries(*names, age = Long.MAX_VALUE)))
     }
 
     @Test
     fun anUnmarkedGenerationIsNeverDeletable() {
         val names = arrayOf(transport(older, TransportFileKind.BASE, 0), transport(older, TransportFileKind.DELTA, 0))
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names, age = Long.MAX_VALUE), current))
+        assertEquals(emptyList(), deletableSettled(entries(*names, age = Long.MAX_VALUE)))
     }
 
     @Test
@@ -114,13 +132,13 @@ class StaleCloudFilesTest {
             transport(current, TransportFileKind.BASE, 100),
             transport(current, TransportFileKind.DELTA, 100, number = 7),
         )
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names) + marker(current, Long.MAX_VALUE), current))
+        assertEquals(emptyList(), deletableSettled(entries(*names) + marker(current, Long.MAX_VALUE)))
     }
 
     @Test
     fun thePointerTheStubTheMarkerAndForeignNamesAreNeverDeletable() {
+        // The pointer itself comes from deletableSettled, listed at the revision this sync holds.
         val names = arrayOf(
-            SYNC_POINTER_PATH.removePrefix("/"),
             CLOUD_DB_GZ_PATH.removePrefix("/"),
             CLOUD_DB_PATH.removePrefix("/"),
             "notes.txt",
@@ -129,30 +147,34 @@ class StaleCloudFilesTest {
             transport(old, TransportFileKind.BASE, 100) + ".tmp",
             "ks-not-a-generation-b-x-1-1-0123456789ab.db.gz",
         )
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(*names, age = Long.MAX_VALUE) + marker(old), current))
+        assertEquals(emptyList(), deletableSettled(entries(*names, age = Long.MAX_VALUE) + marker(old)))
     }
 
     @Test
     fun aNameListedTwiceIsDeletedOnce() {
         val name = transport(old, TransportFileKind.BASE, 100)
         val listed = listOf(CloudFileEntry(name, "r1", 1, grace), CloudFileEntry(name, "r1-dup", 2, grace), marker(old))
-        assertEquals(listOf(name), StaleCloudFiles.deletable(listed, current))
+        assertEquals(listOf(name), deletableSettled(listed))
     }
 
     @Test
     fun nothingIsDeletableWhileTwoPointersOfDifferentRevisionsAreListed() {
         val base = transport(old, TransportFileKind.BASE, 100)
-        val pointer = SYNC_POINTER_PATH.removePrefix("/")
-        val listed = entries(base, age = grace) + marker(old)
-        assertEquals(listOf(base), StaleCloudFiles.deletable(listed + CloudFileEntry(pointer, "p1", 1, 0), current), "one pointer")
+        val backup = bak(0)
+        val listed = entries(base, backup, age = grace) + marker(old)
         assertEquals(
-            listOf(base),
-            StaleCloudFiles.deletable(listed + CloudFileEntry(pointer, "p1", 1, 0) + CloudFileEntry(pointer, "p1", 1, 0), current),
+            listOf(backup, base).sorted(),
+            StaleCloudFiles.deletable(listed + pointer(), current, pointerRev),
+            "one pointer",
+        )
+        assertEquals(
+            listOf(backup, base).sorted(),
+            StaleCloudFiles.deletable(listed + pointer() + pointer(), current, pointerRev),
             "the same pointer listed twice",
         )
         assertEquals(
             emptyList(),
-            StaleCloudFiles.deletable(listed + CloudFileEntry(pointer, "p1", 1, 0) + CloudFileEntry(pointer, "p2", 1, 0), current),
+            StaleCloudFiles.deletable(listed + pointer() + pointer(rev = "p2"), current, pointerRev),
             "two pointers",
         )
     }
@@ -160,18 +182,18 @@ class StaleCloudFilesTest {
     @Test
     fun theGracePeriodIsCountedByTheServerClock() {
         val base = transport(old, TransportFileKind.BASE, 100)
-        assertEquals(listOf(base), StaleCloudFiles.deletable(entries(base, age = null) + marker(old, grace), current), "exactly the grace period")
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, grace - 1), current), "a millisecond short")
+        assertEquals(listOf(base), deletableSettled(entries(base, age = null) + marker(old, grace)), "exactly the grace period")
+        assertEquals(emptyList(), deletableSettled(entries(base) + marker(old, grace - 1)), "a millisecond short")
         val backup = bak(0)
-        assertEquals(listOf(backup), StaleCloudFiles.deletable(entries(backup, age = grace), current))
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(backup, age = grace - 1), current))
+        assertEquals(listOf(backup), deletableSettled(entries(backup, age = grace)))
+        assertEquals(emptyList(), deletableSettled(entries(backup, age = grace - 1)))
     }
 
     @Test
     fun anUnknownServerAgeIsNotOldEnough() {
         val base = transport(old, TransportFileKind.BASE, 100)
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, null), current))
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(bak(0), age = null), current))
+        assertEquals(emptyList(), deletableSettled(entries(base) + marker(old, null)))
+        assertEquals(emptyList(), deletableSettled(entries(bak(0), age = null)))
     }
 
     @Test
@@ -179,16 +201,16 @@ class StaleCloudFilesTest {
         val base = transport(old, TransportFileKind.BASE, 100)
         assertEquals(
             emptyList(),
-            StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, grace - 1), current),
+            deletableSettled(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, grace - 1)),
             "an old marker and a reset's newer one: the newer one decides",
         )
         assertEquals(
             listOf(base),
-            StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, grace), current),
+            deletableSettled(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, grace)),
         )
         assertEquals(
             emptyList(),
-            StaleCloudFiles.deletable(entries(base) + resetMarker(old, older, 3 * grace) + resetMarker(old, current, 1), current),
+            deletableSettled(entries(base) + resetMarker(old, older, 3 * grace) + resetMarker(old, current, 1)),
             "two resets: the later one decides",
         )
     }
@@ -196,21 +218,91 @@ class StaleCloudFilesTest {
     @Test
     fun aMarkerOfUnknownAgeKeepsItsGeneration() {
         val base = transport(old, TransportFileKind.BASE, 100)
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, null), current))
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + resetMarker(old, current, null) + marker(old, 2 * grace), current))
-        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, grace) + marker(old, null), current), "Drive listing one name twice")
+        assertEquals(emptyList(), deletableSettled(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, null)))
+        assertEquals(emptyList(), deletableSettled(entries(base) + resetMarker(old, current, null) + marker(old, 2 * grace)))
+        assertEquals(emptyList(), deletableSettled(entries(base) + marker(old, grace) + marker(old, null)), "Drive listing one name twice")
     }
 
     @Test
     fun aGenerationWithOnlyAResetsMarkerIsDeletable() {
         val base = transport(old, TransportFileKind.BASE, 100)
-        assertEquals(listOf(base), StaleCloudFiles.deletable(entries(base) + resetMarker(old, current), current))
+        assertEquals(listOf(base), deletableSettled(entries(base) + resetMarker(old, current)))
+    }
+
+    // ---- the pointer's age ----
+
+    @Test
+    fun anOldMarkerDoesNotDateARetirementTheYoungPointerPostdates() {
+        // A generation made current again with its old marker in place, then replaced by a reset whose own marker
+        // has not arrived: the listing shows only the old marker, and the pointer the reset just wrote.
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val listed = entries(base) + marker(old, 2 * grace)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(listed + pointer(age = 0), current, pointerRev))
+        assertEquals(listOf(base), StaleCloudFiles.deletable(listed + pointer(age = grace), current, pointerRev))
+    }
+
+    @Test
+    fun thePointersGracePeriodIsCountedByTheServerClock() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val listed = entries(base, age = null) + marker(old, 2 * grace)
+        assertEquals(listOf(base), StaleCloudFiles.deletable(listed + pointer(age = grace), current, pointerRev), "exactly the grace period")
+        assertEquals(emptyList(), StaleCloudFiles.deletable(listed + pointer(age = grace - 1), current, pointerRev), "a millisecond short")
+    }
+
+    @Test
+    fun aPointerOfUnknownAgeKeepsEveryGeneration() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val listed = entries(base) + marker(old, 2 * grace)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(listed + pointer(age = null), current, pointerRev))
+        assertEquals(
+            emptyList(),
+            StaleCloudFiles.deletable(listed + pointer(age = 2 * grace) + pointer(age = null), current, pointerRev),
+            "Drive listing the pointer twice, one entry of unknown age",
+        )
+        assertEquals(
+            emptyList(),
+            StaleCloudFiles.deletable(listed + pointer(age = 2 * grace) + pointer(age = grace - 1), current, pointerRev),
+            "Drive listing the pointer twice, one entry too young",
+        )
+    }
+
+    @Test
+    fun aPointerListedAtAnotherRevisionKeepsEveryGeneration() {
+        // A lagging listing can still show the pointer as it was before the write this sync read, with that
+        // older write's age.
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val listed = entries(base) + marker(old, 2 * grace)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(listed + pointer(rev = "p0", age = 2 * grace), current, pointerRev))
+    }
+
+    @Test
+    fun aPointerMissingFromTheListingKeepsEveryGeneration() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace), current, pointerRev))
+    }
+
+    @Test
+    fun noPointerRevisionKeepsEveryGeneration() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        val listed = entries(base) + marker(old, 2 * grace) + pointer(age = 2 * grace)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(listed, current, pointerRev = null))
+    }
+
+    @Test
+    fun anArchiveGoesByItsOwnAgeWhateverThePointer() {
+        val backup = bak(0)
+        val listed = entries(backup, age = grace)
+        assertEquals(listOf(backup), StaleCloudFiles.deletable(listed + pointer(age = 0), current, pointerRev), "a young pointer")
+        assertEquals(listOf(backup), StaleCloudFiles.deletable(listed + pointer(age = null), current, pointerRev), "a pointer of unknown age")
+        assertEquals(listOf(backup), StaleCloudFiles.deletable(listed + pointer(rev = "p0"), current, pointerRev), "another revision")
+        assertEquals(listOf(backup), StaleCloudFiles.deletable(listed, current, pointerRev), "no pointer listed")
+        assertEquals(listOf(backup), StaleCloudFiles.deletable(listed, current, pointerRev = null), "no pointer revision")
     }
 
     @Test
     fun deletableIsSortedAndCapped() {
         val names = (1..5).map { transport(old, TransportFileKind.DELTA, 100, number = it.toLong()) }
-        val result = StaleCloudFiles.deletable(entries(*names.reversed().toTypedArray()) + marker(old), current, limit = 3)
+        val result = deletableSettled(entries(*names.reversed().toTypedArray()) + marker(old), limit = 3)
         assertEquals(names.sorted().take(3), result)
     }
 }

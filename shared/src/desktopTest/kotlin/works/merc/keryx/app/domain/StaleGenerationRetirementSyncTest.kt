@@ -112,6 +112,113 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
 
+    /**
+     * Retires g1 by a reset to g2, makes g1 current again on [a] with that marker left in place (the pointer
+     * rewritten in the fake cloud, as an earlier build or Google Drive's duplicate pointer could) until the marker
+     * is past the grace period, and returns g1 and its files. [a] is the device the caller resets next.
+     */
+    private suspend fun TestScope.generationMadeCurrentAgainPastItsMarkersGrace(
+        cloud: FakeCloudStorage,
+        a: SyncDevice,
+    ): Pair<String, Set<String>> {
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        val firstReset = now
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+
+        now = firstReset + 40 * MILLIS_PER_DAY
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g1).encodeToByteArray())
+        a.syncOk()
+        assertEquals(g1, a.generation(), "a rejoined g1")
+        val g1Files = transportsOf(cloud, g1)
+        assertTrue(g1Files.isNotEmpty())
+        now += MILLIS_PER_DAY
+        return g1 to g1Files
+    }
+
+    /**
+     * A reset whose own marker never reaches the cloud (its write keeps failing, and the resetting device does not
+     * sync again, so only it holds the record that would finish it) leaves every other device listing the new
+     * pointer and only the replaced generation's older marker — here past the grace period, since that generation
+     * had been made current again. The replaced generation still stays 30 days from the reset, dated by the
+     * pointer's age, and goes once that has passed.
+     */
+    @Test
+    fun aGenerationMadeCurrentAgainStaysThirtyDaysFromALaterResetWhoseMarkerNeverArrives() = runTest {
+        val cloud = FakeCloudStorage()
+        var failMarker = false
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && failMarker) {
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        val b = device("b", cloud)
+        val (g1, g1Files) = generationMadeCurrentAgainPastItsMarkersGrace(cloud, a)
+
+        failMarker = true
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        val secondReset = now
+        assertTrue(markersIn(cloud).none { it == StaleCloudFiles.markerName(g1, g3) }, "the reset's marker is missing")
+        assertTrue(a.state(SYNC_STATE_KS_RETIRE_PENDING) != null, "only a holds the record")
+
+        now += 60_000
+        b.syncOk()
+        assertEquals(g3, b.generation())
+        assertTrue(cloud.names().containsAll(g1Files), "kept right after the reset: ${cloud.names()}")
+
+        now = secondReset + KS_STALE_GENERATION_GRACE_MS - 1
+        b.syncOk()
+        assertTrue(cloud.names().containsAll(g1Files), "kept one millisecond before 30 days from the reset")
+        assertTrue(staleDeletes.none { it in g1Files })
+
+        now = secondReset + KS_STALE_GENERATION_GRACE_MS
+        b.syncOk()
+        assertTrue(cloud.names().none { it in g1Files }, "gone 30 days from the reset: ${cloud.names()}")
+        assertTrue(b.db.hasFeed("fa"))
+    }
+
+    /**
+     * The same, with another device syncing between the reset's pointer write and its marker — forced by syncing
+     * [b] inside the resetting device's [SyncHookPoint.BEFORE_RETIRED_MARKER]. That sync lists the new pointer and
+     * only the replaced generation's old marker, and keeps the generation; so does the next, once the marker lands.
+     */
+    @Test
+    fun aSyncBetweenAResetsPointerWriteAndItsMarkerKeepsAGenerationMadeCurrentAgain() = runTest {
+        val cloud = FakeCloudStorage()
+        var syncBetween: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) syncBetween?.also { syncBetween = null }?.invoke()
+        })
+        val b = device("b", cloud)
+        val (g1, g1Files) = generationMadeCurrentAgainPastItsMarkersGrace(cloud, a)
+
+        var syncedBetween = false
+        syncBetween = {
+            val g3 = generationOf(cloud)
+            assertNotEquals(g1, g3, "the pointer write went through")
+            assertTrue(markersIn(cloud).none { it == StaleCloudFiles.markerName(g1, g3) }, "the marker is not there yet")
+            b.syncOk()
+            assertEquals(g3, b.generation())
+            assertTrue(cloud.names().containsAll(g1Files), "kept by the sync in between: ${cloud.names()}")
+            syncedBetween = true
+        }
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertTrue(syncedBetween)
+        val g3 = generationOf(cloud)
+        assertTrue(StaleCloudFiles.markerName(g1, g3) in markersIn(cloud), "the marker landed")
+
+        now += 60_000
+        b.syncOk()
+        assertTrue(cloud.names().containsAll(g1Files), "kept once the marker is there: ${cloud.names()}")
+        assertTrue(staleDeletes.none { it in g1Files })
+    }
+
+
     @Test
     fun aBackupGoesByItsServerSideAgeHoweverOldItsNameSays() = runTest {
         // The writer's clock ran far behind: the name claims a year ago, but the server wrote it now.
