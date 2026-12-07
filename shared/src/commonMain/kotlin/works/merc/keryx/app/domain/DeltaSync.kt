@@ -406,8 +406,11 @@ internal class DeltaSync(
      * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
      * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired], or lost the pointer write
      * here with its marker perhaps still unplaced, [StaleGenerationCollector.isRecordedLost]), so the caller
-     * starts a new one whose full send carries everything this device holds. A retired generation (its pointer replaced,
-     * perhaps since removed by hand) is never made current again.
+     * starts a new one whose full send carries everything this device holds. A generation retired before this check
+     * (its pointer replaced, perhaps since removed by hand) is not made current again; one whose marker lands between
+     * this check and [createPointer] can be, since no provider can make the creation conditional on the marker's
+     * absence ("Cloud sync: a retired generation can be made current again between the marker check and the
+     * pointer's creation" in `docs/known-issues.md`).
      *
      * The marker is looked up only once this device has sent into the generation: it names the generation of
      * [attemptGeneration] (a full send under way), or [lastSeq] is at least 1 (the first delta or base is

@@ -27,7 +27,10 @@ import works.merc.keryx.app.platform.FileIO
  * replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
  * second write of the same name is merely "already there", and a device that finds one before pointing at its
  * own generation again ([isRetired]) never does — the files go only once the newest marker is 30 days old, by
- * which time it has long been visible.
+ * which time it has long been visible. A marker placed after that check but before the pointer's creation lands is
+ * not seen: no provider can make the creation conditional on another file's absence, so that gap stays open
+ * ("Cloud sync: a retired generation can be made current again between the marker check and the pointer's
+ * creation" in `docs/known-issues.md`; nothing is lost, see there).
  */
 internal class StaleGenerationCollector(
     private val db: KeryxDatabase,
@@ -91,7 +94,8 @@ internal class StaleGenerationCollector(
 
     /**
      * Whether [generation] carries a retirement marker of either form — checked before this device points at
-     * its own generation again with no pointer in the cloud, so a retired generation is never made current.
+     * its own generation again with no pointer in the cloud, so a generation retired before the check is not made
+     * current (one retired between the check and the pointer's creation can be — see the class comment).
      * A reset's marker names its replacement, which this device cannot know, so the markers are found by
      * listing the generation's prefix rather than by one `metadata` call; every provider lists the whole
      * folder anyway, and this runs only when the pointer is gone.

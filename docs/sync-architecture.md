@@ -524,8 +524,12 @@ promise that nothing is deleted.
   (resuming its first send or re-creating the pointer, "Sync Flow"), it looks for that generation's markers of either
   form (a listing of `ks-<gen>-`, since a reset's marker names a generation this device may not know); if there is one
   it joins a fresh generation as a first device instead. Every other way to a pointer
-  names a new id, so no generation with a marker is made current by this build. The marker exists 30 days before any
-  file of its generation goes, and stays, so this check has no window.
+  names a new id, so this build makes a generation with a marker current only through the gap between this check and
+  the pointer's creation — a marker placed in between (see "Cloud sync: a retired generation can be made current again
+  between the marker check and the pointer's creation" in [known-issues.md](known-issues.md); no provider can make the
+  creation conditional on the marker's absence) — or Google Drive's duplicate pointer ("What can be lost" there). The
+  marker exists 30 days before any file of its generation goes, and stays, so a marker placed before the check is
+  always found.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
   this sync read from the pointer, and an archive named `keryx-archive-YYYYMMDD-HHMMSS(-N).db.gz.bak`. The marker
   itself, the pointer, the `keryx.db.gz` stub, the current generation, a generation without a marker, an archive in
@@ -546,7 +550,8 @@ promise that nothing is deleted.
   reset.
 
 A device running an earlier build does not look for markers, so it can still make a retired generation current — see
-"Cloud sync: an earlier build can make a retired generation current again" in [known-issues.md](known-issues.md).
+"Cloud sync: an earlier build can make a retired generation current again" in [known-issues.md](known-issues.md); and
+this build can in the gap described under "Never pointed at again" above.
 
 ### Joining, Reset, Disconnect
 
