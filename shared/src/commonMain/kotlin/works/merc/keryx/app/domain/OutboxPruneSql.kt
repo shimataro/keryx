@@ -40,7 +40,8 @@ package works.merc.keryx.app.domain
  * cannot fail a constraint when [MergeFailureClassifier] re-runs the remaining statements.
  *
  * **Left alone:** a key with no cloud row (or one the file holds only under an alias the merge did not map
- * onto it); an article key the file holds only under aliases, even ones the merge mapped onto it; identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
+ * onto it); an article key the file holds only under aliases, even ones the merge mapped onto it, whose entries are
+ * never deleted (a heavy one can still go light in step 2, which keeps the id in the delta); identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
  * design; and the pre-delta merge (`MergeSql.all`) — `keryx.db.gz` never reaches a device that receives only
  * deltas, so a row equal to it must still be sent.
  *
