@@ -379,7 +379,10 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    gets those (see "Design Philosophy"), so sending it would change nothing; a light row never replaces a body. So a
    local change another device's newer change overwrote is not sent, and when nothing else is left, nothing is
    uploaded. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
-   body stamp have to reach every device), light when the other's body already won. Identity edge entries are never
+   body stamp have to reach every device), light when the other's body already won. An article's entry is also kept
+   unless the file holds a row under that very id: an article's canonical id is the smallest id present for its key, so a
+   row folded onto an id the cloud never held (this device's own row is the smaller one) must still be sent, or no other
+   device would ever re-key onto it. Identity edge entries are never
    dropped, and the pre-delta merge (`MergeSql.all`) prunes nothing: `keryx.db.gz` never reaches a device that
    receives only deltas. The statements run inside the merge transaction, after the identity steps moved the
    entries onto canonical ids, so no local write interleaves; a write after the commit is recorded under a new

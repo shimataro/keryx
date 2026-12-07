@@ -76,9 +76,16 @@ class OutboxPruneTest {
         driver.execute(null, sql, 0)
     }
 
-    private fun KeryxDatabase.insertArticle(id: String, feed: String, at: Long, content: String = DEFAULT_CONTENT, summary: String? = DEFAULT_SUMMARY) {
+    private fun KeryxDatabase.insertArticle(
+        id: String,
+        feed: String,
+        at: Long,
+        content: String = DEFAULT_CONTENT,
+        summary: String? = DEFAULT_SUMMARY,
+        guid: String = "g-$id",
+    ) {
         articlesQueries.insert(
-            id = id, feed_id = feed, guid = "g-$id", url = "https://site/$id", title = "T $id",
+            id = id, feed_id = feed, guid = guid, url = "https://site/$guid", title = "T $guid",
             summary = summary, content = content, author = null, published_at = 1, thumbnail_url = null,
             is_read = 0, read_at = null, is_starred = 0, starred_at = null, cached_at = at,
             search_text = "body", updated_at = at, created_at = at,
@@ -412,6 +419,35 @@ class OutboxPruneTest {
         b.syncOk()
         for (d in listOf(a, b)) {
             assertEquals(listOf("fa"), d.column("SELECT id FROM feeds WHERE url = '$url' AND deleted_at IS NULL"), "${d.label} holds one live feed for the url")
+        }
+    }
+
+    /**
+     * An article's canonical id is the smallest id present for its key, so a row the cloud holds only under
+     * a larger id must still be sent: pruning it (the cloud row, folded onto the smaller id, equals it)
+     * would leave this device on an id no other device ever receives.
+     */
+    @Test
+    fun anArticleWhoseCanonicalIdTheCloudNeverHeldIsStillSent() = slowTest {
+        val (a, b) = joined()
+        val url = "https://same/feed"
+        // The feeds fold onto "fa" (B's). The same article (one guid) is held as "x1" by A and "y1" by B:
+        // "x1" is the smaller, so it is the canonical id, yet the cloud only ever holds "y1".
+        a.db.insertFeed("fb", now = now, url = url)
+        b.db.insertFeed("fa", now = now, url = url)
+        a.db.insertArticle("x1", "fb", at = now, guid = "shared")
+        b.db.insertArticle("y1", "fa", at = now, guid = "shared")
+        b.syncOk()
+        tick()
+
+        val (outbox, _) = syncObserving(a)
+
+        assertEquals(listOf("x1"), a.column("SELECT id FROM articles WHERE guid = 'shared'"), "A's article keeps the smaller id")
+        assertEquals(listOf("articles|x1||0"), outbox.filter { it.startsWith("articles|") }, "the id the cloud never held is sent, light as the cloud carries its body: $outbox")
+
+        b.syncOk()
+        for (d in listOf(a, b)) {
+            assertEquals(listOf("x1"), d.column("SELECT id FROM articles WHERE guid = 'shared'"), "${d.label} holds the article under the canonical id")
         }
     }
 
