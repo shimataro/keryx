@@ -507,7 +507,8 @@ with no marker, archives named `keryx-YYYYMMDD-HHMMSS(-N).db.gz.bak` — stays f
 promise that nothing is deleted.
 
 - **Retirement marker.** An empty file `ks-<gen>-retired.json`, or `ks-<gen>-<new>-retired.json` when a reset replaced
-  `<gen>` by `<new>` (written with `create`; one already there is fine, never deleted), marks generation `<gen>` as one
+  `<gen>` by `<new>` (written with `create`; one already there is fine — but only once `metadata` finds it after the
+  conflict, since Nextcloud also reports a lock as a conflict; otherwise the write counts as failed —, never deleted), marks generation `<gen>` as one
   the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
   generation places a marker of its own, dated by that reset: a generation made current again with its marker left in
   place (by an earlier build, a pointer removed by hand, or the window in "Never pointed at again") and then replaced

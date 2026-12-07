@@ -43,9 +43,12 @@ internal class StaleGenerationCollector(
 ) {
     /**
      * Places [generation]'s retirement marker — the reset's form naming [replacedBy] when given, else the fixed
-     * one. `Ok` once it is there — written now, or already there (a conflict on `create`); any other failure is
-     * returned for the caller to log. Writing the empty local file the upload reads can throw an [IOException];
-     * failing to remove it afterwards is only logged, so it never replaces the outcome.
+     * one. `Ok` once it is there — written now, or already there: a conflict on `create` counts only once
+     * `metadata` finds the marker, since a conflict does not prove it (Nextcloud also reports a locked folder or
+     * file — a 423 from its MKCOL, temporary PUT or MOVE — as one). A conflict with no marker found, a failed
+     * `metadata`, and any other failure are returned for the caller to log, so the caller's record stays and a later
+     * sync tries again. Writing the empty local file the upload reads can throw an [IOException]; failing to remove
+     * it afterwards is only logged, so it never replaces the outcome.
      */
     suspend fun markRetired(cloud: CloudStorage, generation: String, replacedBy: String? = null): Result<Unit> {
         val name = if (replacedBy == null) {
@@ -62,7 +65,7 @@ internal class StaleGenerationCollector(
                     Log.info(TAG, "Stale files: marked generation $generation as retired")
                     Result.Ok(Unit)
                 }
-                is Result.Err -> if (created.exception is SyncConflictException) Result.Ok(Unit) else created
+                is Result.Err -> if (created.exception is SyncConflictException) markerConfirmed(cloud, name, created) else created
             }
         } finally {
             try {
@@ -72,6 +75,13 @@ internal class StaleGenerationCollector(
             }
         }
     }
+
+    /** After a conflict creating marker [name]: `Ok` if `metadata` finds it, else [conflict] or the lookup's failure. */
+    private suspend fun markerConfirmed(cloud: CloudStorage, name: String, conflict: Result.Err): Result<Unit> =
+        when (val meta = cloud.metadata(cloudPathOf(name))) {
+            is Result.Err -> meta
+            is Result.Ok -> if (meta.value != null) Result.Ok(Unit) else conflict
+        }
 
     /**
      * [markRetired], logging a failure instead of returning it: a missing marker only keeps the files. A local

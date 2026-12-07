@@ -19,6 +19,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
+import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.insertFeed
 
@@ -599,6 +600,79 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         a.syncOk()
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+    }
+
+    /**
+     * The marker's `create` reports a conflict while no marker is there (as Nextcloud does for a locked folder): the
+     * retirement is not taken as marked, stays recorded, and the next sync places the marker.
+     */
+    @Test
+    fun aConflictCreatingAMarkerThatIsNotThereKeepsTheRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        var conflict = true
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && conflict) {
+                conflict = false
+                cloud.queueCreate(Result.Err(SyncConflictException()))
+            }
+        })
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "not taken as marked")
+
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+    }
+
+    /** The same for a first device's lost generation: a conflict with no marker there keeps it in `ks_retire_lost`. */
+    @Test
+    fun aConflictCreatingALostGenerationsMarkerThatIsNotThereKeepsTheRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var conflict = true
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+            // Every marker attempt of the first sync — its retry attempt's included — meets the conflict.
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && isLostMarker(name) && conflict) {
+                cloud.queueCreate(Result.Err(SyncConflictException()))
+            }
+        })
+        val b = device("b", cloud)
+        val created = mutableListOf<String>()
+        inside = { created += a.generation(); b.syncOk() }
+        a.syncOk()
+        conflict = false
+        val lost = created.single()
+        assertTrue(markersIn(cloud).isEmpty(), "${cloud.names()}")
+        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "not taken as marked")
+
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    /** A conflict because the marker is already there (placed from the hook, so `create` finds it) is success. */
+    @Test
+    fun aConflictCreatingAMarkerAlreadyThereCountsAsPlaced() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) cloud.put(name, byteArrayOf())
+        })
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        val creates = cloud.createCount
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertTrue(cloud.createCount > creates)
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "taken as marked")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
     }
 
     @Test

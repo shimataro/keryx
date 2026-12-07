@@ -346,7 +346,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
     joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
-    `ks_retire_lost` until a later sync places it, the first device not pointing at its lost generation while it is
+    `ks_retire_lost` until a later sync places it — so does a conflict on the marker's `create` with no marker there,
+    on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
     recorded even with the pointer gone, a disconnect dropping the record, and a malformed record dropped; a pointer
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
