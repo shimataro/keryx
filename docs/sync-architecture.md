@@ -1442,8 +1442,10 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   the namespace prefix; 404 → absent), `download` a `GET` whose `ETag` is the revision, `upload` a
   `PUT` with the expected revision passed through verbatim as `If-Match`, and `list` a Depth-1 `PROPFIND` for
   `getetag` and `getcontentlength`. The listing reads each resource's own status in the multistatus: a failed status
-  for `/Keryx` itself or for a file matching the prefix is a storage error (rather than an empty listing), a failed
-  status for any other member is ignored (it is one of the user's own files), and properties are taken only from a
+  for `/Keryx` itself or for a file Keryx writes (`isKeryxSyncFileName`: `ks-…`, the pointer, the stub, an archive)
+  matching the prefix is a storage error (rather than an empty listing), a failed status — or a missing ETag or size —
+  for any other member is ignored (it is one of the user's own files, which the sync's whole-folder listing matches
+  too), and properties are taken only from a
   successful `propstat`.
 - **Revisions.** The revision is the file's ETag, which Nextcloud compares byte for byte, quotes
   included. An `If-Match` that does not match (or names a file that is not there) answers 412 — with no expected

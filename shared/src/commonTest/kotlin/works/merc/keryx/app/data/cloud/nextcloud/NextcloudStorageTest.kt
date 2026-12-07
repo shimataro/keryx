@@ -677,6 +677,34 @@ class NextcloudStorageTest {
     }
 
     @Test
+    fun aListingOfTheWholeFolderIgnoresTheUsersOwnUnreadableFiles() = runTest {
+        // The user's files in /Keryx: one the account cannot read, one with no ETag, one with no size, and
+        // one whose name only starts with "keryx". None of them may fail a sync's listing of the folder.
+        val r = listing(
+            listMultistatus(
+                listResponse(folderHref, "<d:resourcetype><d:collection/></d:resourcetype>"),
+                failedResponse("${folderHref}my%20notes.txt", "HTTP/1.1 403 Forbidden"),
+                failedResponse("${folderHref}keryx-notes.txt", "HTTP/1.1 403 Forbidden"),
+                listResponse("${folderHref}no-etag.txt", "<d:getcontentlength>1</d:getcontentlength><d:resourcetype/>"),
+                listResponse("${folderHref}no-size.txt", "<d:getetag>&quot;e9&quot;</d:getetag><d:resourcetype/>"),
+                listResponse("${folderHref}ks-a", fileProps("e1", 1)),
+            ),
+            prefix = "",
+        )
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(listOf(CloudFileEntry("ks-a", "\"e1\"", 1)), r.value)
+    }
+
+    @Test
+    fun aListingOfTheWholeFolderStillFailsForAnUnreadableFileKeryxWrites() = runTest {
+        for (name in listOf("keryx-sync.json", "keryx.db.gz", "keryx-archive-20260811-103000.db.gz.bak", "keryx-20260811-103000.db.gz.bak")) {
+            val r = listing(listMultistatus(failedResponse("$folderHref$name", "HTTP/1.1 403 Forbidden")), prefix = "")
+            assertIs<Result.Err>(r, name)
+            assertIs<CloudStorageException>(r.exception, name)
+        }
+    }
+
+    @Test
     fun listReadsPropertiesOnlyFromSuccessfulPropstats() = runTest {
         // The ETag sits only in a failed propstat, so the file has none.
         val response = """

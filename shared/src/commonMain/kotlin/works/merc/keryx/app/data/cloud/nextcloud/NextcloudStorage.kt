@@ -30,6 +30,7 @@ import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.isKeryxSyncFileName
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.data.cloud.AppPasswordCredentials
 import works.merc.keryx.app.data.cloud.CloudCredentials
@@ -328,14 +329,15 @@ internal fun propfindEtag(body: String): String? =
  * properties, and each `propstat` has a `status` for the properties it holds. So:
  *
  * - A `response` whose own `status` is not 2xx (or cannot be read) fails the listing when it is the
- *   listed folder itself — its `href` names [folderPath] — or a member matching [prefix] (a member
- *   removed while the listing ran, a 404, included); a non-matching member is ignored, since
- *   `/Keryx` may also contain the user's own files.
+ *   listed folder itself — its `href` names [folderPath] — or a member matching [prefix] that Keryx
+ *   writes ([isKeryxSyncFileName]; a member removed while the listing ran, a 404, included). Any other
+ *   member is ignored: `/Keryx` may also hold the user's own files, which a listing of the whole folder
+ *   (`prefix` empty) matches too and which must not stop the sync.
  * - Properties are read only from a `propstat` whose `status` is 2xx (or absent).
  * - A `response` whose `resourcetype` holds a `collection` (the listed folder itself, or a
  *   sub-folder) is skipped. The basename is the last segment of the member's `href`,
- *   percent-decoded. A matching file without an ETag or a size is a storage error; a non-matching
- *   one is ignored whatever it holds.
+ *   percent-decoded. A matching Keryx file without an ETag or a size is a storage error; any other
+ *   matching or non-matching file lacking one is ignored, as is a non-matching one whatever it holds.
  *
  * - A matching file's [CloudFileEntry.serverAgeMillis] is [responseDate] minus its
  *   `getlastmodified` ([serverAgeMillis]); `null` when either is missing or unreadable.
@@ -364,7 +366,9 @@ internal fun propfindListing(
             if (isListedFolder) {
                 return Result.Err(CloudStorageException("Listing reported ${status.text().trim()} for the folder"))
             }
-            if (matches) return Result.Err(CloudStorageException("Listing reported ${status.text().trim()} for a file"))
+            if (matches && isKeryxSyncFileName(name)) {
+                return Result.Err(CloudStorageException("Listing reported ${status.text().trim()} for a file"))
+            }
             continue
         }
         val properties = children
@@ -376,11 +380,11 @@ internal fun propfindListing(
         if (isListedFolder || properties.any { it.hasLocalName("collection") }) continue
         if (!matches) continue
         val etag = properties.firstOrNull { it.hasLocalName("getetag") && it.text().isNotBlank() }?.text()?.trim()
-            ?: return Result.Err(CloudStorageException("Missing ETag in listing"))
+            ?: if (isKeryxSyncFileName(name)) return Result.Err(CloudStorageException("Missing ETag in listing")) else continue
         val size = properties.firstNotNullOfOrNull { element ->
             element.takeIf { it.hasLocalName("getcontentlength") }?.text()?.trim()?.toLongOrNull()
         }
-            ?: return Result.Err(CloudStorageException("Missing size in listing"))
+            ?: if (isKeryxSyncFileName(name)) return Result.Err(CloudStorageException("Missing size in listing")) else continue
         val modified = properties.firstOrNull { it.hasLocalName("getlastmodified") }?.text()
         entries += CloudFileEntry(name, etag, size, serverAgeMillis(responseDate, modified))
     }

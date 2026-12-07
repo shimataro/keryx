@@ -74,3 +74,14 @@ fun cloudBackupName(name: String): CloudBackupName? {
     }
     return CloudBackupName(form, dateTime.toInstant(TimeZone.UTC).toEpochMilliseconds())
 }
+
+/**
+ * Whether [name] (a listing's basename) is one Keryx writes to the sync folder: a transport file or retirement
+ * marker (`ks-…`), the pointer, the pre-delta stub, or an archive of either form ([cloudBackupName]). A name that
+ * merely starts with `keryx` (a user's own `keryx-notes.txt`) is not.
+ */
+fun isKeryxSyncFileName(name: String): Boolean =
+    name.startsWith("ks-") ||
+        name == SYNC_POINTER_PATH.removePrefix("/") ||
+        name == CLOUD_DB_GZ_PATH.removePrefix("/") ||
+        cloudBackupName(name) != null

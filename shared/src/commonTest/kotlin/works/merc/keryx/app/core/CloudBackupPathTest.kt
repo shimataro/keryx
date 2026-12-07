@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class CloudBackupPathTest {
 
@@ -98,5 +99,16 @@ class CloudBackupPathTest {
         assertNull(cloudBackupName("keryx-20260811103000.db.gz.bak"), "no separator")
         assertNull(cloudBackupName("KERYX-20260811-103000.DB.GZ.BAK"), "case")
         assertNull(cloudBackupName(""))
+    }
+
+    @Test
+    fun keryxSyncFileNamesAreOnlyWhatKeryxWrites() {
+        for (name in listOf(
+            "ks-g-d-a-1-0123456789ab.db.gz", "ks-0123-retired.json", "keryx-sync.json", "keryx.db.gz",
+            "keryx-archive-20260811-103000.db.gz.bak", "keryx-20260811-103000-2.db.gz.bak",
+        )) assertTrue(isKeryxSyncFileName(name), name)
+        for (name in listOf("keryx-notes.txt", "keryx.db.gz.txt", "notes.txt", "", "keryx-20261311-103000.db.gz.bak", "/keryx.db.gz")) {
+            assertFalse(isKeryxSyncFileName(name), name)
+        }
     }
 }
