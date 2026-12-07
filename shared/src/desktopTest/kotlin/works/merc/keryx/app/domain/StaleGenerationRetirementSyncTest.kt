@@ -31,8 +31,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val cloud = FakeCloudStorage()
         val (a, oldFiles) = afterReset(cloud)
         val markedAt = now
-        val marker = StaleCloudFiles.markerName(checkNotNull(oldFiles.firstNotNullOfOrNull { TransportFileName.parse(it) }).generation)
-        assertTrue(marker in cloud.names(), "the reset marks the replaced generation")
+        val replaced = checkNotNull(oldFiles.firstNotNullOfOrNull { TransportFileName.parse(it) }).generation
+        val marker = StaleCloudFiles.markerName(replaced, replacedBy = generationOf(cloud))
+        assertEquals(setOf(marker), markersIn(cloud), "the reset marks the replaced generation, naming its replacement")
 
         // afterReset planted the .bak a minute before the reset.
         val bak = oldFiles.single { it.endsWith(".bak") }
@@ -61,6 +62,52 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val current = generationOf(cloud)
         assertTrue(transportsOf(cloud, current).isNotEmpty(), "the current generation stays")
         assertTrue(marker in cloud.names(), "the marker stays")
+    }
+
+
+    /**
+     * A retired generation made current again with its marker left in place (here the pointer is rewritten in the
+     * fake cloud, as an earlier build or a hand edit could) and then replaced by a later reset stays for 30 days
+     * from that later reset — its own marker dates it, not the first reset's.
+     */
+    @Test
+    fun aGenerationRetiredAgainByALaterResetStaysThirtyDaysFromThatReset() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        val firstReset = now
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+
+        // g1 made current again, its marker left in place.
+        now = firstReset + 20 * MILLIS_PER_DAY
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g1).encodeToByteArray())
+        a.syncOk()
+        assertEquals(g1, a.generation(), "a rejoined g1")
+
+        now = firstReset + 25 * MILLIS_PER_DAY
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        val secondReset = now
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g1, g3)), markersIn(cloud))
+        val g1Files = transportsOf(cloud, g1)
+        assertTrue(g1Files.isNotEmpty())
+
+        now = firstReset + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        now = secondReset + KS_STALE_GENERATION_GRACE_MS - 1
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(g1Files), "kept 30 days from the later reset: ${cloud.names()}")
+        assertTrue(staleDeletes.none { it in g1Files })
+
+        now = secondReset + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertTrue(cloud.names().none { it in g1Files }, "${cloud.names()}")
+        assertTrue(a.db.hasFeed("fa"))
     }
 
 
@@ -274,8 +321,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         now += 60_000
         assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
         val g2 = generationOf(cloud)
-        assertTrue(StaleCloudFiles.markerName(g1) in cloud.names())
-        if (control) cloud.files.remove(StaleCloudFiles.markerName(g1))
+        // Only the reset's marker, which names g2: a cannot know that name, so the check lists g1's markers.
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+        if (control) cloud.files.remove(StaleCloudFiles.markerName(g1, g2))
         // The pointer removed by hand, before a ever saw the reset.
         cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
 
@@ -328,7 +376,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         a.repo.testHook = null
         a.syncOk()
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
     }
 
@@ -360,7 +408,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         a.syncOk()
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING), "cleared")
-        assertTrue(StaleCloudFiles.markerName(g1) !in cloud.names(), "a, not knowing who won, marks nothing")
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g1 }, "a, not knowing who won, marks nothing")
         assertEquals(g3, a.generation())
     }
 
@@ -387,7 +435,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         a.restart()
         a.syncOk()
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
     }
 
@@ -446,7 +494,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertEquals(gb, a.generation(), "a joined the winner's generation")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         val lost = (cloud.transportNames().map { it.generation }.toSet() - g1 - gb).single()
-        assertEquals(setOf(StaleCloudFiles.markerName(g1), StaleCloudFiles.markerName(lost)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, gb), StaleCloudFiles.markerName(lost)), markersIn(cloud))
         val lostFiles = transportsOf(cloud, lost)
         val markedAt = now
 

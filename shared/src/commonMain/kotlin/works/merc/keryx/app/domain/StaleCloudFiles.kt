@@ -15,8 +15,8 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  *
  * Only two kinds of file ever go:
  * - the transport files of a **retired** generation — one with a retirement marker
- *   (`ks-<gen>-retired.json`, [markerName]) that is not the generation the pointer names — once the
- *   marker is [KS_STALE_GENERATION_GRACE_MS] old by the server's clock;
+ *   (`ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json`, [markerName]) that is not the generation the
+ *   pointer names — once its newest marker is [KS_STALE_GENERATION_GRACE_MS] old by the server's clock;
  * - an archive of this version's form (`keryx-archive-…`, [CloudBackupForm.CURRENT]) once it is itself
  *   that old by the server's clock.
  *
@@ -32,21 +32,46 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  */
 object StaleCloudFiles {
     private const val MARKER_PREFIX = "ks-"
+
+    /** The length of a generation id, a lowercase UUID (8-4-4-4-12 hex digits). */
+    private const val SYNC_ID_LENGTH = 36
     private val POINTER_NAME = SYNC_POINTER_PATH.removePrefix("/")
 
-    /** The listed name of [generation]'s retirement marker. */
+    /**
+     * The listed name of [generation]'s retirement marker `ks-<gen>-retired.json`, placed for a generation
+     * nothing ever pointed at (a first device's or a reset's that lost the pointer write).
+     */
     fun markerName(generation: String): String {
         require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
         return "$MARKER_PREFIX$generation$KS_RETIRED_MARKER_SUFFIX"
     }
 
-    /** The generation whose retirement marker is named [name], or `null` for any other name. */
+    /**
+     * The listed name of the marker `ks-<gen>-<new>-retired.json` a reset places for [generation], the one it
+     * replaced by [replacedBy]. Naming the replacement gives every reset of a generation a marker of its own,
+     * dated by that reset — a generation made current again with its marker left in place and then replaced
+     * once more is kept for the full grace period from the later reset ([deletable] goes by the newest marker).
+     */
+    fun markerName(generation: String, replacedBy: String): String {
+        require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
+        require(TransportFileName.isSyncId(replacedBy)) { "Not a generation id" }
+        return "$MARKER_PREFIX$generation-$replacedBy$KS_RETIRED_MARKER_SUFFIX"
+    }
+
+    /**
+     * The generation whose retirement marker — of either form ([markerName]) — is named [name], or `null` for any
+     * other name. Ids are fixed-length UUIDs, so the separating `-` is never confused with one inside an id.
+     */
     fun markerGeneration(name: String): String? {
         // The length check keeps the prefix and the suffix from overlapping (`ks-retired.json`).
         if (name.length <= MARKER_PREFIX.length + KS_RETIRED_MARKER_SUFFIX.length) return null
         if (!name.startsWith(MARKER_PREFIX) || !name.endsWith(KS_RETIRED_MARKER_SUFFIX)) return null
-        return name.substring(MARKER_PREFIX.length, name.length - KS_RETIRED_MARKER_SUFFIX.length)
-            .takeIf(TransportFileName::isSyncId)
+        val ids = name.substring(MARKER_PREFIX.length, name.length - KS_RETIRED_MARKER_SUFFIX.length)
+        if (TransportFileName.isSyncId(ids)) return ids
+        if (ids.length != 2 * SYNC_ID_LENGTH + 1 || ids[SYNC_ID_LENGTH] != '-') return null
+        val generation = ids.substring(0, SYNC_ID_LENGTH)
+        val replacedBy = ids.substring(SYNC_ID_LENGTH + 1)
+        return generation.takeIf { TransportFileName.isSyncId(it) && TransportFileName.isSyncId(replacedBy) }
     }
 
     /**
@@ -60,12 +85,19 @@ object StaleCloudFiles {
         limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
     ): List<String> {
         if (hasDuplicatePointer(entries)) return emptyList()
-        // Drive may list two markers of one generation: the older one (the larger age) dates the retirement.
-        val markerAges = mutableMapOf<String, Long>()
+        // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
+        // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
+        // the generation waits for a listing that shows every age.
+        val markerAges = mutableMapOf<String, Long?>()
         for (entry in entries) {
             val generation = markerGeneration(entry.name) ?: continue
-            val age = entry.serverAgeMillis ?: continue
-            markerAges[generation] = maxOf(markerAges[generation] ?: Long.MIN_VALUE, age)
+            val age = entry.serverAgeMillis
+            markerAges[generation] = if (generation in markerAges) {
+                val known = markerAges[generation]
+                if (known == null || age == null) null else minOf(known, age)
+            } else {
+                age
+            }
         }
         val retired = markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
         return entries.asSequence()

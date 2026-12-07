@@ -20,11 +20,12 @@ import works.merc.keryx.app.platform.FileIO
  *
  * A generation is marked only once it is known never to be pointed at again: the generation a reset
  * replaced (the pointer now names another), or the generation a first device created and lost the race
- * to point at (only this device ever knew of it). The marker is a fixed-name empty file
- * ([StaleCloudFiles.markerName]), written with `create` and never deleted, so a second write is merely
- * "already there", and a device that finds it before pointing at its own generation again
- * ([isRetired]) never does — the files go only once the marker is 30 days old, by which time it has long
- * been visible.
+ * to point at (only this device ever knew of it). The marker is an empty file ([StaleCloudFiles.markerName]) —
+ * `ks-<gen>-retired.json` for a generation nobody pointed at, `ks-<gen>-<new>-retired.json` for one a reset
+ * replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
+ * second write of the same name is merely "already there", and a device that finds one before pointing at its
+ * own generation again ([isRetired]) never does — the files go only once the newest marker is 30 days old, by
+ * which time it has long been visible.
  */
 internal class StaleGenerationCollector(
     private val db: KeryxDatabase,
@@ -34,11 +35,16 @@ internal class StaleGenerationCollector(
     private val testHook: () -> (suspend (SyncHookPoint, String) -> Unit)?,
 ) {
     /**
-     * Places [generation]'s retirement marker. `Ok` once it is there — written now, or already there
-     * (a conflict on `create`); any other failure is returned for the caller to log.
+     * Places [generation]'s retirement marker — the reset's form naming [replacedBy] when given, else the fixed
+     * one. `Ok` once it is there — written now, or already there (a conflict on `create`); any other failure is
+     * returned for the caller to log.
      */
-    suspend fun markRetired(cloud: CloudStorage, generation: String): Result<Unit> {
-        val name = StaleCloudFiles.markerName(generation)
+    suspend fun markRetired(cloud: CloudStorage, generation: String, replacedBy: String? = null): Result<Unit> {
+        val name = if (replacedBy == null) {
+            StaleCloudFiles.markerName(generation)
+        } else {
+            StaleCloudFiles.markerName(generation, replacedBy)
+        }
         val path = FileIO.join(tempDir, "ks-retired-marker.json")
         try {
             FileIO.writeText(path, "")
@@ -56,8 +62,8 @@ internal class StaleGenerationCollector(
     }
 
     /** [markRetired], logging a failure instead of returning it: a missing marker only keeps the files. */
-    suspend fun markRetiredBestEffort(cloud: CloudStorage, generation: String): Boolean =
-        when (val marked = markRetired(cloud, generation)) {
+    suspend fun markRetiredBestEffort(cloud: CloudStorage, generation: String, replacedBy: String? = null): Boolean =
+        when (val marked = markRetired(cloud, generation, replacedBy)) {
             is Result.Ok -> true
             is Result.Err -> {
                 Log.warn(TAG, "Stale files: marking generation $generation as retired failed: ${marked.exception.message}")
@@ -66,15 +72,18 @@ internal class StaleGenerationCollector(
         }
 
     /**
-     * Whether [generation] carries a retirement marker — checked before this device points at its own
-     * generation again with no pointer in the cloud, so a retired generation is never made current.
+     * Whether [generation] carries a retirement marker of either form — checked before this device points at
+     * its own generation again with no pointer in the cloud, so a retired generation is never made current.
+     * A reset's marker names its replacement, which this device cannot know, so the markers are found by
+     * listing the generation's prefix rather than by one `metadata` call; every provider lists the whole
+     * folder anyway, and this runs only when the pointer is gone.
      */
     suspend fun isRetired(cloud: CloudStorage, generation: String): Result<Boolean> {
-        val meta = cloud.metadata(cloudPathOf(StaleCloudFiles.markerName(generation))).valueOrElse {
+        val listed = cloud.list(TransportFileName.prefixOf(generation)).valueOrElse {
             Log.error(TAG, "Sync: checking whether generation $generation is retired failed: ${it.exception.message}")
             return it
         }
-        return Result.Ok(meta != null)
+        return Result.Ok(listed.any { StaleCloudFiles.markerGeneration(it.name) == generation })
     }
 
     // ---- A reset's retirement ----
@@ -90,11 +99,11 @@ internal class StaleGenerationCollector(
     }
 
     /**
-     * Marks [old] once the reset has replaced the pointer, and forgets the record if that worked. A
-     * failure keeps it, for the next sync's [recoverRetirePending].
+     * Marks [old] as replaced by [new] once the reset has replaced the pointer, and forgets the record if that
+     * worked. A failure keeps it, for the next sync's [recoverRetirePending].
      */
-    suspend fun completeRetirePending(cloud: CloudStorage, old: String) {
-        if (markRetiredBestEffort(cloud, old)) clearRetirePending()
+    suspend fun completeRetirePending(cloud: CloudStorage, old: String, new: String) {
+        if (markRetiredBestEffort(cloud, old, replacedBy = new)) clearRetirePending()
     }
 
     /**
@@ -113,7 +122,7 @@ internal class StaleGenerationCollector(
             clearRetirePending()
             return
         }
-        completeRetirePending(cloud, old)
+        completeRetirePending(cloud, old, new)
     }
 
     // ---- Deleting ----

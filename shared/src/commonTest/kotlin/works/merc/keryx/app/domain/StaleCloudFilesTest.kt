@@ -8,6 +8,7 @@ import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 /** The pure rules behind deleting cloud files of no current use ("Stale Generations and Archives"). */
@@ -30,6 +31,10 @@ class StaleCloudFilesTest {
 
     private fun marker(generation: String, age: Long? = grace) = CloudFileEntry(StaleCloudFiles.markerName(generation), "m", 0, age)
 
+    /** The marker a reset that replaced [generation] by [replacedBy] places. */
+    private fun resetMarker(generation: String, replacedBy: String, age: Long? = grace) =
+        CloudFileEntry(StaleCloudFiles.markerName(generation, replacedBy), "m-$replacedBy", 0, age)
+
     // ---- marker names ----
 
     @Test
@@ -39,8 +44,22 @@ class StaleCloudFilesTest {
     }
 
     @Test
+    fun aResetMarkerNameRoundTripsTheGenerationItRetires() {
+        assertEquals("ks-$old-$current-retired.json", StaleCloudFiles.markerName(old, current))
+        assertEquals(old, StaleCloudFiles.markerGeneration(StaleCloudFiles.markerName(old, current)))
+    }
+
+    @Test
     fun aMarkerIsNotATransportFileName() {
         assertNull(TransportFileName.parse(StaleCloudFiles.markerName(old)))
+        assertNull(TransportFileName.parse(StaleCloudFiles.markerName(old, current)))
+    }
+
+    @Test
+    fun aMarkerNameRejectsIdsThatAreNotUuids() {
+        assertFailsWith<IllegalArgumentException> { StaleCloudFiles.markerName("not-a-generation") }
+        assertFailsWith<IllegalArgumentException> { StaleCloudFiles.markerName(old, "not-a-generation") }
+        assertFailsWith<IllegalArgumentException> { StaleCloudFiles.markerName(device.uppercase(), current) }
     }
 
     @Test
@@ -51,6 +70,11 @@ class StaleCloudFilesTest {
         assertNull(StaleCloudFiles.markerGeneration("/ks-$old-retired.json"))
         assertNull(StaleCloudFiles.markerGeneration("ks-$old-retired.json.tmp"))
         assertNull(StaleCloudFiles.markerGeneration(transport(old, TransportFileKind.BASE, 100)))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-x-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-${device.uppercase()}-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old$current-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-$current-$older-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old--$current-retired.json"))
     }
 
     // ---- deletable ----
@@ -151,10 +175,36 @@ class StaleCloudFilesTest {
     }
 
     @Test
-    fun theOlderOfTwoMarkersDatesTheRetirement() {
+    fun theNewestMarkerDatesTheRetirement() {
         val base = transport(old, TransportFileKind.BASE, 100)
-        val listed = entries(base) + marker(old, 1) + marker(old, grace) + marker(old, null)
-        assertEquals(listOf(base), StaleCloudFiles.deletable(listed, current))
+        assertEquals(
+            emptyList(),
+            StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, grace - 1), current),
+            "an old marker and a reset's newer one: the newer one decides",
+        )
+        assertEquals(
+            listOf(base),
+            StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, grace), current),
+        )
+        assertEquals(
+            emptyList(),
+            StaleCloudFiles.deletable(entries(base) + resetMarker(old, older, 3 * grace) + resetMarker(old, current, 1), current),
+            "two resets: the later one decides",
+        )
+    }
+
+    @Test
+    fun aMarkerOfUnknownAgeKeepsItsGeneration() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, 2 * grace) + resetMarker(old, current, null), current))
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + resetMarker(old, current, null) + marker(old, 2 * grace), current))
+        assertEquals(emptyList(), StaleCloudFiles.deletable(entries(base) + marker(old, grace) + marker(old, null), current), "Drive listing one name twice")
+    }
+
+    @Test
+    fun aGenerationWithOnlyAResetsMarkerIsDeletable() {
+        val base = transport(old, TransportFileKind.BASE, 100)
+        assertEquals(listOf(base), StaleCloudFiles.deletable(entries(base) + resetMarker(old, current), current))
     }
 
     @Test

@@ -307,18 +307,21 @@ Project-wide, this is on top of the three Android instrumented suites above:
     fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
   - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, which files are
-    deletable by the server-side age, the older of two markers, an unknown age, the 50-file cap; `AgeByServerClockTest`
+    deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-retired.json`
+    beside an older one, and a marker of unknown age keeping its generation), an unknown age, the 50-file cap; `AgeByServerClockTest`
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest` and `StaleCloudFilesCapSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
-    the server's clock): a reset placing `ks-<old>-retired.json`, the retired generation going exactly 30 days after
+    the server's clock): a reset placing `ks-<old>-<new>-retired.json`, the retired generation going exactly 30 days after
     its marker and a `keryx-archive-…` archive (`-N` included) 30 days after it was written, by the server's clock and
     not a millisecond before, while the devices' clocks jumping ahead deletes nothing; a generation being created
     never deleted — a different device lists it mid-reset (forced from the resetting device's `AFTER_SEND_UPLOAD`)
     with its clock 60 days ahead; an unmarked generation (an earlier version's reset) and a `keryx-…` archive of the
     earlier form kept for years; the current generation, the pointer, the stub, the markers and foreign names never
-    deleted; a device whose own generation is retired starting a fresh one when the pointer is gone, not pointing at
-    it again (and, as the control, pointing at it without the marker); a marker the reset failed to place (failed
+    deleted; a generation made current again with its marker left (the pointer rewritten in the fake) and replaced by a
+    later reset staying 30 days from that reset; a device whose own generation is retired — by a reset's marker, whose
+    name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
+    pointing at it without the marker); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, or a crash there followed by `restart()`) placed by the next sync, and dropped
     without a marker once the pointer names another generation; a reset over an unreadable pointer marking nothing;
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and

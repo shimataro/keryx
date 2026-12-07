@@ -385,14 +385,13 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
         })
         val b = device("b", cloud)
         cloud.metadataHook = { path ->
-            // After a lost the creation: its next read of the pointer, and of the marker, miss once.
+            // After a lost the creation: its next read of the pointer, and its listing of the generation's
+            // markers, miss once.
             if (path == SYNC_POINTER_PATH && lostMarker && !pointerHidden) {
                 pointerHidden = true
                 cloud.queueMetadata(Result.Ok(null))
-            }
-            if (path.endsWith(markerSuffix) && !markerHidden) {
                 markerHidden = true
-                cloud.queueMetadata(Result.Ok(null))
+                cloud.queueList(Result.Ok(emptyList()))
                 cloud.queueCreate(Result.Ok(CloudFileMeta("duplicate-pointer")))
             }
         }

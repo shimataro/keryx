@@ -74,7 +74,7 @@ internal enum class SyncHookPoint {
     /** Deleting the named cloud file of no current use (a retired generation's, or a `.bak`) is next. */
     BEFORE_STALE_DELETE,
 
-    /** Placing the named retirement marker (`ks-<gen>-retired.json`) is next. */
+    /** Placing the named retirement marker (`ks-<gen>-retired.json`, or a reset's `ks-<gen>-<new>-retired.json`) is next. */
     BEFORE_RETIRED_MARKER,
 
     /** This device created the pointer; the rest of the sync is next. */
@@ -456,7 +456,7 @@ internal class DeltaSync(
         return when (written) {
             is Result.Ok -> {
                 setState(SYNC_STATE_KS_POINTER_REV, written.value)
-                if (replaced != null) stale.completeRetirePending(cloud, replaced)
+                if (replaced != null) stale.completeRetirePending(cloud, replaced, generation)
                 legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)

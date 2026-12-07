@@ -200,7 +200,7 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
  * How long a retired generation's transport files, and an archive of this version's form
  * ([CLOUD_DB_BACKUP_PREFIX]), stay in the cloud before a sync deletes them ("Stale Generations and
  * Archives" in `docs/sync-architecture.md`). Counted by the server's clock
- * (`CloudFileEntry.serverAgeMillis`): for a generation from when its retirement marker
+ * (`CloudFileEntry.serverAgeMillis`): for a generation from when its newest retirement marker
  * ([KS_RETIRED_MARKER_SUFFIX]) was written, for an archive from when it was. This only decides how long
  * the files stay recoverable by hand; which files may go at all is decided by the marker and the name,
  * never by a clock.
@@ -214,10 +214,11 @@ const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 const val KS_STALE_DELETE_MAX_PER_SYNC = 50
 
 /**
- * The name suffix of a generation's retirement marker, `ks-<gen>-retired.json`: an empty file placed
- * once the generation is known never to be pointed at again (replaced by a reset, or a first device's
- * generation that lost the race to create the pointer). It does not match a transport file name, so
- * older versions ignore it, and it is never deleted. See `domain/StaleGenerationCollector`.
+ * The name suffix of a generation's retirement marker, `ks-<gen>-retired.json` or — placed by a reset that
+ * replaced `<gen>` by `<new>` — `ks-<gen>-<new>-retired.json`: an empty file placed once the generation is
+ * known never to be pointed at again (replaced by a reset, or a first device's generation that lost the race
+ * to create the pointer). It does not match a transport file name, so older versions ignore it, and it is
+ * never deleted. See `domain/StaleGenerationCollector`.
  */
 const val KS_RETIRED_MARKER_SUFFIX = "-retired.json"
 const val FEED_TIMEOUT_RETRY_COUNT = 1

@@ -97,6 +97,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
+/ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset that replaced <gen> by <new>
 /keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak             ← archive of the pre-delta file (deleted after 30 days)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
 ```
@@ -497,21 +498,25 @@ A sync deletes only what this build — or a later one — has marked as never t
 with no marker, archives named `keryx-YYYYMMDD-HHMMSS(-N).db.gz.bak` — stays for good: they were made under the
 promise that nothing is deleted.
 
-- **Retirement marker.** An empty file `ks-<gen>-retired.json` (written with `create`; one already there is fine,
-  never deleted) marks generation `<gen>` as one the pointer will never name again. It is placed only when that is
-  known:
+- **Retirement marker.** An empty file `ks-<gen>-retired.json`, or `ks-<gen>-<new>-retired.json` when a reset replaced
+  `<gen>` by `<new>` (written with `create`; one already there is fine, never deleted), marks generation `<gen>` as one
+  the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
+  generation places a marker of its own, dated by that reset: a generation made current again with its marker left in
+  place (by an earlier build, a pointer removed by hand, or the window in "Never pointed at again") and then replaced
+  once more is kept for 30 days from the later reset. It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
     pointer's revision is `ks_pointer_rev`, else the downloaded pointer's, whose revision must be the one the write is
     checked against; an unreadable pointer — which the reset repairs — leaves it unknown and unmarked). Before the
-    pointer write it records `ks_retire_pending = <old>|<new>`; once the write succeeds it places the marker and drops
-    the record. A marker that failed, or a process that stopped in between, is finished by the next sync's step 1:
+    pointer write it records `ks_retire_pending = <old>|<new>`; once the write succeeds it places the marker
+    `ks-<old>-<new>-retired.json` and drops the record. A marker that failed, or a process that stopped in between, is finished by the next sync's step 1:
     the marker is placed if the pointer names `<new>` (this reset won), and the record is dropped otherwise, as it is by
     a disconnect — either way the old generation only stays;
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
-    they just created: only they knew of it.
+    they just created, with `ks-<gen>-retired.json`: only they knew of it.
 - **Never pointed at again.** In step 1's `Pointer.Absent` case, before a device points at its own generation again
-  (resuming its first send or re-creating the pointer, "Sync Flow"), it looks up that generation's marker
-  (`metadata`); if there is one it joins a fresh generation as a first device instead. Every other way to a pointer
+  (resuming its first send or re-creating the pointer, "Sync Flow"), it looks for that generation's markers of either
+  form (a listing of `ks-<gen>-`, since a reset's marker names a generation this device may not know); if there is one
+  it joins a fresh generation as a first device instead. Every other way to a pointer
   names a new id, so no generation with a marker is made current by this build. The marker exists 30 days before any
   file of its generation goes, and stays, so this check has no window.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
@@ -523,8 +528,9 @@ promise that nothing is deleted.
   names may be the one it names. The files stay until a later sync lists one pointer.
 - **The cloud storage's clock.** Age is the listing response's `Date` header minus the file's server-side
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
-  neither shortens nor lengthens the 30 days. A generation goes once its marker is 30 days old (the older one, should
-  Google Drive list two), an archive once it is. A file whose age cannot be read is not deleted.
+  neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that
+  replaced it, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
+  one could be the newest —, an archive once it is. A file whose age cannot be read is not deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
   it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
