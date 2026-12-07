@@ -229,9 +229,12 @@ contacted.
   Keryx's access from the provider account's app permissions — always for OneDrive, which offers
   no way for the app to revoke its token (use your Microsoft account's).
 - When you reset the sync data, or when Keryx migrates an earlier-format sync file to the current one, the
-  previous data stays in your cloud storage for about 30 days, so you can still recover it by hand, and Keryx
-  then deletes it automatically. Copies left by a reset or migration made with an earlier version of Keryx are
-  not deleted; remove them yourself if you no longer need them.
+  previous data stays in your cloud storage for about 30 days, so you can still recover it by hand, and is
+  then deleted automatically the next time a device running Keryx syncs with that storage. It stays, and is yours
+  to remove by hand, if no device syncs there any more (for example after you disconnect every device), or if a
+  reset could not tell which data it replaced (the sync file it repaired was unreadable). Copies left by a reset or
+  migration made with an earlier version of Keryx are not deleted either; remove them yourself if you no longer
+  need them.
 - See "Optional cloud sync" above for how to remove data from your cloud storage
   account.
 
