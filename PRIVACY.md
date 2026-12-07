@@ -230,7 +230,8 @@ contacted.
   no way for the app to revoke its token (use your Microsoft account's).
 - When you reset the sync data, or when Keryx migrates an earlier-format sync file to the current one, the
   previous data stays in your cloud storage for about 30 days, so you can still recover it by hand, and is
-  then deleted automatically the next time a device running Keryx syncs with that storage. It stays, and is yours
+  then deleted automatically when a device running Keryx syncs with that storage — not necessarily in the first such
+  sync, since the deletion can be held over to later syncs (on a mobile data connection, for example). It stays, and is yours
   to remove by hand, if no device syncs there any more (for example after you disconnect every device), or if a
   reset could not tell which data it replaced (the sync file it repaired was unreadable). Copies left by a reset or
   migration made with an earlier version of Keryx are not deleted either; remove them yourself if you no longer

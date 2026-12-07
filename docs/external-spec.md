@@ -51,8 +51,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   are described in [sync-architecture.md](sync-architecture.md).
 - Resetting the cloud sync data, migrating an earlier-format sync file, or a sync replacing sync data that should no
   longer be in use (which an earlier version can leave current), keeps the previous data in the cloud
-  storage for about 30 days, recoverable by hand, and then deletes it automatically when a device next syncs with that
-  storage. It stays, to be removed by hand, if no device syncs there any more (every device disconnected, say) or a
+  storage for about 30 days, recoverable by hand, and then deletes it automatically in a later sync of a device with
+  that storage (not necessarily the first one: the deletion can be held over, on a mobile data connection for example). It stays, to be removed by hand, if no device syncs there any more (every device disconnected, say) or a
   reset could not tell which earlier data it replaced (its sync pointer was unreadable); what a reset or migration made
   by an earlier version left is never deleted. See "Stale
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
