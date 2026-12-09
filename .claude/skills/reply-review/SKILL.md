@@ -126,7 +126,7 @@ Each pending comment's outcome maps as follows:
 
 | Session outcome | Maps to |
 | --- | --- |
-| `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA passes the pushed-and-intact check (below); otherwise excluded with that check's reason |
+| `Committed <sha>` (ignore any suffix after the SHA, except ` (relies on …)`, `evaluate-review`'s Outcomes) | **Addressed**, if it and every relies-on SHA pass the pushed-and-intact check (below); otherwise excluded with the failing check's reason |
 | `No action needed` | **No action needed** with the item's recorded reason, if it passes the no-action recheck (below); otherwise **re-judged** from the code (below) |
 | Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
 
@@ -316,8 +316,9 @@ For each approved reply, in order:
    it answers (a thread judged from the code as a whole is one part), so a combined reply mixing
    Addressed and No action needed parts has each part checked by its own kind, not by the
    thread's classification:
-   - an **Addressed** part: re-run the pushed-and-intact check (Step 3) for its commit against
-     the new head; if it fails, the part fails (`Skipped: fix no longer in the PR head`);
+   - an **Addressed** part: re-run the pushed-and-intact check (Step 3) for its commit, and for
+     every relies-on SHA recorded with it (Step 3's mapping), against the new head; if any fails,
+     the part fails (`Skipped: fix no longer in the PR head`);
    - a **No action needed** part (session-carried or judged from the code): compare the files its
      reason rests on (the thread's `path` and every file the reason cites) between the two heads
      by blob SHA, as in Step 3's no-action recheck; any changed, or a request fails, and the part

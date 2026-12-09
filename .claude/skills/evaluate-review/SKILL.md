@@ -70,7 +70,11 @@ approved (Step 3.3).
 
 Every place that reports a result uses only these labels — plus the suffix
 ` (Apple targets not verified locally)` on `Committed <sha>` when `.claude/etc/per-item-commit.md`
-§2 calls for it.
+§2 calls for it, and the suffix ` (relies on <sha>[, <sha>…])` on `Committed <sha>`, naming the
+other commits of this run that hold shared parts an item with **Relies on** did not make itself
+(recorded by 8.5): every SHA it names is checked like the outcome's own before a reply claims the
+point addressed (8.8, `reply-review`). An item that made every shared part itself, or whose
+outcome's SHA is the only commit holding them, gets none.
 
 | Scope | Label | When |
 | --- | --- | --- |
@@ -1163,10 +1167,13 @@ conversation.
      (`.claude/etc/per-item-commit.md` §3) does not take the shared part out of this one. With
      nothing left to implement (an empty remainder whose shared parts are all committed), stage
      nothing and commit nothing: run the item's verification on HEAD as it is and record
-     `Committed <the sha holding the shared part>` if it passes, or `Verification failed:
-     <reason>` (nothing to revert) if not, drafting its reply (8.2) as the already-present path
-     above does — so §4 step 5's empty staged diff is never reached. Otherwise verify and commit
-     per `.claude/etc/per-item-commit.md` §2 and §4 as for any item.
+     `Committed <the earliest sha holding a shared part>` — with ` (relies on <the others>)`
+     (Outcomes) when the shared parts are held by more than one commit — if it passes, or
+     `Verification failed: <reason>` (nothing to revert) if not, drafting its reply (8.2) as the
+     already-present path above does — so §4 step 5's empty staged diff is never reached.
+     Otherwise verify and commit per `.claude/etc/per-item-commit.md` §2 and §4 as for any item,
+     recording ` (relies on <sha>[, <sha>…])` (Outcomes) after its own SHA for each shared part it
+     did not make itself.
    - When the run ends — after the last Fix & commit item, or when a branch or HEAD mismatch stops
      it — draft the reply (8.2) for each item committed in this run.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
@@ -1276,9 +1283,10 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    2. **Wait for the push** with `Bash` `run_in_background` (never a foreground sleep): an until
       loop that, every 30 seconds, re-reads the PR head and ends once
       `gh api repos/<owner>/<repo>/compare/<sha>...<PR head> --jq .status` is `identical` or
-      `ahead` for every `Committed <sha>` among this PR's replies that step 1 kept — a commit
-      whose reply step 1 left out, or whose reply answers a review summary, does not hold up the
-      others. If step 1 kept no reply for this PR, post nothing for it and skip the wait; a PR
+      `ahead` for every `Committed <sha>` among this PR's replies that step 1 kept, and every SHA
+      its ` (relies on …)` suffix (Outcomes) names — a commit whose reply step 1 left out, or
+      whose reply answers a review summary, does not hold up the others. If step 1 kept no reply
+      for this PR, post nothing for it and skip the wait; a PR
       whose kept replies hold no such SHA does not wait and goes straight to step 3. By default
       it checks every 30 seconds for at most 60 minutes; a start time the user named means
       checking starts then and runs for at most 60 minutes from it, and a limit the user named
@@ -1288,8 +1296,9 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    3. **Recheck each reply just before posting it.** Re-fetch its thread as `reply-review`'s
       Step 6.1 does, and skip it (`Skipped: thread changed since approval`) if the thread is now
       resolved or its comment list differs from the baseline. For a `Committed` reply, also run
-      `reply-review`'s Step 3 pushed-and-intact check against the current PR head, and skip it if
-      the check fails. For a `No action needed` reply (other than one the user declined at 8.5),
+      `reply-review`'s Step 3 pushed-and-intact check against the current PR head — for its SHA
+      and for every SHA its ` (relies on …)` suffix (Outcomes) names — and skip it if any check
+      fails. For a `No action needed` reply (other than one the user declined at 8.5),
       run `reply-review`'s Step 3 no-action recheck from the evaluated HEAD that Step 3.2 printed
       for the URL whose pass produced the reply (the latest pass, per step 1; each URL of an
       invocation has its own) to the current PR head, and skip it
@@ -1306,7 +1315,8 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       - a `Committed` reply whose pushed-and-intact check is `ahead` with a file differing from the
         commit's blob: "is the fix still clearly there at the PR head?", given the commit SHA, the
         item's section of the approved plan (for a covered item, the section of the item whose
-        commit holds its change), the PR head and the differing files' indexes in the
+        commit holds its change; for a relies-on SHA, the item's **Relies on** entry, the shared
+        Changes, that the SHA holds), the PR head and the differing files' indexes in the
         `commits/<sha>` listing — a renamed entry's old path restored at the PR head included,
         given by that entry's index and marked as its `previous_filename` — the agent binds each
         path by its index per `reply-review`'s PR-controlled-path rule (Step 3; the old path
