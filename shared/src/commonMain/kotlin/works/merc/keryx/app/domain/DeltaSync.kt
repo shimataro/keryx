@@ -508,9 +508,10 @@ internal class DeltaSync(
      * or self-repair's successful write — records the revision, and joining a new generation clears it (true of every
      * build since delta sync, v0.30.0). A generation once named keeps its revision and is never marked here: a reset
      * that replaced it places its own marker. A pointer write that landed with its response lost leaves the revision
-     * unknown; should another device's reset then replace that generation, this adds one more fixed-form marker to a
-     * generation that is retired anyway, which can only postpone its deletion. A
-     * generation already recorded as lost is not marked twice.
+     * unknown; should another device's reset then replace that generation, this marks a generation that is retired
+     * anyway: an extra marker, which can postpone its deletion, when that reset marked it too, or its only one, which
+     * lets it go after the grace period like any retired generation's, when that reset could not. A generation already
+     * recorded as lost is not marked twice.
      */
     private suspend fun retireOwnGenerationIfNeverPointedAt(cloud: CloudStorage) {
         val own = ownGeneration() ?: return
