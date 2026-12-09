@@ -1550,9 +1550,9 @@ iOS version, remove the workaround and delete this entry.
 generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)). Two cases remain:
 
-- (a) a device still running a build older than the markers re-creates a deleted pointer while no device of this build
-  syncs; this closes once every device syncing to the folder is updated, and such a build cannot be changed after the
-  fact;
+- (a) a device still running a build older than the markers re-creates a deleted pointer and no device of this build
+  has since made a sync that may transfer in bulk; this closes once every device syncing to the folder is updated, and
+  such a build cannot be changed after the fact;
 - (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
   and no build repairs it.
 
@@ -1575,13 +1575,14 @@ In case (a), the next sync of a device running this build that may make a bulk t
 metered network waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md))
 lists the generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the
 earlier build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts
-only while no device running this build syncs after the pointer was re-created (every device syncing to the folder runs
-an earlier build, say). In case (b) no marker is left to list, so nothing repairs it.
+until a device running this build makes such a sync after the pointer was re-created — for example while every device
+syncing to the folder runs an earlier build, or while those of this build sync only automatically on a metered
+network. In case (b) no marker is left to list, so nothing repairs it.
 
 ### Why it is not closed
 
 - (a) The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair
-  needs a device of this build to sync and to see the marker.
+  needs a device of this build to make a sync that may transfer in bulk and to see the marker.
 - (b) With both the marker and the pointer gone, nothing left in the cloud says the generation was retired, and a base
   missing from a listing cannot be told from listing lag (below).
 
