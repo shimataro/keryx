@@ -245,24 +245,35 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * The gap after checking for the marker and before creating the pointer: with no pointer, a re-creates it for its own
      * generation, and the generation's marker is placed in between (forced from a's
-     * [SyncHookPoint.AFTER_POINTER_CREATE]). The same sync's listing shows the marker and replaces the generation.
+     * [SyncHookPoint.BEFORE_POINTER_CREATE], after the check). The same sync's listing shows the marker and replaces the
+     * generation.
      */
     @Test
     fun aMarkerPlacedBetweenTheCheckAndThePointersCreationIsRepairedInTheSameSync() = runTest {
         val cloud = FakeCloudStorage()
+        val pointerName = SYNC_POINTER_PATH.removePrefix("/")
         var plant: String? = null
+        var pointerAbsentWhenPlanted = false
         val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.AFTER_POINTER_CREATE) plant?.let { plant = null; cloud.plantMarker(it) }
+            if (point == SyncHookPoint.BEFORE_POINTER_CREATE) {
+                plant?.let {
+                    plant = null
+                    cloud.plantMarker(it)
+                    pointerAbsentWhenPlanted = pointerName !in cloud.names()
+                }
+            }
         })
         a.db.insertFeed("fa", now = 1)
         a.syncOk()
         val g1 = generationOf(cloud)
-        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        cloud.files.remove(pointerName)
         plant = g1
 
         now += 60_000
         a.syncOk()
-        assertNull(plant, "the marker was placed after the pointer's creation")
+        assertNull(plant, "the marker was placed right before the pointer's creation")
+        assertTrue(pointerAbsentWhenPlanted, "the pointer was not there yet when the marker was placed")
+        assertTrue(StaleCloudFiles.markerName(g1) in cloud.names(), "the marker is in the cloud")
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh, "replaced in the same sync")
         assertEquals(fresh, a.generation())

@@ -78,6 +78,12 @@ internal enum class SyncHookPoint {
     /** Placing the named retirement marker (`ks-<gen>-retired.json`, or a reset's `ks-<gen>-<new>-retired.json`) is next. */
     BEFORE_RETIRED_MARKER,
 
+    /**
+     * This device is about to create the pointer (none in the cloud), after any check that its generation is not
+     * retired; the create is next.
+     */
+    BEFORE_POINTER_CREATE,
+
     /** This device created the pointer; the rest of the sync is next. */
     AFTER_POINTER_CREATE,
 
@@ -684,6 +690,7 @@ internal class DeltaSync(
     /** Creates the pointer for [generation]; a conflict means another device created one first. */
     private suspend fun createPointer(cloud: CloudStorage, generation: String): Result<Unit> {
         setPhase(SyncPhase.UPLOADING)
+        testHook?.invoke(SyncHookPoint.BEFORE_POINTER_CREATE, SYNC_POINTER_PATH)
         val rev = writePointer(cloud, generation, expectedRev = null, createOnly = true).valueOrElse { return it }
         setState(SYNC_STATE_KS_POINTER_REV, rev)
         testHook?.invoke(SyncHookPoint.AFTER_POINTER_CREATE, SYNC_POINTER_PATH)
