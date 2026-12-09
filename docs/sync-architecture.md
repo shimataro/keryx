@@ -1778,8 +1778,8 @@ removed at v1.0.0.
 `SyncRepository.resetCloudData()` is the recovery path for cloud data the app cannot use. It deletes nothing itself: the
 device joins a **new generation**, uploads its local full state as that generation's base, and replaces the pointer
 with a revision check (a mismatch — another device reset first — aborts and re-reads the pointer). The previous
-generation is marked retired, and its files stay in place, unread, as the archive, until a later sync deletes them once they
-are 30 days old ("Stale Generations and Archives"); a previous generation the reset cannot tell (an unreadable pointer) is not
+generation is marked retired, and its files stay in place, unread, as the archive, until a later sync deletes them, no sooner than 30 days after the reset — the age of the
+generation's newest retirement marker and of the pointer counts, not the files' own ("Stale Generations and Archives"); a previous generation the reset cannot tell (an unreadable pointer) is not
 marked and stays. Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.
 
