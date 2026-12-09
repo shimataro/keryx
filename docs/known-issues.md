@@ -1593,7 +1593,9 @@ data only once the generation's files are gone, which also needs the device to h
 ### What a real fix would need
 
 - (a) Updating that device.
-- (b) A repair that recognizes a generation whose base has gone missing — for example the pointer names the
-  generation's first base, and a device that finds the pointer's generation without it replaces the generation. That
-  is a change to the pointer format: with today's pointer, a base missing from a listing cannot be told apart from
-  Google Drive's and OneDrive's listing lag.
+- (b) A repair that recognizes a generation whose bases are all gone, told apart from garbage collection — which deletes
+  a base, the first one included, once another dominates it — and from listing lag: for example the pointer names a
+  base that garbage collection keeps while the pointer names it (a fold that dominates it rewrites the pointer), and a
+  device reads that base by name rather than from a listing, replacing the generation only when it is gone. That is a
+  change to the pointer format: with today's pointer, a base missing from a listing cannot be told apart from Google
+  Drive's and OneDrive's listing lag.
