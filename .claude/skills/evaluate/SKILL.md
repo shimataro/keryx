@@ -33,7 +33,7 @@ Classify each URL (space-separated) before dispatching anything:
 | --- | --- |
 | `https://github.com/<owner>/<repo>/pull/<number>#discussion_r<id>` | `evaluate-review` |
 | `https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<id>` | `evaluate-review` |
-| `https://github.com/<owner>/<repo>/pull/<number>` (optionally `/files` and/or a query string; no other fragment) | `evaluate-review` |
+| `https://github.com/<owner>/<repo>/pull/<number>` (optionally `/files` or `/changes` and/or a query string; no other fragment) | `evaluate-review` |
 | `https://github.com/<owner>/<repo>/issues/<number>` (optionally `#issuecomment-<id>`) | `evaluate-issue` |
 
 `owner` `[A-Za-z0-9-]+`, `repo` `[A-Za-z0-9._-]+`, `number` and `id` `[0-9]+`, each in full.
