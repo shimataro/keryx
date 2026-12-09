@@ -125,9 +125,13 @@ arguments as URLs. Each must match one of the following patterns:
 2. **PR review** (overall summary):
    `https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<review_id>`
 3. **Whole PR** (every unresolved review thread):
-   `https://github.com/<owner>/<repo>/pull/<number>`, optionally followed by `/files` or
-   `/changes` (the PR's files view, old and new) and/or a query string (`?…`). Any fragment
-   other than the two anchors above makes the URL invalid.
+   `https://github.com/<owner>/<repo>/pull/<number>`, with no fragment.
+
+In every pattern, `/pull/<number>` may be followed by `/files` or `/changes` (the PR's files
+view, old and new) and/or a query string (`?…`), so a link copied from the files view matches
+too. Any other fragment (`#r<id>`, `#diff-…`, …) makes the URL invalid rather than being
+ignored: ignoring it would silently turn a request for one comment into an evaluation of the
+whole PR (`reply-review` can ignore one only because it always covers the whole PR).
 
 - Extract `owner`, `repo`, and `pull_number`; for the first two patterns also extract the
   trailing numeric ID. Each must match its character set in full — `owner` `[A-Za-z0-9-]+`,
