@@ -96,7 +96,8 @@ their URLs (`#discussion_r<databaseId>`), looking for an `evaluate-review` outco
 "Outcomes" labels) and a drafted reply for each; an outcome recorded for an earlier comment has
 already been answered and is ignored. `evaluate-review` turns one `#discussion_r…` comment into
 exactly one item per run, but the same comment can be evaluated in more than one run of the
-session (a re-run after a stop, or once by its own URL and once through its review's URL). Then
+session (a re-run after a stop, or once by its own URL and once through its review's URL or a
+plain PR URL). Then
 only the **most recent** run's outcome and drafted reply for it count; an earlier run's are
 superseded, whatever they were.
 
