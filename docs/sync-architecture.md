@@ -98,7 +98,7 @@ encoded in its name rather than in a folder.
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
-/keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (deleted after 30 days)
+/keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
 ```
 
@@ -1717,8 +1717,8 @@ running this version that finds no pointer but a `keryx.db.gz`:
    device migrated first), this is an ordinary join.
 3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new id (`create`; any
    failure, a conflict included — the name is never one already taken — ends the sync before step 4, and the next one
-   tries again under another id) — a manual way back, which a sync deletes about 30
-   days later ("Stale Generations and Archives"; an archive an earlier build made is kept).
+   tries again under another id) — a manual way back, which a later sync deletes once
+   it is 30 days old ("Stale Generations and Archives"; an archive an earlier build made is kept).
 4. Replaces `keryx.db.gz`, **with a revision check against step 1's revision**, by an empty SQLite file whose
    `user_version` is 1000. It is not renamed away first: between checking it and renaming it, an older build could
    write data that would then be archived without ever being merged.
@@ -1777,8 +1777,8 @@ removed at v1.0.0.
 `SyncRepository.resetCloudData()` is the recovery path for cloud data the app cannot use. It deletes nothing itself: the
 device joins a **new generation**, uploads its local full state as that generation's base, and replaces the pointer
 with a revision check (a mismatch — another device reset first — aborts and re-reads the pointer). The previous
-generation is marked retired, and its files stay in place, unread, as the archive, until a sync deletes them 30 days
-later ("Stale Generations and Archives"); a previous generation the reset cannot tell (an unreadable pointer) is not
+generation is marked retired, and its files stay in place, unread, as the archive, until a later sync deletes them once they
+are 30 days old ("Stale Generations and Archives"); a previous generation the reset cannot tell (an unreadable pointer) is not
 marked and stays. Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.
 
@@ -1795,7 +1795,7 @@ use (corrupt, a full database failing validation, one that cannot be read) stops
    in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
 
 Nothing in it is merged: a reset replaces the cloud data by this device's state, and the archive keeps the file
-recoverable by hand for 30 days, until a sync deletes it. Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
+recoverable by hand until a later sync deletes it once it is 30 days old. Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
 cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
 next reset finishes the job (archiving again under its own name); after the upload but before its revision is
 recorded, the next sync's legacy watch downloads the stub and records it.
