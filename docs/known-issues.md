@@ -1613,7 +1613,7 @@ iOS version, remove the workaround and delete this entry.
 
 ## Cloud sync: a retired generation can be made current again
 
-**Triage**: `Fixable with a redesign`, `Expires over time`
+**Triage**: `Must fix before release`, `Fixable with a redesign`, `Expires over time`
 
 **Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
 generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
@@ -1624,6 +1624,8 @@ generation's retirement marker ("Self-repair" under "Stale Generations and Archi
   such a build cannot be changed after the fact;
 - (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
   and no build repairs it.
+
+(a) is the `Expires over time` part; (b) is what `Must fix before release` and `Fixable with a redesign` cover.
 
 ### Symptom
 
