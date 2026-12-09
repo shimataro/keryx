@@ -1586,8 +1586,9 @@ network. In case (b) no marker is left to list, so nothing repairs it.
 - (b) With both the marker and the pointer gone, nothing left in the cloud says the generation was retired, and a base
   missing from a listing cannot be told from listing lag (below).
 
-Either case also needs the device to have stayed on the old generation for 30 days and a pointer deleted from outside
-the app.
+Either case needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses
+data only once the generation's files are gone, which also needs the device to have stayed on the old generation for
+30 days.
 
 ### What a real fix would need
 
