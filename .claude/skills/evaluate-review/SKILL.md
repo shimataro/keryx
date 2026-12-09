@@ -90,7 +90,8 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `Fetch failed: <reason>` | A Step 4 request failed, a comment Step 4 fetched is missing from Step 5's listing, or a comment is in no review thread / a pending comment has no `databaseId` (Step 4) |
 | URL | `Not in this PR` | The fetched comment/review belongs to another PR (Step 4) |
 | URL | `Already resolved` | The `#discussion_r…` comment's review thread is already resolved, so nothing is evaluated (Step 4) |
-| URL | `No unresolved feedback` | Every review thread the URL covers is resolved — or, for a plain PR URL, already answered by the user's own last comment — and no review body is in scope for it (Step 4) |
+| URL | `No unresolved feedback` | A `#pullrequestreview-…` review whose line comments are all in resolved threads and whose body is empty (Step 4) |
+| URL | `No unresolved review threads` | A plain PR URL with no unresolved review thread left to evaluate — all resolved, or answered by the user's own last comment; review summary bodies and PR conversation comments were not evaluated (Step 4) |
 | URL | `No actionable feedback` | A `#pullrequestreview-…` review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
 | URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6) |
@@ -345,10 +346,15 @@ posted (8.8).
    ```
 
 2. Drop a thread whose pending list is empty: the user's comment is its last, so it has already
-   been answered (as `reply-review`'s Step 2.4 drops it). If no thread remains, say so and end
-   this URL (`No unresolved feedback`). Review summary bodies are not evaluated for a plain PR URL
+   been answered (as `reply-review`'s Step 2.4 drops it). If no thread remains, end this URL
+   (`No unresolved review threads`). Review summary bodies are not evaluated for a plain PR URL
    (only an explicit `#pullrequestreview-…` URL evaluates one), and PR conversation comments are
-   out of scope, so a PR whose only remaining feedback is of those kinds still ends here.
+   out of scope, so a PR whose only remaining feedback is of those kinds still ends here; the
+   outcome must not read as "nothing left to do", so print this line with it:
+
+   ```text
+   Review summary bodies and PR conversation comments were not evaluated; pass a review's #pullrequestreview-… URL to evaluate its body.
+   ```
 3. A pending comment whose `databaseId` is null cannot be fetched: end this URL
    (`Fetch failed: thread <thread id> has a comment with no databaseId`) before any lookup.
 4. Fetch all review comments on the PR once, saving the listing to a file in the session's
