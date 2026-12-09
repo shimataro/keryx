@@ -544,9 +544,10 @@ promise that nothing is deleted.
     its response lost (a reset's, or a first device's creation) leaves `ks_pointer_rev` unset, though: if another
     device's reset replaces that pointer before this device reads it, the rejoin marks the generation and records it in
     `ks_retire_lost` too. The generation is retired anyway, so this loses nothing: when the reset marked it too, this
-    only adds a marker, which can postpone its deletion (it goes once its newest marker is 30 days old); when the reset
-    could not (the pointer it replaced could not be read, or its marker was never placed), this is the generation's only
-    marker, and lets its files go after the grace period like any retired generation's. The generation is added to
+    only adds a marker, which can postpone its deletion (it goes once its newest marker and the pointer a sync reads are
+    both 30 days old — see "The cloud storage's clock"); when the reset could not (the pointer it replaced could not be
+    read, or its marker was never placed), this is the generation's only marker, and lets its files go after the grace
+    period like any retired generation's. The generation is added to
     `ks_retire_lost` before the marker is tried, and removed only once the marker is placed **and** this device has
     left the generation (it is no longer `ks_generation` — normally from the sync after the next attempt joins another
     generation) **and** the pointer it read does not name it — while the pointer names it (Google Drive's duplicate
