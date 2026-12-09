@@ -251,7 +251,7 @@ time — so it can tell what a base covers without downloading it), `ks_retire_p
 self-repair's, generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
-generations this device created that no pointer named — it lost the pointer write, or left the generation before any
+generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — same section) — it lost the pointer write, or left the generation before any
 pointer named it (`retireOwnGenerationIfNeverPointedAt`) — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
@@ -311,7 +311,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
    apply both.
    If the listing shows a retirement marker of the generation the pointer names, or that generation is one this device
-   created and no pointer named (`ks_retire_lost`), the sync replaces it as a reset does and ends there, before the
+   created and recorded as lost (`ks_retire_lost`), the sync replaces it as a reset does and ends there, before the
    receive ("Self-repair" under "Stale Generations and Archives").
 3. **Receive** (see "Receiving").
 4. **Send** (see "Sending").
@@ -536,11 +536,15 @@ promise that nothing is deleted.
     as a disconnect drops both records — either way the old generation only stays;
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
     they just created, with `ks-<gen>-retired.json`: only they knew of it. So does a device about to join the
-    generation the pointer names (step 1's rejoin) while leaving one of its own that no pointer ever named
+    generation the pointer names (step 1's rejoin) while leaving one of its own that no pointer is known to have named
     (`ks_pointer_rev` is unset — every way its generation becomes the pointer's records that revision) and that it has
     sent into (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`): a first device stopped after its base and before
-    creating the pointer, or a reset whose pointer write failed without a conflict. A generation a pointer once named is
-    never marked this way — the reset that replaced it places its own marker. The generation is added to
+    creating the pointer, or a reset whose pointer write failed without a conflict. A generation a pointer is known to have
+    named is never marked this way — the reset that replaced it places its own marker. A pointer write that landed with
+    its response lost (a reset's, or a first device's creation) leaves `ks_pointer_rev` unset, though: if another
+    device's reset replaces that pointer before this device reads it, the rejoin marks the generation and records it in
+    `ks_retire_lost` too. That only adds one more marker to a generation that is retired anyway, which can postpone its
+    deletion (it goes once its newest marker is 30 days old) but loses nothing. The generation is added to
     `ks_retire_lost` before the marker is tried, and removed only once the marker is placed **and** this device has
     left the generation (it is no longer `ks_generation` — normally from the sync after the next attempt joins another
     generation) **and** the pointer it read does not name it — while the pointer names it (Google Drive's duplicate

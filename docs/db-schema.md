@@ -243,7 +243,7 @@ being sent: number, name, outbox high-water mark, whether it is the full send), 
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_retire_pending` (`<old>|<new>`: the generation a reset replaced, to be marked retired once the reset's pointer
 write is known to have won), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
-have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer named — it lost the pointer write,
+have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
 or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
