@@ -141,7 +141,7 @@ whole PR (`reply-review` can ignore one only because it always covers the whole 
   e.g. `{comment_id}`, `{commit_id}`) are written straight into commands: those character sets
   hold no shell syntax. Anything PR-controlled still goes through a variable (Steps 3 and 6).
   Shell variables do not survive from one Bash call to the next, so run the lines that bind such
-  a variable (`pr_*`, `review_path`) in the same call as every command that uses it; a later
+  a variable (`pr_*`, `review_path`, `me`) in the same call as every command that uses it; a later
   call repeats the binding lines to re-bind it from the API, never retyping the value. The one
   exception is the PR head SHA 8.6 compares against, which is the value Step 3.1 printed (hex,
   so written in directly).
@@ -316,15 +316,17 @@ authenticated user's last comment in the thread, every comment if the user has n
 same comments `reply-review`'s Step 3 matches drafts against, so every reply drafted here can be
 posted (8.8).
 
-1. Fetch the review-thread resolution state above, binding the authenticated user's login in the
-   same call (`me="$(gh api user --jq .login)"`; a failure ends this URL with
-   `Fetch failed: <reason>`). Keep the threads with `isResolved == false`; outdated but
-   unresolved threads are included, and a thread with no comment is skipped. Sort them by their
-   root comment's `databaseId` ascending, so item order — and the plan's — is deterministic, and
-   print each one's pending comments' `databaseId`s, or `truncated` for a thread whose nested
-   comment list is incomplete. The saved paginated output is a stream, so slurp it:
+1. Fetch the review-thread resolution state above. Each of the two `jq` blocks below binds the
+   authenticated user's login `me` itself, in its own Bash call, since shell variables do not
+   survive between calls (Step 2); a failed lookup ends this URL with `Fetch failed: <reason>`.
+   Keep the threads with `isResolved == false`; outdated but unresolved threads are included, and
+   a thread with no comment is skipped. Sort them by their root comment's `databaseId` ascending,
+   so item order — and the plan's — is deterministic, and print each one's pending comments'
+   `databaseId`s, or `truncated` for a thread whose nested comment list is incomplete. The saved
+   paginated output is a stream, so slurp it:
 
    ```bash
+   me="$(gh api user --jq .login)" && [ -n "$me" ] || { echo 'login lookup failed' >&2; exit 1; }
    jq -sr --arg me "$me" '
      def pending: ([to_entries[] | select(.value.author.login == $me) | .key] | last) as $i
        | if $i == null then . else .[$i + 1:] end;
@@ -339,6 +341,7 @@ posted (8.8).
    its pending comments from that list instead, keeping the thread's place in the order:
 
    ```bash
+   me="$(gh api user --jq .login)" && [ -n "$me" ] || { echo 'login lookup failed' >&2; exit 1; }
    jq -sr --arg me "$me" '
      def pending: ([to_entries[] | select(.value.author.login == $me) | .key] | last) as $i
        | if $i == null then . else .[$i + 1:] end;
