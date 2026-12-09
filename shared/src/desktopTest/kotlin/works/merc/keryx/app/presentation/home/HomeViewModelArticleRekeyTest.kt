@@ -231,6 +231,8 @@ class HomeViewModelArticleRekeyTest {
         val lookupThreads = Executors.newCachedThreadPool()
         try {
             val vm = newViewModel(dispatcher = lookupThreads.asCoroutineDispatcher())
+            // The list loads on the pool, which advanceUntilIdle does not wait for.
+            awaitCondition { vm.articles.value.any { it.id == "a2" } }
             val row = vm.row("a2")
             // a2 -> a1 is already in the database (the lists have not been told), so the lookup resolves it.
             db.transaction { FeedIdentitySql.mergeLocally(driver, "f2", "f1") }
