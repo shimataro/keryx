@@ -1571,11 +1571,12 @@ A sync deletes a marked generation's files once the marker and the pointer it re
 generation's base may be gone: devices that join it wait for a base that never appears, and data only that device held
 does not reach them (it believes it has sent it).
 
-In case (a), the next sync of a device running this build lists the generation's marker, which is never deleted, and
-replaces the generation as a reset does; every device, the earlier build's included, then rejoins the new generation
-with a full send, and that data comes back. The state lasts only while no device running this build syncs after the
-pointer was re-created (every device syncing to the folder runs an earlier build, say). In case (b) no marker is left
-to list, so nothing repairs it.
+In case (a), the next sync of a device running this build that may make a bulk transfer (an automatic sync on a
+metered network waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md))
+lists the generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the
+earlier build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts
+only while no device running this build syncs after the pointer was re-created (every device syncing to the folder runs
+an earlier build, say). In case (b) no marker is left to list, so nothing repairs it.
 
 ### Why it is not closed
 
