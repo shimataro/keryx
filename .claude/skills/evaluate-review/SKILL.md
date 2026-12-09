@@ -209,9 +209,9 @@ end this URL (`Not in this PR`). For `pr`, the comments come from the PR's own l
 their membership is inherent.
 
 **Review-thread resolution state** — GitHub exposes a review thread's resolved state only
-through GraphQL (`reviewThreads { isResolved }`); a REST review or comment has none. Fetch every
-review thread of the PR once per URL (for `review_comment` always, for `pr_review` when it has
-line comments, for `pr` always), paginating and saving the output to a file in the session's
+through GraphQL (`reviewThreads { isResolved }`); a REST review or comment has none. This
+fetch is defined here and run at most once per URL, where each branch below says: it fetches
+every review thread of the PR, paginating and saving the output to a file in the session's
 scratchpad:
 
 ```bash
@@ -272,8 +272,8 @@ in no thread after that: end this URL
 gh api repos/{owner}/{repo}/pulls/comments/{comment_id}
 ```
 
-Run the PR membership check, then keep the line-comment fields. Locate `{comment_id}` in the
-review-thread resolution state above: if its thread is resolved, say so and end this URL
+Run the PR membership check, then keep the line-comment fields. Now fetch the review-thread
+resolution state above and locate `{comment_id}` in it: if its thread is resolved, say so and end this URL
 (`Already resolved`) — nothing is evaluated for a resolved thread. Otherwise it is the single
 line-comment item; an **outdated but unresolved** thread is still evaluated.
 
@@ -298,11 +298,11 @@ gh api repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}
    gh api repos/{owner}/{repo}/pulls/comments/{id}
    ```
 
-3. When there is at least one associated comment, locate each in the review-thread resolution
-   state above and drop from `associated_comments` every comment whose thread is resolved; keep
-   the rest in API order. Outdated but unresolved threads are kept. A comment found in no thread
-   ends this URL (`Fetch failed: comment <id> not found in any review thread`). When the review
-   has no associated comment, skip the resolution-state fetch.
+3. Only when there is at least one associated comment, fetch the review-thread resolution state
+   above now (a review with none skips the fetch), locate each comment in it, and drop from
+   `associated_comments` every comment whose thread is resolved; keep the rest in API order.
+   Outdated but unresolved threads are kept. A comment found in no thread ends this URL
+   (`Fetch failed: comment <id> not found in any review thread`).
 4. If `body` is empty and no associated comment remains — none to begin with, or all dropped as
    resolved — end this URL: `No actionable feedback` when the review had no line comments at
    all, otherwise `No unresolved feedback`. A non-empty body is still evaluated however many of
