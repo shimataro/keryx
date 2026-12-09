@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -240,7 +241,8 @@ class DropboxStorage(
     /**
      * Lists the app folder's files whose name starts with [prefix] through `files/list_folder`,
      * then `files/list_folder/continue` for as long as Dropbox reports `has_more`; a cursor already
-     * used is a storage error rather than a loop.
+     * used is a storage error rather than a loop. Each entry's server-side age comes from the page's
+     * `Date` header and the entry's `server_modified` ([CloudFileEntry.serverAgeMillis]).
      *
      * Sync paths are flat (`/keryx.db.gz`), so the app folder's root (`""`) holds every one of them.
      * A 409 `path/not_found` (nothing ever written to the app folder) is an empty listing.
@@ -260,6 +262,7 @@ class DropboxStorage(
                 }
                 return@withToken mapError(response)
             }
+            val serverNow = response.serverNowMillis()
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed list_folder response"))
             val items = page["entries"] as? JsonArray
@@ -273,7 +276,8 @@ class DropboxStorage(
                     ?: return@withToken Result.Err(CloudStorageException("Missing rev in list_folder entry"))
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("Missing size in list_folder entry"))
-                entries += CloudFileEntry(name, rev, size)
+                val age = ageByServerClock(serverNow, obj["server_modified"]?.jsonPrimitive?.contentOrNull)
+                entries += CloudFileEntry(name, rev, size, age)
             }
             if (page["has_more"]?.jsonPrimitive?.booleanOrNull != true) break
             val cursor = page["cursor"]?.jsonPrimitive?.content

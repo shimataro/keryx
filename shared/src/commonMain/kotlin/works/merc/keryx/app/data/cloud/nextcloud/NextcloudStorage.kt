@@ -30,6 +30,7 @@ import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.isKeryxSyncFileName
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.data.cloud.AppPasswordCredentials
 import works.merc.keryx.app.data.cloud.CloudCredentials
@@ -41,6 +42,8 @@ import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.cloud.cloudError
 import works.merc.keryx.app.data.cloud.headerRevOrConflictOr
 import works.merc.keryx.app.data.cloud.okOrAbsentOr
+import works.merc.keryx.app.data.cloud.ageByServerClock
+import works.merc.keryx.app.data.cloud.parseServerTime
 import works.merc.keryx.app.data.cloud.withCloudCredential
 import works.merc.keryx.app.data.cloud.writeBodyToFile
 import kotlin.uuid.Uuid
@@ -58,10 +61,13 @@ private val MOVE = HttpMethod("MOVE")
 private const val PROPFIND_ETAG_BODY =
     """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"""
 
-/** Asks a Depth-1 PROPFIND for what a listing needs of each member: its ETag, size and whether it is a folder. */
+/**
+ * Asks a Depth-1 PROPFIND for what a listing needs of each member: its ETag, size, last modification
+ * time (the server's) and whether it is a folder.
+ */
 private const val PROPFIND_LIST_BODY =
     """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop>""" +
-        """<d:getetag/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>"""
+        """<d:getetag/><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>"""
 
 /** Response headers carrying a written file's ETag, in the order they are read. */
 private val WRITE_REV_HEADERS = listOf("OC-ETag", HttpHeaders.ETag)
@@ -217,6 +223,8 @@ class NextcloudStorage(
      * every member in one multistatus (WebDAV has no pagination). The folder itself and any
      * sub-folder are skipped; a missing `/Keryx` (404) is an empty listing, and a failed status the
      * multistatus reports for `/Keryx` or a matching file is a storage error (see [propfindListing]).
+     * Each entry's server-side age comes from the response's `Date` header and the member's
+     * `getlastmodified` ([CloudFileEntry.serverAgeMillis]).
      */
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = withCredentials(retryTransient = true) { credentials ->
         val response = client.request(folderUrl(credentials) + "/") {
@@ -226,7 +234,12 @@ class NextcloudStorage(
             setBody(TextContent(PROPFIND_LIST_BODY, ContentType.Application.Xml))
         }
         when (response.status.value) {
-            207 -> propfindListing(response.bodyAsText(), prefix, folderUrl(credentials))
+            207 -> propfindListing(
+                response.bodyAsText(),
+                prefix,
+                folderUrl(credentials),
+                responseDate = response.headers[HttpHeaders.Date],
+            )
             404 -> Result.Ok(emptyList())
             else -> mapError(response)
         }
@@ -317,19 +330,30 @@ internal fun propfindEtag(body: String): String? =
  * properties, and each `propstat` has a `status` for the properties it holds. So:
  *
  * - A `response` whose own `status` is not 2xx (or cannot be read) fails the listing when it is the
- *   listed folder itself — its `href` names [folderPath] — or a member matching [prefix] (a member
- *   removed while the listing ran, a 404, included); a non-matching member is ignored, since
- *   `/Keryx` may also contain the user's own files.
+ *   listed folder itself — its `href` names [folderPath] — or a member matching [prefix] that Keryx
+ *   writes ([isKeryxSyncFileName]; a member removed while the listing ran, a 404, included). Any other
+ *   member is ignored: `/Keryx` may also hold the user's own files, which a listing of the whole folder
+ *   (`prefix` empty) matches too and which must not stop the sync.
  * - Properties are read only from a `propstat` whose `status` is 2xx (or absent).
  * - A `response` whose `resourcetype` holds a `collection` (the listed folder itself, or a
  *   sub-folder) is skipped. The basename is the last segment of the member's `href`,
- *   percent-decoded. A matching file without an ETag or a size is a storage error; a non-matching
- *   one is ignored whatever it holds.
+ *   percent-decoded. A matching Keryx file without an ETag or a size is a storage error; any other
+ *   matching or non-matching file lacking one is ignored, as is a non-matching one whatever it holds.
+ *
+ * - A matching file's [CloudFileEntry.serverAgeMillis] is [responseDate] minus its
+ *   `getlastmodified` ([ageByServerClock]); `null` when either is missing or unreadable.
  *
  * @param folderPath The listed folder's URL path (`/remote.php/dav/files/{userId}/Keryx`, under any
  *   path the server is installed at), percent-encoded or not.
+ * @param responseDate The response's HTTP `Date` header (the server's current time), or `null`.
  */
-internal fun propfindListing(body: String, prefix: String, folderPath: String): Result<List<CloudFileEntry>> {
+internal fun propfindListing(
+    body: String,
+    prefix: String,
+    folderPath: String,
+    responseDate: String? = null,
+): Result<List<CloudFileEntry>> {
+    val serverNow = parseServerTime(responseDate)
     val document = Ksoup.parse(html = body, parser = Parser.xmlParser())
     val listedFolder = normalizedHrefPath(folderPath)
     val entries = mutableListOf<CloudFileEntry>()
@@ -344,7 +368,9 @@ internal fun propfindListing(body: String, prefix: String, folderPath: String): 
             if (isListedFolder) {
                 return Result.Err(CloudStorageException("Listing reported ${status.text().trim()} for the folder"))
             }
-            if (matches) return Result.Err(CloudStorageException("Listing reported ${status.text().trim()} for a file"))
+            if (matches && isKeryxSyncFileName(name)) {
+                return Result.Err(CloudStorageException("Listing reported ${status.text().trim()} for a file"))
+            }
             continue
         }
         val properties = children
@@ -356,12 +382,13 @@ internal fun propfindListing(body: String, prefix: String, folderPath: String): 
         if (isListedFolder || properties.any { it.hasLocalName("collection") }) continue
         if (!matches) continue
         val etag = properties.firstOrNull { it.hasLocalName("getetag") && it.text().isNotBlank() }?.text()?.trim()
-            ?: return Result.Err(CloudStorageException("Missing ETag in listing"))
+            ?: if (isKeryxSyncFileName(name)) return Result.Err(CloudStorageException("Missing ETag in listing")) else continue
         val size = properties.firstNotNullOfOrNull { element ->
             element.takeIf { it.hasLocalName("getcontentlength") }?.text()?.trim()?.toLongOrNull()
         }
-            ?: return Result.Err(CloudStorageException("Missing size in listing"))
-        entries += CloudFileEntry(name, etag, size)
+            ?: if (isKeryxSyncFileName(name)) return Result.Err(CloudStorageException("Missing size in listing")) else continue
+        val modified = properties.firstOrNull { it.hasLocalName("getlastmodified") }?.text()
+        entries += CloudFileEntry(name, etag, size, ageByServerClock(serverNow, modified))
     }
     return Result.Ok(entries)
 }

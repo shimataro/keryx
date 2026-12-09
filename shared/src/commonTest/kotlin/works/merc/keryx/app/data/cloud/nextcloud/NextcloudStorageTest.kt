@@ -484,6 +484,9 @@ class NextcloudStorageTest {
 
     private val folderHref = "/nc/remote.php/dav/files/alice%20smith/Keryx/"
 
+    /** A transport file name exactly as Keryx writes it, so the listing treats it as a sync file. */
+    private val syncFile = "ks-0123abcd-0000-4000-8000-0123456789ab-d-fedcba98-1111-4111-8111-ba9876543210-1-0-0123456789ab.db.gz"
+
     private fun listResponse(href: String, props: String, prefix: String = "d") = """
           <$prefix:response>
             <$prefix:href>$href</$prefix:href>
@@ -537,6 +540,61 @@ class NextcloudStorageTest {
         }
     }
 
+    private fun datedFileProps(etag: String, lastModified: String?) =
+        "<d:getetag>&quot;$etag&quot;</d:getetag><d:getcontentlength>1</d:getcontentlength>" +
+            (lastModified?.let { "<d:getlastmodified>$it</d:getlastmodified>" } ?: "") + "<d:resourcetype/>"
+
+    @Test
+    fun listAsksForGetLastModifiedAndReportsEachFilesAgeByTheResponsesDate() = runTest {
+        val body = listMultistatus(
+            listResponse("${folderHref}ks-a", datedFileProps("e1", "Mon, 07 Dec 2026 09:00:00 GMT")),
+            listResponse("${folderHref}ks-b", datedFileProps("e2", "Mon, 07 Dec 2026 09:30:00 GMT")),
+        )
+        val (s, history, verify) = storage(
+            credentials,
+            { respond(body, multiStatus, headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT")) },
+        )
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(
+            listOf(CloudFileEntry("ks-a", "\"e1\"", 1, 3_600_000L), CloudFileEntry("ks-b", "\"e2\"", 1, 1_800_000L)),
+            r.value,
+        )
+        val sent = (history.single().body as io.ktor.http.content.TextContent).text
+        assertTrue("getlastmodified" in sent, "the PROPFIND body asks for the modification time: $sent")
+        verify()
+    }
+
+    @Test
+    fun listReportsAnUnknownAgeWithoutADateHeader() = runTest {
+        val body = listMultistatus(listResponse("${folderHref}ks-a", datedFileProps("e1", "Mon, 07 Dec 2026 09:00:00 GMT")))
+        val (s, _, verify) = storage(credentials, { respond(body, multiStatus) })
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertNull(r.value.single().serverAgeMillis)
+        verify()
+    }
+
+    @Test
+    fun propfindListingReportsTheAgeFromTheResponseDate() {
+        val body = listMultistatus(
+            listResponse("${folderHref}ks-a", datedFileProps("e1", "Mon, 07 Dec 2026 09:00:00 GMT")),
+            listResponse("${folderHref}ks-none", datedFileProps("e2", null)),
+            listResponse("${folderHref}ks-bad", datedFileProps("e3", "not a date")),
+        )
+        val dated = propfindListing(body, "", folderHref, responseDate = "Mon, 07 Dec 2026 10:00:00 GMT")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(dated)
+        assertEquals(listOf(3_600_000L, null, null), dated.value.map { it.serverAgeMillis })
+
+        val undated = propfindListing(body, "", folderHref)
+        assertIs<Result.Ok<List<CloudFileEntry>>>(undated)
+        assertEquals(listOf(null, null, null), undated.value.map { it.serverAgeMillis }, "no Date")
+
+        val unreadable = propfindListing(body, "", folderHref, responseDate = "garbage")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(unreadable)
+        assertEquals(listOf(null, null, null), unreadable.value.map { it.serverAgeMillis }, "an unreadable Date")
+    }
+
     @Test
     fun listOfAMissingFolderIsEmpty() = runTest {
         val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.NotFound) })
@@ -549,7 +607,7 @@ class NextcloudStorageTest {
     @Test
     fun listMatchingFileWithoutAnEtagIsStorageError() = runTest {
         val body = listMultistatus(
-            listResponse("${folderHref}ks-a", "<d:getcontentlength>1</d:getcontentlength><d:resourcetype/>"),
+            listResponse("$folderHref$syncFile", "<d:getcontentlength>1</d:getcontentlength><d:resourcetype/>"),
         )
         val (s, _, verify) = storage(credentials, { respond(body, multiStatus) })
         val r = s.list("ks-")
@@ -603,9 +661,26 @@ class NextcloudStorageTest {
 
     @Test
     fun listFailedStatusForAMatchingFileIsStorageError() = runTest {
-        val r = listing(listMultistatus(failedResponse("${folderHref}ks-a", "HTTP/1.1 404 Not Found")))
+        val r = listing(listMultistatus(failedResponse("$folderHref$syncFile", "HTTP/1.1 404 Not Found")))
         assertIs<Result.Err>(r)
         assertIs<CloudStorageException>(r.exception)
+    }
+
+    @Test
+    fun aUsersOwnFileStartingWithKsDoesNotFailTheListingButARealSyncFileDoes() = runTest {
+        val usersOwn = listing(
+            listMultistatus(
+                listResponse(folderHref, "<d:resourcetype><d:collection/></d:resourcetype>"),
+                failedResponse("${folderHref}ks-notes.txt", "HTTP/1.1 403 Forbidden"),
+                listResponse("$folderHref$syncFile", fileProps("e1", 1)),
+            ),
+        )
+        assertIs<Result.Ok<List<CloudFileEntry>>>(usersOwn)
+        assertEquals(listOf(CloudFileEntry(syncFile, "\"e1\"", 1)), usersOwn.value)
+
+        val syncFileForbidden = listing(listMultistatus(failedResponse("$folderHref$syncFile", "HTTP/1.1 403 Forbidden")))
+        assertIs<Result.Err>(syncFileForbidden)
+        assertIs<CloudStorageException>(syncFileForbidden.exception)
     }
 
     @Test
@@ -622,11 +697,39 @@ class NextcloudStorageTest {
     }
 
     @Test
+    fun aListingOfTheWholeFolderIgnoresTheUsersOwnUnreadableFiles() = runTest {
+        // The user's files in /Keryx: one the account cannot read, one with no ETag, one with no size, and
+        // one whose name only starts with "keryx". None of them may fail a sync's listing of the folder.
+        val r = listing(
+            listMultistatus(
+                listResponse(folderHref, "<d:resourcetype><d:collection/></d:resourcetype>"),
+                failedResponse("${folderHref}my%20notes.txt", "HTTP/1.1 403 Forbidden"),
+                failedResponse("${folderHref}keryx-notes.txt", "HTTP/1.1 403 Forbidden"),
+                listResponse("${folderHref}no-etag.txt", "<d:getcontentlength>1</d:getcontentlength><d:resourcetype/>"),
+                listResponse("${folderHref}no-size.txt", "<d:getetag>&quot;e9&quot;</d:getetag><d:resourcetype/>"),
+                listResponse("${folderHref}ks-a", fileProps("e1", 1)),
+            ),
+            prefix = "",
+        )
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(listOf(CloudFileEntry("ks-a", "\"e1\"", 1)), r.value)
+    }
+
+    @Test
+    fun aListingOfTheWholeFolderStillFailsForAnUnreadableFileKeryxWrites() = runTest {
+        for (name in listOf("keryx-sync.json", "keryx.db.gz", "keryx-archive-20260811-103000-0123abcd-0000-4000-8000-0123456789ab.db.gz.bak", "keryx-20260811-103000.db.gz.bak")) {
+            val r = listing(listMultistatus(failedResponse("$folderHref$name", "HTTP/1.1 403 Forbidden")), prefix = "")
+            assertIs<Result.Err>(r, name)
+            assertIs<CloudStorageException>(r.exception, name)
+        }
+    }
+
+    @Test
     fun listReadsPropertiesOnlyFromSuccessfulPropstats() = runTest {
         // The ETag sits only in a failed propstat, so the file has none.
         val response = """
           <d:response>
-            <d:href>${folderHref}ks-a</d:href>
+            <d:href>$folderHref$syncFile</d:href>
             <d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
             <d:propstat><d:prop><d:getetag>&quot;stale&quot;</d:getetag></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
           </d:response>

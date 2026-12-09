@@ -45,10 +45,17 @@ import kotlin.uuid.Uuid
  * next [listingDelay] listings, a deleted one keeps being listed for [ghostListings] more),
  * duplicate names in a listing ([duplicateNames], as Google Drive can return), a 404 for a missing
  * file, a create-only write that refuses an existing name, and a revision-checked replace. One-shot
- * queued results let a test force any failure.
+ * queued results let a test force any failure. The server's own clock ([serverClock]) stamps every
+ * write, and a listing reports each file's age by it ([CloudFileEntry.serverAgeMillis]).
  */
 internal class FakeCloudStorage : CloudStorage {
-    class StoredFile(val bytes: ByteArray, val rev: String, val visibleFromListing: Long)
+    class StoredFile(val bytes: ByteArray, val rev: String, val visibleFromListing: Long, val modifiedAt: Long = 0L)
+
+    /**
+     * The server's clock (Unix millis), independent of any device's: it stamps every write, and a
+     * listing reports each file's age as its current value minus the file's stamp.
+     */
+    var serverClock: () -> Long = { 0L }
 
     val files = linkedMapOf<String, StoredFile>()
     private val ghosts = mutableMapOf<String, Pair<StoredFile, Long>>()
@@ -110,7 +117,7 @@ internal class FakeCloudStorage : CloudStorage {
 
     /** Stores [bytes] as [name], visible to the next listing. */
     fun put(name: String, bytes: ByteArray, rev: String = "seeded-${++revCounter}") {
-        files[base(name)] = StoredFile(bytes, rev, listings)
+        files[base(name)] = StoredFile(bytes, rev, listings, serverClock())
     }
 
     fun bytesOf(name: String): ByteArray? = files[base(name)]?.bytes
@@ -143,7 +150,7 @@ internal class FakeCloudStorage : CloudStorage {
     private fun store(path: String, data: ByteArray): CloudFileMeta {
         val rev = "r${++revCounter}"
         // list() counts itself before filtering, so the next listing is number listings + 1.
-        files[base(path)] = StoredFile(data, rev, listings + listingDelay() + 1)
+        files[base(path)] = StoredFile(data, rev, listings + listingDelay() + 1, serverClock())
         ghosts.remove(base(path))
         uploadedBytes += data.size
         written += base(path)
@@ -188,8 +195,10 @@ internal class FakeCloudStorage : CloudStorage {
         listCount++
         listings++
         listQueue.removeFirstOrNull()?.let { return it }
-        val visible = files.filter { (_, f) -> f.visibleFromListing <= listings }.map { (name, f) -> CloudFileEntry(name, f.rev, f.bytes.size.toLong()) }
-        val ghostEntries = ghosts.filter { (_, g) -> g.second >= listings }.map { (name, g) -> CloudFileEntry(name, g.first.rev, g.first.bytes.size.toLong()) }
+        val serverNow = serverClock()
+        fun entry(name: String, f: StoredFile) = CloudFileEntry(name, f.rev, f.bytes.size.toLong(), serverNow - f.modifiedAt)
+        val visible = files.filter { (_, f) -> f.visibleFromListing <= listings }.map { (name, f) -> entry(name, f) }
+        val ghostEntries = ghosts.filter { (_, g) -> g.second >= listings }.map { (name, g) -> entry(name, g.first) }
         ghosts.entries.removeAll { it.value.second < listings }
         val all = (visible + ghostEntries).filter { it.name.startsWith(prefix) }
         return Result.Ok(if (duplicateNames) all.flatMap { listOf(it, it.copy(rev = it.rev + "-dup")) } else all)

@@ -272,7 +272,13 @@
 `key`(PK), `value`。既知キー: `last_synced_at`（Unix ミリ秒）, `ks_device_id`（現在の世代でのこの端末の同期 ID）,
 `ks_generation`, `ks_last_seq`（この端末が最後に確定した差分）, `ks_attempt`（送信中のファイル: 番号・名前・outbox の
 上限・全量送信かどうか）, `ks_pointer_rev`, `ks_received_at`（この端末が最後に受信を終えた時刻）, `ks_bases`（JSON:
-この端末が自分の世代のベースについて知っていること）, `ks_legacy_stub_rev`, `sync_index_pending`（同期のマージのコミットから、
+この端末が自分の世代のベースについて知っていること）, `ks_retire_pending`（`<old>|<new>`: リセットが置き換えた世代で、
+リセットのポインタの書き込みが勝ったと分かったら引退の印を付けるもの）, `ks_retire_confirmed`（カンマ区切りの `<old>|<new>` の組:
+ポインタの書き込みに勝ったと分かっていて、まだ引退マーカーを置けていないもの）, `ks_retire_lost`（カンマ区切り: この端末が作り、
+ポインタに指されたと分かっていない世代（ポインタの書き込みに負けたもの、またはポインタに指される前に離れたもの。
+`retireOwnGenerationIfNeverPointedAt`。応答が失われたポインタの書き込みが、別の端末のリセットに置き換えられる前に指していたことはありうる。[sync-architecture.ja.md](sync-architecture.ja.md) の「古い世代と退避ファイル」参照）で、引退マーカーが置け、この端末がその世代を離れ、かつ同期が読んだポインタがその世代を指さなくなるまで
+残すもの）, `ks_stale_delete_after`（同期が最後に削除を試した、
+クラウドの古いファイルの名前。消せたかどうかにかかわらず記録し、次の同期の削除はその後ろから続ける）, `ks_legacy_stub_rev`, `sync_index_pending`（同期のマージのコミットから、
 検索インデックスがそれに追いつくまで存在し、索引付けの失敗を次の同期で再試行させる）。端末ローカルで、クラウドとの接続を
 解除・切り替えると（`last_synced_at` と `sync_index_pending` 以外）消す。
 

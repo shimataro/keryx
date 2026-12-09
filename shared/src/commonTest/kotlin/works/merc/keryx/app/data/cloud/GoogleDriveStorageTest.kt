@@ -7,7 +7,9 @@ import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
 import io.ktor.client.request.HttpRequestData
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import io.ktor.http.content.OutgoingContent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -926,6 +928,72 @@ class GoogleDriveStorageTest {
         assertEquals("1000", first["pageSize"])
         assertNull(first["pageToken"])
         assertEquals("p2", history[1].url.parameters["pageToken"])
+        verify()
+    }
+
+    private fun datedDriveEntry(id: String, name: String, modifiedTime: String?) =
+        """{"id":"$id","name":"$name","version":"1","size":"1","mimeType":"application/octet-stream"""" +
+            (modifiedTime?.let { ""","modifiedTime":"$it"""" } ?: "") + "}"
+
+    @Test
+    fun listAsksForModifiedTimeAndReportsEachFilesAgeByItsPagesDate() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            {
+                respond(
+                    """{"nextPageToken":"p2","files":[${datedDriveEntry("F1", "ks-a", "2026-12-07T09:00:00.000Z")}]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT"),
+                )
+            },
+            {
+                respond(
+                    """{"files":[${datedDriveEntry("F2", "ks-b", "2026-12-07T09:00:00.000Z")}]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 11:00:00 GMT"),
+                )
+            },
+        )
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(
+            listOf(CloudFileEntry("ks-a", "F1:1", 1, 3_600_000L), CloudFileEntry("ks-b", "F2:1", 1, 7_200_000L)),
+            r.value,
+        )
+        val fields = checkNotNull(history[0].url.parameters["fields"])
+        assertTrue("modifiedTime" in fields.substringAfter("files("), "fields: $fields")
+        verify()
+    }
+
+    @Test
+    fun listReportsAnUnknownAgeWithoutADateOrModifiedTime() = runTest {
+        val (s, _, verify) = storage(
+            "tok",
+            {
+                respond(
+                    """{"files":[${datedDriveEntry("F1", "ks-none", null)},${datedDriveEntry("F2", "ks-bad", "soon")}]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT"),
+                )
+            },
+            { respond("""{"files":[${datedDriveEntry("F3", "ks-a", "2026-12-07T09:00:00.000Z")}]}""", HttpStatusCode.OK) },
+            {
+                respond(
+                    """{"files":[${datedDriveEntry("F4", "ks-a", "2026-12-07T09:00:00.000Z")}]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.Date, "garbage"),
+                )
+            },
+        )
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(listOf(null, null), r.value.map { it.serverAgeMillis }, "no or an unreadable modifiedTime")
+        val r2 = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r2)
+        assertNull(r2.value.single().serverAgeMillis, "no Date header")
+        val r3 = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r3)
+        assertNull(r3.value.single().serverAgeMillis, "an unreadable Date header")
         verify()
     }
 

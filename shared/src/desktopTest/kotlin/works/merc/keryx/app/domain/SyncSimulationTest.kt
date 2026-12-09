@@ -724,7 +724,8 @@ class SyncSimulationTest {
             2 -> injected.also { sim.cloud.queueList(Result.Err(it)) }
             else -> null
         }
-        val crashAt = if (r.nextInt(4) == 0) SyncHookPoint.entries[r.nextInt(SyncHookPoint.entries.size)] else null
+        // One raw draw reduced by the hook count, so adding a hook point never changes how far the stream advances.
+        val crashAt = if (r.nextInt(4) == 0) SyncHookPoint.entries[Math.floorMod(r.nextInt(), SyncHookPoint.entries.size)] else null
         val other = devices.filter { it !== device }[r.nextInt(devices.size - 1)]
         val interleaveAt = if (r.nextInt(6) == 0) listOf(SyncHookPoint.BEFORE_BASE_UPLOAD, SyncHookPoint.BEFORE_GC_DELETE)[r.nextInt(2)] else null
         var interleaved = false
@@ -984,7 +985,7 @@ class SyncSimulationTest {
         sim.cloud.ghostListings = { 0L }
         sim.cloud.duplicateNames = false
         sim.cloud.clearQueues()
-        sim.cloud.files.replaceAll { _, f -> FakeCloudStorage.StoredFile(f.bytes, f.rev, 0) }
+        sim.cloud.files.replaceAll { _, f -> FakeCloudStorage.StoredFile(f.bytes, f.rev, 0, f.modifiedAt) }
         var quietRounds = 0
         repeat(12) { round ->
             val writesBefore = sim.cloud.written.size + sim.cloud.deleteCount

@@ -240,7 +240,7 @@
     <string name="settings_cloud_reset">同期データをリセット</string>
     <string name="settings_cloud_reconnect">連携し直す</string>
     <string name="settings_cloud_reset_confirm_title">クラウドの同期データをリセットしますか？</string>
-    <string name="settings_cloud_reset_confirm_body">この端末のデータでクラウドの同期データを作り直します。他の端末は次回の同期で自動的に新しいデータに合流します。それまでのクラウド上のデータは削除されずに残りますが、新しいデータには取り込まれません。そこにしかない内容は、それを持つ端末が同期したときにだけ戻ります。</string>
+    <string name="settings_cloud_reset_confirm_body">この端末のデータでクラウドの同期データを作り直します。他の端末は次回の同期で自動的に新しいデータに合流します。それまでのクラウド上のデータは新しいデータには取り込まれません。そこにしかない内容は、それを持つ端末が同期したときにだけ戻ります。それまでのデータは約 30 日間クラウドストレージに残り、その間は手作業で取り戻せます。その後、通常はいずれかの同期で自動的に削除されます。</string>
     <string name="settings_cloud_reset_confirm_action">リセット</string>
     <string name="settings_last_synced">最終同期: %1$s</string>
     <string name="settings_cloud_sync_metered_mode">モバイルデータ通信での自動同期</string>
@@ -408,7 +408,7 @@
     <string name="error_cloud_storage_full">クラウドストレージの空き容量が足りません。空きを作ってから、もう一度同期してください</string>
     <string name="error_sync_conflict">同期の競合が解決できませんでした</string>
     <string name="error_schema_version">クラウドの同期データが非対応のバージョンです。アプリを更新するか、クラウドの同期データを削除してください。</string>
-    <string name="error_cloud_data_incompatible">クラウドの同期データが壊れているか、非対応の形式です。リセットするまで自動同期は停止します。同期データをリセットして作り直してください（元のデータは退避されます）。</string>
+    <string name="error_cloud_data_incompatible">クラウドの同期データが壊れているか、非対応の形式です。リセットするまで自動同期は停止します。同期データをリセットして作り直してください（元のデータは約 30 日間退避されます）。</string>
     <string name="error_feed_gone">フィードが削除されました</string>
     <string name="error_feed_not_found">フィードが見つかりませんでした</string>
     <string name="error_generic">エラーが発生しました</string>

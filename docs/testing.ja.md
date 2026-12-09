@@ -293,9 +293,9 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
 - `WindowGeometryTest`（ダイアログウインドウのジオメトリ: オーナー中心配置と画面境界クランプ、自動フィットの計算 `fitWindowSize`/`sizeMatches`、`nextDialogFit` のドリフト補正ステートマシン——フィットが確定した**後**に Compose の関知しないところでサイズが適用される回帰ケースも依然として補正されること、拒否するウインドウマネージャがガードを無限に回さないための試行回数上限、フィットが着地するまでダイアログを不可視に保つ `presentable` フラグ——その上限を使い切った時点での解放を含め、ジオメトリを拒否するウインドウマネージャがダイアログを不可視のままにし続けることは決してない）
 - マージと畳み込みの代数（`SyncAlgebraTest`。`TransportFixtures` で手作りした転送ファイルを使う）：`MergeSql` と `ReduceSql` が冪等で、3 つのファイルのどの順序でも可換で、畳み込みの畳み込みについて結合的で、畳み込んだものをマージした結果が入力を 1 つずつマージした結果と等しいこと。各フィールドグループがそれぞれの勝者に従い、同着を値で決めること。記事の本文グループが `body_updated_at` で順位を付けるので、もう一方が既読やスターをどうしていても新しい本文が勝ち、軽い行が本文を消さないこと。スターと削除が独立した 2 つのグループであること——3 台の端末での削除、それより新しいスター、さらに新しいスター解除が、どのマージ順・畳み込み順でも収束し、より新しい削除の横でスターが残ること。`SyncMergerTest` はマージに対するローカルの書き込みを検証する: 同じミリ秒のスタンプ、マージした削除の後のスターがその削除を残したまま記事を表示すること、削除済みの行のスター解除が削除の取り消しを打刻すること、マージした削除の取り消しの後のキャッシュ削除が削除グループに勝つこと、`body_updated_at` が本文の列が変わったときだけ進む（既読・スター・削除では進まない）こと。`FeedIdentityMergeTest` は、一方の行のスターともう一方の行のキャッシュ削除がフィードの同一性の統合（同期・ローカル）を経ても残ることを、`ArticleVisibilityQueriesTest` は一覧・未読数・`aliveFlagsIn` / `idsByFeeds`・すべて既読にする、の各クエリがスター付きの削除済み記事を表示することを検証する——`articles.sq` で `deleted_at IS NULL` だけの絞り込みが許可リストの外にあると失敗する検査も含む（検索は `FtsSearchTest`）。`SchemaV3MigrationTest` は `2.sqm` が `body_updated_at` を `updated_at` で初期化することを、`SyncCaptureTriggerTest` は `body_updated_at` の変更が heavy として記録されることを検証する
 - クラウドデータの破損／非互換からの復旧（`SyncRepositoryTest.kt`／`SyncMergerTest.kt`：制約違反するクラウドデータ——NOT NULL 違反の NULL をクラウド DB 自身の（より緩い）スキーマだけが許していた——を、破損ファイルや外部スキーマと同様に `CloudDataIncompatibleException` として分類すること、`SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` がその逆（ローカル側の破損は誤分類しない）を担保すること、`SyncRepositoryTest.aFailureAfterTheMergeCommittedIsNeverBlamedOnTheCloud` がマージ commit 後の `FtsManager.indexMissing()` の失敗——壊れたクラウドスキーマと同じ曖昧な SQLite エラーコードを共有する——を誤って分類しないことを担保すること。`core/SqliteFileTest.kt`＝アップロード側と対称なダウンロードバイト列の SQLite ヘッダ検証）
-- プロバイダごとの `CloudStorage.rename`（`DropboxStorageTest.kt`／`GoogleDriveStorageTest.kt`／`OneDriveStorageTest.kt`。退避先の衝突・退避元の不在ケースを含む）と、差分同期以前からの移行が使う、決定的で UTC 整形された退避名の `core/CloudBackupPathTest.kt`
+- プロバイダごとの `CloudStorage.rename`（`DropboxStorageTest.kt`／`GoogleDriveStorageTest.kt`／`OneDriveStorageTest.kt`。退避先の衝突・退避元の不在ケースを含む）と、差分同期以前からの移行が使う退避名（UTC 整形された時刻と退避の id。同じ秒の 2 つの退避が別の名前になること、小文字の UUID でない id は拒否すること）と、退避名の形の判定（`cloudBackupForm`: この版が書く `keryx-archive-<stamp>-<id>` は `CURRENT`、以前の版の `keryx-…` は `LEGACY` で、その `-N` 付きの形も受け付ける。正しい id の無い `keryx-archive-` の名前——id 無し、`-N` 付き、大文字・短い・長い id——と、先頭のスラッシュ付きの形と、0・ゼロ埋め・桁数超過の接尾辞は拒否する。stamp は読まないので、存在しない日付も受け付ける。それ以外の名前は拒否する）の `core/CloudBackupPathTest.kt`。同じファイルで `isKeryxSyncFileName`（真になるのは転送ファイル名、どちらの形の引退マーカー、ポインタ、スタブ、どちらの形の退避にちょうど一致するときだけで、ユーザーの `ks-notes.txt` や `keryx-notes.txt`、`ks-` だけの名前、ID が UUID でないマーカーや転送ファイルの名前は偽）
 - クラウド転送のファイルストリーミング（`CloudFileTransferTest.kt`：レスポンスボディが複数チャンクにまたがっても宛先ファイルへそのまま書かれること、短いペイロードが既存の宛先ファイルに追記されず置き換わること、`FileUploadContent` がファイルをストリームし——Drive の `multipart/related` 封筒を可能にする prefix/suffix で包む場合も含めて——正しい `contentLength` を報告すること。`ContentDigestTest.kt`：アップロードのスキップ判定に使うチャンク単位 SHA-256——最終チャンクの変更も検出されること、ファイルが無い場合は誤一致ではなくダイジェスト無しを返すことを含む。`SqliteFileTest.kt`：パス版のヘッダ検証が、どのバッファよりも大きなファイルでも先頭16バイトだけで判定すること）
-- Nextcloud プロバイダー（`data/cloud/nextcloud/`）：`NextcloudUrlTest`（アドレスの正規化を表駆動で。スキームの付加、ブラウザの URL をベースまで切り詰めること、`http://` やその他のスキームを HTTPS 必須とすること、認証情報・クエリ・フラグメント・不正なホストを拒否すること）。`NextcloudServerProbeTest`（`installed: true` の `status.php`、3xx を追わずに Nextcloud ではないとすること、応答なしを到達不能とすること）。`NextcloudStorageTest`（`MockEngine` で `CloudStorage` の全メソッド：各リクエストの Basic 認証と User-Agent、`If-Match` がそのまま渡ること、412/423 が競合になること、`create` の `MKCOL` → 一時名への `PUT` → `MOVE Overwrite: F` と、412 やアップロード失敗時に一時ファイルを消すこと、`rename` の 412 がストレージエラーになること、ETag がない場合、401 が認証エラーになること、キャンセル、アプリパスワード以外や HTTPS でない認証情報をリクエストなしで拒否すること、名前空間の接頭辞に関係なく `PROPFIND` を読めること）。`CloudStorageResponseTest`（`headerRevOrConflictOr`）。`NextcloudLoginFlowTest`（404 → 200 のポーリング、約 1 秒ごとのポーリング、仮想時間での 20 分のタイムアウト——`MockEngine` をテストのスケジューラで動かすので、処理中のリクエストが仮想時間をタイムアウトまで飛ばすことはない——、成功・失敗・キャンセルのいずれでも `LoginPageLauncher.close()` が呼ばれること、HTTPS でないエンドポイント・ページ・許可されたサーバーの拒否、OCS からのユーザー ID の取得と、完了できなかったアプリパスワードの失効）。`NextcloudServerControllerTest`。そして登録まわりの `CloudSessionTest`（Static の revoke が `DELETE core/apppassword` を呼ぶこと、`serverUrlOf`）、`CloudSyncControllerTest`/`SetupControllerTest`（`CloudConnectRequest` がフローに届くこと、`reconnectServerUrl`）、`CloudStorageAvailabilityTest`（Nextcloud が最後に並び、キーなしで提供されること）、`TokenBackupExclusionTest`、`CloudProviderRowTest`/`NextcloudServerDialogContentTest`、`StringCatalogParityTest`（`InfoPlist.xcstrings`）、`KeryxSdkTest`（`openLoginPage`/`closeLoginPage`、`newNextcloudServerController`）
+- Nextcloud プロバイダー（`data/cloud/nextcloud/`）：`NextcloudUrlTest`（アドレスの正規化を表駆動で。スキームの付加、ブラウザの URL をベースまで切り詰めること、`http://` やその他のスキームを HTTPS 必須とすること、認証情報・クエリ・フラグメント・不正なホストを拒否すること）。`NextcloudServerProbeTest`（`installed: true` の `status.php`、3xx を追わずに Nextcloud ではないとすること、応答なしを到達不能とすること）。`NextcloudStorageTest`（`MockEngine` で `CloudStorage` の全メソッド：各リクエストの Basic 認証と User-Agent、`If-Match` がそのまま渡ること、412/423 が競合になること、`create` の `MKCOL` → 一時名への `PUT` → `MOVE Overwrite: F` と、412 やアップロード失敗時に一時ファイルを消すこと、`rename` の 412 がストレージエラーになること、ETag がない場合、401 が認証エラーになること、キャンセル、アプリパスワード以外や HTTPS でない認証情報をリクエストなしで拒否すること、名前空間の接頭辞に関係なく `PROPFIND` を読めること、読めないメンバーで一覧が失敗するのはそれが Keryx の書くファイルのときだけであること——ユーザーの `ks-notes.txt` では失敗せず、本物の転送ファイルでは失敗する）。`CloudStorageResponseTest`（`headerRevOrConflictOr`）。`NextcloudLoginFlowTest`（404 → 200 のポーリング、約 1 秒ごとのポーリング、仮想時間での 20 分のタイムアウト——`MockEngine` をテストのスケジューラで動かすので、処理中のリクエストが仮想時間をタイムアウトまで飛ばすことはない——、成功・失敗・キャンセルのいずれでも `LoginPageLauncher.close()` が呼ばれること、HTTPS でないエンドポイント・ページ・許可されたサーバーの拒否、OCS からのユーザー ID の取得と、完了できなかったアプリパスワードの失効）。`NextcloudServerControllerTest`。そして登録まわりの `CloudSessionTest`（Static の revoke が `DELETE core/apppassword` を呼ぶこと、`serverUrlOf`）、`CloudSyncControllerTest`/`SetupControllerTest`（`CloudConnectRequest` がフローに届くこと、`reconnectServerUrl`）、`CloudStorageAvailabilityTest`（Nextcloud が最後に並び、キーなしで提供されること）、`TokenBackupExclusionTest`、`CloudProviderRowTest`/`NextcloudServerDialogContentTest`、`StringCatalogParityTest`（`InfoPlist.xcstrings`）、`KeryxSdkTest`（`openLoginPage`/`closeLoginPage`、`newNextcloudServerController`）
 - 差分同期（`SyncRepositoryTest.kt`。`SyncTestSupport.kt` の `FakeCloudStorage`——遅れる一覧、名前の重複、削除済み
   ファイルが出続ける一覧、存在しないファイルへの 404、create-only とリビジョンチェック付きの書き込み——と、端末ごとに
   ファイル DB とリポジトリを持つ `SyncDevice` を使う。[sync-architecture.ja.md](sync-architecture.ja.md) の「同期フロー」参照）:
@@ -330,6 +330,74 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     回線が許さない間は畳み込まないこと。猶予期間より長く離れていた端末が、隙間を残さなかった差分のためにベースを
     取得すること。支配するベースを確認できない間は支配されたベースを残すこと。同時に畳み込む 2 台（片方の畳み込みの
     中で強制する）が互いのベースを消さずに収束すること。
+  - 古い世代と退避ファイル（純粋な規則は `StaleCloudFilesTest` — マーカーの名前、一覧に世代のマーカーが見えるか
+    （`isRetiredIn`: どちらの形でも、経過時間に関係なく見え、別の世代のマーカーでは見えない）、サーバー側の経過時間による削除対象の
+    選別、世代のマーカーのうち最も新しいものが決めること（古いマーカーと並んだリセットの `ks-<old>-<new>-retired.json`、
+    経過時間が分からないマーカーがあればその世代を残すこと）、経過時間が不明な転送ファイルは世代のマーカーで削除されるが、
+    経過時間が不明な退避は残ること、引退した世代はこの同期が読んだポインタが 30 日経つのも待つこと（1 ミリ秒足りなければ
+    残り、ポインタの経過時間が——Drive が並べたどのエントリのものでも——分からないとき、ポインタが別のリビジョンで
+    見えるか見えないとき、ポインタのリビジョンを持っていないときも残る）、退避はポインタに関係なくそれ自身の経過時間で
+    消えること（より若い退避や経過時間の分からない退避と名前が同じ退避は残り、同じ名前の古い退避 2 つは 1 回だけ消す）、
+    1 回 50 件の上限と、前の同期が最後に試した名前の後ろから続けて先頭に戻ること（名前の前・間・後ろ、もう候補に無い
+    名前、記録が無い場合）。`ageByServerClock` は
+    `AgeByServerClockTest` と各プロバイダーの `*StorageTest` — 一覧のページの `Date` からファイルのサーバー側の更新時刻を
+    引いた値になり、どちらかが無いか読めなければ `null`。Drive の `fields` と Nextcloud の PROPFIND の本文がその時刻を
+    求めること。`SyncDevice` を通したものは `StaleGenerationRetirementSyncTest`・`StaleCloudFilesGuardsSyncTest`・`StaleCloudFilesCapSyncTest`・`RetiredGenerationRepairSyncTest`（共通部分は `StaleCloudFilesSyncTestBase`）で、サーバーの時計は `FakeCloudStorage.serverClock`）:
+    リセットで `ks-<old>-<new>-retired.json` が置かれ、引退した世代はマーカーから、`keryx-archive-…` の退避は
+    書かれてから、サーバーの時計でちょうど 30 日で削除され、その 1 ミリ秒前には削除されない。端末の時計だけが進んでも
+    何も削除されない。作成中の世代は削除されない — リセットしている端末とは**別の端末**が、リセットの途中（リセットする
+    端末の `AFTER_SEND_UPLOAD` から強制）に自分の時計を 60 日進めてその世代を一覧に見ても、削除されない。マーカーの無い
+    世代（前の版のリセットが残したもの）と、前の形の `keryx-…` の退避は何年経っても残り、id の無い `keryx-archive-` の名前も残る。別の端末による古い退避の
+    削除の途中（`BEFORE_STALE_DELETE` から強制し、古い退避はフェイクからすでに消えている）に、ちょうどその秒を時計が指す
+    端末が作った退避は、古い退避と別の名前になり、残る。現在の世代、ポインタ、スタブ、
+    マーカー、関係のない名前は削除されない。マーカーを残したまま現在の世代に戻った世代（フェイク上でポインタを書き換える）が
+    後のリセット——同期すればその世代を同期自身が置き換えるので、同期の前に行う——で置き換えられたら、そのリセットから 30 日残る——そのリセット自身のマーカーがずっと届かない場合
+    （`BEFORE_RETIRED_MARKER` で書き込みを失敗させ、リセットした端末はその後同期しない）も、別の端末はリセットのポインタの
+    書き込みからちょうど 30 日まで世代を残し、そのとき削除する。リセットのポインタの書き込みとマーカーの間に別の端末が
+    同期した場合（`BEFORE_RETIRED_MARKER` の中で強制）も残す。どちらも一覧に見えるマーカーは 30 日を過ぎたものだけである。
+    ポインタが消えたとき、自分の世代が（名前を知りえない
+    リセットのマーカーで）引退している端末はその世代を指し直さず、
+    新しい世代を作る（対照として、マーカーが無ければ指し直す）。リセットが置き損ねたマーカー（`BEFORE_RETIRED_MARKER`
+    で失敗させたもの、そこでのクラッシュと `restart()`、または一時ファイルの書き込みのローカルな I/O 失敗——これはリセットを
+    失敗させず、差分同期以前のファイルの置き換えも飛ばさない）は `ks_retire_confirmed` に残って次の同期で置かれる。ポインタの
+    書き込みが conflict 以外で失敗したリセットの記録は、そのときポインタが別の世代を指していればマーカーを置かずに消える。
+    確定した引退は、同期を挟まずに行った 2 回目のリセットでも失われず、次の同期で両方のマーカーが置かれる——1 回目の
+    書き込みが届いたのに応答が失われた（`BEFORE_POINTER_REPLACE` からポインタを書き換え、アップロードを失敗させる）場合も、
+    その世代を置き換える 2 回目のリセットが確定させる。接続解除で `ks_retire_confirmed` は消え、壊れたものは捨てられる。
+    読めないポインタに対するリセットは何にもマーカーを置かない。別の端末のリセット
+    （途中に強制）にポインタの書き込みで負けたリセットは自分の作った世代にマーカーを置いて勝った側の世代に参加し、
+    ポインタ作成の競争に負けた最初の端末は自分の世代にマーカーを置く。どちらも 30 日後に削除される。その両方の経路で、
+    マーカーの書き込みが失敗すると（`queueCreate` で注入）世代は `ks_retire_lost` に残り、後の同期で置かれる——マーカーが無いのに
+    `create` が conflict を返した場合も、リセットのマーカーでも負けた世代のマーカーでも同じく残り、マーカーがすでにあっての conflict は
+    置けたとみなす。記録が
+    ある間は、ポインタが消えても最初の端末は負けた世代を指し直さない——マーカーが置けたがまだ一覧に見えない（`listingDelay`）とき、
+    ポインタの作成が通ってしまう（Drive の重複ポインタ。`StaleCloudFilesGuardsSyncTest` のポインタが 2 つの場合も）ときも同じで、
+    代わりに新しい世代を作り、記録はその世代を離れた後の同期まで残る。ベースの後（`AFTER_SEND_COMMIT` からのクラッシュ）や
+    その途中（`AFTER_SEND_UPLOAD` から）で止まり、別の端末のポインタを見つけた最初の端末は、そちらに参加するときに自分の
+    世代に印を付ける。何も送っていない世代には付けず、ポインタに指された世代（別の端末のリセットで置き換えられたもの）には
+    固定形のマーカーを置かない。接続解除で記録は消え、壊れた記録は捨てられる。
+    引退した世代を指すポインタは次の同期で置き換えられる（`RetiredGenerationRepairSyncTest`）: 報告された場合——その世代の
+    ファイルが削除され、その世代を指すポインタが作り直される——では、その世代に残っていた端末が全量送信とともに再参加し、
+    もう一方の端末が受け取っていなかった変更が届き、それ以上の置き換えは起きない。一覧の遅れでベースが見えないだけの、
+    マーカーの無い世代では修復しない。2 台が同時に修復すると（片方の同期全体をもう片方の `BEFORE_POINTER_REPLACE` の中で
+    強制）勝者 1 台に落ち着き、負けた端末は自分の世代に印を付け、保留の記録を残さない（負けた世代は、勝者の世代での次の同期まで
+    `ks_retire_lost` に残る）。もう一度作り直されたポインタは
+    再び修復される。従量制回線の自動同期は修復の前で止まってクラウドを変えず（そこでの次の自動同期は一覧すら取らない）、
+    制限が無くなれば修復する。確認の後、ポインタの作成の前に置かれたマーカー（`BEFORE_POINTER_CREATE` から強制）は同じ
+    同期で修復される。`ks_retire_lost` だけで引退が分かる世代も修復される。同じ同期がマーカーを置き、
+    それがその同期の一覧に見えない（`listingDelay`）失われた世代は、ポインタがそれを指す間 `ks_retire_lost` に残るので、
+    再参加ではなく修復され、その次の同期で記録から外れる。一覧に見えるマーカーが 30 日をとうに過ぎた古い
+    ものだけでも（修復自身のマーカーを取り除く）、置き換えた世代は修復のポインタの書き込みからちょうど 30 日まで残る。
+    競合以外で修復のポインタの書き込みが失敗すると同期は失敗し、次の同期が保留の記録を消して再び修復する。1 回の同期で削除する
+    のは 50 件までで、次の同期は最後に試した名前の後ろから続けるので、順番の先頭で削除が失敗し続ける名前があっても、残りは
+    削除される。サーバー側の経過時間をまったく伝えない一覧（マーカーのも退避のも分からない）では何も削除されない。引き継いだ防御とコスト: 同期中にポインタの
+    リビジョンが変わったとき、ポインタの再読み込みが失敗したりポインタが消えていたりしたとき（`metadataHook` で強制。
+    書き換えのあとは、引退した世代はそこから 30 日待つ）、
+    畳み込みが許されないとき、ベースのダウンロード前や全量送信の前にネットワークの都合で止まった同期、最後まで進まずに
+    失敗した同期では何も削除しない。削除の失敗で同期は失敗しない。削除するものがなければリクエストは増えず、あれば
+    ポインタの読み込みが 1 回増える。削除済みの世代に残っていた端末が、送っていない変更ごと再参加し、何も失われない。
+    リセットしていない端末も削除し、同じファイルを 2 台が削除しても（片方の削除の途中にもう片方を強制）どちらも成功する。
+    削除後もまだ一覧に出るファイルは再び削除される。2 つ目の削除でキャンセルされた同期は残りを次の同期に任せる。
   - リセット（すべての端末が再参加する新しい世代になり、古い世代は退避として残る。別の端末のリセットに負けたら
     その世代に参加する。使えないデータから回復すると自動同期が再開する）と接続解除（記録を止め、接続の管理情報と
     保存中の送信を消し、`ks_search_pending` は残し、実行中の同期——成功でも失敗でも——に取り消されず、再接続は
@@ -593,9 +661,9 @@ Google Drive / Nextcloud）ごとに1回、手動で確認する:
   ハッシュが一致する名前で再アップロードする: 同じ `ResetCloudData` の通知が出て、アプリがクラッシュしないこと——型の検査の確認。
 - **使えない差分同期以前のファイル**: 移行の後、`keryx.db.gz` を任意の非 gzip ファイルに置き換える: すべての同期が
   `ResetCloudData` のエントリーとともに失敗すること。リセットを実行すると、そのファイルを持つ新しい
-  `keryx-YYYYMMDD-HHMMSS.db.gz.bak` が残ってスタブが戻り、どの端末でも再び同期できること。
+  `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` が残ってスタブが戻り、どの端末でも再び同期できること。
 - **移行**: 差分同期より古いビルドが最後に書いたクラウド（`keryx.db.gz` があり、`keryx-sync.json` が無い）で、このビルドで
-  同期する: `keryx-sync.json`、最初のベース、`keryx-YYYYMMDD-HHMMSS.db.gz.bak` が現れ、`keryx.db.gz` が小さなスタブに
+  同期する: `keryx-sync.json`、最初のベース、`keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` が現れ、`keryx.db.gz` が小さなスタブに
   なること。その後に同期した古いビルドが、アプリの更新が必要だと表示し、何も書き込まないこと。
 - クラウドデータが壊れたままの状態で、自動同期を何度か発生させ（既読・スターを何度もトグルする、
   またはバックグラウンド間隔を待つ）、リセットするまでそれ以上ダウンロードが走らない（通信が無く、通知も重複しない）

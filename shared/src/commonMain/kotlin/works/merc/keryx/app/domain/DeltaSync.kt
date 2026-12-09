@@ -36,6 +36,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -71,8 +72,26 @@ internal enum class SyncHookPoint {
     /** A garbage-collection deletion of the named file is next. */
     BEFORE_GC_DELETE,
 
+    /** Deleting the named cloud file of no current use (a retired generation's, or a `.bak`) is next. */
+    BEFORE_STALE_DELETE,
+
+    /** Placing the named retirement marker (`ks-<gen>-retired.json`, or a reset's `ks-<gen>-<new>-retired.json`) is next. */
+    BEFORE_RETIRED_MARKER,
+
+    /**
+     * This device is about to create the pointer (none in the cloud), after any check that its generation is not
+     * retired; the create is next.
+     */
+    BEFORE_POINTER_CREATE,
+
     /** This device created the pointer; the rest of the sync is next. */
     AFTER_POINTER_CREATE,
+
+    /**
+     * A new generation's base is in the cloud and the revision-checked pointer write that makes it current is
+     * next — by a reset, or by a sync replacing a retired generation the pointer names.
+     */
+    BEFORE_POINTER_REPLACE,
 
     /** A full pre-delta database was merged; what follows it (joining, archiving, the stub) is next. */
     AFTER_LEGACY_MERGE,
@@ -164,10 +183,20 @@ internal class DeltaSync(
     private val legacy = LegacyCloudFile(
         db = db,
         clock = clock,
+        newId = newId,
         localDbPath = localDbPath,
         tempDir = tempDir,
         setPhase = setPhase,
         mergeAndRefresh = { merge -> mergeAndRefresh(merge) },
+        testHook = { testHook },
+    )
+
+    /** Retirement markers and the deletion of retired generations and archives ("Stale Generations and Archives"). */
+    private val stale = StaleGenerationCollector(
+        db = db,
+        tempDir = tempDir,
+        compactionAllowed = compactionAllowed,
+        ownGeneration = { ownGeneration() },
         testHook = { testHook },
     )
 
@@ -176,8 +205,19 @@ internal class DeltaSync(
         data class Present(val generation: String, val rev: String) : Pointer
     }
 
-    /** The current generation's files, deduplicated by name (Drive can list a name twice). */
-    private class Listing(val deltas: Map<TransportFileName, CloudFileEntry>, val bases: MutableMap<TransportFileName, CloudFileEntry>) {
+    /**
+     * The current generation's files, deduplicated by name (Drive can list a name twice), the
+     * names of the retired generations' files and archives the same listing showed old enough to delete
+     * ([doomed], see [StaleCloudFiles.deletable]), and whether the generation the pointer names must not be
+     * current ([currentRetired]: the listing shows its retirement marker, or this device lost the pointer write for
+     * it) — which [syncAttempt] repairs by replacing it.
+     */
+    private class Listing(
+        val deltas: Map<TransportFileName, CloudFileEntry>,
+        val bases: MutableMap<TransportFileName, CloudFileEntry>,
+        val doomed: List<String>,
+        val currentRetired: Boolean,
+    ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
 
@@ -261,7 +301,10 @@ internal class DeltaSync(
 
     /**
      * One attempt of [sync]: its result, or `null` when the pointer changed under it (another device
-     * created it first) and the attempt must start over.
+     * created it first, or replaced it before this attempt's [repairRetiredGeneration] could) and the attempt
+     * must start over. When step 2's listing shows that the pointer names a retired generation, the attempt
+     * replaces that generation ([repairRetiredGeneration]) and ends there, as a reset does: no receive, send,
+     * fold or deletion follows.
      */
     private suspend fun syncAttempt(
         cloud: CloudStorage,
@@ -271,7 +314,16 @@ internal class DeltaSync(
         setPhase(SyncPhase.CHECKING)
         val generation: String
         var joining = false
-        when (val pointer = readPointer(cloud).valueOrElse { return it }) {
+        val pointer = readPointer(cloud).valueOrElse { return it }
+        // A reset's retirement whose win was not seen is confirmed only if its pointer is the one in place; every
+        // confirmed retirement left unmarked is marked.
+        val pointerGeneration = (pointer as? Pointer.Present)?.generation
+        stale.recoverRetirePending(pointerGeneration)
+        stale.recoverRetireConfirmed(cloud)
+        // So is the marker of a generation this device lost the pointer write for — kept recorded while the pointer
+        // names it, so this attempt's listing repairs it even if the marker just placed is not listed yet.
+        stale.recoverRetireLost(cloud, pointerGeneration)
+        when (pointer) {
             Pointer.Absent -> {
                 // No pointer but a pre-delta database ("Migration"): merge it first, so the full
                 // send below — the first base, or an ordinary join's — carries its rows.
@@ -280,8 +332,9 @@ internal class DeltaSync(
                     val found = legacy.absorb(cloud).valueOrElse { return it }
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
-                val own = ownGeneration()
-                if (own != null && SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == own) {
+                val attemptGeneration = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation
+                val own = ownGenerationUnlessRetired(cloud).valueOrElse { return it }
+                if (own != null && attemptGeneration == own) {
                     if (!resumeAttempt(cloud, own, bulkTransferAllowed).valueOrElse { return it }) {
                         return deferred("resuming a full send")
                     }
@@ -302,8 +355,14 @@ internal class DeltaSync(
                     sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse { return it }
                     when (val created = createPointer(cloud, fresh)) {
                         // Another device created the pointer first: the next read sees its generation
-                        // and this device rejoins there. The base just sent is never pointed at.
-                        is Result.Err -> return if (created.exception is SyncConflictException) null else created
+                        // and this device rejoins there. The base just sent is never pointed at, so
+                        // its generation is retired.
+                        is Result.Err -> return if (created.exception is SyncConflictException) {
+                            stale.markLostGeneration(cloud, fresh)
+                            null
+                        } else {
+                            created
+                        }
                         is Result.Ok -> Unit
                     }
                     generation = fresh
@@ -314,6 +373,7 @@ internal class DeltaSync(
                 if (pointer.generation != ownGeneration()) {
                     // Another device reset the cloud data: rejoining means its bases and a full send.
                     if (!bulkTransferAllowed()) return deferred("rejoining a new generation")
+                    retireOwnGenerationIfNeverPointedAt(cloud)
                     join(pointer.generation, pointer.rev)
                     joining = true
                 } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
@@ -330,6 +390,7 @@ internal class DeltaSync(
         }
 
         val listing = list(cloud, generation).valueOrElse { return it }
+        if (listing.currentRetired) return repairRetiredGeneration(cloud, generation, bulkTransferAllowed)
         // Only a listed file may be reused: anything else is gone from the cloud, of another
         // generation, or a download that never completed.
         val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
@@ -358,6 +419,7 @@ internal class DeltaSync(
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
             compact(cloud, generation, listing, downloads).valueOrElse { return it }
+            stale.collect(cloud, listing.doomed, state(SYNC_STATE_KS_POINTER_REV))
         } finally {
             exceptPath?.let(::deleteDb)
             downloads.deleteAll()
@@ -365,6 +427,97 @@ internal class DeltaSync(
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
         return Result.Ok(SyncOutcome.Completed)
+    }
+
+    /**
+     * The self-repair of a pointer that names a retired [generation] ("Stale Generations and Archives"): a
+     * generation with a retirement marker, or one this device lost the pointer write for, was made current again —
+     * by an earlier build re-creating a removed pointer, the gap between [ownGenerationUnlessRetired]'s check and
+     * [createPointer], or Google Drive's duplicate pointer. Its files may already be gone (a marker is what lets them
+     * go), so a receive could wait for its base for ever; instead the generation is replaced exactly as a reset
+     * replaces it ([replaceGeneration]), and every device, an earlier build's included, rejoins the new one with a
+     * full send. A marker is positive evidence, so a listing that lags only delays this to a later sync and never
+     * starts it wrongly; the new generation carries no marker, so concurrent repairs settle on one winner and never
+     * alternate.
+     *
+     * On the rejoin path this device already joined [generation] in this attempt; the repair's own join
+     * overwrites that, and its full send carries everything this device holds, so nothing is lost. Receiving from
+     * [generation] first is not attempted: with its base gone, a receive could never finish. Data only the files of
+     * [generation] hold stays there for the grace period, as after a reset.
+     *
+     * Returns the attempt's result, or `null` when another device replaced the pointer first (the next attempt
+     * reads its generation and joins it as usual).
+     */
+    private suspend fun repairRetiredGeneration(
+        cloud: CloudStorage,
+        generation: String,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<SyncOutcome>? {
+        Log.warn(TAG, "Sync: the pointer names a retired generation; replacing it")
+        if (!bulkTransferAllowed()) return deferred("replacing a retired generation")
+        // Every path to here leaves the revision of the pointer naming [generation] in ks_pointer_rev (read,
+        // joined at, or created); without it the write below would be an unconditional overwrite.
+        val expectedRev = checkNotNull(state(SYNC_STATE_KS_POINTER_REV)) { "No pointer revision for the current generation" }
+        return when (replaceGeneration(cloud, expectedRev = expectedRev, replaced = generation).valueOrElse { return it }) {
+            Replaced.Won -> {
+                setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
+                Result.Ok(SyncOutcome.Completed)
+            }
+            Replaced.Lost -> null
+        }
+    }
+
+    /**
+     * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
+     * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired], or lost the pointer write
+     * here, [StaleGenerationCollector.isRecordedLost] — recorded until this device leaves it, so neither an unplaced
+     * marker nor one the listing does not show yet lets it be pointed at again), so the caller
+     * starts a new one whose full send carries everything this device holds. A generation whose marker the listing
+     * shows (its pointer replaced, perhaps since removed by hand) is not made current again. One can still be: its
+     * marker placed just before this check but hidden by Google Drive's or OneDrive's listing lag, or landing between
+     * this check and [createPointer], since no provider can make the creation conditional on the marker's absence. It
+     * is then replaced by the next listing that shows the marker, this sync's own included
+     * ([repairRetiredGeneration]); its files go only once the marker is 30 days old, long past any lag.
+     *
+     * The marker is looked up only once this device has sent into the generation ([sentInto]). Anything earlier
+     * holds no files that a marker could be about, and the lookup would be a wasted request.
+     */
+    private suspend fun ownGenerationUnlessRetired(cloud: CloudStorage): Result<String?> {
+        val own = ownGeneration() ?: return Result.Ok(null)
+        if (!sentInto(own)) return Result.Ok(own)
+        // A generation this device lost the pointer write for is retired whether or not its marker got placed.
+        if (!stale.isRecordedLost(own) && !stale.isRetired(cloud, own).valueOrElse { return it }) return Result.Ok(own)
+        Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
+        return Result.Ok(null)
+    }
+
+    /**
+     * Whether this device has sent into [generation], its own: `ks_attempt` names a file of it (a send under way,
+     * perhaps uploaded), or [lastSeq] is at least 1 (the first delta or base is seq 1, so a device below it has sent
+     * nothing and its generation was never anyone's but its own to name).
+     */
+    private fun sentInto(generation: String): Boolean =
+        SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == generation || lastSeq() >= 1
+
+    /**
+     * Before this device leaves its own generation for the one the pointer names: marks it as lost
+     * ([StaleGenerationCollector.markLostGeneration]) when no pointer ever named it and it holds files this device
+     * sent ([sentInto]) — a first device stopped after its base and before creating the pointer, or whose creation
+     * then lost, and a reset whose pointer write failed without a conflict. "Never named" is `ks_pointer_rev` being
+     * `null`: every way this device's generation becomes the pointer's — creating the pointer, reading it, a reset's
+     * or self-repair's successful write — records the revision, and joining a new generation clears it (true of every
+     * build since delta sync, v0.30.0). A generation once named keeps its revision and is never marked here: a reset
+     * that replaced it places its own marker. A pointer write that landed with its response lost leaves the revision
+     * unknown; should another device's reset then replace that generation, this marks a generation that is retired
+     * anyway: an extra marker, which can postpone its deletion, when that reset marked it too, or its only one, which
+     * lets it go after the grace period like any retired generation's, when that reset could not. A generation already
+     * recorded as lost is not marked twice.
+     */
+    private suspend fun retireOwnGenerationIfNeverPointedAt(cloud: CloudStorage) {
+        val own = ownGeneration() ?: return
+        if (state(SYNC_STATE_KS_POINTER_REV) != null || !sentInto(own) || stale.isRecordedLost(own)) return
+        Log.info(TAG, "Sync: generation $own was never pointed at; marking it retired before leaving it")
+        stale.markLostGeneration(cloud, own)
     }
 
     /**
@@ -385,32 +538,73 @@ internal class DeltaSync(
     /**
      * `resetCloudData()`: a new generation whose base is this device's full state, then the pointer
      * replaced with a revision check. Losing that check to another device's reset aborts and syncs
-     * into the generation it created instead. Once the pointer is in place, an unusable pre-delta
-     * `keryx.db.gz` is archived and replaced by the stub ([LegacyCloudFile.replaceOnReset]), so the
-     * legacy watch stops failing every sync on it.
+     * into the generation it created instead. Once the pointer is in place, the generation it named
+     * before is marked retired ([StaleGenerationCollector]) — recorded first, so a marker the reset did
+     * not place is placed by a later sync — and an unusable pre-delta `keryx.db.gz` is archived and
+     * replaced by the stub ([LegacyCloudFile.replaceOnReset]), so the legacy watch stops failing every
+     * sync on it.
      */
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
         val current = cloud.metadata(SYNC_POINTER_PATH).valueOrElse { return it }
-        val generation = newId()
-        join(generation, pointerRev = null)
-        sendFull(cloud, generation, exceptPath = null, asBase = true).valueOrElse { return it }
-        setPhase(SyncPhase.UPLOADING)
-        val written = writePointer(cloud, generation, expectedRev = current?.rev, createOnly = current == null)
-        return when (written) {
-            is Result.Ok -> {
-                setState(SYNC_STATE_KS_POINTER_REV, written.value)
+        val replaced = current?.let { replacedGeneration(cloud, it.rev) }
+        return when (replaceGeneration(cloud, expectedRev = current?.rev, replaced = replaced).valueOrElse { return it }) {
+            Replaced.Won -> {
                 legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)
             }
-            is Result.Err -> if (written.exception is SyncConflictException) {
+            Replaced.Lost -> {
                 Log.warn(TAG, "Reset: another device reset the cloud data first; joining its generation")
                 // Every transfer is allowed here, so the sync never stops before one.
                 when (val synced = sync(cloud)) {
                     is Result.Ok -> Result.Ok(Unit)
                     is Result.Err -> synced
                 }
+            }
+        }
+    }
+
+    /** How [replaceGeneration]'s revision-checked pointer write ended. */
+    private enum class Replaced {
+        /** The pointer now names the new generation. */
+        Won,
+
+        /** Another device wrote the pointer first; the new generation is never pointed at, and is marked retired. */
+        Lost,
+    }
+
+    /**
+     * Replaces the generation the pointer names by a new one — what a reset does, and what a sync does to a pointer
+     * naming a retired generation ([repairRetiredGeneration]): join a new generation, upload this device's full
+     * state as its base, then write the pointer checked against [expectedRev] — the revision the caller read before
+     * the join, which clears `ks_pointer_rev` — creating it when [expectedRev] is `null`. [replaced], the
+     * generation being replaced when it is known, is recorded first (`ks_retire_pending`) and marked once the write
+     * wins ([StaleGenerationCollector]). Losing the write forgets that record and marks the new generation as lost
+     * ([StaleGenerationCollector.markLostGeneration]). Any other failure is returned as is; a recorded retirement
+     * is then settled by the next sync's step 1.
+     */
+    private suspend fun replaceGeneration(cloud: CloudStorage, expectedRev: String?, replaced: String?): Result<Replaced> {
+        val generation = newId()
+        join(generation, pointerRev = null)
+        sendFull(cloud, generation, exceptPath = null, asBase = true).valueOrElse { return it }
+        setPhase(SyncPhase.UPLOADING)
+        if (replaced != null) stale.recordRetirePending(old = replaced, new = generation)
+        testHook?.invoke(SyncHookPoint.BEFORE_POINTER_REPLACE, SYNC_POINTER_PATH)
+        val written = writePointer(cloud, generation, expectedRev = expectedRev, createOnly = expectedRev == null)
+        return when (written) {
+            is Result.Ok -> {
+                setState(SYNC_STATE_KS_POINTER_REV, written.value)
+                if (replaced != null) stale.completeRetirePending(cloud, replaced, generation)
+                Result.Ok(Replaced.Won)
+            }
+            is Result.Err -> if (written.exception is SyncConflictException) {
+                // The pointer was not replaced, so the generation it names is not retired by this write.
+                stale.clearRetirePending()
+                // The generation just created is never pointed at, as with a first device that lost the
+                // pointer's creation: mark it, so its base goes after the grace period.
+                stale.markLostGeneration(cloud, generation)
+                Result.Ok(Replaced.Lost)
             } else {
                 written
             }
@@ -454,6 +648,13 @@ internal class DeltaSync(
         } ?: return Result.Ok(Pointer.Absent)
         val own = ownGeneration()
         if (own != null && meta.rev == state(SYNC_STATE_KS_POINTER_REV)) return Result.Ok(Pointer.Present(own, meta.rev))
+        val downloaded = downloadPointer(cloud).valueOrElse { return it }
+        if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
+        return Result.Ok(downloaded)
+    }
+
+    /** Downloads and parses the pointer: the generation it names, with the revision downloaded. */
+    private suspend fun downloadPointer(cloud: CloudStorage): Result<Pointer.Present> {
         val path = FileIO.join(tempDir, "ks-pointer.json")
         try {
             val downloaded = cloud.download(SYNC_POINTER_PATH, path).valueOrElse { return it }
@@ -462,16 +663,35 @@ internal class DeltaSync(
                 return Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: too large"))
             }
             val generation = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
-            if (generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
             return Result.Ok(Pointer.Present(generation, downloaded.rev))
         } finally {
             FileIO.delete(path)
         }
     }
 
+    /**
+     * The generation the pointer at revision [rev] names, which a reset is about to replace: this
+     * device's own when [rev] is the one it last read or wrote, otherwise read from the pointer itself.
+     * `null` when it cannot be told — the pointer unreadable (a broken pointer is what a reset repairs),
+     * or changed since [rev] (the reset's revision-checked write then fails anyway) — and the reset
+     * then retires nothing: the old generation only stays in the cloud.
+     */
+    private suspend fun replacedGeneration(cloud: CloudStorage, rev: String): String? {
+        val own = ownGeneration()
+        if (own != null && rev == state(SYNC_STATE_KS_POINTER_REV)) return own
+        return when (val downloaded = downloadPointer(cloud)) {
+            is Result.Ok -> downloaded.value.takeIf { it.rev == rev }?.generation
+            is Result.Err -> {
+                Log.warn(TAG, "Reset: the replaced pointer cannot be read, so its generation stays unmarked: ${downloaded.exception.message}")
+                null
+            }
+        }
+    }
+
     /** Creates the pointer for [generation]; a conflict means another device created one first. */
     private suspend fun createPointer(cloud: CloudStorage, generation: String): Result<Unit> {
         setPhase(SyncPhase.UPLOADING)
+        testHook?.invoke(SyncHookPoint.BEFORE_POINTER_CREATE, SYNC_POINTER_PATH)
         val rev = writePointer(cloud, generation, expectedRev = null, createOnly = true).valueOrElse { return it }
         setState(SYNC_STATE_KS_POINTER_REV, rev)
         testHook?.invoke(SyncHookPoint.AFTER_POINTER_CREATE, SYNC_POINTER_PATH)
@@ -605,8 +825,14 @@ internal class DeltaSync(
 
     // ---- Step 2: listing and clones ----
 
+    /**
+     * Step 2's listing. It lists the whole folder — every provider fetches the whole folder for any
+     * prefix anyway, so this costs no extra request — and from it also selects the retired
+     * generations' files and archives old enough to delete in step 6 ([StaleCloudFiles.deletable]), and
+     * tells whether [generation] itself is retired ([Listing.currentRetired]).
+     */
     private suspend fun list(cloud: CloudStorage, generation: String): Result<Listing> {
-        val entries = cloud.list(TransportFileName.prefixOf(generation)).valueOrElse {
+        val entries = cloud.list("").valueOrElse {
             Log.error(TAG, "Sync: listing failed: ${it.exception.message}")
             return it
         }
@@ -619,7 +845,19 @@ internal class DeltaSync(
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
         }
-        return Result.Ok(Listing(deltas, bases))
+        return Result.Ok(
+            Listing(
+                deltas = deltas,
+                bases = bases,
+                doomed = StaleCloudFiles.deletable(
+                    entries,
+                    generation,
+                    state(SYNC_STATE_KS_POINTER_REV),
+                    after = state(SYNC_STATE_KS_STALE_DELETE_AFTER),
+                ),
+                currentRetired = StaleCloudFiles.isRetiredIn(entries, generation) || stale.isRecordedLost(generation),
+            ),
+        )
     }
 
     /**
@@ -1004,10 +1242,10 @@ internal class DeltaSync(
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
             val entry = listing.deltas[name] ?: listing.bases[name]
-            val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download("/${name.fileName}", part)
+            val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download(cloudPathOf(name.fileName), part)
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
-                val gone = cloud.metadata("/${name.fileName}").let { it is Result.Ok && it.value == null }
+                val gone = cloud.metadata(cloudPathOf(name.fileName)).let { it is Result.Ok && it.value == null }
                 if (gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone
@@ -1289,7 +1527,7 @@ internal class DeltaSync(
     private suspend fun uploadAndCommit(cloud: CloudStorage, attempt: SendAttempt, pending: String): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
-        when (val created = cloud.create("/$name", pending)) {
+        when (val created = cloud.create(cloudPathOf(name), pending)) {
             is Result.Ok -> Unit
             // The same name means the same content: the file is already there.
             is Result.Err -> if (created.exception !is SyncConflictException) {
@@ -1434,7 +1672,7 @@ internal class DeltaSync(
             if (!compactionAllowed()) return Result.Ok(null)
             setPhase(SyncPhase.UPLOADING)
             testHook?.invoke(SyncHookPoint.BEFORE_BASE_UPLOAD, name.fileName)
-            when (val created = cloud.create("/${name.fileName}", gz)) {
+            when (val created = cloud.create(cloudPathOf(name.fileName), gz)) {
                 is Result.Ok -> Unit
                 is Result.Err -> if (created.exception !is SyncConflictException) return created
             }
@@ -1456,7 +1694,7 @@ internal class DeltaSync(
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()
         suspend fun exists(base: BaseCoverage): Boolean = confirmed.getOrPut(base.name) {
-            cloud.metadata("/${base.name}").let { it is Result.Ok && it.value != null }
+            cloud.metadata(cloudPathOf(base.name)).let { it is Result.Ok && it.value != null }
         }
         val deleted = mutableSetOf<String>()
         for (base in bases.sortedBy { it.name }) {
@@ -1464,7 +1702,7 @@ internal class DeltaSync(
             val dominator = bases.firstOrNull { it.name !in deleted && it.dominates(base) } ?: continue
             if (!exists(dominator)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, base.name)
-            when (val r = cloud.delete("/${base.name}")) {
+            when (val r = cloud.delete(cloudPathOf(base.name))) {
                 is Result.Ok -> deleted += base.name
                 is Result.Err -> Log.warn(TAG, "GC: deleting base ${base.name} failed: ${r.exception.message}")
             }
@@ -1480,7 +1718,7 @@ internal class DeltaSync(
             val base = alive.firstOrNull { it.coveredBefore(delta, cutoff) } ?: continue
             if (!exists(base)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, delta.fileName)
-            val r = cloud.delete("/${delta.fileName}")
+            val r = cloud.delete(cloudPathOf(delta.fileName))
             if (r is Result.Err) Log.warn(TAG, "GC: deleting delta $delta failed: ${r.exception.message}")
         }
     }

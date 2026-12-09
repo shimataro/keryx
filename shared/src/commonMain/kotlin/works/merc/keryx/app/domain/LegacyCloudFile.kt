@@ -1,7 +1,6 @@
 package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.CancellationException
-import works.merc.keryx.app.core.CLOUD_DB_BACKUP_SUFFIX
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
@@ -39,6 +38,8 @@ import works.merc.keryx.app.platform.ValidationTarget
 internal class LegacyCloudFile(
     private val db: KeryxDatabase,
     private val clock: Clock,
+    /** A new lowercase UUID per call: an archive's id ([cloudBackupPath]). */
+    private val newId: () -> String,
     private val localDbPath: String,
     private val tempDir: String,
     private val setPhase: (SyncPhase) -> Unit,
@@ -167,8 +168,8 @@ internal class LegacyCloudFile(
      * [absorb] it, and a full database is stubbed the same way.
      *
      * Before the first stub this device places or sees ([stubRev] absent), the full database is the
-     * original pre-delta data, so it is archived first as `keryx-YYYYMMDD-HHMMSS.db.gz.bak` (`create`;
-     * a name collision is ignored, any other failure stops here and the next sync tries again). This
+     * original pre-delta data, so it is archived first as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` (`create`;
+     * a failure stops here and the next sync tries again under a new id). This
      * covers a migration interrupted before its archive as well as the migration itself. A full
      * database found after a stub was known is an older build's later write, merged and not archived.
      *
@@ -247,7 +248,7 @@ internal class LegacyCloudFile(
      * The reset's step for `keryx.db.gz` ("Resetting (Archiving) Cloud Data"), run once the new
      * generation's pointer is in place: nothing when the file is absent; a stub has its revision
      * recorded; anything else — a corrupt file, a full database, one that cannot be read — is archived
-     * as it is (its raw, still-compressed bytes) as `keryx-YYYYMMDD-HHMMSS.db.gz.bak` and replaced by
+     * as it is (its raw, still-compressed bytes) as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` and replaced by
      * the stub. Nothing is merged: a reset replaces the cloud by this device's state, and the archive
      * keeps the file recoverable.
      *
@@ -349,25 +350,24 @@ internal class LegacyCloudFile(
         deleteDb(plain)
     }
 
-    /** Archives the compressed pre-delta file at [gzPath] as `keryx-YYYYMMDD-HHMMSS.db.gz.bak`. */
+    /**
+     * Archives the compressed pre-delta file at [gzPath] as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, under a
+     * new id ([cloudBackupPath]), so the name is never one already taken — by an archive of the same second, or by one
+     * another device has deleted while a lagging listing still shows it. A conflict on `create` therefore cannot be a
+     * taken name (Nextcloud also reports a lock that way) and fails the archiving like any other failure; the next
+     * sync or reset tries again under another id.
+     */
     private suspend fun backup(cloud: CloudStorage, gzPath: String): Result<Unit> {
         setPhase(SyncPhase.ARCHIVING)
-        val base = cloudBackupPath(clock.nowMillis())
-        // An existing archive of the same second may hold *different* bytes (a retry after the file
-        // changed under a revision conflict), so a collision never counts as done: the next free
-        // name is taken instead, and a duplicate of identical bytes is merely harmless.
-        for (attempt in 0 until BACKUP_NAME_ATTEMPTS) {
-            val path = if (attempt == 0) base else base.removeSuffix(CLOUD_DB_BACKUP_SUFFIX) + "-$attempt$CLOUD_DB_BACKUP_SUFFIX"
-            testHook()?.invoke(SyncHookPoint.BEFORE_LEGACY_BACKUP, path)
-            when (val created = cloud.create(path, gzPath)) {
-                is Result.Ok -> return Result.Ok(Unit)
-                is Result.Err -> if (created.exception !is SyncConflictException) {
-                    Log.error(TAG, "Sync: archiving the pre-delta file failed: ${created.exception.message}")
-                    return created
-                }
+        val path = cloudBackupPath(clock.nowMillis(), newId())
+        testHook()?.invoke(SyncHookPoint.BEFORE_LEGACY_BACKUP, path)
+        return when (val created = cloud.create(path, gzPath)) {
+            is Result.Ok -> Result.Ok(Unit)
+            is Result.Err -> {
+                Log.error(TAG, "Sync: archiving the pre-delta file failed: ${created.exception.message}")
+                created
             }
         }
-        return Result.Err(CloudStorageException("No free archive name for the pre-delta file"))
     }
 
     /** Deletes [file]'s local copy. */
@@ -375,9 +375,6 @@ internal class LegacyCloudFile(
 
     private companion object {
         const val TAG = "Sync"
-
-        /** Archive names tried per second before giving up (transiently) — far beyond any real retry count. */
-        const val BACKUP_NAME_ATTEMPTS = 100
 
         fun deleteDb(path: String) {
             FileIO.delete(path)

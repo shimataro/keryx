@@ -81,14 +81,23 @@ const val CLOUD_DB_GZ_PATH = "/keryx.db.gz"
 const val LEGACY_STUB_USER_VERSION = 1000L
 
 /**
- * Prefix/suffix of the archive the pre-delta migration makes of [CLOUD_DB_GZ_PATH], e.g.
- * `/keryx-20260811-103000.db.gz.bak` (see `cloudBackupPath`). Deliberately *not* derived from
- * [CLOUD_DB_GZ_PATH]: the archive name must not match Google Drive's `name = 'keryx.db.gz'`
- * lookup or OneDrive's basename addressing, or `CloudStorage.metadata(CLOUD_DB_GZ_PATH)` would end
- * up seeing the archive too.
+ * Prefix/suffix of the archive this version makes of [CLOUD_DB_GZ_PATH] (by the migration or a
+ * reset), e.g. `/keryx-archive-20260811-103000-0123abcd-0000-4000-8000-0123456789ab.db.gz.bak` (see
+ * `cloudBackupPath`). A sync deletes an
+ * archive of this form once it is [KS_STALE_GENERATION_GRACE_MS] old by the server's clock
+ * (`domain/StaleCloudFiles`). Deliberately *not* derived from [CLOUD_DB_GZ_PATH]: the archive name
+ * must not match Google Drive's `name = 'keryx.db.gz'` lookup or OneDrive's basename addressing, or
+ * `CloudStorage.metadata(CLOUD_DB_GZ_PATH)` would end up seeing the archive too.
  */
-const val CLOUD_DB_BACKUP_PREFIX = "/keryx-"
+const val CLOUD_DB_BACKUP_PREFIX = "/keryx-archive-"
 const val CLOUD_DB_BACKUP_SUFFIX = ".db.gz.bak"
+
+/**
+ * Prefix of the archives earlier versions made (`/keryx-20260811-103000.db.gz.bak`, the same
+ * [CLOUD_DB_BACKUP_SUFFIX]). Those versions promised to keep them, so they are recognized only to be
+ * told apart from this version's, and never deleted.
+ */
+const val CLOUD_DB_LEGACY_BACKUP_PREFIX = "/keryx-"
 
 // --- Sync / network ---
 /**
@@ -187,6 +196,34 @@ const val KS_RECEIVE_STALE_MARGIN_MS = MILLIS_PER_DAY
  * syncs occasionally ever listed it. Smaller than [KS_RECEIVE_STALE_MARGIN_MS].
  */
 const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
+
+/**
+ * How long a retired generation's transport files, and an archive of this version's form
+ * ([CLOUD_DB_BACKUP_PREFIX]), stay in the cloud before a sync deletes them ("Stale Generations and
+ * Archives" in `docs/sync-architecture.md`). Counted by the server's clock
+ * (`CloudFileEntry.serverAgeMillis`): for a generation from the later of when its newest retirement marker
+ * ([KS_RETIRED_MARKER_SUFFIX]) was written and when the pointer the sync read ([SYNC_POINTER_PATH]) was last
+ * written, for an archive from when it was. This only decides how long
+ * the files stay recoverable by hand; which files may go at all is decided by the marker and the name,
+ * never by a clock.
+ */
+const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
+
+/**
+ * The most files of retired generations and archives one sync deletes; the rest go in later syncs, each taking up
+ * where the last one left off ([SYNC_STATE_KS_STALE_DELETE_AFTER]), so a large backlog never holds the sync's mutex
+ * for long and files whose delete keeps failing never starve the ones after them.
+ */
+const val KS_STALE_DELETE_MAX_PER_SYNC = 50
+
+/**
+ * The name suffix of a generation's retirement marker, `ks-<gen>-retired.json` or — placed by a reset that
+ * replaced `<gen>` by `<new>` — `ks-<gen>-<new>-retired.json`: an empty file placed once the generation is
+ * known never to be pointed at again (replaced by a reset, or a first device's generation that lost the race
+ * to create the pointer). It does not match a transport file name, so older versions ignore it, and it is
+ * never deleted. See `domain/StaleGenerationCollector`.
+ */
+const val KS_RETIRED_MARKER_SUFFIX = "-retired.json"
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 
@@ -329,6 +366,43 @@ const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"
+
+/**
+ * A reset's retirement whose pointer write has not been seen to win yet, `"<old>|<new>"`: recorded before the
+ * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
+ * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
+ * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
+
+/**
+ * Retirements whose pointer write is known to have won and whose marker is not placed yet: comma-separated
+ * `"<old>|<new>"` pairs, each removed once `ks-<old>-<new>-retired.json` is placed. Every sync retries each one, with
+ * no winner to check, so a later reset overwriting [SYNC_STATE_KS_RETIRE_PENDING] never loses one (see
+ * `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves those
+ * generations unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
+
+/**
+ * Generations this device created and then lost the pointer write for — a first device's creation, or a
+ * reset's replacement — or left with no pointer ever having named them: comma-separated ids, added before the
+ * marker is tried and removed only once it is placed, this device has left the generation and the pointer a sync
+ * read does not name it. Every sync retries the marker for each one, this device never points at a generation listed
+ * here again, and a sync whose pointer names one repairs it (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * clears it on a disconnect, which only leaves those generations unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
+
+/**
+ * The name of the stale cloud file a sync last tried to delete, successfully or not: the next sync's deletions start
+ * at the first name that sorts after it and wrap around to the start, so with more files to delete than
+ * [KS_STALE_DELETE_MAX_PER_SYNC] the ones at the start of the order — deletes that keep failing, say — never keep
+ * the rest from their turn (see `domain/StaleCloudFiles.deletable`). A name no longer among the files to delete still
+ * orders the rest. Its `ks_` prefix clears it on a disconnect, which only restarts the order — never deletes anything.
+ */
+const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
 
 /**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search

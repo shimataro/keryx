@@ -266,9 +266,17 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - `WindowGeometryTest` (dialog window geometry: owner-centering and the screen-bounds clamp, the auto-fit arithmetic `fitWindowSize`/`sizeMatches`, and `nextDialogFit`'s drift-correction state machine — including the regression case where a size applied behind Compose's back *after* the fit had settled must still be corrected, plus the per-target attempt cap that keeps a window manager that refuses the geometry from spinning the guard forever, and the `presentable` flag that keeps a dialog invisible until its fit has landed — including its release once that cap is spent, so a window manager refusing the geometry can never leave a dialog invisible)
 - the merge/fold algebra (`SyncAlgebraTest`, over `TransportFixtures`' hand-built transport files): `MergeSql` and `ReduceSql` idempotent, commutative over every order of three files, associative over folds of folds, and merging a fold equal to merging its inputs; each field group following its own winner, ties decided by value; the article body group ranked by `body_updated_at` so a newer body wins whatever reads or stars the other side made, and a light row never erasing a body; the star and the deletion as two independent groups — a deletion, a later star and a still later unstar on three devices converging in every merge and fold order, and a star kept beside a newer deletion. `SyncMergerTest` covers the local writes against a merge: same-millisecond stamps, a star made after a merged deletion keeping that deletion and showing the article, an unstar of a deleted row stamping an undelete, a cleanup after a merged undelete winning the deletion group, and `body_updated_at` moving only when a body column changes (never on a read, star or deletion). `FeedIdentityMergeTest` covers a star on one row and a cleanup of the other surviving a feed identity merge (sync and local), and `ArticleVisibilityQueriesTest` that every list, unread count, `aliveFlagsIn` / `idsByFeeds` and mark-all-read query shows a starred deleted article — with a guard that fails on an `articles.sq` filter on `deleted_at IS NULL` alone outside its allow-list (`FtsSearchTest` covers search). `SchemaV3MigrationTest` covers `2.sqm` initializing `body_updated_at` from `updated_at`; `SyncCaptureTriggerTest` that a `body_updated_at` change is recorded as heavy
 - cloud-data corruption/incompatibility recovery (`SyncRepositoryTest.kt`/`SyncMergerTest.kt`: constraint-violating cloud data — a NOT-NULL-violating NULL only the cloud DB's own laxer schema allowed — classified as `CloudDataIncompatibleException` alongside corrupt-file and foreign-schema cases, `SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` guarding the inverse, and `SyncRepositoryTest.aFailureAfterTheMergeCommittedIsNeverBlamedOnTheCloud` guarding that a post-commit `FtsManager.indexMissing()` failure — which shares the same ambiguous SQLite error code as a broken cloud schema — is never misclassified as the cloud's fault; `core/SqliteFileTest.kt` for the downloaded-bytes SQLite-header rejection symmetric with the upload-side check)
-- `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the deterministic UTC-formatted archive name the pre-delta migration uses
+- `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the archive name the pre-delta migration uses (the UTC-formatted stamp and the
+  archive's id, two archives of one second named apart, an id that is not a lowercase UUID refused), and
+  for telling an archive name's form (`cloudBackupForm`: `CURRENT` for the `keryx-archive-<stamp>-<id>` names this
+  version writes, `LEGACY` for an earlier version's `keryx-…`, its `-N` form accepted; a `keryx-archive-` name without
+  a well-formed id — none, a `-N` suffix, an uppercase, short or long id — the slash form and a zero, zero-padded or
+  too-long suffix rejected; the stamp not read, so a date that does not exist is still accepted; any other name
+  rejected), and `isKeryxSyncFileName` there (true exactly for a transport file name, a
+  retirement marker of either form, the pointer, the stub and an archive of either form; false for a user's
+  `ks-notes.txt` or `keryx-notes.txt`, a bare `ks-`, and a marker or transport name whose ids are not UUIDs)
 - the file-streamed cloud transfers (`CloudFileTransferTest.kt`: a response body written to its destination verbatim across several read chunks, a shorter payload replacing rather than appending to an existing destination file, and `FileUploadContent` streaming a file — optionally wrapped in the prefix/suffix that make Drive's `multipart/related` envelope possible — while reporting the right `contentLength`; `ContentDigestTest.kt` for the chunked SHA-256 the upload skip is keyed on, including a change in the final chunk still registering and a missing file yielding no digest rather than a false match; `SqliteFileTest.kt` for the path-based header check deciding from the first 16 bytes of a file far larger than any buffer)
-- the Nextcloud provider (`data/cloud/nextcloud/`): `NextcloudUrlTest` (address normalization, table-driven: scheme added, browser URLs cut back to the base, `http://` and other schemes as HTTPS-required, credentials/query/fragment/bad hosts rejected); `NextcloudServerProbeTest` (`status.php` with `installed: true`, a 3xx not followed and counted as not-Nextcloud, no response as unreachable); `NextcloudStorageTest` (every `CloudStorage` method over `MockEngine`: Basic auth and User-Agent on each request, `If-Match` passed through verbatim, 412/423 as conflicts, `create`'s `MKCOL` → temporary `PUT` → `MOVE Overwrite: F` and the temporary file's removal on a 412 or a failed upload, `rename`'s 412 as a storage error, a missing ETag, 401 as auth, cancellation, non-app-password or non-HTTPS credentials refused without a request, `PROPFIND` parsed whatever the namespace prefix); `CloudStorageResponseTest` (`headerRevOrConflictOr`); `NextcloudLoginFlowTest` (404 → 200 polling, about one poll per second, the 20-minute timeout in virtual time — its `MockEngine` runs on the test scheduler, so a request in flight cannot let virtual time skip to the timeout — `LoginPageLauncher.close()` on success, failure and cancellation, non-HTTPS endpoint/page/granted server refused, the user id read from OCS and an unfinished app password revoked); `NextcloudServerControllerTest`; and the registration in `CloudSessionTest` (the Static revoke calls `DELETE core/apppassword`, `serverUrlOf`), `CloudSyncControllerTest`/`SetupControllerTest` (the `CloudConnectRequest` reaching the flow, `reconnectServerUrl`), `CloudStorageAvailabilityTest` (Nextcloud last and offered without any key), `TokenBackupExclusionTest`, `CloudProviderRowTest`/`NextcloudServerDialogContentTest`, `StringCatalogParityTest` (`InfoPlist.xcstrings`) and `KeryxSdkTest` (`openLoginPage`/`closeLoginPage`, `newNextcloudServerController`)
+- the Nextcloud provider (`data/cloud/nextcloud/`): `NextcloudUrlTest` (address normalization, table-driven: scheme added, browser URLs cut back to the base, `http://` and other schemes as HTTPS-required, credentials/query/fragment/bad hosts rejected); `NextcloudServerProbeTest` (`status.php` with `installed: true`, a 3xx not followed and counted as not-Nextcloud, no response as unreachable); `NextcloudStorageTest` (every `CloudStorage` method over `MockEngine`: Basic auth and User-Agent on each request, `If-Match` passed through verbatim, 412/423 as conflicts, `create`'s `MKCOL` → temporary `PUT` → `MOVE Overwrite: F` and the temporary file's removal on a 412 or a failed upload, `rename`'s 412 as a storage error, a missing ETag, 401 as auth, cancellation, non-app-password or non-HTTPS credentials refused without a request, `PROPFIND` parsed whatever the namespace prefix, a member the account cannot read failing the listing only when it is a file Keryx writes — a user's `ks-notes.txt` does not, a real transport file does); `CloudStorageResponseTest` (`headerRevOrConflictOr`); `NextcloudLoginFlowTest` (404 → 200 polling, about one poll per second, the 20-minute timeout in virtual time — its `MockEngine` runs on the test scheduler, so a request in flight cannot let virtual time skip to the timeout — `LoginPageLauncher.close()` on success, failure and cancellation, non-HTTPS endpoint/page/granted server refused, the user id read from OCS and an unfinished app password revoked); `NextcloudServerControllerTest`; and the registration in `CloudSessionTest` (the Static revoke calls `DELETE core/apppassword`, `serverUrlOf`), `CloudSyncControllerTest`/`SetupControllerTest` (the `CloudConnectRequest` reaching the flow, `reconnectServerUrl`), `CloudStorageAvailabilityTest` (Nextcloud last and offered without any key), `TokenBackupExclusionTest`, `CloudProviderRowTest`/`NextcloudServerDialogContentTest`, `StringCatalogParityTest` (`InfoPlist.xcstrings`) and `KeryxSdkTest` (`openLoginPage`/`closeLoginPage`, `newNextcloudServerController`)
 - the delta sync (`SyncRepositoryTest.kt`, against `SyncTestSupport.kt`'s `FakeCloudStorage` — a listing that lags,
   repeats names and keeps showing deleted files, a 404 for a missing file, create-only and revision-checked writes —
   and `SyncDevice`, one file database and repository per device; see "Sync Flow" in
@@ -304,6 +312,77 @@ Project-wide, this is on top of the three Android instrumented suites above:
     not imply; folding skipped when the network does not allow it; a device away longer than the grace period
     fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
+  - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, whether a listing
+    shows a generation's marker (`isRetiredIn`: either form, whatever its age, never another generation's), which files are
+    deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-retired.json`
+    beside an older one, and a marker of unknown age keeping its generation), a transport file of unknown age still going
+    by its generation's marker while an archive of unknown age stays, a retired generation also waiting for the pointer
+    this sync read to be 30 days old (not a millisecond short; kept when the pointer's age is unknown — for any entry
+    Drive lists — when it is listed at another revision or not at all, or with no pointer revision held), while an
+    archive goes by its own age whatever the pointer — an archive sharing its name with a younger one or one of unknown
+    age kept, two old ones of one name deleted once —, the 50-file cap, going on after the name the previous sync last
+    tried and wrapping around (before, among, after the names, one no longer among them, none); `AgeByServerClockTest`
+    and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
+    modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
+    body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest`, `StaleCloudFilesCapSyncTest` and `RetiredGenerationRepairSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
+    the server's clock): a reset placing `ks-<old>-<new>-retired.json`, the retired generation going exactly 30 days after
+    its marker and a `keryx-archive-…` archive 30 days after it was written, by the server's clock and
+    not a millisecond before, while the devices' clocks jumping ahead deletes nothing; a generation being created
+    never deleted — a different device lists it mid-reset (forced from the resetting device's `AFTER_SEND_UPLOAD`)
+    with its clock 60 days ahead; an unmarked generation (an earlier version's reset) and a `keryx-…` archive of the
+    earlier form kept for years, and so is a `keryx-archive-` name without an id; an archive made — by a device whose
+    clock reads its very second — while another device's deletion of an old archive is under way (forced from
+    `BEFORE_STALE_DELETE`, the old one already gone from the fake) named apart from it, and left in place; the current
+    generation, the pointer, the stub, the markers and foreign names never
+    deleted; a generation made current again with its marker left (the pointer rewritten in the fake) and replaced by a
+    later reset — made before any sync, which would replace the generation itself — staying 30 days from that reset — also when that reset's own marker never arrives (its write failed
+    from `BEFORE_RETIRED_MARKER` and the resetting device not syncing again), with another device keeping the
+    generation until exactly 30 days after the reset's pointer write and deleting it then, and when another device
+    syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
+    listed marker past 30 days in both; a device whose own generation is retired — by a reset's marker, whose
+    name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
+    pointing at it without the marker); a marker the reset failed to place (failed
+    from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
+    file — which neither fails the reset nor skips replacing the pre-delta file) kept in `ks_retire_confirmed` and placed
+    by the next sync; a reset whose pointer write failed without a conflict dropped without a marker once the pointer
+    names another generation; a confirmed retirement surviving a second reset made before any sync, both markers placed
+    by the next sync — also when the first reset's write landed but its response was lost (the pointer rewritten from
+    `BEFORE_POINTER_REPLACE`, the upload failed), which the second reset, replacing that generation, confirms; a
+    disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking nothing;
+    a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
+    joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
+    30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
+    `ks_retire_lost` until a later sync places it — so does a conflict on the marker's `create` with no marker there,
+    on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
+    recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
+    pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
+    starting a fresh generation instead, the record kept until the sync after the device left it —; a first device
+    stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
+    finding another device's pointer marking its generation as it joins that one, while one that sent nothing is not
+    marked and a generation a pointer named (replaced by another device's reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
+    naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
+    generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
+    full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
+    generation whose base only the listing lag hides; two devices repairing at once (one's whole sync forced inside the
+    other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
+    record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
+    repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
+    marker placed after the check and before the pointer's creation (forced from `BEFORE_POINTER_CREATE`) repaired in the
+    same sync; a generation known to be retired only from `ks_retire_lost` repaired; a lost
+    generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
+    `ks_retire_lost` while the pointer names it — so repaired rather than rejoined — and forgotten by the sync after; the replaced generation kept until
+    exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
+    marker removed); and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
+    pending record and repairing again; at most 50 deletions per sync, the next sync going on after the last name tried, so names
+    whose delete keeps failing at the start of the order do not keep the rest from being deleted; nothing deleted from a listing that reports no server-side age at all (neither the
+    markers' nor the archives'). Guards and costs carried
+    over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
+    `metadataHook`) — and after a rewrite, the retired generation waiting 30 days from it —, while folding is not allowed, by a sync deferred for the network before a base download or a
+    full send, or by a sync that fails before its end; a failed delete not failing the sync; no extra request when
+    there is nothing to delete, one pointer read more when there is; a device left in a generation since deleted
+    rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and two devices
+    deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still listed
+    deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
@@ -541,9 +620,9 @@ Cloud-data corruption recovery and the migration need a real cloud connection en
 - Replace one `ks-<gen>-d-…` file with an arbitrary non-gzip file (keeping its name), then sync on another device: the notification center's entry offers "Reset sync data" (`ResetCloudData`), and nothing from that sync is merged. Running the reset writes a new `keryx-sync.json` generation and a new base; the old generation's files stay in the folder, untouched. Every other device rejoins on its next sync and nothing it held is lost.
 - Download a delta, decompress it, set one article's `read_at` to a text value with the `sqlite3` CLI, re-compress it and re-upload it under a name whose hash matches the new content: the same `ResetCloudData` notification appears and the app does not crash — confirms the type check.
 - **Unusable pre-delta file**: after the migration, replace `keryx.db.gz` with an arbitrary non-gzip file: every
-  sync fails with the `ResetCloudData` entry. Running the reset leaves a new `keryx-YYYYMMDD-HHMMSS.db.gz.bak` holding
+  sync fails with the `ResetCloudData` entry. Running the reset leaves a new `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` holding
   that file and puts the stub back, and syncing works again on every device.
-- **Migration**: with a cloud last written by a build older than delta sync (`keryx.db.gz` present, no `keryx-sync.json`), sync with this build: a `keryx-sync.json`, a first base and a `keryx-YYYYMMDD-HHMMSS.db.gz.bak` appear, and `keryx.db.gz` becomes a small stub. The older build, synced afterwards, reports that the app must be updated and writes nothing.
+- **Migration**: with a cloud last written by a build older than delta sync (`keryx.db.gz` present, no `keryx-sync.json`), sync with this build: a `keryx-sync.json`, a first base and a `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` appear, and `keryx.db.gz` becomes a small stub. The older build, synced afterwards, reports that the app must be updated and writes nothing.
 - With the cloud data still unusable, trigger several automatic syncs (toggle read/star repeatedly, or wait for the background interval) and confirm no further download happens (no network activity, no repeated/duplicate notification) until the data is reset — then confirm a manual "sync now" *does* still attempt a real sync (and fails again) even while automatic syncs are suppressed.
 - After a successful reset, confirm automatic syncing resumes (a read/star toggle triggers a real sync again).
 

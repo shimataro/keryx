@@ -358,6 +358,67 @@ class DropboxStorageTest {
         assertEquals(listOf("""{"path":""}""", """{"cursor":"cur-1"}"""), bodies)
     }
 
+    private fun datedFileEntry(name: String, rev: String, serverModified: String?) =
+        """{".tag":"file","name":"$name","path_display":"/$name","rev":"$rev","size":1""" +
+            (serverModified?.let { ""","server_modified":"$it"""" } ?: "") + "}"
+
+    @Test
+    fun listReportsEachFilesAgeByItsPagesDateAndServerModified() = runTest {
+        val pages = ArrayDeque(
+            listOf(
+                listPage(datedFileEntry("ks-a", "r1", "2026-12-07T09:00:00Z"), hasMore = true, cursor = "cur-1") to
+                    "Mon, 07 Dec 2026 10:00:00 GMT",
+                listPage(datedFileEntry("ks-b", "r2", "2026-12-07T09:00:00Z"), hasMore = false) to
+                    "Mon, 07 Dec 2026 11:00:00 GMT",
+            ),
+        )
+        val s = storage {
+            val (body, date) = pages.removeFirst()
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.Date, date))
+        }
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(
+            listOf(CloudFileEntry("ks-a", "r1", 1, 3_600_000L), CloudFileEntry("ks-b", "r2", 1, 7_200_000L)),
+            r.value,
+            "each page's own Date",
+        )
+    }
+
+    @Test
+    fun listReportsAnUnknownAgeWithoutADateOrServerModified() = runTest {
+        val s = storage {
+            respond(
+                listPage(
+                    datedFileEntry("ks-no-modified", "r1", null) + "," +
+                        datedFileEntry("ks-bad-modified", "r2", "not a time"),
+                    hasMore = false,
+                ),
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT"),
+            )
+        }
+        val r = s.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r)
+        assertEquals(listOf(null, null), r.value.map { it.serverAgeMillis })
+
+        val noDate = storage { respond(listPage(datedFileEntry("ks-a", "r1", "2026-12-07T09:00:00Z"), hasMore = false), HttpStatusCode.OK) }
+        val r2 = noDate.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r2)
+        assertNull(r2.value.single().serverAgeMillis, "no Date header")
+
+        val badDate = storage {
+            respond(
+                listPage(datedFileEntry("ks-a", "r1", "2026-12-07T09:00:00Z"), hasMore = false),
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.Date, "garbage"),
+            )
+        }
+        val r3 = badDate.list("")
+        assertIs<Result.Ok<List<CloudFileEntry>>>(r3)
+        assertNull(r3.value.single().serverAgeMillis, "an unreadable Date header")
+    }
+
     @Test
     fun listRefusesACursorAlreadyUsed() = runTest {
         var calls = 0

@@ -1,0 +1,167 @@
+package works.merc.keryx.app.domain
+
+import works.merc.keryx.app.core.CloudBackupForm
+import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
+import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
+import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.core.cloudBackupForm
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+
+/**
+ * Which cloud files of no current use a sync deletes — "Stale Generations and Archives" in
+ * `docs/sync-architecture.md`. Pure: the cloud side (placing markers, deleting) is
+ * [StaleGenerationCollector]'s.
+ *
+ * Only two kinds of file ever go:
+ * - the transport files of a **retired** generation — one with a retirement marker
+ *   (`ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json`, [markerName]) that is not the generation the
+ *   pointer names — once its newest marker **and** the pointer this sync read are both
+ *   [KS_STALE_GENERATION_GRACE_MS] old by the server's clock;
+ * - an archive of this version's form (`keryx-archive-…`, [CloudBackupForm.CURRENT]) once it is itself
+ *   that old by the server's clock.
+ *
+ * Why the pointer's own age counts too: the pointer is written only when a generation becomes current (a
+ * first device's creation, a reset's or a self-repair's replacement, a re-creation where none exists), so every generation it
+ * does not name stopped being current at the latest when the pointer was last written. A reset places its
+ * marker only after its pointer write, best effort, and the record that finishes a failed one is on the
+ * resetting device alone — so for a while, possibly for good, every other device lists the new pointer with
+ * only the replaced generation's **older** markers. If that generation had been made current again after an
+ * earlier retirement (an earlier build, Google Drive's duplicate pointer, the gap after checking for the marker and
+ * before creating the pointer — and then replaced by a reset, or by a sync's self-repair of a pointer naming a retired
+ * generation, see [DeltaSync]), such a marker can already be past the grace period, and
+ * dating the retirement by it would delete the files at once, breaking the reset's promise of 30 days. The
+ * pointer's age bounds the retirement from below whether or not the reset's own marker has arrived.
+ *
+ * Nothing is deleted while the listing shows two pointers of different revisions ([hasDuplicatePointer]):
+ * Google Drive, being name-addressed, can create a second `keryx-sync.json` when a create does not see the
+ * first, and which of them a device reads is not defined — so a generation a retired marker names may still
+ * be the one the other pointer names. The files stay until a later sync lists one pointer.
+ *
+ * Nothing else is touched: an unmarked generation (one still being created, or left by an earlier
+ * version, which promised to keep it), an archive of the earlier form, the marker itself, the pointer,
+ * the stub, the current generation and anything that is not ours. Only a marker's, the pointer's or an
+ * archive's own server-side age counts ([CloudFileEntry.serverAgeMillis]): a retired generation's transport
+ * files go by its markers' and the pointer's age even when their own is unknown, while a marker, a pointer or
+ * an archive of unknown age (`null`) is not old enough.
+ */
+object StaleCloudFiles {
+    private const val MARKER_PREFIX = "ks-"
+    private val POINTER_NAME = SYNC_POINTER_PATH.removePrefix("/")
+
+    /**
+     * The listed name of [generation]'s retirement marker `ks-<gen>-retired.json`, placed for a generation
+     * no pointer is known to have named (a first device's or a reset's that lost the pointer write).
+     */
+    fun markerName(generation: String): String {
+        require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
+        return "$MARKER_PREFIX$generation$KS_RETIRED_MARKER_SUFFIX"
+    }
+
+    /**
+     * The listed name of the marker `ks-<gen>-<new>-retired.json` a reset places for [generation], the one it
+     * replaced by [replacedBy]. Naming the replacement gives every reset of a generation a marker of its own,
+     * dated by that reset — a generation made current again with its marker left in place and then replaced
+     * once more is kept for the full grace period from the later reset ([deletable] goes by the newest marker).
+     */
+    fun markerName(generation: String, replacedBy: String): String {
+        require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
+        require(TransportFileName.isSyncId(replacedBy)) { "Not a generation id" }
+        return "$MARKER_PREFIX$generation-$replacedBy$KS_RETIRED_MARKER_SUFFIX"
+    }
+
+    /**
+     * The generation whose retirement marker — of either form ([markerName]) — is named [name], or `null` for any
+     * other name. Ids are fixed-length UUIDs, so the separating `-` is never confused with one inside an id.
+     */
+    fun markerGeneration(name: String): String? = SyncFileNames.markerGeneration(name)
+
+    /**
+     * Whether [entries] (a listing) shows a retirement marker of either form ([markerName]) for [generation]. A
+     * marker is positive evidence: a listing that lags can miss one (the answer is then `false` until a later
+     * listing shows it) but never shows one that is not there, so a `true` is never a listing artefact.
+     */
+    fun isRetiredIn(entries: List<CloudFileEntry>, generation: String): Boolean =
+        entries.any { markerGeneration(it.name) == generation }
+
+    /**
+     * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named
+     * by the pointer whose revision this sync holds, [pointerRev]: without duplicates (Drive can list a name twice),
+     * in sorted order starting at the first name after [after] — the name the previous sync last tried to delete
+     * ([works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER]), `null` for the start — and wrapping around to
+     * the start, and at most [limit] of them; the rest are left to later syncs, each going on from where the last
+     * stopped, so names at the start of the order whose delete keeps failing never starve the ones after them.
+     * [after] need not be among the names: it only says where to start. A name listed more than once goes
+     * only when every one of its entries would: on Google Drive the entries can be different files, and
+     * [StaleGenerationCollector.collect]'s delete by path removes every file of that name.
+     *
+     * A retired generation's transport files are chosen only while the listing shows the pointer at
+     * [pointerRev] and [KS_STALE_GENERATION_GRACE_MS] old ([pointerSettled]; see the class KDoc for why). The
+     * revision must match because Drive's and OneDrive's listings lag and can still show the pointer as it was
+     * before its last write, with that older write's age; with the revisions equal, and
+     * [StaleGenerationCollector.collect] checking right before deleting that the pointer is still at
+     * [pointerRev], the age measured is that of the pointer still in place when the files go. A `null`
+     * [pointerRev], a pointer missing from the listing, another revision, or an age not known keeps every
+     * generation. Archives do not depend on the pointer.
+     */
+    fun deletable(
+        entries: List<CloudFileEntry>,
+        currentGeneration: String,
+        pointerRev: String?,
+        limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
+        after: String? = null,
+    ): List<String> {
+        if (hasDuplicatePointer(entries)) return emptyList()
+        val generationsMayGo = pointerSettled(entries, pointerRev)
+        // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
+        // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
+        // the generation waits for a listing that shows every age.
+        val markerAges = mutableMapOf<String, Long?>()
+        for (entry in entries) {
+            val generation = markerGeneration(entry.name) ?: continue
+            val age = entry.serverAgeMillis
+            markerAges[generation] = if (generation in markerAges) {
+                val known = markerAges[generation]
+                if (known == null || age == null) null else minOf(known, age)
+            } else {
+                age
+            }
+        }
+        val retired = markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
+        fun goes(entry: CloudFileEntry): Boolean {
+            val transport = TransportFileName.parse(entry.name)
+            return if (transport != null) {
+                generationsMayGo && transport.generation in retired
+            } else {
+                cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
+            }
+        }
+        // A name goes only when every entry listed under it does: Google Drive can hold two files of one name, and
+        // deleting by path removes them all, so a young archive sharing an old one's name must keep both. (A transport
+        // file's verdict depends on its name alone, so this changes nothing for one.)
+        val doomed = entries.groupBy { it.name }
+            .filterValues { sameName -> sameName.all(::goes) }
+            .keys
+            .sorted()
+        val start = if (after == null) 0 else doomed.indexOfFirst { it > after }.coerceAtLeast(0)
+        return (doomed.drop(start) + doomed.take(start)).take(limit)
+    }
+
+    /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */
+    private fun hasDuplicatePointer(entries: List<CloudFileEntry>): Boolean =
+        entries.filter { it.name == POINTER_NAME }.mapTo(mutableSetOf()) { it.rev }.size > 1
+
+    /**
+     * Whether [entries] lists the pointer at [pointerRev], [KS_STALE_GENERATION_GRACE_MS] old by the server's
+     * clock. Called after [hasDuplicatePointer], so every listed pointer has one revision; Drive listing the same
+     * file twice counts only when every entry's age is known and old enough.
+     */
+    private fun pointerSettled(entries: List<CloudFileEntry>, pointerRev: String?): Boolean {
+        if (pointerRev == null) return false
+        val pointers = entries.filter { it.name == POINTER_NAME }
+        return pointers.isNotEmpty() && pointers.all { it.rev == pointerRev && isOld(it.serverAgeMillis) }
+    }
+
+    private fun isOld(serverAgeMillis: Long?): Boolean = serverAgeMillis != null && serverAgeMillis >= KS_STALE_GENERATION_GRACE_MS
+}

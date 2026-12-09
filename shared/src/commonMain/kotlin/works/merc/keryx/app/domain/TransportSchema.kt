@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.domain.ColumnKind.BOOLEAN
 import works.merc.keryx.app.domain.ColumnKind.COUNT
 import works.merc.keryx.app.domain.ColumnKind.ID
@@ -291,6 +292,12 @@ enum class TransportFileKind(
 }
 
 /**
+ * The cloud path of the file a listing names [name] (a basename, as [CloudFileEntry.name] carries it).
+ * Every sync file lives at the folder's root, so this is the one place a listed name becomes a path.
+ */
+internal fun cloudPathOf(name: String): String = "/$name"
+
+/**
  * A transport file's name, `ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz` (delta) or
  * `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz` (base).
  *
@@ -324,16 +331,13 @@ data class TransportFileName(
     override fun toString(): String = fileName
 
     companion object {
-        private const val UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-        private val SYNC_ID = Regex("^$UUID$")
         private val HASH12 = Regex("^[0-9a-f]{12}$")
-        private val NAME = Regex("^ks-($UUID)-([db])-($UUID)-([1-9][0-9]{0,17})-(0|[1-9][0-9]{0,17})-([0-9a-f]{12})\\.db\\.gz$")
 
         /** The largest number or creation time a name may carry (18 decimal digits). */
         private const val MAX_NUMBER = 999_999_999_999_999_999L
 
         /** Whether [value] is a well-formed generation or device id (a lowercase UUID). */
-        fun isSyncId(value: String): Boolean = SYNC_ID.matches(value)
+        fun isSyncId(value: String): Boolean = SyncFileNames.isSyncId(value)
 
         /** The listing prefix of every transport file of [generation]. */
         fun prefixOf(generation: String): String {
@@ -343,7 +347,7 @@ data class TransportFileName(
 
         /** Parses [name], or returns `null` for anything that is not exactly a transport file name. */
         fun parse(name: String): TransportFileName? {
-            val match = NAME.matchEntire(name) ?: return null
+            val match = SyncFileNames.TRANSPORT.matchEntire(name) ?: return null
             val (generation, token, device, number, createdAt, hash12) = match.destructured
             return TransportFileName(
                 generation = generation,

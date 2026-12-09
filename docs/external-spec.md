@@ -49,6 +49,15 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   deltas are periodically folded into a full copy, which a newly connected device starts from. A sync with
   nothing to send or receive transfers no data. The file layout, OAuth details, token storage, and merge behavior
   are described in [sync-architecture.md](sync-architecture.md).
+- Resetting the cloud sync data, migrating an earlier-format sync file, or a sync replacing sync data that should no
+  longer be in use (which an earlier version can leave current), keeps the previous data in the cloud
+  storage for about 30 days, recoverable by hand, and then deletes it automatically in a later sync of a device with
+  that storage (not necessarily the first one: the deletion can be held over, on a mobile data connection for example). It can stay, to be removed by hand, in some cases, such as when no device syncs there any more (every device
+  disconnected, say), a reset could not tell which earlier data it replaced (its sync pointer was unreadable), or the
+  cloud storage does not report how long ago its files were last changed in a form Keryx can read (so Keryx cannot
+  tell how old the data is); what a reset or migration made
+  by an earlier version left is never deleted. See "Stale
+  Generations and Archives" in [sync-architecture.md](sync-architecture.md).
 - Sync targets: subscription list, folders, read state, stars, tag structure, article body, global
   settings.
 - Non-sync targets: device-local settings, cloud authentication info, each feed's fetch state (errors, the 410

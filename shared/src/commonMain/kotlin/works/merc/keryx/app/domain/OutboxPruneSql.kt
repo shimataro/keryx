@@ -38,7 +38,8 @@ package works.merc.keryx.app.domain
  * cannot fail a constraint when [MergeFailureClassifier] re-runs the remaining statements.
  *
  * **Left alone:** a key with no cloud row (or one the file holds only under an alias the merge did not map
- * onto it); identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
+ * onto it); an article whose id the file does not hold itself, only under larger ids folded onto it (the
+ * canonical article id is the smallest id present, so it must reach the cloud — see [articles]); identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
  * design; and the pre-delta merge (`MergeSql.all`) — `keryx.db.gz` never reaches a device that receives only
  * deltas, so a row equal to it must still be sent.
  *
@@ -138,6 +139,11 @@ object OutboxPruneSql {
      * light row, whose `content` and `summary` are NULL, so they are not compared — a light row equals a
      * light C, and against a C with a body it ranks lower in the body group (no body below any body), so
      * it changes nothing either way. With a heavy entry the body is compared too.
+     *
+     * The entry also stays unless the file holds a row under this very id. An article's canonical id is
+     * the smallest id present for its key, so a row folded onto an id the cloud never held (this device's
+     * own row is the smaller one) equals the cloud's mapped row in every column; dropping its entry would
+     * leave the id on this device alone, and no other device would ever re-key onto it.
      */
     private val articles: String = deleteMatching(
         tbl = "articles",
@@ -147,6 +153,7 @@ object OutboxPruneSql {
         condition = """
             $lightComparableEqual
               AND (c.id NOT IN ($heavyArticleKeys) OR $bodyEqual)
+              AND c.id IN (SELECT r.id FROM cloud.articles r)
         """.trimIndent(),
     )
 

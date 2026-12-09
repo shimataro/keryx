@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -324,6 +325,8 @@ class GoogleDriveStorage(
     /**
      * Lists the app-data files whose name starts with [prefix] through `files.list`, following
      * `nextPageToken` until the last page; a token already used is a storage error rather than a loop.
+     * Each entry's server-side age comes from the page's `Date` header and the file's `modifiedTime`
+     * ([CloudFileEntry.serverAgeMillis]).
      *
      * The prefix is applied here rather than in the query: Drive's `contains` operator matches
      * word prefixes, not string prefixes, so it would both miss and over-match sync file names.
@@ -343,7 +346,7 @@ class GoogleDriveStorage(
                 url {
                     parameters.append("spaces", APP_DATA_FOLDER)
                     parameters.append("q", "trashed = false")
-                    parameters.append("fields", "nextPageToken,files(id,name,version,size,mimeType)")
+                    parameters.append("fields", "nextPageToken,files(id,name,version,size,mimeType,modifiedTime)")
                     parameters.append("pageSize", LIST_PAGE_SIZE.toString())
                     pageToken?.let { parameters.append("pageToken", it) }
                 }
@@ -351,6 +354,7 @@ class GoogleDriveStorage(
             if (!response.status.isSuccess()) {
                 return@withToken mapError(response)
             }
+            val serverNow = response.serverNowMillis()
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed files.list response"))
             val files = page["files"] as? JsonArray
@@ -363,7 +367,8 @@ class GoogleDriveStorage(
                 val file = parseDriveFile(obj).valueOrElse { return@withToken it }
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("File metadata missing size"))
-                entries += CloudFileEntry(name, file.rev, size)
+                val age = ageByServerClock(serverNow, obj["modifiedTime"]?.jsonPrimitive?.contentOrNull)
+                entries += CloudFileEntry(name, file.rev, size, age)
             }
             pageToken = page["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }
             if (pageToken != null && !seenTokens.add(pageToken)) {

@@ -606,6 +606,16 @@ the content, so two files with one name are the same file.
 - **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
   losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
   with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+  - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
+    generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
+    again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
+    It keeps the lost generation recorded (`ks_retire_lost`) until it has left it and the pointer it read does not name
+    it, so that pointer names a fresh generation, never the retired one, whether or not the marker is listed yet. No
+    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file, so the
+    retired generation's files stay while a listing shows both pointers; a listing that shows only one lets the usual 30-day rule apply, which is
+    harmless here, since neither pointer names the retired generation. A device reading either pointer syncs into a
+    generation that is not retired. Should a pointer still name a retired generation (an earlier build), a device of
+    this build that lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
@@ -1534,39 +1544,58 @@ article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
 
-## Cloud sync: a reset leaves the previous data in the cloud for good
+## Cloud sync: a retired generation can be made current again
 
-**Status**: not fixed — deliberately deferred. Removing it needs a design decision (automatic or manual) and a
-change to the sync design, outside the scope of the reset itself.
+**Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
+generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)). Two cases remain:
+
+- (a) a device still running a build older than the markers re-creates a deleted pointer and no device of this build
+  has since made a sync that may transfer in bulk; this closes once every device syncing to the folder is updated, and
+  such a build cannot be changed after the fact;
+- (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
+  and no build repairs it.
 
 ### Symptom
 
-Every reset (`SyncRepository.resetCloudData()`) starts a new generation and leaves the previous generation's files
-(`ks-<old gen>-*`) in the cloud, together with any `keryx-YYYYMMDD-HHMMSS.db.gz.bak` archive of a pre-delta
-`keryx.db.gz`. Nothing in the app ever deletes them, so each reset adds roughly a full copy of the synced data to
-the user's storage. The only way to remove them is by hand, in the cloud provider's own UI.
+If the pointer is deleted from outside the app, a device whose own generation was retired can recreate the pointer for
+it (the "no pointer, own generation already sent into" branch of "Sync Flow"):
 
-### Why they are kept
+- (a) A build older than the retirement markers does not look for them, so such a device does this whenever the
+  pointer is gone.
+- (b) A device of this build checks for the marker first, but a device retired by another device's reset still holds
+  the pointer's revision, so it never recorded the generation as lost (`ks_retire_lost`); with the marker deleted too,
+  nothing tells it the generation was retired, and it makes the generation current again.
 
-A reset is the recovery for cloud data the app cannot use, so it deletes nothing: the old files are the only copy
-of what the app could not read, and stay recoverable by hand (see "Resetting (Archiving) Cloud Data" in
-[sync-architecture.md](sync-architecture.md)). Once the pointer names the new generation they are never read again.
+A sync deletes a marked generation's files once the marker and the pointer it read are 30 days old, so that
+generation's base may be gone: devices that join it wait for a base that never appears, and data only that device held
+does not reach them (it believes it has sent it).
+
+In case (a), the next sync of a device running this build that may make a bulk transfer (an automatic sync on a
+metered network waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md))
+lists the generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the
+earlier build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts
+until a device running this build makes such a sync after the pointer was re-created — for example while every device
+syncing to the folder runs an earlier build, or while those of this build sync only automatically on a metered
+network. In case (b) no marker is left to list, so nothing repairs it.
+
+### Why it is not closed
+
+- (a) The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair
+  needs a device of this build to make a sync that may transfer in bulk and to see the marker.
+- (b) With both the marker and the pointer gone, nothing left in the cloud says the generation was retired, and a base
+  missing from a listing cannot be told from listing lag (below).
+
+Either case needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses
+data only once the generation's files are gone, which also needs the device to have stayed on the old generation for
+30 days.
 
 ### What a real fix would need
 
-Whichever approach is taken, it deletes only names matching the strict file patterns, of a generation other than
-the one the pointer names as read in the same run, and is best effort like step 0's sweep (`CloudStorage.delete`;
-a failed delete is logged and retried later, never failing a sync). "Not named by the pointer" alone is not "old":
-a generation can be one a first device is still creating (base uploaded, pointer not yet created), or one another
-device's concurrent reset has just made current after the pointer was read. Each file's `<createdAt>` gives the age
-to judge by, through a grace period long enough to cover both — subject to the writer's clock (see "Delta sync
-measures a delta's age by the clock of the device that wrote it" above).
-
-- **Automatic:** after a successful sync, delete the files of other generations older than the grace period (e.g.
-  30 days). `.bak` archives are either kept for manual recovery or deleted after the same period by their name's
-  timestamp. The reset confirmation then says when the old data goes.
-- **Manual:** a "Delete old sync data" action in the Cloud Sync settings tab that asks first (it loses data —
-  "Least surprise" in [external-spec.md](external-spec.md) §9), with the same deletion rules and grace period. The
-  reset confirmation then points to it.
-
-Which one to take is decided with the user when this is implemented.
+- (a) Updating that device.
+- (b) A repair that recognizes a generation whose bases are all gone, told apart from garbage collection — which deletes
+  a base, the first one included, once another dominates it — and from listing lag: for example the pointer names a
+  base that garbage collection keeps while the pointer names it (a fold that dominates it rewrites the pointer), and a
+  device reads that base by name rather than from a listing, replacing the generation only when it is gone. That is a
+  change to the pointer format: with today's pointer, a base missing from a listing cannot be told apart from Google
+  Drive's and OneDrive's listing lag.

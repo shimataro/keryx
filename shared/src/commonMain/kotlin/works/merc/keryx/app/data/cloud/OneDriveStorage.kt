@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -204,7 +205,8 @@ class OneDriveStorage(
 
     /**
      * Lists the app folder's files whose name starts with [prefix] through its `/children`,
-     * following `@odata.nextLink` verbatim until the last page.
+     * following `@odata.nextLink` verbatim until the last page. Each entry's server-side age comes from
+     * the page's `Date` header and the item's `lastModifiedDateTime` ([CloudFileEntry.serverAgeMillis]).
      *
      * A 404 (the app folder has not been provisioned yet) is an empty listing. A `nextLink` that
      * does not point back at Microsoft Graph over HTTPS is refused rather than followed, since the
@@ -228,7 +230,7 @@ class OneDriveStorage(
                 // The first page names the fields and page size; a nextLink already carries both.
                 if (first) {
                     url {
-                        encodedParameters.append("\$select", "name,eTag,size,file,folder")
+                        encodedParameters.append("\$select", "name,eTag,size,file,folder,lastModifiedDateTime")
                         encodedParameters.append("\$top", LIST_PAGE_SIZE.toString())
                     }
                 }
@@ -238,6 +240,7 @@ class OneDriveStorage(
                 return@withToken mapError(response)
             }
             first = false
+            val serverNow = response.serverNowMillis()
             val page = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@withToken Result.Err(CloudStorageException("Malformed children response"))
             val items = page["value"] as? JsonArray
@@ -252,7 +255,8 @@ class OneDriveStorage(
                     ?: return@withToken Result.Err(CloudStorageException("Missing eTag in children entry"))
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("Missing size in children entry"))
-                entries += CloudFileEntry(name, eTag, size)
+                val age = ageByServerClock(serverNow, obj["lastModifiedDateTime"]?.jsonPrimitive?.contentOrNull)
+                entries += CloudFileEntry(name, eTag, size, age)
             }
             pageUrl = page["@odata.nextLink"]?.jsonPrimitive?.content
             if (pageUrl != null && !pageUrl.startsWith("$ONEDRIVE_GRAPH_BASE/")) {

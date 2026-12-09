@@ -6,6 +6,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.datetime.format.DateTimeComponents
 import kotlinx.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -26,6 +27,8 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
 import kotlin.random.Random
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 /**
@@ -46,8 +49,48 @@ class CloudFileMeta(val rev: String)
  *   [CloudStorage.upload] report for it (Dropbox `rev`; Google Drive `<id>:<version>`; OneDrive
  *   DriveItem `eTag`; Nextcloud WebDAV `ETag`, quotes included).
  * @property size The file's size in bytes.
+ * @property serverAgeMillis How long ago the server last modified the file, by the server's own clock:
+ *   the listing page's HTTP `Date` (the server's current time) minus the file's server-side
+ *   modification time (Dropbox `server_modified`, Google Drive `modifiedTime`, OneDrive
+ *   `lastModifiedDateTime`, Nextcloud `getlastmodified`). No upload sends a client-side time, so both
+ *   are the server's. `null` when either is missing or cannot be read — a caller must then treat the
+ *   file's age as unknown (see [serverAgeMillis]).
  */
-data class CloudFileEntry(val name: String, val rev: String, val size: Long)
+data class CloudFileEntry(val name: String, val rev: String, val size: Long, val serverAgeMillis: Long? = null)
+
+/**
+ * A server timestamp as Unix millis: an HTTP `Date` or a WebDAV `getlastmodified` (RFC 1123, always with a
+ * comma), or an ISO 8601 instant (Dropbox, Google Drive, OneDrive). Strict — one parser per form, so a
+ * listing of many files throws nothing per entry. `null` when [raw] is missing or unreadable.
+ */
+@OptIn(ExperimentalTime::class)
+internal fun parseServerTime(raw: String?): Long? {
+    val s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return null
+    return try {
+        if (',' in s) {
+            DateTimeComponents.Formats.RFC_1123.parse(s).toInstantUsingOffset().toEpochMilliseconds()
+        } else {
+            Instant.parse(s).toEpochMilliseconds()
+        }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/**
+ * A listed file's age by the server's clock ([CloudFileEntry.serverAgeMillis]): [serverNowMillis] (the listing
+ * page's HTTP `Date`, parsed once per page with [parseServerTime]) minus [modified] (the file's server-side
+ * modification time). `null` when either is missing or unreadable.
+ */
+internal fun ageByServerClock(serverNowMillis: Long?, modified: String?): Long? {
+    val now = serverNowMillis ?: return null
+    val then = parseServerTime(modified) ?: return null
+    return now - then
+}
+
+/** This listing response's HTTP `Date` header (the server's current time), parsed once for the whole page. */
+internal fun HttpResponse.serverNowMillis(): Long? = parseServerTime(headers[HttpHeaders.Date])
 
 /**
  * Executes [block] with an access token and maps authentication or storage failures to [Result.Err].
@@ -398,6 +441,9 @@ interface CloudStorage {
      * The listing may be eventually consistent (Google Drive, OneDrive): a file written moments
      * ago can still be missing from it. Google Drive is name-addressed and permits duplicates, so
      * the same name can appear twice with different revisions. Callers must tolerate both.
+     *
+     * Each entry carries its age by the server's clock ([CloudFileEntry.serverAgeMillis]), taken from
+     * the same responses, so it costs no extra request.
      */
     suspend fun list(prefix: String): Result<List<CloudFileEntry>>
 

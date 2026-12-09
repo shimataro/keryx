@@ -7,11 +7,13 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CloudBackupForm
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_LEGACY_STUB_REV
 import works.merc.keryx.app.core.SchemaVersionException
+import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.fileDb
@@ -84,6 +86,16 @@ class LegacyMigrationTest {
         return cloud to bytes
     }
 
+    /**
+     * Whether [name] is an archive of this version's form ([CloudBackupForm.CURRENT]) stamped with [at]'s second; its id
+     * is a fresh UUID, so only the stamp is compared.
+     */
+    private fun isArchiveMadeAt(name: String, at: Long): Boolean {
+        val anyId = "00000000-0000-0000-0000-000000000000"
+        return cloudBackupForm(name) == CloudBackupForm.CURRENT &&
+            name.startsWith(cloudBackupPath(at, anyId).removePrefix("/").substringBefore(anyId))
+    }
+
     private fun assertMigrated(cloud: FakeCloudStorage, original: ByteArray, vararg devicesSeeingTheStub: SyncDevice) {
         assertNotNull(cloud.bytesOf(SYNC_POINTER_PATH), "the pointer exists")
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "keryx.db.gz is the stub")
@@ -123,10 +135,10 @@ class LegacyMigrationTest {
         assertEquals(setOf("lf1", "fa"), transportFeeds(cloud, base))
         assertEquals(base.generation, generationOf(cloud))
         // Order: base, pointer, archive, stub.
-        assertEquals(
-            listOf(base.fileName, "keryx-sync.json", cloudBackupPath(now).removePrefix("/"), CLOUD_DB_GZ_NAME),
-            cloud.written,
-        )
+        assertEquals(4, cloud.written.size, "${cloud.written}")
+        assertEquals(listOf(base.fileName, "keryx-sync.json"), cloud.written.take(2))
+        assertTrue(isArchiveMadeAt(cloud.written[2], now), cloud.written[2])
+        assertEquals(CLOUD_DB_GZ_NAME, cloud.written[3])
         assertMigrated(cloud, original, a)
 
         // The next sync is quiet: the pointer and keryx.db.gz are checked, nothing is downloaded.
@@ -474,7 +486,7 @@ class LegacyMigrationTest {
 
         assertArchivedAndStubbed(cloud, corrupt, a)
         assertEquals(2, PreDeltaFiles.backups(cloud).size, "the migration's archive and the reset's")
-        assertEquals(cloudBackupPath(now).removePrefix("/"), PreDeltaFiles.backups(cloud).max())
+        assertTrue(isArchiveMadeAt(PreDeltaFiles.backups(cloud).max(), now), "the reset's is the later one")
         a.syncOk()
         b.syncOk()
         assertArchivedAndStubbed(cloud, corrupt, a, b)
