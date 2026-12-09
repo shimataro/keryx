@@ -616,14 +616,17 @@ promise that nothing is deleted.
   follow it: no provider offers a delete conditional on another file's revision. This build never points again at a
   generation whose marker is 30 days old — a device makes its own generation current again only with no pointer in
   place, and a marker that old is long visible to the check ("Never pointed at again") — so only an earlier build, or a
-  pointer removed or rewritten by hand, can name such a generation in that window. The self-repair, or "Cloud sync: an
-  earlier build can make a retired generation current again" in [known-issues.md](known-issues.md), covers that case.
+  pointer removed or rewritten by hand, can name such a generation in that window. The self-repair, or "Cloud sync: a
+  retired generation can be made current again" in [known-issues.md](known-issues.md), covers that case.
 - **Best effort.** A delete or a marker that fails is logged and left to a later sync; it never fails the sync or the
   reset.
 
 A device running an earlier build does not look for markers, so it can still make a retired generation current; the
-self-repair above undoes that at the next sync of a device running this build. What remains — no such sync, or the marker
-too deleted from outside the app — is in "Cloud sync: an earlier build can make a retired generation current again" in
+self-repair above undoes that at the next sync of a device running this build. A device of this build can do the same
+when the marker and the pointer are both deleted from outside the app: one retired by another device's reset never
+recorded the generation as lost, so with no marker left nothing tells it, and nothing repairs it. What remains — no
+sync of this build after an earlier build's re-creation, or the marker and the pointer both deleted from outside the
+app, whatever build the device runs — is in "Cloud sync: a retired generation can be made current again" in
 [known-issues.md](known-issues.md).
 
 ### Joining, Reset, Disconnect
