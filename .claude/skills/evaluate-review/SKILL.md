@@ -74,7 +74,7 @@ Every place that reports a result uses only these labels — plus the suffix
 
 | Scope | Label | When |
 | --- | --- | --- |
-| Item | `Committed <sha>` | Fixed, verified and committed (8.6), or covered by an item committed as `<sha>` (Step 7, 8.5) |
+| Item | `Committed <sha>` | Fixed, verified and committed (8.6), covered by an item committed as `<sha>` (Step 7, 8.5), or with no change of its own left to make because what it relies on was committed as `<sha>` (8.5) |
 | Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), an Invalid item the evidence confirmed that the user chose not to adopt (8.5), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA (§4 step 2), or §4 step 5's compare-and-swap failed, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2 or step 5; 8.6) |
@@ -772,13 +772,14 @@ evaluated on its own; the code at the evaluated HEAD normally settles it.
 
 Once every item is evaluated, compare the items needing a code change (8.1's Fix & commit) with
 each other — two comments of one thread or one review often ask for the same change. An item whose
-required change is the same as, or wholly contained in, another's is **covered by** that item (of
-two identical changes, the earlier in item order covers the later), and its Reasoning records
-`Covered by <covering item's Comment URL>`, naming an item that is not itself covered. Planned
-apart, the later of the two would find nothing left to change, and
-`.claude/etc/per-item-commit.md` §4 step 5's empty staged diff would stop the whole run. Items
-whose changes only partly overlap stay separate: the shared part is planned under the earlier
-one, and the later is limited to its own remainder.
+required change is identical to another's is **covered by** that item (the earlier in item order
+covers the later), and its Reasoning records `Covered by <covering item's Comment URL>`, naming an
+item that is not itself covered. Planned apart, the later of the two would find nothing left to
+change, and `.claude/etc/per-item-commit.md` §4 step 5's empty staged diff would stop the whole
+run. Items whose changes overlap without being identical — one wholly containing the other, or
+each only partly overlapping — stay separate: the shared part is planned under the earlier one,
+and the later is limited to its own remainder (empty when its change is wholly contained in the
+earlier's) and records the shared part under **Relies on** (8.5).
 
 For every item, record its **Validity** (Valid / Invalid / Partially Valid), **Confidence**
 (High / Medium / Low, as defined in `.claude/etc/review/common.md` §6), and **Reasoning**. Do not
@@ -971,6 +972,12 @@ conversation.
    - **One section per Fix & commit item**, in item order — a covered item (Step 7) gets none —
      each with:
      - **Also answers** — only when the item covers others: their Comment URLs
+     - **Relies on** — only for a later item whose change overlaps an earlier item's without
+       being identical (Step 7): one entry per earlier item it overlaps, giving that item's
+       Comment URL and the exact shared Changes, which this item makes itself only if they are
+       not already committed in this run. Its **Files to modify** include the shared part's
+       files, its **Changes** hold only its remainder ("none" when its change is wholly
+       contained), and its **Verification** confirms its whole point, shared part included
      - **Files to modify** — exact file paths (a review-body item may span several files)
      - **Premise files** — the files to modify plus every file the item's Reasoning, and each
        covered item's, cites, as exact repo-relative paths; the hand-off's staleness test
@@ -1148,6 +1155,18 @@ conversation.
      commit (`Committed <that sha>`) if it passes, or `Verification failed: <reason>` (nothing to
      revert) if not, drafting its reply (8.2). Any other empty staged diff still ends the run per
      `.claude/etc/per-item-commit.md` §4 (`Staged diff empty`).
+
+     For an item with **Relies on**, take each entry in turn: if its shared part is already
+     committed in this run — the relied-on item ended `Committed <sha>`, or an earlier item
+     relying on the same entry made it in its place — do not make it again; otherwise implement
+     it together with the item's remainder, so an earlier item that failed and was reverted
+     (`.claude/etc/per-item-commit.md` §3) does not take the shared part out of this one. With
+     nothing left to implement (an empty remainder whose shared parts are all committed), stage
+     nothing and commit nothing: run the item's verification on HEAD as it is and record
+     `Committed <the sha holding the shared part>` if it passes, or `Verification failed:
+     <reason>` (nothing to revert) if not, drafting its reply (8.2) as the already-present path
+     above does — so §4 step 5's empty staged diff is never reached. Otherwise verify and commit
+     per `.claude/etc/per-item-commit.md` §2 and §4 as for any item.
    - When the run ends — after the last Fix & commit item, or when a branch or HEAD mismatch stops
      it — draft the reply (8.2) for each item committed in this run.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
