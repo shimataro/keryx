@@ -18,6 +18,11 @@ order, which runs from most to least severe — so an entry's first label is its
 label is written as code (in backticks), and labels are separated by `, `. A new
 entry gets its labels when it is added. A resolved entry gets no label: it is deleted.
 
+An entry with several cases may carry a label that fits only one of them; its `**Status**` line then says which
+case each such label covers. `Must fix before release` and `Should fix before release` go only on an entry this
+side can fix, now or with a redesign: an entry labelled `Not fixable (external)` never carries them, and its
+Status says what it can lose instead.
+
 | Label | Meaning |
 | --- | --- |
 | `Must fix before release` | Left as is, it corrupts data, opens a vulnerability or causes a comparably serious failure; to be fixed before the next release |
@@ -615,6 +620,8 @@ The removal must be performed by a schema migration after version 3 (i.e., versi
 update. Delta sync confines it to the two files that are ever replaced — the sync pointer and the
 pre-delta `keryx.db.gz` stub; delta and base files are never overwritten. One case can still lose data (see
 "What can be lost").
+The stub's case goes away at v1.0.0 (the `Expires over time` part); the pointer's stays for as long as Drive offers
+no conditional content update.
 
 ### Symptom
 
