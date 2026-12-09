@@ -227,38 +227,44 @@ internal class StaleGenerationCollector(
      * Marks [generation], which this device created and then lost the pointer write for (a first device's
      * creation, or a reset's replacement), or is leaving with no pointer ever having named it — so nothing ever
      * pointed at it. Recorded in
-     * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried, and forgotten only once the marker is placed **and**
-     * this device has left the generation ([forgetIfPlacedAndLeft]): a failed marker is retried by the next sync's
-     * [recoverRetireLost], and until then [isRecordedLost] keeps this device from pointing at the generation again —
-     * even with the marker placed, since a listing that lags can still hide a marker just placed from
+     * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
+     * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always
+     * the one this device has just been in, so it is never forgotten here: a failed marker is retried by the next
+     * sync's [recoverRetireLost], and until then [isRecordedLost] keeps this device from pointing at the generation
+     * again — even with the marker placed, since a listing that lags can still hide a marker just placed from
      * [isRetired].
      */
     suspend fun markLostGeneration(cloud: CloudStorage, generation: String) {
         writeRetireLost(retireLost() + generation)
-        forgetIfPlacedAndLeft(generation, markRetiredBestEffort(cloud, generation))
+        markRetiredBestEffort(cloud, generation)
     }
 
     /**
-     * Step 1 of a sync: retries the marker of every generation [markLostGeneration] recorded, and forgets each one
-     * placed that is no longer this device's generation; one that still is only has its marker tried again (it is
-     * already there, so the attempt is an "already there"), and is forgotten by the first sync after this device
-     * joins another generation — normally the next attempt. No winner needs checking: nothing ever pointed at such a
-     * generation. An entry that is not a generation id is dropped.
+     * Step 1 of a sync, once the pointer is read: retries the marker of every generation [markLostGeneration]
+     * recorded, and forgets each one placed that is neither this device's generation nor [pointerGeneration], the
+     * generation the pointer this sync just read names (`null` for no pointer). One that is still this device's only
+     * has its marker tried again (it is already there, so the attempt is an "already there"), and is forgotten by the
+     * first sync after this device joins another generation — normally the next attempt. One the pointer names
+     * (Google Drive's duplicate pointer, say) stays recorded, so the same attempt's listing knows it is retired
+     * ([isRecordedLost]) and repairs it even when the marker just placed is not listed yet; the sync after the repair
+     * reads a pointer naming the replacement and forgets it. No winner needs checking: nothing ever pointed at such a
+     * generation before this device lost it. An entry that is not a generation id is dropped.
      */
-    suspend fun recoverRetireLost(cloud: CloudStorage) {
+    suspend fun recoverRetireLost(cloud: CloudStorage, pointerGeneration: String?) {
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull() ?: return
         val pending = retireLost()
         if (pending.joinToString(LIST_SEPARATOR) != raw) writeRetireLost(pending)
-        for (generation in pending) forgetIfPlacedAndLeft(generation, markRetiredBestEffort(cloud, generation))
-    }
-
-    private fun forgetIfPlacedAndLeft(generation: String, placed: Boolean) {
-        if (placed && generation != ownGeneration()) writeRetireLost(retireLost() - generation)
+        for (generation in pending) {
+            val placed = markRetiredBestEffort(cloud, generation)
+            if (placed && generation != ownGeneration() && generation != pointerGeneration) {
+                writeRetireLost(retireLost() - generation)
+            }
+        }
     }
 
     /**
      * Whether [generation] lost the pointer write here and is still recorded ([markLostGeneration]): its marker may
-     * not be placed yet, or this device has not left it since.
+     * not be placed yet, this device has not left it since, or the pointer last read named it.
      */
     fun isRecordedLost(generation: String): Boolean = generation in retireLost()
 

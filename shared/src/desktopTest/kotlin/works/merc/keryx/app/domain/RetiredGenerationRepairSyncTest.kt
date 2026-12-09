@@ -317,6 +317,59 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * A generation recorded as lost whose marker failed is kept recorded while the pointer names it, even once its
+     * marker is placed and this device has left it: the marker placed by the same sync's step 1 is hidden from that
+     * sync's listing (Drive's and OneDrive's lag), so the record alone makes the sync repair the generation rather than
+     * rejoin it. It is forgotten by the next sync, whose pointer names the replacement.
+     */
+    @Test
+    fun aLostGenerationIsKeptRecordedWhileThePointerNamesItEvenOnceItsMarkerIsPlaced() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var failLostMarker = true
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && isLostMarker(name) && failLostMarker) {
+                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        b.db.insertFeed("fb", now = 2)
+        val created = mutableListOf<String>()
+        inside = { created += a.generation(); b.syncOk() }
+        a.syncOk()
+        val lost = created.single()
+        val gb = generationOf(cloud)
+        assertEquals(gb, a.generation(), "a joined b's generation")
+        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertTrue(markersIn(cloud).isEmpty())
+
+        // The pointer comes to name the lost generation; this time the marker is placed, but the sync's own listing
+        // does not show it yet.
+        now += 60_000
+        cloud.pointTo(lost)
+        failLostMarker = false
+        var hideNextWrite = true
+        cloud.listingDelay = { if (hideNextWrite) { hideNextWrite = false; 1L } else 0L }
+        a.syncOk()
+        assertFalse(hideNextWrite, "the marker was written")
+        assertTrue(StaleCloudFiles.markerName(lost) in cloud.names(), "the lost generation's marker is placed")
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != lost && fresh != gb, "repaired rather than rejoined: $fresh")
+        assertEquals(fresh, a.generation())
+        assertTrue(StaleCloudFiles.markerName(lost, fresh) in markersIn(cloud), "the repair's marker: ${markersIn(cloud)}")
+
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the pointer names the replacement")
+        b.syncOk()
+        a.syncOk()
+        assertEquals(fresh, generationOf(cloud))
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
      * The replaced generation's files stay 30 days from the repair's pointer write, even when its only listed marker
      * is the earlier reset's, long past the grace period — the repair's own marker is removed here, as one that never
      * arrived.

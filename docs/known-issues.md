@@ -609,10 +609,10 @@ the content, so two files with one name are the same file.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
-    It keeps the lost generation recorded (`ks_retire_lost`) until it has left it, so that pointer names a fresh
-    generation, never the retired one, whether or not the marker is listed yet. No data is lost: while the listing
-    shows two pointers of different revisions a sync deletes no stale file, so the retired generation's files stay
-    while a listing shows both pointers; a listing that shows only one lets the usual 30-day rule apply, which is
+    It keeps the lost generation recorded (`ks_retire_lost`) until it has left it and the pointer it read does not name
+    it, so that pointer names a fresh generation, never the retired one, whether or not the marker is listed yet. No
+    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file, so the
+    retired generation's files stay while a listing shows both pointers; a listing that shows only one lets the usual 30-day rule apply, which is
     harmless here, since neither pointer names the retired generation. A device reading either pointer syncs into a
     generation that is not retired. Should a pointer still name a retired generation (an earlier build), a device of
     this build that lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").

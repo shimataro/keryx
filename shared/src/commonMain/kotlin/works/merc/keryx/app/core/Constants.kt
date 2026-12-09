@@ -386,9 +386,10 @@ const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
 
 /**
  * Generations this device created and then lost the pointer write for — a first device's creation, or a
- * reset's replacement — whose retirement marker is not placed yet: comma-separated ids, added before the
- * marker is tried and removed once it is placed. Every sync retries the marker for each one, and this device
- * never points at a generation listed here again (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * reset's replacement — or left with no pointer ever having named them: comma-separated ids, added before the
+ * marker is tried and removed only once it is placed, this device has left the generation and the pointer a sync
+ * read does not name it. Every sync retries the marker for each one, this device never points at a generation listed
+ * here again, and a sync whose pointer names one repairs it (see `domain/StaleGenerationCollector`). Its `ks_` prefix
  * clears it on a disconnect, which only leaves those generations unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"

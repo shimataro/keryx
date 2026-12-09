@@ -363,7 +363,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
     record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
     marker placed after the check and before the pointer's creation (forced from `AFTER_POINTER_CREATE`) repaired in the
-    same sync; a generation known to be retired only from `ks_retire_lost` repaired; the replaced generation kept until
+    same sync; a generation known to be retired only from `ks_retire_lost` repaired; a lost
+    generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
+    `ks_retire_lost` while the pointer names it — so repaired rather than rejoined — and forgotten by the sync after; the replaced generation kept until
     exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
     marker removed); and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
     pending record and repairing again; at most 50 deletions per sync, the next sync going on after the last name tried, so names

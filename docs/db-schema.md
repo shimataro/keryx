@@ -244,7 +244,8 @@ being sent: number, name, outbox high-water mark, whether it is the full send), 
 `ks_retire_pending` (`<old>|<new>`: the generation a reset replaced, to be marked retired once the reset's pointer
 write is known to have won), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created and lost the pointer write
-for, whose retirement marker is still to be placed), `ks_stale_delete_after` (the name of the stale cloud file a sync
+for, kept until the retirement marker is placed, this device has left the generation and the pointer a sync read does
+not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
