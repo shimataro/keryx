@@ -74,7 +74,7 @@ Every place that reports a result uses only these labels — plus the suffix
 
 | Scope | Label | When |
 | --- | --- | --- |
-| Item | `Committed <sha>` | Fixed, verified and committed (8.6) |
+| Item | `Committed <sha>` | Fixed, verified and committed (8.6), or covered by an item committed as `<sha>` (Step 7, 8.5) |
 | Item | `No action needed` | Invalid, valid but needing no code change, refuted or left unconfirmed by the evidence gathered at 8.5 (Step 7), an Invalid item the evidence confirmed that the user chose not to adopt (8.5), or a review body covered by the line comments (Step 7) |
 | Item | `Verification failed: <reason>` | Fix reverted after verification failed (8.6) |
 | Item | `Branch mismatch` | At its commit the current branch was not the run's branch or HEAD was not the run's expected SHA (§4 step 2), or §4 step 5's compare-and-swap failed, so the run stopped with this item's changes left uncommitted (`.claude/etc/per-item-commit.md` §4 step 2 or step 5; 8.6) |
@@ -94,9 +94,12 @@ Every place that reports a result uses only these labels — plus the suffix
 | URL | `No unresolved review threads` | A plain PR URL with no unresolved review thread left to evaluate — all resolved, or answered by the user's own last comment; review summary bodies and PR conversation comments were not evaluated (Step 4) |
 | URL | `No actionable feedback` | A `#pullrequestreview-…` review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
-| URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6) |
+| URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6); a covered item counts by the outcome it takes (8.7) |
 | URL | `Needs checkout alignment` | Step 3 or an 8.5 checkout-identity check found a mismatch the main conversation must decide on |
 | Run | `Cancelled` | The user cancelled at Step 3 |
+
+A covered item (Step 7) takes its covering item's outcome: the same `Committed <sha>` when that
+item is committed, and that item's label otherwise.
 
 **End this URL** (used throughout): print the reason, record the URL's outcome from the table,
 and continue with the next URL at Step 2. After the last URL, print the cross-URL summary (see
@@ -767,6 +770,16 @@ action needed — covered by the line comments**, and it gets no reviewer-facing
 (Step 8). A body restating a point whose line comment was dropped as resolved is therefore
 evaluated on its own; the code at the evaluated HEAD normally settles it.
 
+Once every item is evaluated, compare the items needing a code change (8.1's Fix & commit) with
+each other — two comments of one thread or one review often ask for the same change. An item whose
+required change is the same as, or wholly contained in, another's is **covered by** that item (of
+two identical changes, the earlier in item order covers the later), and its Reasoning records
+`Covered by <covering item's Comment URL>`, naming an item that is not itself covered. Planned
+apart, the later of the two would find nothing left to change, and
+`.claude/etc/per-item-commit.md` §4 step 5's empty staged diff would stop the whole run. Items
+whose changes only partly overlap stay separate: the shared part is planned under the earlier
+one, and the later is limited to its own remainder.
+
 For every item, record its **Validity** (Valid / Invalid / Partially Valid), **Confidence**
 (High / Medium / Low, as defined in `.claude/etc/review/common.md` §6), and **Reasoning**. Do not
 print this immediately: Step 8 surfaces it, first as a row in the summary table, then as this
@@ -832,7 +845,8 @@ row per item, in item order:
 - **Validity** / **Confidence** — that item's Step 7 Validity / Confidence (provisional for an
   item awaiting evidence).
 - **Next action** — **Fix & commit** (Valid/Partially Valid + code change needed),
-  **Awaiting evidence** (Step 7) or **No action needed**.
+  **Covered by `<Comment URL>`** (a change another item makes, Step 7), **Awaiting evidence**
+  (Step 7) or **No action needed**.
 
 This table is a preview; 8.7 reports what actually happened to each item.
 
@@ -877,6 +891,10 @@ is drafted in this form **exactly once**, when its outcome is known (the 8.5 han
 - `Plan rejected` — at the rejection: it is not being addressed this time;
 - `Working tree not clean` at the check right before the first edit — at that stop: it is not
   being addressed this time and is not included yet.
+
+A covered item (Step 7) is treated as a Fix & commit item here: its reply is drafted when its
+covering item's is, mirroring that item's outcome — for `Committed <sha>`, that the change was
+made in that commit together with the covering item's fix.
 
 No reply is drafted for a Fix & commit or Awaiting evidence item when the URL ends before any
 item is applied — `Working tree not clean` at 8.4 or at the checks before or right after
@@ -950,17 +968,20 @@ conversation.
    the hand-off's `refine-plan` step use that passed path instead of re-deriving the name from
    the ID. The plan holds:
    - **Context** — what the review pointed out and why it matters.
-   - **One section per Fix & commit item**, in item order, each with:
+   - **One section per Fix & commit item**, in item order — a covered item (Step 7) gets none —
+     each with:
+     - **Also answers** — only when the item covers others: their Comment URLs
      - **Files to modify** — exact file paths (a review-body item may span several files)
-     - **Premise files** — the files to modify plus every file the item's Reasoning cites, as
-       exact repo-relative paths; the hand-off's staleness test (step 2) checks this list. When
+     - **Premise files** — the files to modify plus every file the item's Reasoning, and each
+       covered item's, cites, as exact repo-relative paths; the hand-off's staleness test
+       (step 2) checks this list. When
        the item's Reasoning rests on something not existing ("no doc covers X", "no test for
        Y"), it also lists every directory searched, repo-relative with a trailing `/` (`./` for
        a repo-wide search) — a file added later cannot be listed by its own path
      - **Changes** — concrete, line-level actions
-     - **Verification** — the tests, build targets and manual checks that confirm this item.
-       For an item whose evidence will come from temporary instrumentation and whose effect is
-       measurable, add "re-measure per 8.6".
+     - **Verification** — the tests, build targets and manual checks that confirm this item,
+       and each covered item's point. For an item whose evidence will come from temporary
+       instrumentation and whose effect is measurable, add "re-measure per 8.6".
    - **One section per Awaiting evidence item** too, in item order with the others, marked
      pending that evidence: confirmed, it proceeds like a Fix & commit item — an item Step 7
      recorded Invalid only once the user adopts it, its section dropped if declined
@@ -1117,7 +1138,16 @@ conversation.
      on), and commit
      per `.claude/etc/per-item-commit.md` §4. On failure, revert per
      `.claude/etc/per-item-commit.md` §3, record `Verification failed: <reason>`, and draft the
-     item's reply (8.2).
+     item's reply (8.2). A covered item (Step 7) has no section and is skipped here; it takes its
+     covering item's outcome (Outcomes).
+
+     If the `implementer` reports that the item's planned change is already present at HEAD and
+     names the commit of this run that made it (one of this run's `Committed <sha>`) — an overlap
+     Step 7 could not see, such as with an item whose evidence was confirmed only here — stage
+     nothing: run the item's verification on HEAD as it is, and record the item as covered by that
+     commit (`Committed <that sha>`) if it passes, or `Verification failed: <reason>` (nothing to
+     revert) if not, drafting its reply (8.2). Any other empty staged diff still ends the run per
+     `.claude/etc/per-item-commit.md` §4 (`Staged diff empty`).
    - When the run ends — after the last Fix & commit item, or when a branch or HEAD mismatch stops
      it — draft the reply (8.2) for each item committed in this run.
    - Delegate implementation to the `implementer` agent and test writing to the `test-writer`
@@ -1133,7 +1163,9 @@ conversation.
 
 **Executed in the main conversation** after 8.6. Output a short summary listing, for each item
 (its Comment URL), its verdict and its item outcome from the Outcomes table. Every reply has
-already been drafted at the point 8.2 assigns it; the summary drafts none of its own.
+already been drafted at the point 8.2 assigns it; the summary drafts none of its own. A covered
+item (Step 7, or one 8.5 found already committed) is listed, and counted in the URL's
+`N committed, M failed`, by the outcome it took.
 
 A URL that ends at one of 8.2's stops before any item is applied gets this summary where it
 ends — in the fork at 8.4 — listing each item's verdict and, for its Fix & commit and Awaiting
@@ -1254,7 +1286,8 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       agent, one call per branch reached:
       - a `Committed` reply whose pushed-and-intact check is `ahead` with a file differing from the
         commit's blob: "is the fix still clearly there at the PR head?", given the commit SHA, the
-        item's section of the approved plan, the PR head and the differing files' indexes in the
+        item's section of the approved plan (for a covered item, the section of the item whose
+        commit holds its change), the PR head and the differing files' indexes in the
         `commits/<sha>` listing — a renamed entry's old path restored at the PR head included,
         given by that entry's index and marked as its `previous_filename` — the agent binds each
         path by its index per `reply-review`'s PR-controlled-path rule (Step 3; the old path
