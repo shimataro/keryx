@@ -26,7 +26,9 @@ class StaleCloudFilesTest {
     private fun transport(generation: String, kind: TransportFileKind, createdAt: Long, number: Long = 1) =
         TransportFileName(generation, kind, device, number, createdAt, "0123456789ab").fileName
 
-    private fun bak(createdAt: Long) = cloudBackupPath(createdAt).removePrefix("/")
+    private val archiveId = "44444444-4444-4444-4444-444444444444"
+
+    private fun bak(createdAt: Long, id: String = archiveId) = cloudBackupPath(createdAt, id).removePrefix("/")
 
     /** Entries listed with the server-side age [age] (unknown when `null`). */
     private fun entries(vararg names: String, age: Long? = grace) = names.map { CloudFileEntry(it, "rev-$it", 1, age) }
@@ -127,9 +129,9 @@ class StaleCloudFilesTest {
     }
 
     @Test
-    fun aBackupWithATakenNameSuffixIsDeletable() {
-        val suffixed = "keryx-archive-20260811-103000-1.db.gz.bak"
-        assertEquals(listOf(suffixed), deletableSettled(entries(suffixed)))
+    fun aNewFormBackupWithoutAnIdIsNeverDeletable() {
+        val names = arrayOf("keryx-archive-20260811-103000.db.gz.bak", "keryx-archive-20260811-103000-1.db.gz.bak")
+        assertEquals(emptyList(), deletableSettled(entries(*names, age = Long.MAX_VALUE)))
     }
 
     @Test

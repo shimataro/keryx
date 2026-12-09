@@ -82,7 +82,8 @@ const val LEGACY_STUB_USER_VERSION = 1000L
 
 /**
  * Prefix/suffix of the archive this version makes of [CLOUD_DB_GZ_PATH] (by the migration or a
- * reset), e.g. `/keryx-archive-20260811-103000.db.gz.bak` (see `cloudBackupPath`). A sync deletes an
+ * reset), e.g. `/keryx-archive-20260811-103000-0123abcd-0000-4000-8000-0123456789ab.db.gz.bak` (see
+ * `cloudBackupPath`). A sync deletes an
  * archive of this form once it is [KS_STALE_GENERATION_GRACE_MS] old by the server's clock
  * (`domain/StaleCloudFiles`). Deliberately *not* derived from [CLOUD_DB_GZ_PATH]: the archive name
  * must not match Google Drive's `name = 'keryx.db.gz'` lookup or OneDrive's basename addressing, or

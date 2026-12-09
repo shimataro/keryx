@@ -12,6 +12,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CloudBackupForm
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
@@ -19,6 +21,7 @@ import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
+import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -176,20 +179,55 @@ internal class StaleCloudFilesGuardsSyncTest : StaleCloudFilesSyncTestBase() {
 
 
     @Test
-    fun aBackupWithATakenNameSuffixIsDeleted() = runTest {
+    fun aNewFormBackupWithoutAnIdIsNeverDeleted() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.syncOk()
-        val suffixed = bakName(now - MILLIS_PER_DAY).removeSuffix(".db.gz.bak") + "-1.db.gz.bak"
-        cloud.put(suffixed, byteArrayOf(1))
-        val written = now
+        val withoutId = listOf("keryx-archive-20230101-000000.db.gz.bak", "keryx-archive-20230101-000000-1.db.gz.bak")
+        withoutId.forEach { cloud.put(it, byteArrayOf(1)) }
         a.syncOk()
-        assertTrue(suffixed in cloud.names())
 
-        now = written + KS_STALE_GENERATION_GRACE_MS
+        now += 2 * KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
-        assertEquals(listOf(suffixed), staleDeletes)
-        assertTrue(suffixed !in cloud.names())
+        assertEquals(emptyList(), staleDeletes)
+        assertTrue(cloud.names().containsAll(withoutId))
+    }
+
+    /**
+     * An old archive X is about to go when another device has already deleted it, though this sync's listing still
+     * showed it; right then a device whose clock reads X's very second resets and archives the pre-delta file. Its
+     * archive's name carries an id of its own, so it is not X, and this sync's delete of X does not remove it.
+     */
+    @Test
+    fun anArchiveMadeInTheSecondOfADeletedOneIsNotDeletedInItsPlace() = runTest {
+        val cloud = FakeCloudStorage()
+        val stamp = now
+        val oldArchive = bakName(stamp)
+        var b: SyncDevice? = null
+        var made: Set<String>? = null
+        val a = device("a", cloud, onStaleDelete = { name ->
+            if (name == oldArchive) {
+                cloud.files.remove(oldArchive)
+                cloud.put(CLOUD_DB_GZ_NAME, byteArrayOf(7, 7, 7))
+                val before = PreDeltaFiles.backups(cloud).toSet()
+                assertIs<Result.Ok<Unit>>(checkNotNull(b).repo.resetCloudData())
+                made = PreDeltaFiles.backups(cloud).toSet() - before
+            }
+        })
+        cloud.put(oldArchive, byteArrayOf(1))
+        a.syncOk()
+        b = SyncDevice("b", cloud, Clock { stamp }, backgroundScope, ids).also { devices += it }
+        checkNotNull(b).syncOk()
+
+        now += KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertEquals(listOf(oldArchive), staleDeletes)
+        val newArchive = checkNotNull(made) { "b reset inside a's deletion" }.single()
+        assertNotEquals(oldArchive, newArchive)
+        assertEquals(oldArchive.take(archiveStampEnd), newArchive.take(archiveStampEnd), "stamped with the same second")
+        assertEquals(CloudBackupForm.CURRENT, cloudBackupForm(newArchive))
+        assertTrue(newArchive in cloud.names(), "b's archive stays: ${cloud.names()}")
+        assertTrue(oldArchive !in cloud.names())
     }
 
 

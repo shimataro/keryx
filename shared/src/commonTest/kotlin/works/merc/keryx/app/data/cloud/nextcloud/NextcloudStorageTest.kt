@@ -717,7 +717,7 @@ class NextcloudStorageTest {
 
     @Test
     fun aListingOfTheWholeFolderStillFailsForAnUnreadableFileKeryxWrites() = runTest {
-        for (name in listOf("keryx-sync.json", "keryx.db.gz", "keryx-archive-20260811-103000.db.gz.bak", "keryx-20260811-103000.db.gz.bak")) {
+        for (name in listOf("keryx-sync.json", "keryx.db.gz", "keryx-archive-20260811-103000-0123abcd-0000-4000-8000-0123456789ab.db.gz.bak", "keryx-20260811-103000.db.gz.bak")) {
             val r = listing(listMultistatus(failedResponse("$folderHref$name", "HTTP/1.1 403 Forbidden")), prefix = "")
             assertIs<Result.Err>(r, name)
             assertIs<CloudStorageException>(r.exception, name)

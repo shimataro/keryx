@@ -7,8 +7,10 @@ package works.merc.keryx.app.core
  * reads these names (`TransportFileName`, `StaleCloudFiles`) from the same patterns.
  */
 internal object SyncFileNames {
-    /** A generation or device id: a lowercase UUID (8-4-4-4-12 hex digits). */
-    private const val UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    /**
+     * A generation or device id, or an archive's id ([cloudBackupPath]): a lowercase UUID (8-4-4-4-12 hex digits).
+     */
+    const val UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
     private val SYNC_ID = Regex("^$UUID$")
 

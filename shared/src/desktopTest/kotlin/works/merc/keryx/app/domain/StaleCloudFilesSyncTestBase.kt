@@ -80,7 +80,14 @@ internal abstract class StaleCloudFilesSyncTestBase {
         assertIs<Result.Ok<Unit>>(result, "$label: $result")
     }
 
-    protected fun bakName(createdAt: Long) = cloudBackupPath(createdAt).removePrefix("/")
+    /** Ids for planted archives, apart from [ids] so planting one does not shift the generations and devices. */
+    private val archiveIds = idSource(Random(11))
+
+    /** Where an archive name's `keryx-archive-YYYYMMDD-HHMMSS` stamp ends and its `-<id>` begins. */
+    protected val archiveStampEnd = "keryx-archive-YYYYMMDD-HHMMSS".length
+
+    /** A new archive name of this version's form, stamped with [createdAt]. */
+    protected fun bakName(createdAt: Long) = cloudBackupPath(createdAt, archiveIds()).removePrefix("/")
 
     protected fun transportsOf(cloud: FakeCloudStorage, generation: String) =
         cloud.transportNames().filter { it.generation == generation }.map { it.fileName }.toSet()

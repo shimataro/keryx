@@ -177,6 +177,7 @@ internal class DeltaSync(
     private val legacy = LegacyCloudFile(
         db = db,
         clock = clock,
+        newId = newId,
         localDbPath = localDbPath,
         tempDir = tempDir,
         setPhase = setPhase,

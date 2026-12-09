@@ -98,7 +98,7 @@ encoded in its name rather than in a folder.
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
-/keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak             ← archive of the pre-delta file (deleted after 30 days)
+/keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (deleted after 30 days)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
 ```
 
@@ -588,9 +588,12 @@ promise that nothing is deleted.
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
     does not name the new generation) and the repair runs again.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
-  this sync read from the pointer, and an archive named `keryx-archive-YYYYMMDD-HHMMSS(-N).db.gz.bak`. The marker
-  itself, the pointer, the `keryx.db.gz` stub, the current generation, a generation without a marker, an archive in
-  the earlier form and anything else (a user's own file in Nextcloud's folder) are never touched.
+  this sync read from the pointer, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
+  lowercase UUID. Each archive gets a new id, so no two ever share a name — not two made in one second, nor an archive
+  made by a device whose clock runs behind and one another device has already deleted while a lagging listing still
+  shows it, which a sync deleting that name would otherwise remove in its place. The marker itself, the pointer, the
+  `keryx.db.gz` stub, the current generation, a generation without a marker, an archive in the earlier form, a
+  `keryx-archive-` name without an id, and anything else (a user's own file in Nextcloud's folder) are never touched.
   Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
   create a second pointer (see "What can be lost" in [known-issues.md](known-issues.md)), and the generation a marker
   names may be the one it names. The files stay until a later sync lists one pointer.
@@ -1711,9 +1714,9 @@ running this version that finds no pointer but a `keryx.db.gz`:
    delta.
 2. Joins: its full send becomes the first base, and it creates the pointer. If a pointer already exists (another
    device migrated first), this is an ordinary join.
-3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak` (`create`; a name already taken in that second —
-   possibly by different bytes — moves to `keryx-archive-YYYYMMDD-HHMMSS-1.db.gz.bak`, `-2`, …; any other
-   failure ends the sync before step 4, and the next one tries again) — a manual way back, which a sync deletes about 30
+3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new id (`create`; any
+   failure, a conflict included — the name is never one already taken — ends the sync before step 4, and the next one
+   tries again under another id) — a manual way back, which a sync deletes about 30
    days later ("Stale Generations and Archives"; an archive an earlier build made is kept).
 4. Replaces `keryx.db.gz`, **with a revision check against step 1's revision**, by an empty SQLite file whose
    `user_version` is 1000. It is not renamed away first: between checking it and renaming it, an older build could
@@ -1785,8 +1788,8 @@ use (corrupt, a full database failing validation, one that cannot be read) stops
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
    failure — the file is never replaced without having been archived.
 3. The stub → record its revision as `ks_legacy_stub_rev`; done.
-4. Anything else → upload its raw, still-compressed bytes as `keryx-archive-YYYYMMDD-HHMMSS.db.gz.bak` (`create`; a name
-   already taken moves to the next `-N` suffix, any other failure fails the reset), then replace `keryx.db.gz` by the stub **with a revision
+4. Anything else → upload its raw, still-compressed bytes as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new
+   id (`create`; any failure, a conflict included, fails the reset), then replace `keryx.db.gz` by the stub **with a revision
    check against the revision just downloaded**. Success → record the stub's revision. A mismatch (the file changed
    in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
 

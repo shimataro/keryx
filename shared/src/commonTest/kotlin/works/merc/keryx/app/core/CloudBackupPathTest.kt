@@ -2,29 +2,46 @@ package works.merc.keryx.app.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CloudBackupPathTest {
 
+    private val id = "0123abcd-0000-4000-8000-0123456789ab"
+    private val other = "fedcba98-1111-4111-8111-ba9876543210"
+
     @Test
-    fun backupPathIsDeterministicForAFixedInstant() {
-        assertEquals("/keryx-archive-19700101-000000.db.gz.bak", cloudBackupPath(0L))
-        assertEquals("/keryx-archive-19700101-000055.db.gz.bak", cloudBackupPath(55_000L))
+    fun backupPathIsTheUtcStampAndTheId() {
+        assertEquals("/keryx-archive-19700101-000000-$id.db.gz.bak", cloudBackupPath(0L, id))
+        assertEquals("/keryx-archive-19700101-000055-$id.db.gz.bak", cloudBackupPath(55_000L, id))
         // 2026-08-11T10:30:00Z
-        assertEquals("/keryx-archive-20260811-103000.db.gz.bak", cloudBackupPath(1_786_444_200_000L))
+        assertEquals("/keryx-archive-20260811-103000-$id.db.gz.bak", cloudBackupPath(1_786_444_200_000L, id))
     }
 
     @Test
     fun backupPathZeroPadsEveryComponent() {
         // 2026-01-02T03:04:05Z — every component is single-digit where possible.
-        assertEquals("/keryx-archive-20260102-030405.db.gz.bak", cloudBackupPath(1_767_323_045_000L))
+        assertEquals("/keryx-archive-20260102-030405-$id.db.gz.bak", cloudBackupPath(1_767_323_045_000L, id))
+    }
+
+    @Test
+    fun twoArchivesOfOneSecondHaveDifferentNames() {
+        assertNotEquals(cloudBackupPath(1_786_444_200_000L, id), cloudBackupPath(1_786_444_200_000L, other))
+    }
+
+    @Test
+    fun backupPathRefusesAnIdThatIsNotALowercaseUuid() {
+        assertFailsWith<IllegalArgumentException> { cloudBackupPath(0L, id.uppercase()) }
+        assertFailsWith<IllegalArgumentException> { cloudBackupPath(0L, "1") }
+        assertFailsWith<IllegalArgumentException> { cloudBackupPath(0L, "") }
     }
 
     @Test
     fun backupPathIsNotTheSyncPath() {
-        val path = cloudBackupPath(0L)
+        val path = cloudBackupPath(0L, id)
         // Neither Google Drive's name-based lookup nor OneDrive's basename addressing must ever
         // resolve the archive to the same name as the live (compressed) sync file, or the legacy
         // fallback it is never allowed to touch.
@@ -39,7 +56,7 @@ class CloudBackupPathTest {
     @Test
     fun formRecognizesTheBasenameCloudBackupPathWrites() {
         for (t in listOf(0L, 1_786_444_200_000L, 4_102_444_799_000L)) {
-            assertEquals(CloudBackupForm.CURRENT, cloudBackupForm(cloudBackupPath(t).removePrefix("/")), "t=$t")
+            assertEquals(CloudBackupForm.CURRENT, cloudBackupForm(cloudBackupPath(t, id).removePrefix("/")), "t=$t")
         }
     }
 
@@ -49,10 +66,22 @@ class CloudBackupPathTest {
     }
 
     @Test
-    fun formAcceptsTheTakenNameSuffix() {
+    fun formAcceptsTheEarlierVersionsTakenNameSuffix() {
         assertEquals(CloudBackupForm.LEGACY, cloudBackupForm("keryx-20260811-103000-1.db.gz.bak"))
-        assertEquals(CloudBackupForm.CURRENT, cloudBackupForm("keryx-archive-20260811-103000-42.db.gz.bak"))
         assertEquals(CloudBackupForm.LEGACY, cloudBackupForm("keryx-20260811-103000-999999999.db.gz.bak"))
+    }
+
+    @Test
+    fun formRejectsANewFormNameWithoutAWellFormedId() {
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000.db.gz.bak"), "no id")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000-42.db.gz.bak"), "a taken-name suffix")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000-$id-1.db.gz.bak"), "an id and a suffix")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000-${id.uppercase()}.db.gz.bak"), "an uppercase id")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000-${id.dropLast(1)}.db.gz.bak"), "a short id")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000-${id}0.db.gz.bak"), "a long id")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000--$id.db.gz.bak"), "an extra separator")
+        assertNull(cloudBackupForm("keryx-archive-20260811-103000-$id.db.gz.bak.txt"), "trailing characters")
+        assertNull(cloudBackupForm("xkeryx-archive-20260811-103000-$id.db.gz.bak"), "leading characters")
     }
 
     @Test
@@ -66,13 +95,13 @@ class CloudBackupPathTest {
 
     @Test
     fun formRejectsThePathFormWithItsLeadingSlash() {
-        assertNull(cloudBackupForm(cloudBackupPath(1_786_444_200_000L)))
+        assertNull(cloudBackupForm(cloudBackupPath(1_786_444_200_000L, id)))
     }
 
     @Test
     fun formDoesNotReadTheStamp() {
         // The name's date is never used: an archive goes by its server-side age.
-        assertEquals(CloudBackupForm.CURRENT, cloudBackupForm("keryx-archive-20260231-103000.db.gz.bak"))
+        assertEquals(CloudBackupForm.CURRENT, cloudBackupForm("keryx-archive-20260231-103000-$id.db.gz.bak"))
     }
 
     @Test
@@ -98,12 +127,13 @@ class CloudBackupPathTest {
         for (name in listOf(
             "ks-$gen-d-$dev-1-0-0123456789ab.db.gz", "ks-$gen-b-$dev-12-1700000000000-0123456789ab.db.gz",
             "ks-$gen-retired.json", "ks-$gen-$next-retired.json", "keryx-sync.json", "keryx.db.gz",
-            "keryx-archive-20260811-103000.db.gz.bak", "keryx-20260811-103000-2.db.gz.bak",
+            "keryx-archive-20260811-103000-$gen.db.gz.bak", "keryx-20260811-103000-2.db.gz.bak",
         )) assertTrue(isKeryxSyncFileName(name), name)
         for (name in listOf(
             "keryx-notes.txt", "keryx.db.gz.txt", "notes.txt", "", "/keryx.db.gz",
             "ks-notes.txt", "ks-", "ks-x-retired.json", "ks-0123-retired.json", "ks-g-d-a-1-0123456789ab.db.gz",
             "ks-$gen-retired.json.txt", "ks-$gen-$next-$dev-retired.json", "ks-$gen-d-$dev-1-0-0123456789ab.db.gz.tmp",
+            "keryx-archive-20260811-103000.db.gz.bak",
         )) {
             assertFalse(isKeryxSyncFileName(name), name)
         }
