@@ -1,6 +1,6 @@
 ---
 name: evaluate-review
-description: Evaluate a GitHub PR review comment or review summary for technical validity. Each finding (a discussion comment, or a review's line comments and body) is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. At the end it offers to post the drafted thread replies — now with reply-review, or once the fixes are pushed. Invoke with /evaluate-review <url> [<url> ...].
+description: Evaluate the unresolved review feedback of a GitHub pull request — a review comment, a review summary, or every unresolved review thread of a whole PR (the comments not yet answered in each) — for technical validity. Already-resolved threads are skipped. Each unresolved finding is evaluated on its own; the ones needing a change go into one implementation plan for user approval, and once approved each is fixed, verified and committed independently. Accepts multiple URLs, processed one at a time in the order given. At the end it offers to post the drafted thread replies — now with reply-review, or once the fixes are pushed. Invoke with /evaluate-review <url> [<url> ...].
 model: opus
 effort: medium
 context: fork
@@ -31,24 +31,33 @@ context: fork
 > 8.8 (offer to post replies) — however each URL ended, so the fork's report always closes by
 > saying so.
 
-Evaluate a GitHub pull-request review comment or review summary for technical validity, then act
-on it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the
-ones needing a change are planned, approved once, then fixed, verified and committed one commit
-per item (Step 8).
+Evaluate a GitHub pull request's unresolved review feedback — a single review comment, a review
+summary, or every unresolved review thread of the whole PR — for technical validity, then act on
+it: each URL is broken into **items** (Step 4), every item is evaluated on its own, and the ones
+needing a change are planned, approved once, then fixed, verified and committed one commit per
+item (Step 8). Only unresolved review threads are evaluated: an already-resolved `#discussion_r…`
+thread is skipped, a `#pullrequestreview-…` URL drops the line comments in resolved threads but
+still evaluates the review body, and a plain PR URL evaluates each unresolved thread's comments
+not yet answered by the user (its pending comments) and no review bodies.
 
 ## Usage
 
 ```text
-/evaluate-review <github-pr-review-url> [<github-pr-review-url> ...]
-/evaluate-review --continue-unaligned <github-pr-review-url> [<github-pr-review-url> ...]
+/evaluate-review <github-pr-feedback-url> [<github-pr-feedback-url> ...]
+/evaluate-review --continue-unaligned <github-pr-feedback-url> [<github-pr-feedback-url> ...]
 ```
 
 Examples:
 
 ```text
+/evaluate-review https://github.com/shimataro/keryx/pull/3
 /evaluate-review https://github.com/shimataro/keryx/pull/3#discussion_r3618156689
 /evaluate-review --continue-unaligned https://github.com/shimataro/keryx/pull/3#pullrequestreview-2183723456
 ```
+
+A plain PR URL evaluates every unresolved review thread's comments posted after your last reply
+in it (a thread you answered last is skipped); the two anchored forms evaluate one
+comment or one review summary (the body always, its line comments only where unresolved).
 
 The optional `--continue-unaligned` flag is used when the main conversation has decided to run
 the evaluation on the current checkout despite a checkout-alignment warning recorded by Step 3.
@@ -78,9 +87,11 @@ Every place that reports a result uses only these labels — plus the suffix
 | Item / URL | `Working tree not clean` | Uncommitted changes at 8.4, or at a re-check in the 8.5 hand-off (before gathering evidence, right after gathering it, or right before the first edit) |
 | URL | `PR head moved` | At 8.6 the PR head differs from the one Step 3 recorded and is not contained in HEAD (e.g. it advanced during plan approval) |
 | URL | `Invalid URL` | Step 2 |
-| URL | `Fetch failed: <reason>` | A Step 4 request failed, or a comment Step 4 fetched is missing from Step 5's listing |
+| URL | `Fetch failed: <reason>` | A Step 4 request failed, a comment Step 4 fetched is missing from Step 5's listing, or a comment is in no review thread / a pending comment has no `databaseId` (Step 4) |
 | URL | `Not in this PR` | The fetched comment/review belongs to another PR (Step 4) |
-| URL | `No actionable feedback` | A review with no body and no line comments (Step 4) |
+| URL | `Already resolved` | The `#discussion_r…` comment's review thread is already resolved, so nothing is evaluated (Step 4) |
+| URL | `No unresolved feedback` | Every review thread the URL covers is resolved — or, for a plain PR URL, already answered by the user's own last comment — and no review body is in scope for it (Step 4) |
+| URL | `No actionable feedback` | A `#pullrequestreview-…` review with no body and no line comments (Step 4) |
 | URL | `No implementation plan needed` | No item needs a fix (8.3) |
 | URL | `N committed, M failed` | Summary of a URL whose plan ran (8.6) |
 | URL | `Needs checkout alignment` | Step 3 or an 8.5 checkout-identity check found a mismatch the main conversation must decide on |
@@ -113,19 +124,24 @@ arguments as URLs. Each must match one of the following patterns:
    `https://github.com/<owner>/<repo>/pull/<number>#discussion_r<comment_id>`
 2. **PR review** (overall summary):
    `https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<review_id>`
+3. **Whole PR** (every unresolved review thread):
+   `https://github.com/<owner>/<repo>/pull/<number>`, optionally followed by `/files` and/or a
+   query string (`?…`). Any fragment other than the two anchors above makes the URL invalid.
 
-- Extract `owner`, `repo`, `pull_number`, and the trailing numeric ID. Each must match its
-  character set in full — `owner` `[A-Za-z0-9-]+`, `repo` `[A-Za-z0-9._-]+`, `pull_number` and
-  the ID `[0-9]+` — or the URL does not match. Only these validated values and GitHub-generated
-  IDs and SHAs from the API (digits / hex only, e.g. `{comment_id}`, `{commit_id}`) are written
-  straight into commands: those character sets hold no shell syntax. Anything PR-controlled
-  still goes through a variable (Steps 3 and 6). Shell variables do not survive from one Bash
-  call to the next, so run the lines that bind such a variable (`pr_*`, `review_path`) in the
-  same call as every command that uses it; a later call repeats the binding lines to re-bind it
-  from the API, never retyping the value. The one exception is the PR head SHA 8.6 compares
-  against, which is the value Step 3.1 printed (hex, so written in directly).
-- Determine `comment_type`: `review_comment` for `#discussion_r`, `pr_review` for `#pullrequestreview`.
-- If the URL matches neither pattern, say so and end this URL (`Invalid URL`).
+- Extract `owner`, `repo`, and `pull_number`; for the first two patterns also extract the
+  trailing numeric ID. Each must match its character set in full — `owner` `[A-Za-z0-9-]+`,
+  `repo` `[A-Za-z0-9._-]+`, `pull_number` and the ID `[0-9]+` — or the URL does not match. Only
+  these validated values and GitHub-generated IDs and SHAs from the API (digits / hex only,
+  e.g. `{comment_id}`, `{commit_id}`) are written straight into commands: those character sets
+  hold no shell syntax. Anything PR-controlled still goes through a variable (Steps 3 and 6).
+  Shell variables do not survive from one Bash call to the next, so run the lines that bind such
+  a variable (`pr_*`, `review_path`) in the same call as every command that uses it; a later
+  call repeats the binding lines to re-bind it from the API, never retyping the value. The one
+  exception is the PR head SHA 8.6 compares against, which is the value Step 3.1 printed (hex,
+  so written in directly).
+- Determine `comment_type`: `review_comment` for `#discussion_r`, `pr_review` for
+  `#pullrequestreview`, and `pr` for the plain PR URL (pattern 3).
+- If the URL matches none of the patterns, say so and end this URL (`Invalid URL`).
 
 ### Step 3 — Verify branch alignment (read-only in fork; decisions in main conversation)
 
@@ -168,7 +184,7 @@ into a shell variable and only ever use the variable, never the retyped name.
    (re-)evaluated runs in a separate invocation without the flag, so the override never reaches a
    URL nobody approved it for. End this URL with the outcome `Needs checkout alignment`.
 
-### Step 4 — Fetch the comment or review
+### Step 4 — Fetch the comment, review, or unresolved threads
 
 Any failed request below: output the error and end this URL (`Fetch failed: <reason>`).
 
@@ -181,10 +197,69 @@ the `RIGHT` side only: a `LEFT` line is a deleted line, which exists only on the
 GitHub moves `commit_id` and `line` / `start_line` along as the PR advances, so they give the
 comment's current position, not what the reviewer saw.
 
-**PR membership check** — right after fetching the comment or review, and before anything else,
+**PR membership check** — right after fetching the comment or review, and before using it,
 confirm its `pull_request_url` equals
 `https://api.github.com/repos/{owner}/{repo}/pulls/{pull_number}`. If not, report both URLs and
-end this URL (`Not in this PR`).
+end this URL (`Not in this PR`). For `pr`, the comments come from the PR's own listing, so
+their membership is inherent.
+
+**Review-thread resolution state** — GitHub exposes a review thread's resolved state only
+through GraphQL (`reviewThreads { isResolved }`); a REST review or comment has none. Fetch every
+review thread of the PR once per URL (for `review_comment` always, for `pr_review` when it has
+line comments, for `pr` always), paginating and saving the output to a file in the session's
+scratchpad:
+
+```bash
+set -o pipefail; gh api graphql --paginate -f owner={owner} -f repo={repo} -F number={pull_number} -f query='
+  query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        reviewThreads(first: 100, after: $endCursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id isResolved
+            comments(first: 100) {
+              pageInfo { hasNextPage }
+              nodes { databaseId author { login } }
+            }
+          }
+        }
+      }
+    }
+  }' | tee <file>
+```
+
+Keep `reviewThreads`' `pageInfo` ahead of its `nodes`, and give the nested comments' `pageInfo`
+no `endCursor`: `gh api --paginate` takes its cursor from the first `pageInfo` holding both
+`hasNextPage` and `endCursor`, which must stay the threads'. A failed request: output the error
+and end this URL (`Fetch failed: <reason>`). A REST review comment's `id` is the same number as
+this query's `databaseId`.
+
+A thread's **root comment** is its first comment, `comments.nodes[0]` (GitHub returns a thread's
+comments oldest first). A thread may hold more than 100 comments, so that nested list can be
+truncated; the resolved state and the root still come from it. To locate a comment id the visible
+nodes do not hold (an older comment in a long thread), or to read a thread's later comments
+(`pr`), fetch the full comments of the threads whose `comments.pageInfo.hasNextPage` is true,
+with the same query shape as `reply-review`'s Step 2.3 (one per thread, by the GraphQL-generated
+`id`, written directly):
+
+```bash
+set -o pipefail; gh api graphql --paginate -f id=<thread id> -f query='
+  query($id: ID!, $endCursor: String) {
+    node(id: $id) {
+      ... on PullRequestReviewThread {
+        comments(first: 100, after: $endCursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { databaseId author { login } }
+        }
+      }
+    }
+  }' | tee <thread file>
+```
+
+A failed request: output the error and end this URL (`Fetch failed: <reason>`). A comment found
+in no thread after that: end this URL
+(`Fetch failed: comment <id> not found in any review thread`).
 
 #### If `review_comment`
 
@@ -192,7 +267,10 @@ end this URL (`Not in this PR`).
 gh api repos/{owner}/{repo}/pulls/comments/{comment_id}
 ```
 
-Run the PR membership check, then keep the line-comment fields.
+Run the PR membership check, then keep the line-comment fields. Locate `{comment_id}` in the
+review-thread resolution state above: if its thread is resolved, say so and end this URL
+(`Already resolved`) — nothing is evaluated for a resolved thread. Otherwise it is the single
+line-comment item; an **outdated but unresolved** thread is still evaluated.
 
 #### If `pr_review`
 
@@ -215,17 +293,92 @@ gh api repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}
    gh api repos/{owner}/{repo}/pulls/comments/{id}
    ```
 
-3. If `body` is empty and there are no associated comments, end this URL
-   (`No actionable feedback`).
+3. When there is at least one associated comment, locate each in the review-thread resolution
+   state above and drop from `associated_comments` every comment whose thread is resolved; keep
+   the rest in API order. Outdated but unresolved threads are kept. A comment found in no thread
+   ends this URL (`Fetch failed: comment <id> not found in any review thread`). When the review
+   has no associated comment, skip the resolution-state fetch.
+4. If `body` is empty and no associated comment remains — none to begin with, or all dropped as
+   resolved — end this URL: `No actionable feedback` when the review had no line comments at
+   all, otherwise `No unresolved feedback`. A non-empty body is still evaluated however many of
+   its line comments were filtered out.
+
+#### If `pr`
+
+A plain PR URL evaluates each unresolved thread's **pending comments** — those after the
+authenticated user's last comment in the thread, every comment if the user has none there — the
+same comments `reply-review`'s Step 3 matches drafts against, so every reply drafted here can be
+posted (8.8).
+
+1. Fetch the review-thread resolution state above, binding the authenticated user's login in the
+   same call (`me="$(gh api user --jq .login)"`; a failure ends this URL with
+   `Fetch failed: <reason>`). Keep the threads with `isResolved == false`; outdated but
+   unresolved threads are included, and a thread with no comment is skipped. Sort them by their
+   root comment's `databaseId` ascending, so item order — and the plan's — is deterministic, and
+   print each one's pending comments' `databaseId`s, or `truncated` for a thread whose nested
+   comment list is incomplete. The saved paginated output is a stream, so slurp it:
+
+   ```bash
+   jq -sr --arg me "$me" '
+     def pending: ([to_entries[] | select(.value.author.login == $me) | .key] | last) as $i
+       | if $i == null then . else .[$i + 1:] end;
+     [ .[].data.repository.pullRequest.reviewThreads.nodes[]
+       | select(.isResolved == false and (.comments.nodes | length) > 0) ]
+     | sort_by(.comments.nodes[0].databaseId) | .[]
+     | if .comments.pageInfo.hasNextPage then "\(.id)\ttruncated"
+       else "\(.id)\t\(.comments.nodes | pending | map(.databaseId) | @json)" end' <file>
+   ```
+
+   For a `truncated` thread, fetch its full comments with the per-thread query above and take
+   its pending comments from that list instead, keeping the thread's place in the order:
+
+   ```bash
+   jq -sr --arg me "$me" '
+     def pending: ([to_entries[] | select(.value.author.login == $me) | .key] | last) as $i
+       | if $i == null then . else .[$i + 1:] end;
+     [.[].data.node.comments.nodes[]] | pending | map(.databaseId) | @json' <thread file>
+   ```
+
+2. Drop a thread whose pending list is empty: the user's comment is its last, so it has already
+   been answered (as `reply-review`'s Step 2.4 drops it). If no thread remains, say so and end
+   this URL (`No unresolved feedback`). Review summary bodies are not evaluated for a plain PR URL
+   (only an explicit `#pullrequestreview-…` URL evaluates one), and PR conversation comments are
+   out of scope, so a PR whose only remaining feedback is of those kinds still ends here.
+3. A pending comment whose `databaseId` is null cannot be fetched: end this URL
+   (`Fetch failed: thread <thread id> has a comment with no databaseId`) before any lookup.
+4. Fetch all review comments on the PR once, saving the listing to a file in the session's
+   scratchpad for step 5 and for reuse by Step 5 step 1:
+
+   ```bash
+   set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/comments | tee <comment file>
+   ```
+
+   A failed request: output the error and end this URL (`Fetch failed: <reason>`).
+5. For each kept thread, in that order, and each of its pending comments, in thread order, select
+   that entry from the listing, keeping the line-comment fields (`{comment_id}` is digits,
+   written directly):
+
+   ```bash
+   jq -sj --argjson id {comment_id} 'add | map(select(.id == $id)) | if length == 1 then .[0] else error("absent") end' <comment file>
+   ```
+
+   A nonzero exit means the comment is missing from the listing: end this URL
+   (`Fetch failed: comment <id> is missing from the PR's comment listing`). The listing is the
+   PR's own comments, so each entry's membership in the PR is inherent. Each pending comment is
+   one **line-comment item**; the thread's earlier comments are context (Step 5), not more items.
 
 #### Normalize into items
 
-Everything after this step works on a list of **items**, so a single comment and a review with
-many comments run through the same flow — they differ only in how many items there are.
+Everything after this step works on a list of **items**, so a single comment, a review with many
+line comments, and a whole PR run through the same flow — they differ only in how many items
+there are, and a plain PR URL produces no review-body item.
 
-- `review_comment` → one **line-comment item** (the fetched comment).
-- `pr_review` → one **line-comment item** per entry in `associated_comments`, in API order, then
-  one **review-body item** at the end if the review's `body` is not empty.
+- `review_comment` → one **line-comment item** (the fetched comment), when its thread is
+  unresolved.
+- `pr_review` → one **line-comment item** per entry in the filtered `associated_comments`, in
+  API order, then one **review-body item** at the end if the review's `body` is not empty.
+- `pr` → one **line-comment item** per pending comment of each unresolved thread, threads
+  ordered by root `databaseId` ascending and comments in thread order; no review-body item.
 
 Steps 5–7 branch on the item's kind (line comment / review body), never on `comment_type`.
 
@@ -236,10 +389,15 @@ evaluation accounts for prior clarification or rebuttal — in particular whethe
 already accepted, rejected or refined the point, whether the item is a follow-up that narrows or
 shifts the request, and any author push-back or reviewer concession.
 
+Only unresolved threads become items (Step 4). The listing fetched here still holds every
+comment, resolved threads included; that is fine as context. A `pr` item is one of its
+thread's pending comments, and step 3 collects that whole thread, earlier rounds included.
+
 #### Line-comment items
 
 1. Fetch **all** review comments on the PR — once per URL, shared by every line-comment item —
-   saving the listing to a file in the session's scratchpad for step 4:
+   saving the listing to a file in the session's scratchpad for step 4 (for `pr`, reuse the
+   listing Step 4 step 3 already fetched and saved):
 
    ```bash
    set -o pipefail; gh api --paginate repos/{owner}/{repo}/pulls/{pull_number}/comments | tee <file>
@@ -589,8 +747,11 @@ to:
 4. **Likelihood is not a verdict** — An item reporting a reachable failure path or race is not Invalid, or only Partially Valid, because its window is narrow or it "practically never happens" (`.claude/CLAUDE.md` "Error handling and race conditions"). Judge whether the interleaving or failure is reachable, not how often.
 
 A review-body item is evaluated only for what it raises **beyond** the review's line-comment
-items. If everything it says is already covered by them, its verdict is **No action needed —
-covered by the line comments**, and it gets no reviewer-facing reply of its own (Step 8).
+items — for a `#pullrequestreview-…` URL, the associated comments left after resolved threads
+were dropped (Step 4). If everything it says is already covered by them, its verdict is **No
+action needed — covered by the line comments**, and it gets no reviewer-facing reply of its own
+(Step 8). A body restating a point whose line comment was dropped as resolved is therefore
+evaluated on its own; the code at the evaluated HEAD normally settles it.
 
 For every item, record its **Validity** (Valid / Invalid / Partially Valid), **Confidence**
 (High / Medium / Low, as defined in `.claude/etc/review/common.md` §6), and **Reasoning**. Do not
@@ -766,10 +927,11 @@ The fork phase performs only the planning write; approval and execution are left
 conversation.
 
 1. Write the plan to `~/.claude/plans/evaluate-review-{id}-{run_id}.md` (`{id}` = the URL's
-   trailing numeric ID; `{run_id}` is a random token the fork generates when it writes the file;
+   trailing numeric ID, the comment or review id, or `pr<number>` for a plain PR URL, which has
+   none; `{run_id}` is a random token the fork generates when it writes the file;
    if the path already exists, it regenerates the token rather than overwriting — a bare
    timestamp would not close the collision, since two runs can write within the same
-   millisecond), so two sessions evaluating the same review comment never share a file. The fork
+   millisecond), so two sessions evaluating the same review comment or PR never share a file. The fork
    passes the resulting full path through the hand-off block below, so the main conversation and
    the hand-off's `refine-plan` step use that passed path instead of re-deriving the name from
    the ID. The plan holds:
@@ -1008,9 +1170,10 @@ always ends with one line telling the main conversation to run 8.8 once every UR
    1. **Record the baseline** (before waiting). The replies to post are this invocation's drafted
       replies to `#discussion_r…` comments — `Committed` and `No action needed` alike; a reply to a
       review summary is left to be posted by hand. When the same comment was evaluated more than
-      once in this invocation (once by its own URL and once through its review's URL), only the
-      most recent pass's outcome and drafted reply count, as in `reply-review`'s Step 3; an earlier
-      pass's are superseded whatever they were, so a comment whose latest outcome is neither
+      once in this invocation (once by its own URL, once through its review's URL, or once
+      through a plain PR URL), only the most recent pass's outcome and drafted reply count, as in
+      `reply-review`'s Step 3; an earlier pass's are superseded whatever they were, so a comment
+      whose latest outcome is neither
       `Committed` nor `No action needed` gets no reply here. Find each one's thread with `reply-review`'s
       Step 2 thread query (the thread holding the reply's target comment `databaseId`), noting its
       node `id` and its first comment's `databaseId`, then fetch it as `reply-review`'s Step 6.1
@@ -1028,13 +1191,13 @@ always ends with one line telling the main conversation to run 8.8 once every UR
       Step 2.4), every comment if the user has none there. Only a draft answering a pending
       comment is used: a draft for a comment at or before the user's last comment has already been
       answered and is dropped, as `reply-review`'s Step 3 ignores an outcome recorded for an
-      earlier comment, so no comment is answered twice. Leave out, with the reason, a thread that
-      is already resolved; one with no pending comments (the user's comment is its last) as
-      already answered, as `reply-review`'s Step 2.4 drops it; and one whose pending comments are
-      not all covered by a reply here — one has none because this invocation did not evaluate it
-      (a follow-up) or its latest outcome gets no reply (above). This mirrors `reply-review`'s
-      Step 3 classification, so a follow-up between two drafted comments is not silently skipped
-      over. Then leave out, with the reason "thread changed since evaluation — run
+      earlier comment, so no comment is answered twice. Leave out, with the reason, a
+      thread that is already resolved; one with no pending comments (the user's comment is its
+      last) as already answered, as `reply-review`'s Step 2.4 drops it; and one whose pending
+      comments are not all covered by a reply here — one has none because this invocation did
+      not evaluate it (a follow-up) or its latest outcome gets no reply (above). This mirrors
+      `reply-review`'s Step 3 classification, so a follow-up between two drafted comments is not
+      silently skipped over. Then leave out, with the reason "thread changed since evaluation — run
       `/evaluate-review` on it again", a thread for which the thread digest recorded (Step 7's
       detail block) by the latest pass of **any** item still kept for it differs from the
       baseline's, or that pass recorded none: an edit, deletion or follow-up made between the
