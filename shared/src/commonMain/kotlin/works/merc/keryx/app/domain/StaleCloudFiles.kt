@@ -52,7 +52,7 @@ object StaleCloudFiles {
 
     /**
      * The listed name of [generation]'s retirement marker `ks-<gen>-retired.json`, placed for a generation
-     * nothing ever pointed at (a first device's or a reset's that lost the pointer write).
+     * no pointer is known to have named (a first device's or a reset's that lost the pointer write).
      */
     fun markerName(generation: String): String {
         require(TransportFileName.isSyncId(generation)) { "Not a generation id" }

@@ -23,11 +23,12 @@ import works.merc.keryx.app.platform.FileIO
  * under [SyncRepository]'s mutex, so nothing here runs concurrently with itself.
  *
  * A generation is marked only once it is known never to be pointed at again: the generation a reset
- * replaced (the pointer now names another), or a generation this device created that no pointer ever named and it
- * is leaving — a first device's that lost the race to point at it, or whose pointer was never created or written
- * before another generation took over (only this device ever knew of it). The marker is an empty file ([StaleCloudFiles.markerName]) —
- * `ks-<gen>-retired.json` for a generation nobody pointed at, `ks-<gen>-<new>-retired.json` for one a reset
- * replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
+ * replaced (the pointer now names another), or a generation this device created that no pointer is known to have
+ * named and it is leaving — a first device's that lost the race to point at it, or whose pointer was never created or
+ * written before another generation took over (a pointer write whose response was lost may have named it, but another
+ * device's reset has then replaced it). The marker is an empty file ([StaleCloudFiles.markerName]) —
+ * `ks-<gen>-retired.json` for a generation no pointer is known to have named, `ks-<gen>-<new>-retired.json` for one a
+ * reset replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
  * second write of the same name is merely "already there", and a device that finds one before pointing at its
  * own generation again ([isRetired]) never does — the files go only once the newest marker is 30 days old, by
  * which time it has long been visible. A marker the check does not see — placed just before it but hidden by Google
@@ -225,8 +226,9 @@ internal class StaleGenerationCollector(
 
     /**
      * Marks [generation], which this device created and then lost the pointer write for (a first device's
-     * creation, or a reset's replacement), or is leaving with no pointer ever having named it — so nothing ever
-     * pointed at it. Recorded in
+     * creation, or a reset's replacement), or is leaving with no pointer known to have named it (`ks_pointer_rev`
+     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it).
+     * Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
      * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always
      * the one this device has just been in, so it is never forgotten here: a failed marker is retried by the next
@@ -247,8 +249,10 @@ internal class StaleGenerationCollector(
      * first sync after this device joins another generation — normally the next attempt. One the pointer names
      * (Google Drive's duplicate pointer, say) stays recorded, so the same attempt's listing knows it is retired
      * ([isRecordedLost]) and repairs it even when the marker just placed is not listed yet; the sync after the repair
-     * reads a pointer naming the replacement and forgets it. No winner needs checking: nothing ever pointed at such a
-     * generation before this device lost it. An entry that is not a generation id is dropped.
+     * reads a pointer naming the replacement and forgets it. No winner needs checking: unlike a reset's `<old>|<new>`
+     * pair, which waits until its pointer write is known to have won, the marker retires a generation this device has
+     * lost or is leaving whatever any pointer write's outcome, and one a pointer still names is repaired. An entry
+     * that is not a generation id is dropped.
      */
     suspend fun recoverRetireLost(cloud: CloudStorage, pointerGeneration: String?) {
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull() ?: return

@@ -997,7 +997,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
     /**
      * A generation a pointer named (a created it, so `ks_pointer_rev` is known) and b's reset replaced: a joins the new
-     * one with only the reset's marker, never the fixed form for a generation nobody pointed at.
+     * one with only the reset's marker, never the fixed form for a generation no pointer is known to have named.
      */
     @Test
     fun aGenerationAPointerNamedGetsNoFixedMarkerWhenLeft() = runTest {

@@ -552,8 +552,10 @@ promise that nothing is deleted.
     left the generation (it is no longer `ks_generation` — normally from the sync after the next attempt joins another
     generation) **and** the pointer it read does not name it — while the pointer names it (Google Drive's duplicate
     pointer, say), the record is what makes that attempt repair it even when the marker just placed is not listed yet,
-    and the sync after the repair, reading a pointer that names the replacement, removes it; a marker that failed is tried again by every sync's step 1 (no winner needs checking — nothing ever
-    pointed at it). While the generation is listed there this device never points at it again, even when a pointer
+    and the sync after the repair, reading a pointer that names the replacement, removes it; a marker that failed is tried again by every sync's step 1 (no winner needs
+    checking: unlike a reset's marker, which waits until its pointer write is known to have won, this one retires a
+    generation this device has lost or is leaving whatever any pointer write's outcome, and a pointer still naming it is
+    repaired as above). While the generation is listed there this device never points at it again, even when a pointer
     hidden by Google Drive's listing lag and a marker that is missing — or placed, but not listed yet — would otherwise
     let it. A disconnect drops the record, which only leaves the generation unmarked.
 - **Never pointed at again.** In step 1's `Pointer.Absent` case, before a device points at its own generation again
