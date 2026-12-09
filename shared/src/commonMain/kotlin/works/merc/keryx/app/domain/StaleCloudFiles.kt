@@ -87,8 +87,12 @@ object StaleCloudFiles {
 
     /**
      * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named
-     * by the pointer whose revision this sync holds, [pointerRev]: sorted, without duplicates (Drive can list a
-     * name twice), and at most [limit] of them — the rest are left to later syncs. A name listed more than once goes
+     * by the pointer whose revision this sync holds, [pointerRev]: without duplicates (Drive can list a name twice),
+     * in sorted order starting at the first name after [after] — the name the previous sync last tried to delete
+     * ([works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER]), `null` for the start — and wrapping around to
+     * the start, and at most [limit] of them; the rest are left to later syncs, each going on from where the last
+     * stopped, so names at the start of the order whose delete keeps failing never starve the ones after them.
+     * [after] need not be among the names: it only says where to start. A name listed more than once goes
      * only when every one of its entries would: on Google Drive the entries can be different files, and
      * [StaleGenerationCollector.collect]'s delete by path removes every file of that name.
      *
@@ -106,6 +110,7 @@ object StaleCloudFiles {
         currentGeneration: String,
         pointerRev: String?,
         limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
+        after: String? = null,
     ): List<String> {
         if (hasDuplicatePointer(entries)) return emptyList()
         val generationsMayGo = pointerSettled(entries, pointerRev)
@@ -135,11 +140,12 @@ object StaleCloudFiles {
         // A name goes only when every entry listed under it does: Google Drive can hold two files of one name, and
         // deleting by path removes them all, so a young archive sharing an old one's name must keep both. (A transport
         // file's verdict depends on its name alone, so this changes nothing for one.)
-        return entries.groupBy { it.name }
+        val doomed = entries.groupBy { it.name }
             .filterValues { sameName -> sameName.all(::goes) }
             .keys
             .sorted()
-            .take(limit)
+        val start = if (after == null) 0 else doomed.indexOfFirst { it > after }.coerceAtLeast(0)
+        return (doomed.drop(start) + doomed.take(start)).take(limit)
     }
 
     /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */

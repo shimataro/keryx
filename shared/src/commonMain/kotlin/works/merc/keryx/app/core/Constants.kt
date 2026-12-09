@@ -209,8 +209,9 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
- * The most files of retired generations and archives one sync deletes; the rest go in later syncs, so
- * a large backlog never holds the sync's mutex for long.
+ * The most files of retired generations and archives one sync deletes; the rest go in later syncs, each taking up
+ * where the last one left off ([SYNC_STATE_KS_STALE_DELETE_AFTER]), so a large backlog never holds the sync's mutex
+ * for long and files whose delete keeps failing never starve the ones after them.
  */
 const val KS_STALE_DELETE_MAX_PER_SYNC = 50
 
@@ -391,6 +392,15 @@ const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
  * clears it on a disconnect, which only leaves those generations unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
+
+/**
+ * The name of the stale cloud file a sync last tried to delete, successfully or not: the next sync's deletions start
+ * at the first name that sorts after it and wrap around to the start, so with more files to delete than
+ * [KS_STALE_DELETE_MAX_PER_SYNC] the ones at the start of the order — deletes that keep failing, say — never keep
+ * the rest from their turn (see `domain/StaleCloudFiles.deletable`). A name no longer among the files to delete still
+ * orders the rest. Its `ks_` prefix clears it on a disconnect, which only restarts the order — never deletes anything.
+ */
+const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
 
 /**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search

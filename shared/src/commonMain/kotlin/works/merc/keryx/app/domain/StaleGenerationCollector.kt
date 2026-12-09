@@ -9,6 +9,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
+import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -281,7 +282,9 @@ internal class StaleGenerationCollector(
      * Deletes [doomed] ([StaleCloudFiles.deletable] of this sync's listing). Runs only at the end of a
      * sync that got past folding, and like folding only while [compactionAllowed]. The pointer is read
      * again first: if it is no longer [pointerRev], the revision this sync worked with, nothing is
-     * deleted this time. Best effort: a failure is logged, and a later sync tries again.
+     * deleted this time. Best effort: a failure is logged, and a later sync tries again. Each name tried, deleted or
+     * not, is recorded in [SYNC_STATE_KS_STALE_DELETE_AFTER], so the next sync's [StaleCloudFiles.deletable] goes on
+     * after it and comes back to a failed one only once it has gone round the rest.
      *
      * The re-read does not cover a pointer rewritten during the deletions: no provider offers a delete conditional
      * on another file's revision. This build never points again at a generation whose marker is 30 days old (it
@@ -308,6 +311,7 @@ internal class StaleGenerationCollector(
                 is Result.Ok -> Log.info(TAG, "Stale files: deleted $name")
                 is Result.Err -> Log.warn(TAG, "Stale files: deleting $name failed: ${r.exception.message}")
             }
+            db.sync_stateQueries.upsert(SYNC_STATE_KS_STALE_DELETE_AFTER, name)
         }
     }
 

@@ -36,6 +36,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -837,7 +838,12 @@ internal class DeltaSync(
             Listing(
                 deltas = deltas,
                 bases = bases,
-                doomed = StaleCloudFiles.deletable(entries, generation, state(SYNC_STATE_KS_POINTER_REV)),
+                doomed = StaleCloudFiles.deletable(
+                    entries,
+                    generation,
+                    state(SYNC_STATE_KS_POINTER_REV),
+                    after = state(SYNC_STATE_KS_STALE_DELETE_AFTER),
+                ),
                 currentRetired = StaleCloudFiles.isRetiredIn(entries, generation) || stale.isRecordedLost(generation),
             ),
         )

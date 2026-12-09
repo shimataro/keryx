@@ -252,7 +252,8 @@ self-repair's, generation to be marked retired once its pointer write is known t
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
 generations this device created and lost the pointer write for, whose marker is still to be placed — same section),
-`ks_legacy_stub_rev`, `sync_index_pending` (present
+`ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
+"When"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -612,7 +613,9 @@ promise that nothing is deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
   it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
-  go in one sync; the rest go in the next. That re-read does not cover a pointer rewritten during the deletions that
+  go in one sync, in name order; the next sync goes on from the first name after the one last tried (deleted or not,
+  `ks_stale_delete_after`) and wraps around to the start, so a delete that keeps failing is retried only once the rest
+  have had their turn and never holds back the files after it. That re-read does not cover a pointer rewritten during the deletions that
   follow it: no provider offers a delete conditional on another file's revision. This build never points again at a
   generation whose marker is 30 days old — a device makes its own generation current again only with no pointer in
   place, and a marker that old is long visible to the check ("Never pointed at again") — so only an earlier build, or a

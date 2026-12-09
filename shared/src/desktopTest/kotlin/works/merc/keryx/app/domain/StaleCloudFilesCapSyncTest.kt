@@ -5,9 +5,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.map
 
 /**
@@ -73,6 +75,46 @@ internal class StaleCloudFilesCapSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertEquals(files.sorted(), staleDeletes)
         assertTrue(cloud.names().none { it in files })
+    }
+
+    /** A cloud on which deleting any of [failing] always fails, as a file the provider keeps refusing to remove. */
+    private class FailingDeleteCloud(val inner: FakeCloudStorage, val failing: Set<String>) :
+        works.merc.keryx.app.data.cloud.CloudStorage by inner {
+        override suspend fun delete(path: String): Result<Unit> =
+            if (path.substringAfterLast('/') in failing) {
+                inner.deleteCount++
+                Result.Err(CloudStorageException("HTTP 500: delete refused"))
+            } else {
+                inner.delete(path)
+            }
+    }
+
+    @Test
+    fun deletesThatKeepFailingAtTheStartOfTheOrderDoNotStarveTheRest() = runTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val retired = ids()
+        val files = (1..KS_STALE_DELETE_MAX_PER_SYNC + 10).map { cloud.plantNamed(retired, createdAt = now) }.sorted()
+        val failing = files.take(KS_STALE_DELETE_MAX_PER_SYNC).toSet()
+        val a = SyncDevice("a", FailingDeleteCloud(cloud, failing), clock, backgroundScope, ids).also { d ->
+            d.repo.testHook = { point, name -> if (point == SyncHookPoint.BEFORE_STALE_DELETE) staleDeletes += name }
+            devices += d
+        }
+        a.syncOk()
+        cloud.plantMarker(retired)
+        now += KS_STALE_GENERATION_GRACE_MS
+
+        a.syncOk()
+        assertEquals(files.take(KS_STALE_DELETE_MAX_PER_SYNC), staleDeletes, "the first sync tries the first names, which fail")
+        assertTrue(cloud.names().containsAll(files))
+
+        staleDeletes.clear()
+        a.syncOk()
+        val rest = files.drop(KS_STALE_DELETE_MAX_PER_SYNC)
+        assertEquals(rest, staleDeletes.take(rest.size), "the next sync goes on after the last name tried")
+        assertTrue(cloud.names().none { it in rest }, "the names after the failing ones are deleted")
+        assertEquals(KS_STALE_DELETE_MAX_PER_SYNC, staleDeletes.size, "then wraps around to the failing ones, up to the cap")
+        assertEquals(failing.sorted().take(KS_STALE_DELETE_MAX_PER_SYNC - rest.size), staleDeletes.drop(rest.size))
     }
 
     /** A cloud whose listing carries no server-side age, as when a provider's response has no `Date`. */

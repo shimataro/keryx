@@ -318,7 +318,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     this sync read to be 30 days old (not a millisecond short; kept when the pointer's age is unknown — for any entry
     Drive lists — when it is listed at another revision or not at all, or with no pointer revision held), while an
     archive goes by its own age whatever the pointer — an archive sharing its name with a younger one or one of unknown
-    age kept, two old ones of one name deleted once —, the 50-file cap; `AgeByServerClockTest`
+    age kept, two old ones of one name deleted once —, the 50-file cap, going on after the name the previous sync last
+    tried and wrapping around (before, among, after the names, one no longer among them, none); `AgeByServerClockTest`
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest`, `StaleCloudFilesCapSyncTest` and `RetiredGenerationRepairSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
@@ -365,7 +366,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     same sync; a generation known to be retired only from `ks_retire_lost` repaired; the replaced generation kept until
     exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
     marker removed); and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
-    pending record and repairing again; at most 50 deletions per sync; nothing deleted from a listing that reports no server-side age at all (neither the
+    pending record and repairing again; at most 50 deletions per sync, the next sync going on after the last name tried, so names
+    whose delete keeps failing at the start of the order do not keep the rest from being deleted; nothing deleted from a listing that reports no server-side age at all (neither the
     markers' nor the archives'). Guards and costs carried
     over: nothing deleted when the pointer's revision changes or its re-read fails or finds it gone (forced through
     `metadataHook`) — and after a rewrite, the retired generation waiting 30 days from it —, while folding is not allowed, by a sync deferred for the network before a base download or a

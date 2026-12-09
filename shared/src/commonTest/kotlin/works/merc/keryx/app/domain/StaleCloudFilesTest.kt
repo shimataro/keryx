@@ -345,4 +345,39 @@ class StaleCloudFilesTest {
         val result = deletableSettled(entries(*names.reversed().toTypedArray()) + marker(old), limit = 3)
         assertEquals(names.sorted().take(3), result)
     }
+
+    /** [StaleCloudFiles.deletable] on five settled names of a retired generation, going on after [after]. */
+    private fun deletableAfter(names: List<String>, after: String?, limit: Int = 3): List<String> =
+        StaleCloudFiles.deletable(entries(*names.toTypedArray()) + marker(old) + pointer(), current, pointerRev, limit, after)
+
+    private val fiveNames = (1..5).map { transport(old, TransportFileKind.DELTA, 100, number = it.toLong()) }.sorted()
+
+    @Test
+    fun deletableStartsAtTheStartWithNoNameToGoOnFrom() {
+        assertEquals(fiveNames.take(3), deletableAfter(fiveNames, after = null))
+    }
+
+    @Test
+    fun deletableGoesOnAfterTheNameLastTriedAndWrapsAround() {
+        assertEquals(listOf(fiveNames[2], fiveNames[3], fiveNames[4]), deletableAfter(fiveNames, after = fiveNames[1]), "the middle")
+        assertEquals(listOf(fiveNames[4], fiveNames[0], fiveNames[1]), deletableAfter(fiveNames, after = fiveNames[3]), "wrapping")
+        assertEquals(
+            listOf(fiveNames[4], fiveNames[0], fiveNames[1], fiveNames[2], fiveNames[3]),
+            deletableAfter(fiveNames, after = fiveNames[3], limit = 10),
+            "every name once, under a cap that does not bind",
+        )
+    }
+
+    @Test
+    fun deletableGoesOnFromANameNoLongerAmongThem() {
+        val between = fiveNames[2] + "~" // sorts after fiveNames[2] and before fiveNames[3]
+        assertEquals(listOf(fiveNames[3], fiveNames[4], fiveNames[0]), deletableAfter(fiveNames, after = between), "between two")
+        assertEquals(fiveNames.take(3), deletableAfter(fiveNames, after = ""), "before every name")
+        assertEquals(fiveNames.take(3), deletableAfter(fiveNames, after = "\uFFFF"), "after every name")
+        assertEquals(
+            listOf(fiveNames[3], fiveNames[4], fiveNames[0]),
+            deletableAfter(fiveNames - fiveNames[2], after = fiveNames[2]),
+            "the name tried was deleted",
+        )
+    }
 }
