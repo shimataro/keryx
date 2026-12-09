@@ -251,7 +251,8 @@ time — so it can tell what a base covers without downloading it), `ks_retire_p
 self-repair's, generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
-generations this device created and lost the pointer write for, whose marker is still to be placed — same section),
+generations this device created that no pointer named — it lost the pointer write, or left the generation before any
+pointer named it (`retireOwnGenerationIfNeverPointedAt`) — whose marker is still to be placed — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
@@ -309,7 +310,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
    apply both.
    If the listing shows a retirement marker of the generation the pointer names, or that generation is one this device
-   lost the pointer write for (`ks_retire_lost`), the sync replaces it as a reset does and ends there, before the
+   created and no pointer named (`ks_retire_lost`), the sync replaces it as a reset does and ends there, before the
    receive ("Self-repair" under "Stale Generations and Archives").
 3. **Receive** (see "Receiving").
 4. **Send** (see "Sending").
