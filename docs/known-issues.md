@@ -23,7 +23,7 @@ entry gets its labels when it is added. A resolved entry gets no label: it is de
 | `Must fix before release` | Left as is, it corrupts data, opens a vulnerability or causes a comparably serious failure; to be fixed before the next release |
 | `Should fix before release` | Not serious, but fixing it makes the product noticeably better; to be fixed before the next release |
 | `Fixable with a redesign` | Hard to fix in the current architecture, but a redesign of it would close it |
-| `Not fixable (external)` | Caused by an OS, framework or external API; no redesign on this side closes it for now |
+| `Not fixable (external)` | Caused by an OS, framework or external API: the real fix is upstream, and nothing on this side is planned to close it — a way around the component, where one exists, has been judged not worth its cost |
 | `Re-check on each update` | Its workaround or mitigation is still needed only as long as the OS or library defect is there; re-check on each update |
 | `Expires over time` | Goes away by itself — once older builds stop syncing, or when a planned release removes the mechanism |
 | `Accepted as spec` | Can be treated as specified behavior |
