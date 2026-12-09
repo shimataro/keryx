@@ -1,6 +1,6 @@
 ---
 name: evaluate
-description: Dispatch a GitHub URL to the matching evaluation skill — a PR review comment / review summary goes to evaluate-review, an issue (or issue comment) goes to evaluate-issue — and hand the rest of the work, including the final output, entirely to that skill. Accepts multiple URLs. Invoke with /evaluate <url> [<url> ...].
+description: Dispatch a GitHub URL to the matching evaluation skill — a PR review comment, review summary, or whole pull request goes to evaluate-review, an issue (or issue comment) goes to evaluate-issue — and hand the rest of the work, including the final output, entirely to that skill. Accepts multiple URLs. Invoke with /evaluate <url> [<url> ...].
 ---
 
 # Evaluate
@@ -21,7 +21,7 @@ evaluation, planning, fixes, commits, and the final output — belongs to the di
 If no URL was passed, ask the user for one, then continue at Step 2 with it:
 
 ```text
-Please provide a GitHub PR review or issue URL.
+Please provide a GitHub PR review, pull request, or issue URL.
 Usage: /evaluate <github-url> [<github-url> ...]
 ```
 
@@ -33,7 +33,11 @@ Classify each URL (space-separated) before dispatching anything:
 | --- | --- |
 | `https://github.com/<owner>/<repo>/pull/<number>#discussion_r<id>` | `evaluate-review` |
 | `https://github.com/<owner>/<repo>/pull/<number>#pullrequestreview-<id>` | `evaluate-review` |
+| `https://github.com/<owner>/<repo>/pull/<number>` (no fragment) | `evaluate-review` |
 | `https://github.com/<owner>/<repo>/issues/<number>` (optionally `#issuecomment-<id>`) | `evaluate-issue` |
+
+In the three `pull` patterns, `/pull/<number>` may be followed by `/files` or `/changes` and/or
+a query string; any other fragment does not match.
 
 `owner` `[A-Za-z0-9-]+`, `repo` `[A-Za-z0-9._-]+`, `number` and `id` `[0-9]+`, each in full.
 This is only routing; the dispatched skill performs its own full validation.
@@ -43,7 +47,7 @@ the guidance below, and end:
 
 ```text
 Unsupported URL: <url>
-Please specify a GitHub PR review link (.../pull/<number>#discussion_r<id> or #pullrequestreview-<id>) or an issue link (.../issues/<number>).
+Please specify a GitHub PR review link (.../pull/<number>#discussion_r<id> or #pullrequestreview-<id>), a pull request link (.../pull/<number>), or an issue link (.../issues/<number>).
 ```
 
 ### Step 3 — Dispatch

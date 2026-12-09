@@ -96,7 +96,8 @@ their URLs (`#discussion_r<databaseId>`), looking for an `evaluate-review` outco
 "Outcomes" labels) and a drafted reply for each; an outcome recorded for an earlier comment has
 already been answered and is ignored. `evaluate-review` turns one `#discussion_r…` comment into
 exactly one item per run, but the same comment can be evaluated in more than one run of the
-session (a re-run after a stop, or once by its own URL and once through its review's URL). Then
+session (a re-run after a stop, or once by its own URL and once through its review's URL or a
+plain PR URL). Then
 only the **most recent** run's outcome and drafted reply for it count; an earlier run's are
 superseded, whatever they were.
 
@@ -125,7 +126,7 @@ Each pending comment's outcome maps as follows:
 
 | Session outcome | Maps to |
 | --- | --- |
-| `Committed <sha>` (ignore any suffix after the SHA) | **Addressed**, if the SHA passes the pushed-and-intact check (below); otherwise excluded with that check's reason |
+| `Committed <sha>` (ignore any suffix after the SHA, except ` (relies on …)`, `evaluate-review`'s Outcomes) | **Addressed**, if it and every relies-on SHA pass the pushed-and-intact check (below); otherwise excluded with the failing check's reason |
 | `No action needed` | **No action needed** with the item's recorded reason, if it passes the no-action recheck (below); otherwise **re-judged** from the code (below) |
 | Any other outcome (`Verification failed`, `Plan rejected`, `Not processed`, …) | Excluded, with that outcome as the reason |
 
@@ -201,7 +202,12 @@ the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq 
   "fix changed after the commit". All identical, and every old path still gone → intact.
   Otherwise read the differing files (a restored old path included) at `headRefOid` and keep the
   thread **Addressed** only if the fix is clearly still there; if it is not, or a request fails,
-  exclude it as "fix changed after the commit".
+  exclude it as "fix changed after the commit". For a relies-on SHA (Step 3's mapping), "the fix"
+  is only the shared Changes of the item's **Relies on** entry that this SHA holds, taken from the
+  approved `evaluate-review` plan of the same run as the outcome (as `evaluate-review`'s 8.8 step
+  3 does), so a differing file outside that shared change does not exclude the thread. If that
+  entry is not in the session, or which entry the SHA holds cannot be told, judge the whole commit
+  instead, which errs on the side of not posting.
   `GET commits/<sha>` lists at most 3,000 files even when paginated (GitHub REST docs, "Get a
   commit"). If the listing holds 3,000 files or more, it may be incomplete: exclude the thread as
   "fix too large to verify" rather than judging from a partial list.
@@ -315,8 +321,9 @@ For each approved reply, in order:
    it answers (a thread judged from the code as a whole is one part), so a combined reply mixing
    Addressed and No action needed parts has each part checked by its own kind, not by the
    thread's classification:
-   - an **Addressed** part: re-run the pushed-and-intact check (Step 3) for its commit against
-     the new head; if it fails, the part fails (`Skipped: fix no longer in the PR head`);
+   - an **Addressed** part: re-run the pushed-and-intact check (Step 3) for its commit, and for
+     every relies-on SHA recorded with it (Step 3's mapping), against the new head; if any fails,
+     the part fails (`Skipped: fix no longer in the PR head`);
    - a **No action needed** part (session-carried or judged from the code): compare the files its
      reason rests on (the thread's `path` and every file the reason cites) between the two heads
      by blob SHA, as in Step 3's no-action recheck; any changed, or a request fails, and the part
