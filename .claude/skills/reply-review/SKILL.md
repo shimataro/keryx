@@ -202,7 +202,12 @@ the PR head. Run `gh api repos/<owner>/<repo>/compare/<sha>...<headRefOid> --jq 
   "fix changed after the commit". All identical, and every old path still gone → intact.
   Otherwise read the differing files (a restored old path included) at `headRefOid` and keep the
   thread **Addressed** only if the fix is clearly still there; if it is not, or a request fails,
-  exclude it as "fix changed after the commit".
+  exclude it as "fix changed after the commit". For a relies-on SHA (Step 3's mapping), "the fix"
+  is only the shared Changes of the item's **Relies on** entry that this SHA holds, taken from the
+  approved `evaluate-review` plan of the same run as the outcome (as `evaluate-review`'s 8.8 step
+  3 does), so a differing file outside that shared change does not exclude the thread. If that
+  entry is not in the session, or which entry the SHA holds cannot be told, judge the whole commit
+  instead, which errs on the side of not posting.
   `GET commits/<sha>` lists at most 3,000 files even when paginated (GitHub REST docs, "Get a
   commit"). If the listing holds 3,000 files or more, it may be incomplete: exclude the thread as
   "fix too large to verify" rather than judging from a partial list.
