@@ -1382,12 +1382,12 @@ Play Console listing (`works.merc.keryx`):
    (a precondition failure, not the same thing as the per-track access above), so the very first
    release of the app has to be created by hand.
 
-**Track constants.** `release.yml`'s "Resolve Play track" step picks one of three hardcoded,
-comma-separated lists of Play Developer API track ids from the tag's pre-release label and the
-GitHub Release's pre-release flag (`alpha` is the API's id for Play Console's closed testing and
+**Track constants.** `.github/scripts/play-tracks.sh resolve` picks one of three hardcoded,
+comma-separated lists of Play Developer API track ids (`PLAY_TRACKS_ALPHA` / `_BETA` / `_STABLE`)
+from the tag's pre-release label and the GitHub Release's pre-release flag, and `release.yml`'s
+"Resolve Play track" step calls it (`alpha` is the API's id for Play Console's closed testing and
 `beta` for open testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
-`tracks` input). The rules live in `.github/scripts/play-tracks.sh` (`resolve`), which
-`test-play-tracks.sh` checks against this table:
+`tracks` input). `test-play-tracks.sh` checks it against this table:
 
 | Tag | Pre-release flag | Tracks |
 | --- | --- | --- |

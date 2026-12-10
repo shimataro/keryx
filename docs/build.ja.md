@@ -1372,12 +1372,12 @@ URL を組み立てる。
    することがある（上記のトラック単位のアクセス権限とは別の precondition failure）ため、アプリの
    最初のリリースだけは手動で作成する必要がある。
 
-**トラックの定数。** `release.yml` の「Resolve Play track」ステップは、タグのプレリリースのラベルと
+**トラックの定数。** `.github/scripts/play-tracks.sh resolve` が、タグのプレリリースのラベルと
 GitHub Release のプレリリースのフラグから、固定された 3 つの Play Developer API のトラック ID の
-カンマ区切りリストのうち 1 つを選ぶ（`alpha` は Play Console のクローズドテスト、`beta` は
+カンマ区切りリスト（`PLAY_TRACKS_ALPHA` / `_BETA` / `_STABLE`）のうち 1 つを選び、`release.yml` の
+「Resolve Play track」ステップがそれを呼ぶ（`alpha` は Play Console のクローズドテスト、`beta` は
 オープンテストを指す API 上の ID — `closed` という ID 自体は存在しない。`publish-play.yml` 自身の
-`tracks` 入力参照）。規則の実体は `.github/scripts/play-tracks.sh`（`resolve`）にあり、
-`test-play-tracks.sh` がこの表どおりかを確かめる:
+`tracks` 入力参照）。`test-play-tracks.sh` がこの表どおりかを確かめる:
 
 | タグ | プレリリースのフラグ | トラック |
 | --- | --- | --- |
