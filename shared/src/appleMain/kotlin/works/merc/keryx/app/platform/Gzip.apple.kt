@@ -17,10 +17,12 @@ import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import platform.zlib.MAX_WBITS
 import platform.zlib.Z_BUF_ERROR
+import platform.zlib.Z_DATA_ERROR
 import platform.zlib.Z_DEFAULT_COMPRESSION
 import platform.zlib.Z_DEFAULT_STRATEGY
 import platform.zlib.Z_DEFLATED
 import platform.zlib.Z_FINISH
+import platform.zlib.Z_NEED_DICT
 import platform.zlib.Z_NO_FLUSH
 import platform.zlib.Z_OK
 import platform.zlib.Z_STREAM_END
@@ -86,8 +88,10 @@ actual object Gzip {
     }
 
     /**
-     * Inflates [sourcePath] into [destPath], refusing (with an [IOException]) once the output would
-     * exceed [maxBytes] — a decompression-bomb guard — or when the input is corrupt or truncated.
+     * Inflates [sourcePath] into [destPath], refusing with a [GzipFormatException] once the output
+     * would exceed [maxBytes] — a decompression-bomb guard — or when the input is corrupt
+     * (`Z_DATA_ERROR`, `Z_NEED_DICT`) or truncated. Any other failure (zlib's own, such as
+     * `Z_MEM_ERROR`, or the files' I/O) is a plain [IOException].
      */
     actual fun decompressFile(sourcePath: String, destPath: String, maxBytes: Long) {
         SystemFileSystem.source(Path(sourcePath)).buffered().use { input ->
@@ -113,7 +117,7 @@ actual object Gzip {
             var ended = false
             while (!ended) {
                 val read = input.readAtMostTo(inBuf, 0, inBuf.size)
-                if (read <= 0) throw IOException("Unexpected end of gzip input")
+                if (read <= 0) throw GzipFormatException("Unexpected end of gzip input")
                 inBuf.usePinned { inPin ->
                     stream.next_in = inPin.addressOf(0).reinterpret()
                     stream.avail_in = read.convert()
@@ -125,12 +129,13 @@ actual object Gzip {
                             when (rc) {
                                 Z_STREAM_END -> ended = true
                                 Z_OK, Z_BUF_ERROR -> Unit
-                                else -> throw IOException("Corrupt gzip data ($rc)")
+                                Z_DATA_ERROR, Z_NEED_DICT -> throw GzipFormatException("Corrupt gzip data ($rc)")
+                                else -> throw IOException("Inflating failed ($rc)")
                             }
                             outBuf.size - stream.avail_out.toInt()
                         }
                         total += produced
-                        if (total > maxBytes) throw IOException("Decompressed output exceeds the $maxBytes-byte limit")
+                        if (total > maxBytes) throw GzipFormatException("Decompressed output exceeds the $maxBytes-byte limit")
                         output.writeBytes(outBuf, produced)
                     } while (!ended && stream.avail_out.toInt() == 0)
                 }

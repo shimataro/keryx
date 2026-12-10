@@ -55,6 +55,7 @@ import works.merc.keryx.app.platform.DatabaseMerger
 import works.merc.keryx.app.platform.DeltaExporter
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.Gzip
+import works.merc.keryx.app.platform.GzipFormatException
 import works.merc.keryx.app.platform.TransportFiles
 import works.merc.keryx.app.platform.TransportValidation
 import works.merc.keryx.app.platform.ValidationTarget
@@ -1511,18 +1512,22 @@ internal class DeltaSync(
         return null
     }
 
-    /** Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. */
-    private fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String = try {
-        Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
-        when {
+    /**
+     * Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. Only a
+     * [GzipFormatException] — the file itself at fault — is such a failure; anything else, such as
+     * [plain] not being writable, is a local failure and is thrown.
+     */
+    private fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
+        try {
+            Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
+        } catch (e: GzipFormatException) {
+            return "not a valid gzip file (${e.message})"
+        }
+        return when {
             !looksLikeSqliteFile(plain) -> "not a SQLite file"
             ContentDigest.sha256File(plain)?.lowercase()?.startsWith(name.hash12) != true -> "hash mismatch"
             else -> ""
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        "not a valid gzip file (${e.message})"
     }
 
     private suspend fun downloadAndValidateUnchecked(
@@ -1555,7 +1560,17 @@ internal class DeltaSync(
             val cached = cachedPath(name)
             SystemFileSystem.atomicMove(Path(part), Path(cached))
             setPhase(SyncPhase.MERGING)
-            problem = unpackAndCheck(cached, plain, name)
+            problem = try {
+                unpackAndCheck(cached, plain, name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A local failure (unpacking into [plain] failed — a full disk, say) is not the cloud file's fault: a
+                // transient failure, as a local write failure during the download itself is. The download is a valid
+                // gzip file, so it stays cached for the next sync.
+                Log.error(TAG, "Sync: unpacking $name failed locally: ${e.message}")
+                return Fetched.Failed(Result.Err(CloudStorageException("Unpacking a downloaded file failed: ${e.message}")))
+            }
             if (problem.isEmpty()) {
                 val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))
                 if (verdict != TransportValidation.Valid) evictCached(name)
