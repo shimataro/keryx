@@ -402,7 +402,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     one name, the loser's own new generation marked as lost and no pending record left; an automatic sync on a metered network stopping before the replacement with the cloud and the
     device's generation untouched, replacing once unrestricted; and a pointer the name lookup misses once (a queued
     `metadata` answer, Google Drive's lag) read through its known revision (`metadataListed`) — no replacement, the sync
-    receiving as usual — or, rewritten meanwhile by another device's reset, read and joined.
+    receiving as usual — or, rewritten meanwhile by another device's reset, read and joined; and that check failing
+    (`queueMetadataListed`) failing the sync with nothing uploaded and the generation unchanged.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding

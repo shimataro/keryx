@@ -110,7 +110,7 @@ internal class FakeCloudStorage : CloudStorage {
     fun queueDelete(r: Result<Unit>) = deleteQueue.addLast(r)
 
     fun clearQueues() {
-        metadataQueue.clear(); downloadQueue.clear(); createQueue.clear(); uploadQueue.clear(); listQueue.clear(); deleteQueue.clear()
+        metadataQueue.clear(); metadataListedQueue.clear(); downloadQueue.clear(); createQueue.clear(); uploadQueue.clear(); listQueue.clear(); deleteQueue.clear()
     }
 
     private fun base(path: String) = path.substringAfterLast('/')
@@ -138,12 +138,19 @@ internal class FakeCloudStorage : CloudStorage {
 
     var metadataListedCount = 0
 
+    private val metadataListedQueue = ArrayDeque<Result<CloudFileMeta?>>()
+
+    /** A one-shot result for the next [metadataListed] (a failed lookup by id, say). */
+    fun queueMetadataListed(r: Result<CloudFileMeta?>) = metadataListedQueue.addLast(r)
+
     /**
      * The file itself, as a provider addressing it by what the entry's rev carries answers (Google Drive by id): never
-     * from [queueMetadata]'s queue, which stands for the name lookup's listing lag, and never hooked by [metadataHook].
+     * from [queueMetadata]'s queue, which stands for the name lookup's listing lag, and never hooked by [metadataHook];
+     * [queueMetadataListed] forces its own answers.
      */
     override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
         metadataListedCount++
+        metadataListedQueue.removeFirstOrNull()?.let { return it }
         return Result.Ok(files[entry.name]?.let { CloudFileMeta(it.rev) })
     }
 

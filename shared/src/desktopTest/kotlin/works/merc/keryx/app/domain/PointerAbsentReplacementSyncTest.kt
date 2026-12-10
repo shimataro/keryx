@@ -367,6 +367,34 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     }
 
     /**
+     * The name lookup misses the pointer and confirming its absence through the known revision fails too: the sync
+     * fails with that error rather than taking the pointer as absent, so nothing is replaced — no base uploaded, no
+     * marker, a still in g1 — and the next sync, finding the pointer, goes on as usual.
+     */
+    @Test
+    fun aFailedAbsenceCheckReplacesNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        hidePointerFromTheNextNameLookup(cloud)
+        cloud.queueMetadataListed(Result.Err(CloudStorageException("simulated lookup failure")))
+
+        now += 60_000
+        val writtenBefore = cloud.written.size
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "the failed check is the sync's error")
+        assertEquals(writtenBefore, cloud.written.size, "nothing uploaded: ${cloud.written.drop(writtenBefore)}")
+        assertEquals(g1, generationOf(cloud), "the pointer is untouched")
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertTrue(markersIn(cloud).isEmpty())
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g1, generationOf(cloud))
+        assertEquals(g1, a.generation())
+    }
+
+    /**
      * The same lag hiding a pointer that another device's reset has since rewritten: read through the revision a
      * knew, the pointer names the reset's generation, which a joins.
      */
