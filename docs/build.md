@@ -1397,6 +1397,17 @@ newer build superseding an older release still in review is the intended outcome
 calls the API directly with `curl`/`jq`/`openssl` (signing the service account's OAuth JWT itself) rather than through a third-party action; it validates each track id
 before making any request.
 
+The script never moves a track back to an older build. Before assigning anything, it reads every
+track inside the same edit (`edits.tracks.list`) and skips — with a warning — each listed track
+that already holds this `versionCode` or a higher one, in any release status; if every listed
+track is skipped, the publish fails. An older build can otherwise arrive after a newer one: two
+release runs finishing in the other order, a `publish-play.yml` retry of an older tag, or a stable
+hotfix (say `v0.31.1`) cut after a newer pre-release (`v0.32.0-beta.1`) already went to the
+testing tracks they share. Reading inside the edit makes the check race-free: committing any other
+edit for the app, or opening a new one as the same service account, invalidates this edit, so its
+commit fails rather than acting on what it read (the Play Developer API's "Concurrency
+considerations").
+
 **`publish-play.yml`** is a manual `workflow_dispatch` escape hatch for the same publish, given a
 `tag` (an existing GitHub Release) and `tracks` to target (comma-separated, default `internal,alpha`)
 — useful for publishing to a different set of tracks than the constants above, or for retrying a

@@ -5,6 +5,8 @@
 # several tracks has to upload it once and then reference that versionCode from every track's
 # release, all inside the same edit. The edit is committed only after every step succeeded; on
 # any failure it is deleted instead, so a track is never left published without the others.
+# A track that already holds this versionCode or a newer one is skipped rather than moved back to
+# an older build; if every requested track is skipped, the publish fails.
 #
 # Shared by release.yml's publish-play job and publish-play.yml. See docs/build.md's
 # "Publishing to Google Play".
@@ -115,7 +117,29 @@ version_code=$(api POST "$UPLOAD_API/$PACKAGE_NAME/edits/$edit_id/bundles?upload
   --data-binary "@$AAB_PATH" | jq -er .versionCode)
 echo "Uploaded bundle as versionCode $version_code."
 
+# Never move a track back to an older build: a release run for an older tag can reach this point
+# after a newer one (parallel runs, a publish-play.yml retry, or a stable hotfix cut after a newer
+# pre-release already went to the shared testing tracks). Any track already holding this
+# versionCode or a higher one — in any release status — is left as it is. Reading the tracks inside
+# this same edit makes the check race-free: committing any other edit for the app, or opening a
+# new one as this service account, invalidates this edit, so its commit below fails instead of
+# acting on what it read here (Play Developer API "Concurrency considerations").
+current_tracks=$(api GET "$API/$PACKAGE_NAME/edits/$edit_id/tracks")
+assigned_tracks=()
 for track in "${tracks[@]}"; do
+  highest=$(jq -r --arg track "$track" \
+    '[.tracks[]? | select(.track == $track) | .releases[]? | .versionCodes[]? | tonumber] | max // 0' \
+    <<< "$current_tracks")
+  if [ "$highest" -ge "$version_code" ]; then
+    echo "::warning::Track '$track' already holds versionCode $highest (>= $version_code); leaving it unchanged."
+  else
+    assigned_tracks+=("$track")
+  fi
+done
+[ "${#assigned_tracks[@]}" -gt 0 ] ||
+  fail "Every requested track already holds versionCode $version_code or a newer one; nothing to publish."
+
+for track in "${assigned_tracks[@]}"; do
   body=$(jq -cn --arg track "$track" --arg versionCode "$version_code" --argjson notes "$release_notes" \
     '{track: $track, releases: [{versionCodes: [$versionCode], status: "completed"}
       + (if ($notes | length) > 0 then {releaseNotes: $notes} else {} end)]}')
@@ -130,4 +154,4 @@ done
 # release.yml's automatic publish until the older review finished.
 api POST "$API/$PACKAGE_NAME/edits/$edit_id:commit?changesInReviewBehavior=CANCEL_IN_REVIEW_AND_SUBMIT" > /dev/null
 edit_id=""
-echo "Committed: versionCode $version_code published to ${tracks[*]}."
+echo "Committed: versionCode $version_code published to ${assigned_tracks[*]}."

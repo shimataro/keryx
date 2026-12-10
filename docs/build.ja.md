@@ -1387,6 +1387,16 @@ Play Developer API の edit を 1 つだけ開き、AAB を 1 回アップロー
 スクリプトは third-party action を使わず `curl`/`jq`/`openssl` で API を直接呼び（サービスアカウントの OAuth JWT も自前で署名する）、リクエストを送る前に各トラック ID を
 検証する。
 
+スクリプトはトラックを古いビルドに戻さない。何かを割り当てる前に、同じ edit の中で全トラックを
+読み（`edits.tracks.list`）、この `versionCode` かそれより大きいものを既に持つトラックは、
+リリースの状態を問わず警告を出してスキップする。指定された全トラックがスキップになった場合、
+公開は失敗する。そうしないと、古いビルドが新しいビルドの後から届くことがある — 2 つのリリースの
+実行が逆の順に終わる場合、古いタグで `publish-play.yml` を再実行した場合、あるいは新しいプレリリース
+（`v0.32.0-beta.1`）が共通のテストトラックに出た後に安定版の修正版（例えば `v0.31.1`）を切った場合で
+ある。edit の中で読むので、このチェックに競合はない。そのアプリの別の edit が commit されるか、
+同じサービスアカウントで新しい edit が開かれると、この edit は無効になり、読んだ内容に基づいて
+動く代わりに commit が失敗する（Play Developer API の「Concurrency considerations」）。
+
 **`publish-play.yml`** は同じ公開処理を手動 `workflow_dispatch` で実行できる逃げ道で、既存の
 GitHub Release の `tag` と公開先の `tracks`（カンマ区切り、既定値 `internal,alpha`）を指定する —
 上記の定数とは別のトラックの組み合わせへ公開したい場合や、GitHub Release を切り直さずに（切り直すと
