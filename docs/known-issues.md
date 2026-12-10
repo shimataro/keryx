@@ -658,6 +658,13 @@ the content, so two files with one name are the same file.
     harmless here, since neither pointer names the retired generation. A device reading either pointer syncs into a
     generation that is not retired. Should a pointer still name a retired generation (an earlier build), a device of
     this build that lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").
+  - A pointer creation is made under a reserved file id (`ks_pointer_pending`, step 1 of "Sync Flow" in
+    [sync-architecture.md](sync-architecture.md)), so one that landed with its response lost is still found by that id
+    while the listing misses it. Two creations at nearly the same time defeat that: the race resolution keeps the file
+    with the lower id and deletes the other, so a device whose create's outcome it never learned (the response lost, or
+    the check after the create failing) and whose file was the one deleted finds a 404 by its id and, while the listing
+    still misses the winner's pointer, takes the pointer as absent — as it did before the reservation, and the case above
+    follows. The reservation does not make this worse.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's

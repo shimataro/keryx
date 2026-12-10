@@ -110,7 +110,7 @@ class DropboxStorage(
      * @param sourcePath The path to the file to upload.
      * @return A successful result when the file is created, or an error result for failures including an existing file conflict.
      */
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> = withToken { token ->
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = withToken { token ->
         // WriteMode "add" is create-only: if the file already exists Dropbox returns 409
         // (with autorename=false it does not silently create a copy), which we surface as a
         // conflict so the caller falls back to the merge path instead of overwriting.

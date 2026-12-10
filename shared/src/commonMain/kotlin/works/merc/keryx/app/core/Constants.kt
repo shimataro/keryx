@@ -361,6 +361,14 @@ const val SYNC_STATE_KS_ATTEMPT = "ks_attempt"
 /** The pointer revision whose generation equals [SYNC_STATE_KS_GENERATION]. */
 const val SYNC_STATE_KS_POINTER_REV = "ks_pointer_rev"
 
+/**
+ * The reservation (`CloudStorage.reserveCreate`) a create-only pointer write is made under, recorded before the write
+ * and kept until its outcome is known: so a write that reached the cloud with its response lost is still found by it
+ * when a name lookup misses the pointer. Unlike [SYNC_STATE_KS_POINTER_REV], it says nothing about the pointer having
+ * named this device's generation.
+ */
+const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
+
 /** When this device last completed a receive (Unix millis, its own clock). */
 const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 

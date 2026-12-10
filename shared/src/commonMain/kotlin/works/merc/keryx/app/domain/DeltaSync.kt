@@ -34,6 +34,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
@@ -43,6 +44,7 @@ import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.looksLikeSqliteFile
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.local.FtsManager
@@ -644,7 +646,7 @@ internal class DeltaSync(
         val written = writePointer(cloud, generation, expectedRev = expectedRev, createOnly = expectedRev == null)
         return when (written) {
             is Result.Ok -> {
-                setState(SYNC_STATE_KS_POINTER_REV, written.value)
+                recordPointerRev(written.value)
                 if (replaced != null) stale.completeRetirePending(cloud, replaced, generation)
                 Result.Ok(Replaced.Won)
             }
@@ -698,8 +700,10 @@ internal class DeltaSync(
      * (`ks_pointer_rev`): Google Drive answers it through an eventually consistent name lookup, which can miss a
      * pointer for a while after it was written, and a pointer that looks absent now makes this device replace its own
      * generation ([syncAttempt]). [CloudStorage.metadataListed] then asks the file that revision addresses (Drive: by
-     * its id); only if that is gone too is the pointer absent. Found that way, the pointer is read through the same
-     * entry ([CloudStorage.downloadListed]), since a download by name would miss it the same way. A pointer rewritten
+     * its id); only if that is gone too is the pointer absent. With no revision known, the same is asked through the
+     * reservation of a pointer creation of this device's whose outcome is unknown (`ks_pointer_pending`,
+     * [writePointer]). Found that way, the pointer is read through the same entry ([CloudStorage.downloadListed]),
+     * since a download by name would miss it the same way. A pointer rewritten
      * between the two can be reported under the confirmed revision rather than the downloaded one; that revision is
      * then only out of date, so a revision-checked write against it conflicts and the next sync downloads it again.
      */
@@ -709,7 +713,7 @@ internal class DeltaSync(
         val own = ownGeneration()
         if (own != null && location.rev == known) return Result.Ok(Pointer.Present(own, location.rev))
         val downloaded = downloadPointer(cloud, location.listed).valueOrElse { return it }
-        if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
+        if (downloaded.generation == own) recordPointerRev(downloaded.rev)
         return Result.Ok(downloaded)
     }
 
@@ -719,7 +723,10 @@ internal class DeltaSync(
     /**
      * The pointer's location for [readPointer]: found by name, or — when the name lookup finds nothing while this
      * device knows a revision of it ([known]) — through that revision ([CloudStorage.metadataListed]), to be read
-     * through the same entry. `null` when it is absent both ways, or by name with no revision known.
+     * through the same entry. With no revision known, a creation whose outcome this device does not know
+     * (`ks_pointer_pending`, see [writePointer]) is confirmed the same way through its reservation: its response lost,
+     * it may have created the pointer the name lookup has yet to show, which another device may already have joined.
+     * `null` when it is absent both ways, or by name with neither known.
      */
     private suspend fun locatePointer(cloud: CloudStorage, known: String?): Result<PointerLocation?> {
         val meta = cloud.metadata(SYNC_POINTER_PATH).valueOrElse {
@@ -727,8 +734,8 @@ internal class DeltaSync(
             return it
         }
         if (meta != null) return Result.Ok(PointerLocation(meta.rev, listed = null))
-        if (known == null) return Result.Ok(null)
-        val confirmed = cloud.metadataListed(pointerEntry(known)).valueOrElse {
+        val unconfirmed = known ?: state(SYNC_STATE_KS_POINTER_PENDING) ?: return Result.Ok(null)
+        val confirmed = cloud.metadataListed(pointerEntry(unconfirmed)).valueOrElse {
             Log.error(TAG, "Sync: confirming the pointer's absence failed: ${it.exception.message}")
             return it
         } ?: return Result.Ok(null)
@@ -789,7 +796,7 @@ internal class DeltaSync(
         setPhase(SyncPhase.UPLOADING)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_CREATE, SYNC_POINTER_PATH)
         val rev = writePointer(cloud, generation, expectedRev = null, createOnly = true, created = true).valueOrElse { return it }
-        setState(SYNC_STATE_KS_POINTER_REV, rev)
+        recordPointerRev(rev)
         testHook?.invoke(SyncHookPoint.AFTER_POINTER_CREATE, SYNC_POINTER_PATH)
         return Result.Ok(Unit)
     }
@@ -798,6 +805,14 @@ internal class DeltaSync(
      * Writes the pointer for [generation]: created when [createOnly], else replaced checked against [expectedRev].
      * [created] marks a pointer created where none was in place ([createPointer]); a reset's or self-repair's
      * ([replaceGeneration]) never carries it, even when its write creates the file.
+     *
+     * A creation is made under a reservation ([CloudStorage.reserveCreate]) recorded first in `ks_pointer_pending`, so
+     * that should it reach the cloud with its response lost, the next [readPointer] still finds the pointer by it when
+     * the name lookup misses it ([locatePointer]) — rather than taking it as absent and leaving the generation it
+     * names. The record stays until the outcome is known: the caller recording `ks_pointer_rev` on success
+     * ([recordPointerRev]) clears it, and so does a conflict (another device's pointer is in place, which the name
+     * lookup finds); any other failure keeps it, since the creation may have landed. A failed reservation fails the
+     * write before anything is created: creating without one would bring the hole back.
      */
     private suspend fun writePointer(
         cloud: CloudStorage,
@@ -809,13 +824,39 @@ internal class DeltaSync(
         val path = FileIO.join(tempDir, "ks-pointer-out.json")
         try {
             FileIO.writeText(path, SyncPointer.encode(generation, created))
-            val written = if (createOnly) cloud.create(SYNC_POINTER_PATH, path) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
+            val written = if (createOnly) createPointerFile(cloud, path) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
             return when (written) {
                 is Result.Ok -> Result.Ok(written.value.rev)
                 is Result.Err -> written
             }
         } finally {
             FileIO.delete(path)
+        }
+    }
+
+    /**
+     * [writePointer]'s creation of the pointer from the local file [source], under a reservation recorded in
+     * `ks_pointer_pending` when the storage makes one. A conflict clears the record; any other failure keeps it.
+     */
+    private suspend fun createPointerFile(cloud: CloudStorage, source: String): Result<CloudFileMeta> {
+        val reserved = cloud.reserveCreate(SYNC_POINTER_PATH).valueOrElse {
+            Log.error(TAG, "Sync: reserving the pointer's creation failed: ${it.exception.message}")
+            return it
+        }
+        if (reserved != null) setState(SYNC_STATE_KS_POINTER_PENDING, reserved)
+        val created = cloud.create(SYNC_POINTER_PATH, source, reserved)
+        if (created is Result.Err && created.exception is SyncConflictException) deleteState(SYNC_STATE_KS_POINTER_PENDING)
+        return created
+    }
+
+    /**
+     * Records [rev] as the revision of the pointer naming this device's generation (`ks_pointer_rev`), and drops a
+     * pending creation's reservation (`ks_pointer_pending`) with it: the pointer's whereabouts are known now.
+     */
+    private fun recordPointerRev(rev: String) {
+        db.transaction {
+            setState(SYNC_STATE_KS_POINTER_REV, rev)
+            deleteState(SYNC_STATE_KS_POINTER_PENDING)
         }
     }
 
@@ -834,6 +875,8 @@ internal class DeltaSync(
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")
             if (pointerRev != null) setState(SYNC_STATE_KS_POINTER_REV, pointerRev) else deleteState(SYNC_STATE_KS_POINTER_REV)
+            // A pointer creation made for the generation left behind is of no use to this one.
+            deleteState(SYNC_STATE_KS_POINTER_PENDING)
             deleteState(SYNC_STATE_KS_ATTEMPT)
             deleteState(SYNC_STATE_KS_RECEIVED_AT)
             deleteState(SYNC_STATE_KS_BASES)

@@ -396,8 +396,23 @@ interface CloudStorage {
      * wrong "does not exist" reading can never destroy another device's data.
      *
      * Returns the created file's revision, for the same reason as [upload].
+     *
+     * [reserved], when given, is what [reserveCreate] returned for [path]: the file is created under the identity it
+     * reserved, so [metadataListed] of an entry carrying [reserved] as its `rev` finds the file — or answers `null`
+     * when this create never reached the server — even before its name lookup shows it. Providers whose
+     * [reserveCreate] returns `null` never receive one.
      */
-    suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta>
+    suspend fun create(path: String, sourcePath: String, reserved: String? = null): Result<CloudFileMeta>
+
+    /**
+     * Reserves, ahead of a [create] of [path], the identity the created file will have, so a caller that records it can
+     * later tell whether that create reached the server even if its response was lost: [metadataListed] of an entry
+     * named like [path] whose `rev` is the returned value answers from the file created under it, `null` while no such
+     * file exists. Returns `null` — the default — when [metadata] by name is already consistent (Dropbox, OneDrive,
+     * Nextcloud: a request by path), so no reservation is needed; Google Drive, whose name lookup can miss a file for a
+     * while after its creation, reserves a file id (`files.generateIds`).
+     */
+    suspend fun reserveCreate(path: String): Result<String?> = Result.Ok(null)
 
     /**
      * Deletes [path]. Idempotent: succeeds with [Result.Ok] when the file is already absent.

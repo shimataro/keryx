@@ -145,7 +145,7 @@ class NextcloudStorage(
      * (its `.upload-` name matches no sync file's, so [list] callers ignore it). A 423 from any step is a
      * [SyncConflictException] (see [createStepError]).
      */
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> = withCredentials { credentials ->
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = withCredentials { credentials ->
         val folder = client.request(folderUrl(credentials)) {
             method = MKCOL
             authorize(credentials)

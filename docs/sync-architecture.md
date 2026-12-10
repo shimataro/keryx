@@ -156,6 +156,15 @@ name with a `files.list` query, which its listing lag can leave without a file f
 the file by the id the `rev` carries (`files.get`): gone (404), trashed or renamed is absent, and a `rev` that holds no
 id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking the pointer as absent.
 
+A create-only write whose outcome may have to be found again — the pointer's creation, whose response can be lost after
+the file was created — is made under a reservation (`CloudStorage.reserveCreate`), which the caller records before
+the `create` and passes to it: `metadataListed` of an entry whose `rev` is the reservation then answers from the file
+created under it, or "absent" while none exists. Google Drive reserves a file id with `files.generateIds`
+(`count=1`, `space=appDataFolder`, `type=files`, returned as the `rev` `<id>:0`) and creates the file under it (the
+multipart create's metadata carries `"id"`), so `files.get` of that id is a 404 until the create lands and the file once
+it has, whatever `files.list` shows. Dropbox, OneDrive and Nextcloud reserve nothing (`null`): their `metadata` is
+already a request by path. A failed reservation fails the write before anything is created.
+
 A rate limit (a 429, a 503 with `Retry-After`, or Google Drive's rate-limit 403) is waited out and the operation run
 again inside the storage layer (see "Layer-by-Layer Handling" in [error-design.md](error-design.md)). During a
 receive's parallel delta downloads, a download that waits keeps its slot of `KS_DOWNLOAD_CONCURRENCY`, so while the
@@ -260,7 +269,8 @@ move from the same edges.
 
 `sync_state` keys: `last_synced_at`, `ks_device_id`, `ks_generation`, `ks_last_seq`, `ks_attempt` (the file being
 sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
-revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
+revision whose generation is `ks_generation`), `ks_pointer_pending` (the reservation a create-only pointer write was
+made under, kept from before the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
 time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
@@ -301,7 +311,16 @@ Everything below runs under `SyncRepository`'s `mutex`.
 1. **Read the pointer.** `metadata(keryx-sync.json)`; the file is downloaded only when its revision differs from
    `ks_pointer_rev`. When `metadata` finds no pointer but `ks_pointer_rev` is set, the pointer is looked up through
    that revision (`metadataListed`, "Listing"), since Google Drive's name lookup can miss it for a while after a write;
-   if it is still there, it is read through the same entry and counts as present.
+   if it is still there, it is read through the same entry and counts as present. With no `ks_pointer_rev` but a
+   `ks_pointer_pending`, it is looked up the same way through that reservation: a pointer creation of this device's
+   (a first device's, a replacement's, or a reset's or self-repair's with no pointer in place) is made under a
+   reservation recorded before it ("Listing"), so one that landed with its response lost — which another device may
+   already have joined — is found even while the name lookup misses it, rather than taken as absent and its generation
+   left. A 404 there means the creation never landed, and the pointer is absent. A failed lookup (by revision or by
+   reservation) fails the sync. `ks_pointer_pending` is dropped whenever `ks_pointer_rev` is recorded (the write's own
+   response, or a read of a pointer naming this device's generation), on every join, and when the creation conflicts
+   (another device's pointer is in place, which the name lookup finds); any other failure of the creation keeps it,
+   since the creation may have landed.
    - Neither the pointer nor a full `keryx.db.gz` exists (no file, or the stub) → this is the first device ("Joining") — unless this device
      already has a generation of its own (`ks_generation`: a first device interrupted before creating the pointer, or
      a generation whose pointer was removed from outside the app — whether or not this device has sent into it): it
@@ -638,7 +657,9 @@ promise that nothing is deleted.
     in the cloud or in the device's generation.
   - **Listing lag.** Since an absent pointer now replaces a generation, absence is confirmed through the pointer's
     known revision first (step 1), so Google Drive's name lookup missing the pointer does not set off a replacement.
-    A pointer hidden from a device that has no revision of it (one that never read it) is Google Drive's
+    So is a pointer this device created whose response was lost, through the reservation it was created under
+    (`ks_pointer_pending`, step 1). A pointer hidden from a device that has no revision of it (one that never read it)
+    and did not create it is Google Drive's
     duplicate-pointer case ("What can be lost" under "Google Drive: an upload can overwrite another device's upload
     unnoticed" in [known-issues.md](known-issues.md)), handled as below.
 - **Self-repair.** A pointer can still name a generation that must not be current: through Google Drive's duplicate

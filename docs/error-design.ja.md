@@ -163,7 +163,7 @@ sealed class KeryxException(message: String) : Exception(message) {
     そのまま正しい次の行動になる。
   - **読み取りの一時的な失敗（全プロバイダー共通）**: 接続の途切れやタイムアウト（`IOException`。Ktor のエンジンも
     Apple のエンジンもこれを投げる）、408、500、502、504、`Retry-After` のない 503。`withCloudCredential` は
-    **読み取り**（`download`、`downloadListed`、`metadata`、`list`、`authenticate`）を、1 秒、2 秒（それぞれ最大 0.5 秒の
+    **読み取り**（`download`、`downloadListed`、`metadata`、`metadataListed`、`list`、`authenticate`、そして何も作らない Google Drive の `reserveCreate`）を、1 秒、2 秒（それぞれ最大 0.5 秒の
     ジッター付き）待ってからやり直す。回数は最大 `CLOUD_TRANSIENT_MAX_RETRIES`（2）回で、しかも、失敗した試行とその
     あとの待ち時間の合計が `CLOUD_TRANSIENT_RETRY_BUDGET_MS`（10 秒。接続タイムアウトと同じ）に収まる間だけ。やり直しが
     役に立つのはすぐに起きる失敗だけなので、10 秒の接続タイムアウトや 60 秒のリクエストタイムアウトに達した試行はやり直さない。

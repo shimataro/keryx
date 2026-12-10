@@ -120,7 +120,7 @@ class OneDriveStorage(
      * @param sourcePath The path to the file to upload.
      * @return A successful result when the file is created, or a conflict result when a file already exists.
      */
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> = withToken { token ->
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = withToken { token ->
         // conflictBehavior=fail is Graph's native create-only: an existing file yields 409
         // instead of being overwritten, which we surface as a conflict so the caller falls back
         // to the merge path. encodedParameters keeps the "@"/"." literal (already URL-safe).

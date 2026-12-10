@@ -239,7 +239,9 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 
 `key`(PK), `value`. Known keys: `last_synced_at` (Unix millis), `ks_device_id` (this device's sync identity in the
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
-being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_received_at`
+being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_pointer_pending` (the reservation a create-only pointer
+write was made under, kept until the write's outcome is known, so a creation whose response was lost is still found —
+see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to

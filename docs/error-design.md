@@ -168,7 +168,7 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     next step.
   - **Transient read failures, every provider**: a dropped connection or timeout (an `IOException` — Ktor's and the
     Apple engine's request errors alike), a 408, 500, 502, 504, or a 503 without `Retry-After`. `withCloudCredential`
-    runs a **read** (`download`, `downloadListed`, `metadata`, `list`, `authenticate`) again after 1 s, then 2 s (plus up to
+    runs a **read** (`download`, `downloadListed`, `metadata`, `metadataListed`, `list`, `authenticate`, and Google Drive's `reserveCreate`, which creates nothing) again after 1 s, then 2 s (plus up to
     0.5 s of jitter), at most `CLOUD_TRANSIENT_MAX_RETRIES` (2) times, and only while the time spent on its failed
     attempts and the waits after them stays within `CLOUD_TRANSIENT_RETRY_BUDGET_MS` (10 s, the connect timeout).
     Retrying pays off only for a failure that comes quickly, so an attempt that ran into the 10 s connect or 60 s request

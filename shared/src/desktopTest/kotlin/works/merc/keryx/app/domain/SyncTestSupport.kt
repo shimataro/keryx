@@ -47,9 +47,13 @@ import kotlin.uuid.Uuid
  * file, a create-only write that refuses an existing name, and a revision-checked replace. One-shot
  * queued results let a test force any failure. The server's own clock ([serverClock]) stamps every
  * write, and a listing reports each file's age by it ([CloudFileEntry.serverAgeMillis]).
+ *
+ * With [reservesCreates] it also reserves a create's identity as Google Drive does (a pre-generated file id,
+ * [reserveCreate]): a create under a reservation stores the file with that id, and [metadataListed] of an entry whose rev
+ * is a reservation answers from the file with that id — `null` until one exists — never from the name.
  */
 internal class FakeCloudStorage : CloudStorage {
-    class StoredFile(val bytes: ByteArray, val rev: String, val visibleFromListing: Long, val modifiedAt: Long = 0L)
+    class StoredFile(val bytes: ByteArray, val rev: String, val visibleFromListing: Long, val modifiedAt: Long = 0L, val id: String? = null)
 
     /**
      * The server's clock (Unix millis), independent of any device's: it stamps every write, and a
@@ -111,6 +115,40 @@ internal class FakeCloudStorage : CloudStorage {
 
     fun clearQueues() {
         metadataQueue.clear(); metadataListedQueue.clear(); downloadQueue.clear(); createQueue.clear(); uploadQueue.clear(); listQueue.clear(); deleteQueue.clear()
+        createLostResponseQueue.clear(); createNamedQueue.clear(); reserveQueue.clear()
+    }
+
+    /** When true, [reserveCreate] reserves an id, as Google Drive's `files.generateIds` does; otherwise it returns `null`. */
+    var reservesCreates = false
+
+    /** Every reservation [reserveCreate] handed out, in order. */
+    val reservations = mutableListOf<String>()
+    private var reservationCounter = 0
+
+    private val reserveQueue = ArrayDeque<Result<String?>>()
+    private val createLostResponseQueue = mutableMapOf<String, ArrayDeque<Result<CloudFileMeta>>>()
+    private val createNamedQueue = mutableMapOf<String, ArrayDeque<Result<CloudFileMeta>>>()
+
+    /** A one-shot result for the next [reserveCreate] (a failed reservation, say). */
+    fun queueReserve(r: Result<String?>) = reserveQueue.addLast(r)
+
+    /**
+     * The next [create] of [name] is carried out as usual but answers [r] instead of its own result: the server created
+     * the file and the response was lost (a dropped connection, a cancellation).
+     */
+    fun queueCreateLostResponse(name: String, r: Result<CloudFileMeta>) =
+        createLostResponseQueue.getOrPut(base(name)) { ArrayDeque() }.addLast(r)
+
+    /** A one-shot result for the next [create] of [name], answered before anything is stored ([queueCreate] for one name). */
+    fun queueCreateOf(name: String, r: Result<CloudFileMeta>) =
+        createNamedQueue.getOrPut(base(name)) { ArrayDeque() }.addLast(r)
+
+    override suspend fun reserveCreate(path: String): Result<String?> {
+        reserveQueue.removeFirstOrNull()?.let { return it }
+        if (!reservesCreates) return Result.Ok(null)
+        val id = "reserved-${++reservationCounter}"
+        reservations += id
+        return Result.Ok(id)
     }
 
     private fun base(path: String) = path.substringAfterLast('/')
@@ -151,6 +189,9 @@ internal class FakeCloudStorage : CloudStorage {
     override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
         metadataListedCount++
         metadataListedQueue.removeFirstOrNull()?.let { return it }
+        if (entry.rev in reservations) {
+            return Result.Ok(files[entry.name]?.takeIf { it.id == entry.rev }?.let { CloudFileMeta(it.rev) })
+        }
         return Result.Ok(files[entry.name]?.let { CloudFileMeta(it.rev) })
     }
 
@@ -165,10 +206,10 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(CloudFileMeta(f.rev))
     }
 
-    private fun store(path: String, data: ByteArray): CloudFileMeta {
+    private fun store(path: String, data: ByteArray, id: String? = files[base(path)]?.id): CloudFileMeta {
         val rev = "r${++revCounter}"
         // list() counts itself before filtering, so the next listing is number listings + 1.
-        files[base(path)] = StoredFile(data, rev, listings + listingDelay() + 1, serverClock())
+        files[base(path)] = StoredFile(data, rev, listings + listingDelay() + 1, serverClock(), id)
         ghosts.remove(base(path))
         uploadedBytes += data.size
         written += base(path)
@@ -184,12 +225,19 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(store(path, data))
     }
 
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> {
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
         val data = File(sourcePath).readBytes()
         createCount++
         createQueue.removeFirstOrNull()?.let { return it }
+        createNamedQueue[base(path)]?.removeFirstOrNull()?.let { return it }
+        if (reserved != null) {
+            require(reserved in reservations) { "Not a reservation of this storage: $reserved" }
+            require(files.values.none { it.id == reserved }) { "Reservation already used: $reserved" }
+        }
         if (files.containsKey(base(path))) return Result.Err(SyncConflictException())
-        return Result.Ok(store(path, data))
+        val stored = store(path, data, id = reserved)
+        createLostResponseQueue[base(path)]?.removeFirstOrNull()?.let { return it }
+        return Result.Ok(stored)
     }
 
     override suspend fun delete(path: String): Result<Unit> {
