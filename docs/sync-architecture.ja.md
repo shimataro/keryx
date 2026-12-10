@@ -96,7 +96,7 @@
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← 差分: 端末 <dev> の <seq> 番目の変更（作成後は不変）
 /keryx.db.gz                                         ← 移行後: user_version が 1000 のスタブ（「移行」参照）
 /ks-<gen>-retired.json                               ← 引退マーカー: 空。世代 <gen> は二度とポインタに指されない
-/ks-<gen>-<new>-retired.json                         ← <gen> を <new> で置き換えたリセット（または自己修復・置き換え）が置く引退マーカー
+/ks-<gen>-<new>-retired.json                         ← <gen> を <new> で置き換えたリセット（または自己修復）が置く引退マーカー
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← 差分同期以前のファイルの退避。<id> は新しい UUID（30 日経った後の同期が削除する）
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← 以前のビルドが作った退避（残す）
 ```

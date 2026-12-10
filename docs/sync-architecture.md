@@ -97,7 +97,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
-/ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair or replacement) that replaced <gen> by <new>
+/ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
 ```
