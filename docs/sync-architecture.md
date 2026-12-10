@@ -571,7 +571,7 @@ promise that nothing is deleted.
     again") records and marks it the same way, whether or not a pointer once named it; one already recorded only gets
     the same marker tried again, which is merely "already there". A disconnect drops the record, which only leaves the
     generation unmarked.
-- **Never pointed at again.** This build never points at a generation that already has files with no pointer in place.
+- **Never pointed at again.** When no pointer is in place, this build never points at a generation that already has files.
   In step 1's `Pointer.Absent` case a device that has sent into its own generation — a first device interrupted before
   creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
   from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
@@ -646,8 +646,9 @@ promise that nothing is deleted.
   one could be the newest — **and** the pointer this sync read is 30 days old too; an archive goes once it is itself —
   every file listed under its name, since Google Drive can hold two files of one name and a delete by name removes
   both, so an archive sharing its name with a younger one, or one of unknown age, stays.
-  The pointer is written only when a generation becomes current (a first device's creation, a reset's or a
-  self-repair's replacement, a replacement where none exists), so every generation it does not name stopped being current at the latest when it was
+  The pointer is written only when a generation becomes current (created by a generation's first device — a device
+  leaving its own generation with no pointer in place ("Never pointed at again") included — or replaced by a reset or
+  a self-repair), so every generation it does not name stopped being current at the latest when it was
   last written: its age bounds a retirement from below even while the reset's own marker has not arrived, or never
   will, and an older marker of a generation made current again (see "Retirement marker" above) cannot date it. The
   pointer counts only when the listing shows it with one revision, the one this sync read (`ks_pointer_rev`), and its
