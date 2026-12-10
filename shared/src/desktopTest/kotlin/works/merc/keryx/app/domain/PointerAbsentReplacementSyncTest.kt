@@ -12,10 +12,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
@@ -88,6 +90,92 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         b.syncOk()
         assertEquals(writes, cloud.written.size, "quiet afterwards")
         assertEquals(g2, generationOf(cloud))
+    }
+
+    /**
+     * b sends a change into g1 and then never syncs again; the pointer is removed. a receives b's delta from g1 before
+     * leaving it, so the change is in a and in the base of a's new generation — and stays there once g1's files are
+     * deleted 30 days later, where a device joining the new generation finds it.
+     */
+    @Test
+    fun aChangeOnlyTheLeftGenerationHoldsIsReceivedBeforeTheReplacementAndOutlivesIt() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        b.db.insertFeed("fbLast", now = 3)
+        b.syncOk()
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2, "replaced by a new generation")
+        assertTrue(a.db.hasFeed("fbLast"), "a received b's last change from g1 before leaving it")
+        assertEquals(setOf("fa", "fb", "fbLast"), feedIds(a))
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncOk()
+        assertTrue(transportsOf(cloud, g1).isEmpty(), "g1's files are gone: ${transportsOf(cloud, g1)}")
+        assertTrue(a.db.hasFeed("fbLast"), "still in a after g1's files went")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g2, c.generation())
+        assertEquals(setOf("fa", "fb", "fbLast"), feedIds(c), "the new generation carries b's change")
+    }
+
+    /**
+     * g1's files are partly gone when a leaves it: every base, and b's delta just before its last one. The receive does
+     * not wait for them: it merges what is there (b's last change) and the replacement goes on.
+     */
+    @Test
+    fun aLeftGenerationWhoseFilesArePartlyGoneIsStillReceivedFromAndReplaced() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        b.db.insertFeed("fbMissing", now = 3)
+        b.syncOk()
+        b.db.insertFeed("fbLast", now = 4)
+        b.syncOk()
+        val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val bDeltas = cloud.transportNames().filter { it.generation == g1 && it.device == bDevice && it.kind == TransportFileKind.DELTA }
+        val missing = bDeltas.sortedBy { it.number }.dropLast(1).last()
+        cloud.files.remove(missing.fileName)
+        cloud.transportNames().filter { it.generation == g1 && it.kind == TransportFileKind.BASE }.forEach { cloud.files.remove(it.fileName) }
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2, "replaced by a new generation")
+        assertEquals(g2, a.generation())
+        assertTrue(a.db.hasFeed("fbLast"), "b's last change was merged past the gap")
+        assertFalse(a.db.hasFeed("fbMissing"), "the deleted delta's change is not there to merge")
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud))
+    }
+
+    /**
+     * The receive from g1 fails (a download error): the sync fails with it and nothing is replaced — no new
+     * generation, no marker, no record — so no change only g1 holds is left behind. The next sync receives and replaces.
+     */
+    @Test
+    fun aFailedReceiveFromTheLeftGenerationReplacesNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        b.db.insertFeed("fbLast", now = 3)
+        b.syncOk()
+        cloud.files.remove(pointerName)
+        val namesBefore = cloud.names()
+        cloud.queueDownload(Result.Err(CloudStorageException("simulated download failure")))
+
+        now += 60_000
+        assertIs<Result.Err>(a.repo.sync(), "the receive failed")
+        assertEquals(namesBefore, cloud.names(), "nothing written to the cloud")
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertFalse(a.db.hasFeed("fbLast"))
+
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, generationOf(cloud))
+        assertTrue(a.db.hasFeed("fbLast"))
     }
 
     /**

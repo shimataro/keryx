@@ -308,8 +308,9 @@ internal class DeltaSync(
      * fold or deletion follows.
      *
      * With no pointer in the cloud, this build never points at a generation that already has files: a device that
-     * has sent into its own generation ([sentInto]) records it as lost and marks it
-     * ([StaleGenerationCollector.markLostGeneration]) before leaving it, then creates a new one as a first device
+     * has sent into its own generation ([sentInto]) receives what the other devices sent into it
+     * ([receiveBeforeLeaving]), then records it as lost and marks it ([StaleGenerationCollector.markLostGeneration])
+     * before leaving it, then creates a new one as a first device
      * does and goes on with the sync there. So every pointer this build writes names a generation created for it, and
      * a generation retired by another device's reset is never made current again here, even once its pointer and
      * marker are both gone. The record comes before the join, so an attempt ended anywhere after it (a failed full
@@ -348,10 +349,14 @@ internal class DeltaSync(
                     // marker a reset retired it with — was removed from outside the app. Nothing here can tell the
                     // two apart, and pointing at it again could make a retired generation whose files are about to
                     // go current; so this device leaves it for a new generation whose base is its full state
-                    // ("Never pointed at again"). The generation is recorded as lost and marked before the join, so
-                    // however the replacement below ends, a later sync places its marker.
+                    // ("Never pointed at again"). What the other devices sent into it is received first, so that base
+                    // carries it. The generation is recorded as lost and marked before the join, so however the
+                    // replacement below ends, a later sync places its marker.
                     if (!bulkTransferAllowed()) return deferred("replacing this device's generation")
                     Log.warn(TAG, "Sync: no pointer names this device's generation $own; replacing it")
+                    if (!receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }) {
+                        return deferred("downloading a base")
+                    }
                     stale.markLostGeneration(cloud, own)
                 }
                 // Joining a new generation as its first device means a full send as its base.
@@ -432,6 +437,41 @@ internal class DeltaSync(
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
         return Result.Ok(SyncOutcome.Completed)
+    }
+
+    /**
+     * Before this device leaves its own generation, which no pointer names any more ([syncAttempt]): receives what the
+     * other devices sent into it, as an ordinary receive (not a joining one). A device that has stopped syncing may hold
+     * its changes nowhere else, and the generation's files go once its marker is 30 days old; merged here, they reach
+     * the new generation in its base, which is this device's full state. The merge is idempotent, and a gap — a delta
+     * garbage-collected, a base gone — only keeps that device's cursor below it while everything else is merged, so a
+     * generation whose files are partly gone never holds the replacement up. No clone detection runs here: whichever
+     * copy wrote a file, the full send carries what was merged. The merged copy a receive leaves as a full send's
+     * except-file is discarded, since the new generation's base is sent whole.
+     *
+     * Returns `false`, having merged nothing, when the receive stopped before a base download the network does not
+     * allow. A failure is returned for the sync to fail with: the generation is then left only by a later sync, never
+     * without its files received.
+     */
+    private suspend fun receiveBeforeLeaving(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
+        val generation = checkNotNull(ownGeneration()) { "No generation" }
+        val listing = list(cloud, generation).valueOrElse { return it }
+        // Only a listed file may be reused, as in the main flow.
+        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
+        pruneCache { it in listed }
+        val downloads = Downloads(tempDir)
+        try {
+            return when (val received = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed).valueOrElse { return it }) {
+                Received.Deferred -> Result.Ok(false)
+                is Received.Done -> {
+                    received.path?.let(::deleteDb)
+                    Result.Ok(true)
+                }
+            }
+        } finally {
+            downloads.deleteAll()
+            pruneMergedFromCache(listing)
+        }
     }
 
     /**

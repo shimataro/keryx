@@ -296,7 +296,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    - Neither the pointer nor a full `keryx.db.gz` exists (no file, or the stub) → this is the first device ("Joining") — unless this device has
      already sent into its own generation (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`: a first device
      interrupted before creating the pointer, or a generation whose pointer was removed from outside the app): it then
-     records that generation in `ks_retire_lost` and tries its marker, and only then creates a new generation as the
+     receives what the other devices sent into that generation, records it in `ks_retire_lost` and tries its marker,
+     and only then creates a new generation as the
      first device does and goes on with the sync there ("Never pointed at again" under "Stale Generations and
      Archives").
    - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
@@ -574,23 +575,29 @@ promise that nothing is deleted.
   In step 1's `Pointer.Absent` case a device that has sent into its own generation — a first device interrupted before
   creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
   from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
-  leaves it: it records the generation in `ks_retire_lost` and tries its marker `ks-<gen>-retired.json` ("Retirement
+  leaves it. It first receives what the other devices sent into the generation, as an ordinary receive ("Receiving"),
+  so a change only a device that has since stopped syncing sent there is merged and carried by the new generation's
+  base — the generation's files go 30 days after its marker. The receive never waits for what is missing: a delta
+  garbage-collected or a base gone only keeps that device's cursor below it while everything else is merged; the
+  merged copy a receive keeps for a full send's except-file is dropped, since the new base is sent whole; and no clone
+  check runs, since whichever copy wrote a file, the full send carries what was merged. A receive that fails fails the
+  sync, and the generation is left only by a later sync — never without its files received. Then it records the generation in `ks_retire_lost` and tries its marker `ks-<gen>-retired.json` ("Retirement
   marker" above), and then creates a new generation as the first device does ("Joining, Reset, Disconnect") — joins it,
   uploads its full state as the base and creates the pointer (`create`) — and goes on with the sync there. The record
   comes before the join, so however the attempt ends after it — a failed full send, a pointer creation lost to another
   device, the process stopping — every later sync's step 1 tries the marker again until it is placed. So every pointer this build writes names a generation created for it, and a generation retired by another
   device's reset is never made current again here, even once its pointer and its marker are both gone.
   - **What it costs.** When only the pointer was removed, a sound generation is replaced all the same: every other
-    device sees the new generation and rejoins it with a full send, so data only another device held comes back, and
-    nothing is received from the replaced generation (as after a reset — receiving from it would break a reset's
-    meaning). An interrupted first device uploads its base once more instead of resuming.
+    device sees the new generation and rejoins it with a full send, so data only another device held comes back; what a
+    device that no longer syncs sent into the replaced generation comes back through the receive above. An interrupted
+    first device uploads its base once more instead of resuming.
   - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it marks the
     generation it created as lost, and its next attempt joins the winner's; both have already recorded and marked the
     generation they left, under the one name. A replacement stopped after its base and before its pointer is replaced
     again by the next sync, which marks the generation it created in turn; the first generation stays recorded until
     its marker is placed.
   - **Network.** The replacement is a full send, so an automatic sync that may not make a bulk transfer stops before
-    it ("Network Gate") and changes nothing in the cloud.
+    it — and before the receive — ("Network Gate") and changes nothing in the cloud.
   - **Listing lag.** Since an absent pointer now replaces a generation, absence is confirmed through the pointer's
     known revision first (step 1), so Google Drive's name lookup missing the pointer does not set off a replacement.
     A pointer hidden from a device that has no revision of it (one that never read it) is Google Drive's

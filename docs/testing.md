@@ -387,8 +387,13 @@ Project-wide, this is on top of the three Android instrumented suites above:
     deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync. With no pointer, a
     device that has sent into its own generation replacing it rather than pointing at it
     (`PointerAbsentReplacementSyncTest`): a pointer removed from a sound generation — the generation replaced and marked
-    as lost, the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a
-    replacement whose full send fails (`queueCreate` from `BEFORE_SEND_UPLOAD`) after the marker tried before the join
+    as lost, the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a change
+    only the left generation holds (its device sending a delta and never syncing again) received before the
+    replacement, so it is in the replacing device and — after the left generation's files are deleted 30 days later —
+    reaches a device joining the new generation; a left generation with every base and a delta before the last one
+    gone still received from past the gap and replaced; a receive from it that fails (a queued download error) failing
+    the sync with nothing written to the cloud, the device still in its generation and nothing recorded, the next sync
+    receiving and replacing; a replacement whose full send fails (`queueCreate` from `BEFORE_SEND_UPLOAD`) after the marker tried before the join
     failed too, the left generation staying in `ks_retire_lost` and marked by the next sync, which creates a new
     generation; a first device
     stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
