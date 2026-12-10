@@ -42,9 +42,13 @@ migration and the legacy watch in `LegacyCloudFile`).
 Every local change to a synced row is recorded in `sync_outbox` by a trigger. A receive's merge
 transaction therefore starts with `INSERT INTO sync_merging` and ends with `DELETE FROM sync_merging`
 (`DeltaSync.mergeFolded`), so the rows it writes are not re-sent as this device's own changes; the
-`sync_applied` / `sync_cursor` updates commit in the same transaction. The pre-delta merge
-deliberately runs **without** it (capture on), so rows an older build wrote reach every device as a
-delta. Do not drop the marker, move it outside the merge transaction, or add it to the pre-delta path.
+`sync_applied` / `sync_cursor` updates commit in the same transaction. The pre-delta merge and the
+trailing receive (`DeltaSync.mergeTrailing`, which merges files of a generation this device left after
+receiving from it, tracked by `ks_trailing_receive`) deliberately run **without** it (capture on), so
+rows an older build wrote, or that only a left generation still holds, reach every device as a delta.
+The trailing merge also leaves out `OutboxPruneSql` and the `sync_applied` / `sync_cursor` updates,
+which belong to the current generation. Do not drop the marker, move it outside the merge transaction,
+or add it to either capture-on path.
 
 ## Merge-failure classification lives in DatabaseMerger, not the sync flow
 
