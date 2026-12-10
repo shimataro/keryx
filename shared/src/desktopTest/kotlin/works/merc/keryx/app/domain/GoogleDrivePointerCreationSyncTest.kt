@@ -9,6 +9,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
@@ -55,7 +56,8 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         val a = driveDevice("a", drive)
         a.db.insertFeed("fa", now = 1)
         drive.dropResponseOf = { it.kind == DriveEmulator.Kind.CREATE && it.name == pointerName }
-        assertIs<Result.Err>(a.repo.sync(), "the creation's response was lost")
+        val lost = assertIs<Result.Err>(a.repo.sync(), "the creation's response was lost")
+        assertIs<CloudStorageException>(lost.exception, "the dropped connection, a storage failure")
         drive.dropResponseOf = { false }
         val g1 = generationOf(drive)
         assertEquals(g1, a.generation(), "Drive created the pointer")
@@ -97,7 +99,8 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         val a = driveDevice("a", drive)
         a.db.insertFeed("fa", now = 1)
         drive.dropCreateBeforeServer = { it == pointerName }
-        assertIs<Result.Err>(a.repo.sync())
+        val failed = assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(failed.exception, "the dropped connection, a storage failure")
         drive.dropCreateBeforeServer = { false }
         val g1 = a.generation()
         assertNull(drive.fileNamed(pointerName), "no pointer on Drive")
@@ -130,7 +133,8 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         val a = driveDevice("a", drive)
         a.db.insertFeed("fa", now = 1)
         drive.delayCreate = { it == pointerName }
-        assertIs<Result.Err>(a.repo.sync(), "the creation's response was lost")
+        val lost = assertIs<Result.Err>(a.repo.sync(), "the creation's response was lost")
+        assertIs<CloudStorageException>(lost.exception, "the dropped connection, a storage failure")
         drive.delayCreate = { false }
         val g1 = a.generation()
         assertNull(drive.fileNamed(pointerName), "Drive has not carried it out yet")
@@ -170,7 +174,8 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         val a = driveDevice("a", drive)
         a.db.insertFeed("fa", now = 1)
         drive.dropResponseOf = { it.kind == DriveEmulator.Kind.CREATE && it.name == pointerName }
-        assertIs<Result.Err>(a.repo.sync())
+        val failed = assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(failed.exception, "the dropped connection, a storage failure")
         drive.dropResponseOf = { false }
         val g1 = a.generation()
         drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
