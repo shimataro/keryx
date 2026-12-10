@@ -29,6 +29,8 @@ check "resolve v0.31.0-beta.1" internal,alpha,beta "$(resolve v0.31.0-beta.1 tru
 check "resolve v0.31.0-rc" internal,alpha,beta "$(resolve v0.31.0-rc true)"
 check "resolve v0.31.0-rc.3" internal,alpha,beta "$(resolve v0.31.0-rc.3 false)"
 check "resolve v0.31.0-foo" "<error>" "$(resolve v0.31.0-foo true)"
+# versionCodeOf accepts a numbered label only as `.N`, so an undotted `rc1` is refused too.
+check "resolve v0.31.0-rc1" "<error>" "$(resolve v0.31.0-rc1 true)"
 
 select_tracks() {
   "$play_tracks" select "$1" "$2" <<< "$3" | paste -sd ';' -
