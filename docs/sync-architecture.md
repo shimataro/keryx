@@ -253,8 +253,8 @@ move from the same edges.
 sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
 revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's, a
-self-repair's or a replacement's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
+time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's or a
+self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
 generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — same section) — it lost the pointer write, or left the generation before any
