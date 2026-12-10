@@ -470,8 +470,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
     /**
-     * Case (b) of "Cloud sync: a retired generation can be made current again" in `docs/known-issues.md`: the pointer
-     * and g1's marker are both gone, so nothing in the cloud says g1 is retired. a still does not point at g1 — whose
+     * The pointer and g1's marker are both gone, so nothing in the cloud says g1 is retired ("Never pointed at again"
+     * under "Stale Generations and Archives" in `docs/sync-architecture.md`). a still does not point at g1 — whose
      * files go 30 days after b's reset — but replaces it, b rejoins a's new generation with a full send, and the data
      * of both devices comes together there. Later syncs leave the pointer alone.
      */
