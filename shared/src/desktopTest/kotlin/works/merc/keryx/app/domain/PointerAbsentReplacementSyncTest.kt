@@ -170,7 +170,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         cloud.queueDownload(Result.Err(CloudStorageException("simulated download failure")))
 
         now += 60_000
-        assertIs<Result.Err>(a.repo.sync(), "the receive failed")
+        val failed = assertIs<Result.Err>(a.repo.sync(), "the receive failed")
+        assertIs<CloudStorageException>(failed.exception, "the injected download failure")
         assertEquals(namesBefore, cloud.names(), "nothing written to the cloud")
         assertEquals(g1, a.generation(), "a stays in g1")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
@@ -385,7 +386,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         now += 60_000
         val writtenBefore = cloud.written.size
         val result = a.repo.sync()
-        assertIs<Result.Err>(result, "the failed check is the sync's error")
+        val failed = assertIs<Result.Err>(result, "the failed check is the sync's error")
+        assertIs<CloudStorageException>(failed.exception, "the injected lookup failure")
         assertEquals(writtenBefore, cloud.written.size, "nothing uploaded: ${cloud.written.drop(writtenBefore)}")
         assertEquals(g1, generationOf(cloud), "the pointer is untouched")
         assertEquals(g1, a.generation(), "a stays in g1")
@@ -603,7 +605,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val namesBefore = cloud.names()
 
         now += 60_000
-        assertIs<Result.Err>(r.b.repo.sync(), "the receive failed")
+        val result = assertIs<Result.Err>(r.b.repo.sync(), "the receive failed")
+        assertIs<CloudStorageException>(result.exception, "the injected download failure")
         cloud.downloadHook = null
         assertTrue(failed)
         assertEquals(namesBefore, cloud.names(), "nothing written to the cloud")
@@ -945,7 +948,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
         now += 60_000
         val writtenBefore = cloud.written.size
-        assertIs<Result.Err>(a.repo.sync(), "the failed resend is the sync's error")
+        val failed = assertIs<Result.Err>(a.repo.sync(), "the failed resend is the sync's error")
+        assertIs<CloudStorageException>(failed.exception, "the injected resend failure")
         assertEquals(writtenBefore, cloud.written.size, "nothing uploaded: ${cloud.written.drop(writtenBefore)}")
         assertEquals(g1, a.generation())
         assertTrue(markersIn(cloud).isEmpty())
@@ -1038,7 +1042,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
         now += 60_000
         val writtenBefore = cloud.written.size
-        assertIs<Result.Err>(a.repo.sync(), "the failed check is the sync's error")
+        val failed = assertIs<Result.Err>(a.repo.sync(), "the failed check is the sync's error")
+        assertIs<CloudStorageException>(failed.exception, "the injected lookup failure")
         assertEquals(writtenBefore, cloud.written.size, "nothing uploaded: ${cloud.written.drop(writtenBefore)}")
         assertEquals(g1, generationOf(cloud))
         assertEquals(g1, a.generation(), "a stays in g1")
@@ -1133,7 +1138,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         a.db.insertFeed("fa", now = 1)
         cloud.queueReserve(Result.Err(CloudStorageException("simulated reservation failure")))
         val createsBefore = cloud.createCount
-        assertIs<Result.Err>(a.repo.sync())
+        val failed = assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(failed.exception, "the injected reservation failure")
         assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "no pointer was created")
         val pointerCreates = cloud.written.count { it == pointerName }
         assertEquals(0, pointerCreates)
