@@ -162,7 +162,10 @@ internal class FakeCloudStorage : CloudStorage {
     private val createLostResponseQueue = mutableMapOf<String, ArrayDeque<Result<CloudFileMeta>>>()
     private val createNamedQueue = mutableMapOf<String, ArrayDeque<Result<CloudFileMeta>>>()
 
-    /** A one-shot result for the next [reserveCreate] (a failed reservation, say). */
+    /**
+     * A one-shot result for the next [reserveCreate] (a failed reservation, say). A queued reservation (`Ok` with an id)
+     * is registered like one [reserveCreate] makes, so a create or lookup under it behaves the same.
+     */
     fun queueReserve(r: Result<String?>) = reserveQueue.addLast(r)
 
     /**
@@ -177,7 +180,10 @@ internal class FakeCloudStorage : CloudStorage {
         createNamedQueue.getOrPut(base(name)) { ArrayDeque() }.addLast(r)
 
     override suspend fun reserveCreate(path: String): Result<String?> {
-        reserveQueue.removeFirstOrNull()?.let { return it }
+        reserveQueue.removeFirstOrNull()?.let { queued ->
+            if (queued is Result.Ok) queued.value?.let { reservations += it }
+            return queued
+        }
         if (!reservesCreates) return Result.Ok(null)
         val id = "reserved-${++reservationCounter}"
         reservations += id
