@@ -826,25 +826,51 @@ jobs:
           echo "aab=$aab_src" >> "$GITHUB_OUTPUT"
 
       # Track constants — comma-separated Play Developer API track ids, all published to in one
-      # atomic edit by publish-play.sh (`alpha` is the id of Play Console's "closed testing").
-      # Change these two once product-level access is approved (see docs/build.md's "Publishing
-      # to Google Play"): a personal developer account created on or after 2023-11-13 cannot use
-      # "production" or "open testing" until then, only "internal" and "closed". Keyed on the
-      # GitHub Release's own prerelease flag, the same signal package-snap's channel-selection
-      # step uses, not the tag suffix alone.
+      # atomic edit by publish-play.sh (`alpha` is the id of Play Console's "closed testing",
+      # `beta` of "open testing"). The tag's pre-release label picks the set (see docs/build.md's
+      # "Publishing to Google Play"):
+      #  - `-alpha[.N]` goes to internal and closed testing;
+      #  - `-beta[.N]` / `-rc[.N]` also to open testing — and still to internal and closed testing,
+      #    whose testers do not receive the `beta` track unless they opt in to the open test too;
+      #  - no label goes to production as well, unless the GitHub Release is flagged as a
+      #    pre-release: like package-snap's channel selection, a mismatch between the flag and the
+      #    tag always falls to the narrower set, since a production release cannot be recalled.
+      # A stable release is not sent to `beta`: open testers receive production releases anyway,
+      # and an open test that was never set up in Play Console would fail the whole edit.
+      # publish-play.sh leaves out any track that already holds a newer versionCode (a stable
+      # hotfix cut after a newer pre-release, for example).
       - name: Resolve Play track
         id: play
         env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           IS_GITHUB_PRERELEASE: ${{ github.event.release.prerelease }}
           SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
-          PLAY_TRACKS_PRERELEASE=internal,alpha
-          PLAY_TRACKS_STABLE=internal,alpha
-          if [ "$IS_GITHUB_PRERELEASE" = "true" ]; then
-            echo "tracks=$PLAY_TRACKS_PRERELEASE" >> "$GITHUB_OUTPUT"
-          else
-            echo "tracks=$PLAY_TRACKS_STABLE" >> "$GITHUB_OUTPUT"
+          PLAY_TRACKS_ALPHA=internal,alpha
+          PLAY_TRACKS_BETA=internal,alpha,beta
+          PLAY_TRACKS_STABLE=internal,alpha,production
+          version="${RELEASE_TAG#v}"
+          label=""
+          if [[ "$version" == *-* ]]; then
+            label="${version#*-}"
+            label="${label%%.*}"
           fi
+          case "$label" in
+            alpha) tracks="$PLAY_TRACKS_ALPHA" ;;
+            beta | rc) tracks="$PLAY_TRACKS_BETA" ;;
+            "")
+              if [ "$IS_GITHUB_PRERELEASE" = "true" ]; then
+                tracks="$PLAY_TRACKS_ALPHA"
+              else
+                tracks="$PLAY_TRACKS_STABLE"
+              fi
+              ;;
+            *)
+              echo "::error::Tag '$RELEASE_TAG' has pre-release label '$label'; expected alpha, beta or rc."
+              exit 1
+              ;;
+          esac
+          echo "tracks=$tracks" >> "$GITHUB_OUTPUT"
           # Same skip-if-unconfigured pattern as SNAPCRAFT_STORE_CREDENTIALS below: publishing to
           # Play only starts once this secret exists, rather than failing every release until it does.
           if [ -n "$SERVICE_ACCOUNT_JSON" ]; then

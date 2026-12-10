@@ -1337,8 +1337,9 @@ builds. The `release-notes` skill builds the "new release" URL that way.
 
 The flag is not only a label — it decides:
 
-- the **Snap Store channel** (`edge` for a pre-release, `stable` otherwise) and the **Play tracks**
-  (`PLAY_TRACKS_PRERELEASE` / `PLAY_TRACKS_STABLE`, both `internal,alpha` for now), as described above;
+- the **Snap Store channel** (`edge` for a pre-release, `stable` otherwise) and whether the **Play
+  tracks** include production (a release with no pre-release label goes to production only while
+  the flag is off — see "Publishing to Google Play"), as described above;
 - which release GitHub calls **"Latest"**: `releases/latest` (the API, and `…/releases/latest/download/…`)
   is the newest release that is neither a pre-release nor a draft. F-Droid's update check reads
   `fdroid-version.json` from there (see "Publishing to F-Droid"), so with only pre-releases it would
@@ -1362,8 +1363,8 @@ Play Console listing (`works.merc.keryx`):
    JSON key for it (Keys tab → Add key → JSON) and keep the file.
 3. In Play Console → Users and permissions → Invite new users, add the service account's email,
    open the "App permissions" tab, add this one app, and grant it the
-   **"Release apps to testing tracks"** permission (production access can be added later, once
-   this account's own product-level access is approved — see below).
+   **"Release apps to testing tracks"** and **"Release to production, exclude devices, and use
+   Play App Signing"** permissions — nothing at the account level.
 4. Set the JSON key's full file contents as the `PLAY_SERVICE_ACCOUNT_JSON` repository secret. Both
    `release.yml` and `publish-play.yml` read it; `release.yml`'s own publish step is skipped
    entirely for as long as this secret is unset, the same skip-if-unconfigured pattern
@@ -1373,18 +1374,34 @@ Play Console listing (`works.merc.keryx`):
    (a precondition failure, not the same thing as the per-track access above), so the very first
    release of the app has to be created by hand.
 
-**Track constants.** `release.yml`'s "Resolve Play track" step hardcodes `PLAY_TRACKS_PRERELEASE`
-and `PLAY_TRACKS_STABLE`, each a comma-separated list of Play Developer API track ids — currently
-`internal,alpha` for both, i.e. internal testing *and* closed testing (`alpha` is the API's id for
-Play Console's closed testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
-`tracks` input). A GitHub Release marked as a pre-release publishes to the former, everything else
-to the latter (the same `github.event.release.prerelease` flag `package-snap`'s own
-channel-selection step above uses). Neither includes `production`/`beta` because a **personal**
-Google Play developer account created on or after 2023-11-13 cannot use "production" or "open
-testing" at all until it clears Play's own testing requirement: a closed test with 12 or more
-opted-in testers, sustained continuously for 14 days, followed by an approved application for
-production access. Once product-level access is approved, change these two constants (e.g. adding
-`beta`/`production`) and the workflow needs no further changes.
+**Track constants.** `release.yml`'s "Resolve Play track" step picks one of three hardcoded,
+comma-separated lists of Play Developer API track ids from the tag's pre-release label and the
+GitHub Release's pre-release flag (`alpha` is the API's id for Play Console's closed testing and
+`beta` for open testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
+`tracks` input):
+
+| Tag | Pre-release flag | Tracks |
+| --- | --- | --- |
+| `-alpha` / `-alpha.N` | either | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| `-beta` / `-beta.N`, `-rc` / `-rc.N` | either | `PLAY_TRACKS_BETA` = `internal,alpha,beta` |
+| no label | on | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| no label | off | `PLAY_TRACKS_STABLE` = `internal,alpha,production` |
+| any other label | — | the step fails (`versionCodeOf` already refuses such a tag) |
+
+- `versionCodeOf` orders the labels alpha < beta < rc < no label, so each track only ever moves
+  forward as the labels advance.
+- A beta or release candidate still goes to internal and closed testing: closed testers do not
+  receive the `beta` track unless they also opt in to the open test.
+- A stable release is not sent to `beta`: open testers receive production releases anyway, and an
+  open test that was never set up would fail the whole edit. **Set up open testing in Play Console
+  (its countries / regions and how testers join) before the first `-beta` or `-rc` tag.**
+- When the flag and the label disagree, the narrower set wins, as in `package-snap`'s channel
+  selection: a production release can be halted but not recalled.
+- A stable release goes to every user at once (`status: "completed"`), not as a staged rollout.
+- Because every publish commits with `CANCEL_IN_REVIEW_AND_SUBMIT` (below), publishing anything
+  while a production release is still in review cancels that review and resubmits it together
+  with the new changes, so its review starts over. Hold back a GitHub Release while a production
+  review you are waiting on is in progress.
 
 Play refuses a second upload of a `versionCode` it has already seen, so publishing one build to
 several tracks can't be done as one upload per track. `.github/scripts/publish-play.sh` instead

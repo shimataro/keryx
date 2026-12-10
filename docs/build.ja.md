@@ -1325,8 +1325,9 @@ URL を組み立てる。
 
 このフラグは単なる表示ではなく、次のものを決める:
 
-- **Snap Store のチャンネル**（プレリリースは `edge`、それ以外は `stable`）と **Play のトラック**
-  （`PLAY_TRACKS_PRERELEASE` / `PLAY_TRACKS_STABLE`。今はどちらも `internal,alpha`）。前述のとおり。
+- **Snap Store のチャンネル**（プレリリースは `edge`、それ以外は `stable`）と、**Play のトラック**
+  に製品版を含めるかどうか（プレリリースのラベルが無いリリースが製品版に出るのは、フラグがオフの
+  ときだけ — 「Google Play への公開」参照）。前述のとおり。
 - GitHub が **「Latest」** と呼ぶリリース: `releases/latest`（API と `…/releases/latest/download/…`）
   は、プレリリースでもドラフトでもない最新のリリース。F-Droid の更新チェックはそこから
   `fdroid-version.json` を読む（後述の「F-Droid への公開」参照）ので、プレリリースしか無いと 404
@@ -1351,9 +1352,9 @@ URL を組み立てる。
    生成し（鍵タブ → 鍵を追加 → JSON）、そのファイルを保管する。
 3. Play Console → ユーザーと権限 → 新しいユーザーを招待 で、サービスアカウントのメール
    アドレスを追加し、「アプリの権限」タブでこのアプリ 1 つを追加して
-   **「テスト版トラックとしてのアプリのリリース」**権限を付与する
-   （製品版への権限は後述のとおりこのアカウント自身の製品版アクセスが承認された後に追加すれば
-   よい）。
+   **「テスト版トラックとしてのアプリのリリース」**と
+   **「製品版としてのリリース、デバイスの除外、Play App Signing の使用」**の権限を付与する
+   （アカウント単位の権限は付けない）。
 4. JSON 鍵ファイルの内容全体を `PLAY_SERVICE_ACCOUNT_JSON` としてリポジトリの Secrets に設定
    する。`release.yml` と `publish-play.yml` の両方がこれを読む。`release.yml` 側の公開ステップは
    このシークレットが未設定の間はスキップされ続ける — 上記 `SNAPCRAFT_STORE_CREDENTIALS` と同じ
@@ -1363,18 +1364,33 @@ URL を組み立てる。
    することがある（上記のトラック単位のアクセス権限とは別の precondition failure）ため、アプリの
    最初のリリースだけは手動で作成する必要がある。
 
-**トラックの定数。** `release.yml` の「Resolve Play track」ステップは `PLAY_TRACKS_PRERELEASE` と
-`PLAY_TRACKS_STABLE` を固定している。どちらも Play Developer API のトラック ID のカンマ区切り
-リストで、現在は両方とも `internal,alpha`、つまり内部テスト*と*クローズドテストの両方である
-（`alpha` は Play Console のクローズドテストを指す API 上の ID — `closed` という ID 自体は存在しない。
-`publish-play.yml` 自身の `tracks` 入力参照）。GitHub Release がプレリリースとしてマークされて
-いれば前者へ、それ以外は後者へ公開する（`package-snap` 自身のチャンネル選択ステップが使っている
-のと同じ `github.event.release.prerelease` フラグ）。どちらにも `production`/`beta` を含めないのは、
-2023-11-13 以降に作成された**個人用**の Google Play デベロッパーアカウントが、Play 自身のテスト
-要件——12人以上のオプトイン済みテスターによるクローズドテストを14日間連続で維持し、その後製品版
-アクセスの申請が承認されること——をクリアするまで「製品版」も「オープンテスト」もまったく使えない
-ため。製品版アクセスが承認されたら、この2つの定数を変更する（`beta`/`production` を加えるなど）
-だけでよく、ワークフロー自体に他の変更は不要。
+**トラックの定数。** `release.yml` の「Resolve Play track」ステップは、タグのプレリリースのラベルと
+GitHub Release のプレリリースのフラグから、固定された 3 つの Play Developer API のトラック ID の
+カンマ区切りリストのうち 1 つを選ぶ（`alpha` は Play Console のクローズドテスト、`beta` は
+オープンテストを指す API 上の ID — `closed` という ID 自体は存在しない。`publish-play.yml` 自身の
+`tracks` 入力参照）:
+
+| タグ | プレリリースのフラグ | トラック |
+| --- | --- | --- |
+| `-alpha` / `-alpha.N` | どちらでも | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| `-beta` / `-beta.N`、`-rc` / `-rc.N` | どちらでも | `PLAY_TRACKS_BETA` = `internal,alpha,beta` |
+| ラベルなし | オン | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| ラベルなし | オフ | `PLAY_TRACKS_STABLE` = `internal,alpha,production` |
+| それ以外のラベル | — | ステップが失敗する（そのようなタグは `versionCodeOf` が既に拒否する） |
+
+- `versionCodeOf` はラベルを alpha < beta < rc < ラベルなし の順に並べるので、ラベルが進むにつれて
+  各トラックは前にしか進まない。
+- ベータ版やリリース候補も内部テストとクローズドテストに出す。クローズドテストのテスターは、
+  オープンテストにも参加しない限り `beta` トラックを受け取らないため。
+- 安定版は `beta` に出さない。オープンテストのテスターは製品版のリリースも受け取るうえ、設定されて
+  いないオープンテストがあると edit 全体が失敗するため。**最初の `-beta` / `-rc` タグより前に、
+  Play Console でオープンテスト（国 / 地域とテスターの参加方法）を設定しておくこと。**
+- フラグとラベルが食い違うときは、`package-snap` のチャンネル選択と同じく狭い方を選ぶ。製品版の
+  リリースは停止はできても取り消せないため。
+- 安定版は段階的公開ではなく、全ユーザーに一度に公開する（`status: "completed"`）。
+- どの公開も `CANCEL_IN_REVIEW_AND_SUBMIT` で commit する（後述）ので、製品版のリリースが審査中に
+  何かを公開すると、その審査は取り消されて新しい変更と一緒に送り直され、審査が最初からやり直しに
+  なる。待っている製品版の審査が進行中の間は、GitHub Release を出すのを控えること。
 
 Play は一度見た `versionCode` の再アップロードを拒否するため、1 つのビルドを複数トラックへ公開する
 のにトラックごとにアップロードすることはできない。そこで `.github/scripts/publish-play.sh` は
