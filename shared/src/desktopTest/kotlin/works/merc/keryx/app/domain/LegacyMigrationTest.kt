@@ -9,8 +9,11 @@ import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudBackupForm
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_MAX_RETRY
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LEGACY_STUB_REV
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.cloudBackupForm
@@ -152,7 +155,7 @@ class LegacyMigrationTest {
         val b = device("b", cloud)
         b.syncOk()
         assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"))
-        assertEquals(generationOf(cloud), b.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION))
+        assertEquals(generationOf(cloud), b.state(SYNC_STATE_KS_GENERATION))
         assertMigrated(cloud, original, a, b)
         assertEquals(1, PreDeltaFiles.backups(cloud).size, "only the migrating device archives")
     }
@@ -202,8 +205,8 @@ class LegacyMigrationTest {
         a.repo.testHook = null
 
         val generation = generationOf(cloud)
-        assertEquals(generation, b.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION))
-        assertEquals(generation, a.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION), "a rejoined b's generation")
+        assertEquals(generation, b.state(SYNC_STATE_KS_GENERATION))
+        assertEquals(generation, a.state(SYNC_STATE_KS_GENERATION), "a rejoined b's generation")
         assertMigrated(cloud, original, a, b)
         assertEquals(1, PreDeltaFiles.backups(cloud).size)
         b.syncOk()
@@ -290,7 +293,7 @@ class LegacyMigrationTest {
         a.repo.testHook = null
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         // The next sync finishes the job.
         a.syncOk()
@@ -307,7 +310,7 @@ class LegacyMigrationTest {
         val result = a.repo.sync()
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertContentEquals(original, cloud.bytesOf(CLOUD_DB_GZ_PATH), "the pre-delta file is left as it was")
         assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertNotNull(a.repo.lastSyncError.value, "the failure is reported like any other sync failure")
@@ -383,7 +386,7 @@ class LegacyMigrationTest {
             }
         }
         assertFailsWith<SimulatedCrash> { a.repo.sync() }
-        val own = checkNotNull(a.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION))
+        val own = checkNotNull(a.state(SYNC_STATE_KS_GENERATION))
         assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "stopped before the pointer")
         assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "and before the stub")
         a.restart()
@@ -649,8 +652,8 @@ class LegacyMigrationTest {
         a.repo.testHook = null
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
-        assertEquals(works.merc.keryx.app.core.SYNC_MAX_RETRY, round)
+        assertIs<CloudStorageException>(result.exception)
+        assertEquals(SYNC_MAX_RETRY, round)
         assertContentEquals(byteArrayOf(9, (round - 1).toByte()), cloud.bytesOf(CLOUD_DB_GZ_PATH), "the last write is not replaced")
         assertEquals(stubRevBefore, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         val last = cloud.bytesOf(CLOUD_DB_GZ_PATH)!!
@@ -667,13 +670,13 @@ class LegacyMigrationTest {
         val corrupt = byteArrayOf(1, 2, 3)
         val (cloud, a, _) = migratedThenOverwritten(corrupt)
         cloud.downloadHook = { name ->
-            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(works.merc.keryx.app.core.CloudStorageException("HTTP 503")))
+            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
         }
 
         val result = a.repo.resetCloudData()
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertContentEquals(corrupt, cloud.bytesOf(CLOUD_DB_GZ_PATH), "never replaced unarchived")
         assertEquals(1, PreDeltaFiles.backups(cloud).size)
         cloud.downloadHook = null
@@ -692,7 +695,7 @@ class LegacyMigrationTest {
         val result = a.repo.resetCloudData()
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertContentEquals(corrupt, cloud.bytesOf(CLOUD_DB_GZ_PATH), "the pre-delta file is left as it was")
         assertNotNull(a.repo.lastSyncError.value, "the failure is reported like any other reset failure")
         assertFalse(a.stubGz.exists(), "the failed attempt cleaned up after itself")
