@@ -19,6 +19,7 @@
 #   WHATSNEW_DIR          Directory of whatsnew-<locale> files (release notes, one per locale).
 set -euo pipefail
 
+script_dir=$(dirname "$0")
 API="https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 UPLOAD_API="https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications"
 SCOPE="https://www.googleapis.com/auth/androidpublisher"
@@ -119,23 +120,21 @@ echo "Uploaded bundle as versionCode $version_code."
 
 # Never move a track back to an older build: a release run for an older tag can reach this point
 # after a newer one (parallel runs, a publish-play.yml retry, or a stable hotfix cut after a newer
-# pre-release already went to the shared testing tracks). Any track already holding this
-# versionCode or a higher one — in any release status — is left as it is. Reading the tracks inside
-# this same edit makes the check race-free: committing any other edit for the app, or opening a
-# new one as this service account, invalidates this edit, so its commit below fails instead of
-# acting on what it read here (Play Developer API "Concurrency considerations").
+# pre-release already went to the shared testing tracks). play-tracks.sh's `select` skips any
+# track already holding this versionCode or a higher one. Reading the tracks inside this same edit
+# makes the check race-free: committing any other edit for the app, or opening a new one as this
+# service account, invalidates this edit, so its commit below fails instead of acting on what it
+# read here (https://developers.google.com/android-publisher/concurrency-considerations).
 current_tracks=$(api GET "$API/$PACKAGE_NAME/edits/$edit_id/tracks")
+decisions=$("$script_dir/play-tracks.sh" select "$version_code" "$TRACKS" <<< "$current_tracks")
 assigned_tracks=()
-for track in "${tracks[@]}"; do
-  highest=$(jq -r --arg track "$track" \
-    '[.tracks[]? | select(.track == $track) | .releases[]? | .versionCodes[]? | tonumber] | max // 0' \
-    <<< "$current_tracks")
-  if [ "$highest" -ge "$version_code" ]; then
-    echo "::warning::Track '$track' already holds versionCode $highest (>= $version_code); leaving it unchanged."
-  else
-    assigned_tracks+=("$track")
-  fi
-done
+while read -r decision track highest; do
+  case "$decision" in
+    assign) assigned_tracks+=("$track") ;;
+    skip) echo "::warning::Track '$track' already holds versionCode $highest (>= $version_code); leaving it unchanged." ;;
+    *) fail "Unexpected play-tracks.sh select output: '$decision $track $highest'." ;;
+  esac
+done <<< "$decisions"
 [ "${#assigned_tracks[@]}" -gt 0 ] ||
   fail "Every requested track already holds versionCode $version_code or a newer one; nothing to publish."
 

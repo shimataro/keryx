@@ -952,7 +952,9 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 `.github/scripts/*.sh` に対する `shellcheck`（`ubuntu-latest` に同梱）と、全ワークフローに対する
 `actionlint` — 未定義の `inputs`/`matrix`/`needs` 参照、action に存在しない入力、
 式の型エラー、そして各 `run:` ブロックの shellcheck 検査。ただし `steps.<id>.outputs.<name>` の綴り
-誤りは検出できない（ステップの出力は実行時に `$GITHUB_OUTPUT` 経由で書かれるため）。actionlint は
+誤りは検出できない（ステップの出力は実行時に `$GITHUB_OUTPUT` 経由で書かれるため）。また、
+`.github/scripts/test-play-tracks.sh` も実行し、`play-tracks.sh` の Play のトラックの規則が「Google Play
+への公開」の表どおりかを確かめる。この規則が製品版に何が出るかを決めるためである。actionlint は
 ランナーに同梱されていないので、ワークフローはバージョン固定のリリース tarball をダウンロードし、
 直書きした SHA-256 で検証してから使う。更新するときは `ACTIONLINT_VERSION` と `ACTIONLINT_SHA256` を
 一緒に変える（ダイジェストはそのリリースの `actionlint_<version>_checksums.txt` に載っている）。
@@ -963,6 +965,7 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 ```bash
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/scripts/*.sh
+bash .github/scripts/test-play-tracks.sh   # jq が必要
 ```
 
 フロー:
@@ -1368,7 +1371,8 @@ URL を組み立てる。
 GitHub Release のプレリリースのフラグから、固定された 3 つの Play Developer API のトラック ID の
 カンマ区切りリストのうち 1 つを選ぶ（`alpha` は Play Console のクローズドテスト、`beta` は
 オープンテストを指す API 上の ID — `closed` という ID 自体は存在しない。`publish-play.yml` 自身の
-`tracks` 入力参照）:
+`tracks` 入力参照）。規則の実体は `.github/scripts/play-tracks.sh`（`resolve`）にあり、
+`test-play-tracks.sh` がこの表どおりかを確かめる:
 
 | タグ | プレリリースのフラグ | トラック |
 | --- | --- | --- |

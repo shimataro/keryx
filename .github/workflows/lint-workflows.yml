@@ -31,6 +31,11 @@ jobs:
       - name: shellcheck (.github/scripts)
         run: shellcheck .github/scripts/*.sh
 
+      # The Play track rules decide what reaches production, and otherwise only run on release
+      # day; jq ships preinstalled on ubuntu-latest.
+      - name: Test Play track rules
+        run: bash .github/scripts/test-play-tracks.sh
+
       # actionlint is not preinstalled. A pinned release tarball verified against a hardcoded
       # SHA-256, rather than piping the project's download script from its main branch into bash.
       # Bump both values together (see docs/build.md); keep the local docker image tag in sync.

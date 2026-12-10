@@ -948,7 +948,9 @@ checks it statically on every push that touches `.github/**`: `shellcheck` (prei
 `ubuntu-latest`) over `.github/scripts/*.sh`, and `actionlint` over every workflow — undefined
 `inputs`/`matrix`/`needs` references, unknown action inputs, expression type errors, and each `run:`
 block through shellcheck. It cannot catch a misspelled `steps.<id>.outputs.<name>`, since step
-outputs are only written at run time through `$GITHUB_OUTPUT`. actionlint is not preinstalled, so
+outputs are only written at run time through `$GITHUB_OUTPUT`. It also runs
+`.github/scripts/test-play-tracks.sh`, which checks the Play track rules in `play-tracks.sh` against
+the table in "Publishing to Google Play", since those rules decide what reaches production. actionlint is not preinstalled, so
 the workflow downloads a pinned release tarball and verifies it against a hardcoded SHA-256; to
 upgrade, update `ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` together (the digest is listed in that
 release's `actionlint_<version>_checksums.txt`). A runner label that version does not know yet (now the
@@ -959,6 +961,7 @@ run read. Run the same checks locally, with no install, via Docker (keep the ima
 ```bash
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/scripts/*.sh
+bash .github/scripts/test-play-tracks.sh   # needs jq
 ```
 
 Flow:
@@ -1378,7 +1381,8 @@ Play Console listing (`works.merc.keryx`):
 comma-separated lists of Play Developer API track ids from the tag's pre-release label and the
 GitHub Release's pre-release flag (`alpha` is the API's id for Play Console's closed testing and
 `beta` for open testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
-`tracks` input):
+`tracks` input). The rules live in `.github/scripts/play-tracks.sh` (`resolve`), which
+`test-play-tracks.sh` checks against this table:
 
 | Tag | Pre-release flag | Tracks |
 | --- | --- | --- |

@@ -802,7 +802,8 @@ jobs:
       contents: read
 
     steps:
-      # Only for .github/scripts/publish-play.sh — nothing else in this job reads repo files.
+      # Only for .github/scripts/ (play-tracks.sh, publish-play.sh) — nothing else in this job
+      # reads repo files.
       - name: Checkout publish script
         uses: actions/checkout@v7
         with:
@@ -825,20 +826,13 @@ jobs:
           fi
           echo "aab=$aab_src" >> "$GITHUB_OUTPUT"
 
-      # Track constants — comma-separated Play Developer API track ids, all published to in one
-      # atomic edit by publish-play.sh (`alpha` is the id of Play Console's "closed testing",
-      # `beta` of "open testing"). The tag's pre-release label picks the set (see docs/build.md's
-      # "Publishing to Google Play"):
-      #  - `-alpha[.N]` goes to internal and closed testing;
-      #  - `-beta[.N]` / `-rc[.N]` also to open testing — and still to internal and closed testing,
-      #    whose testers do not receive the `beta` track unless they opt in to the open test too;
-      #  - no label goes to production as well, unless the GitHub Release is flagged as a
-      #    pre-release: like package-snap's channel selection, a mismatch between the flag and the
-      #    tag always falls to the narrower set, since a production release cannot be recalled.
-      # A stable release is not sent to `beta`: open testers receive production releases anyway,
-      # and an open test that was never set up in Play Console would fail the whole edit.
-      # publish-play.sh leaves out any track that already holds a newer versionCode (a stable
-      # hotfix cut after a newer pre-release, for example).
+      # The Play tracks come from the tag's pre-release label and the GitHub Release's pre-release
+      # flag: -alpha -> internal,alpha; -beta/-rc -> internal,alpha,beta; no label ->
+      # internal,alpha,production unless flagged as a pre-release. The rules and their reasons
+      # live in .github/scripts/play-tracks.sh (checked by test-play-tracks.sh in
+      # lint-workflows.yml); see docs/build.md's "Publishing to Google Play". All of them are
+      # published to in one atomic edit by publish-play.sh, which leaves out any track already
+      # holding a newer versionCode.
       - name: Resolve Play track
         id: play
         env:
@@ -846,30 +840,7 @@ jobs:
           IS_GITHUB_PRERELEASE: ${{ github.event.release.prerelease }}
           SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
-          PLAY_TRACKS_ALPHA=internal,alpha
-          PLAY_TRACKS_BETA=internal,alpha,beta
-          PLAY_TRACKS_STABLE=internal,alpha,production
-          version="${RELEASE_TAG#v}"
-          label=""
-          if [[ "$version" == *-* ]]; then
-            label="${version#*-}"
-            label="${label%%.*}"
-          fi
-          case "$label" in
-            alpha) tracks="$PLAY_TRACKS_ALPHA" ;;
-            beta | rc) tracks="$PLAY_TRACKS_BETA" ;;
-            "")
-              if [ "$IS_GITHUB_PRERELEASE" = "true" ]; then
-                tracks="$PLAY_TRACKS_ALPHA"
-              else
-                tracks="$PLAY_TRACKS_STABLE"
-              fi
-              ;;
-            *)
-              echo "::error::Tag '$RELEASE_TAG' has pre-release label '$label'; expected alpha, beta or rc."
-              exit 1
-              ;;
-          esac
+          tracks=$(.github/scripts/play-tracks.sh resolve "$RELEASE_TAG" "$IS_GITHUB_PRERELEASE")
           echo "tracks=$tracks" >> "$GITHUB_OUTPUT"
           # Same skip-if-unconfigured pattern as SNAPCRAFT_STORE_CREDENTIALS below: publishing to
           # Play only starts once this secret exists, rather than failing every release until it does.
