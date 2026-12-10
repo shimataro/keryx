@@ -24,7 +24,10 @@ import works.merc.keryx.app.insertFeed
  * cites the Google documentation each endpoint follows — `files.generateIds` with `space=appDataFolder`, a create with
  * a pre-generated id, `files.list`'s lag, `files.get`'s 404). The pointer's creation is made under a reserved file id
  * (`ks_pointer_pending`), so a creation that landed with its response lost is found by that id while `files.list` still
- * misses it, and the generation it names is not left; one that never reached Drive is absent by that id (404) too.
+ * misses it, and the generation it names is not left. One that the id does not find (404) is sent again under the same
+ * id, so Drive settles it — "Use a pre-generated ID to upload files" in
+ * https://developers.google.com/workspace/drive/api/guides/manage-uploads: a retry under the id is safe, and gets
+ * `409 Conflict` once a create under it has succeeded.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase() {
@@ -84,11 +87,12 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
     }
 
     /**
-     * The pointer's creation never reaches Drive (the connection drops first). The next sync finds no pointer by name
-     * and none under the reserved id (404): the pointer is absent, and a replaces its generation as before.
+     * The pointer's creation never reaches Drive (the connection drops first). The next sync finds no pointer by name and
+     * none under the reserved id (404), and sends the creation again under that id: Drive creates the pointer for g1, and
+     * a stays there.
      */
     @Test
-    fun aPointerCreationThatNeverReachedDriveIsAbsentByItsReservedId() = slowTest {
+    fun aPointerCreationThatNeverReachedDriveIsSentAgainUnderItsReservedId() = slowTest {
         val drive = DriveEmulator()
         val a = driveDevice("a", drive)
         a.db.insertFeed("fa", now = 1)
@@ -97,19 +101,88 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         drive.dropCreateBeforeServer = { false }
         val g1 = a.generation()
         assertNull(drive.fileNamed(pointerName), "no pointer on Drive")
-        val pending = assertNotNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        val reservedId = assertNotNull(a.state(SYNC_STATE_KS_POINTER_PENDING)).substringBefore(':')
 
         now += 60_000
         a.syncOk()
         assertTrue(
-            drive.requests.any { it.method.value == "GET" && it.url.encodedPath == "/drive/v3/files/${pending.substringBefore(':')}" },
+            drive.requests.any { it.method.value == "GET" && it.url.encodedPath == "/drive/v3/files/$reservedId" },
             "the reserved id was asked",
         )
+        assertEquals(g1, generationOf(drive), "the pointer names g1")
+        assertEquals(reservedId, drive.fileNamed(pointerName)?.id, "created under the reserved id")
+        assertEquals(g1, a.generation())
+        assertTrue(markersIn(drive).isEmpty(), "no marker: ${markersIn(drive)}")
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertNotNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(setOf("fa"), feedIds(a))
+    }
+
+    /**
+     * Drive carries out the pointer's creation only after the next sync's lookup by the reserved id answered 404 (the
+     * request still in flight). The sync sends the creation again under that id, which Drive carries out: a stays in g1.
+     * The late request then gets a 409 and creates nothing, so no second pointer appears; b joins g1, and later syncs
+     * replace nothing.
+     */
+    @Test
+    fun aPointerCreationDriveCarriesOutLateIsSettledBySendingItAgain() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice("a", drive)
+        a.db.insertFeed("fa", now = 1)
+        drive.delayCreate = { it == pointerName }
+        assertIs<Result.Err>(a.repo.sync(), "the creation's response was lost")
+        drive.delayCreate = { false }
+        val g1 = a.generation()
+        assertNull(drive.fileNamed(pointerName), "Drive has not carried it out yet")
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g1, generationOf(drive), "the pointer names g1")
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertTrue(markersIn(drive).isEmpty(), "no marker: ${markersIn(drive)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+
+        assertEquals(emptyList(), drive.landDelayedCreates(), "the late request gets a 409")
+        assertEquals(1, drive.files.values.count { it.name == pointerName }, "one pointer")
+
+        val b = driveDevice("b", drive)
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        assertEquals(g1, b.generation(), "b joined g1")
+        now += 60_000
+        a.syncOk()
+        b.syncOk()
+        assertEquals(g1, generationOf(drive), "nothing replaced g1")
+        assertTrue(markersIn(drive).isEmpty(), "no marker: ${markersIn(drive)}")
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * The pointer's creation landed with its response lost, and the pointer was then deleted from outside the app. Sent
+     * again under its reserved id, the creation gets a 409; the id finds nothing (404), so the pointer is really absent
+     * and a replaces its generation.
+     */
+    @Test
+    fun aPointerCreatedAndDeletedSinceIsAbsentAfterSendingItAgain() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice("a", drive)
+        a.db.insertFeed("fa", now = 1)
+        drive.dropResponseOf = { it.kind == DriveEmulator.Kind.CREATE && it.name == pointerName }
+        assertIs<Result.Err>(a.repo.sync())
+        drive.dropResponseOf = { false }
+        val g1 = a.generation()
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+
+        now += 60_000
+        val createsBefore = drive.requests.count { it.url.encodedPath == "/upload/drive/v3/files" }
+        a.syncOk()
         val g2 = generationOf(drive)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(drive))
+        assertTrue(drive.requests.count { it.url.encodedPath == "/upload/drive/v3/files" } > createsBefore + 1, "sent again, then replaced")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertEquals(setOf("fa"), feedIds(a))
     }
 }

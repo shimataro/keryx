@@ -8,7 +8,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.data.cloud.nextcloud.NextcloudStorage
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -23,7 +25,10 @@ import kotlin.test.assertTrue
  * Google Drive API v3 pages each emulated endpoint follows — `files.generateIds`, a create with a pre-generated id in
  * `appDataFolder`): the reservation's request, the id in the create's metadata, and [CloudStorage.metadataListed]
  * answering through the reservation — `null` before the create lands, the file once it has, even while `files.list`
- * still misses it and when the create's response was lost. The other providers make no reservation.
+ * still misses it and when the create's response was lost — and [CloudStorage.createReserved], the create sent again
+ * under the reservation to settle it ("Use a pre-generated ID to upload files" in
+ * https://developers.google.com/workspace/drive/api/guides/manage-uploads: a retry is safe, and gets `409 Conflict` once
+ * a create under the id succeeded). The other providers make no reservation.
  */
 class GoogleDriveReservedCreateTest {
 
@@ -109,6 +114,107 @@ class GoogleDriveReservedCreateTest {
         val dest = downloadDestPath()
         assertIs<Result.Ok<CloudFileMeta>>(s.downloadListed(CloudFileEntry(name, rev, 0), dest))
         assertContentEquals(byteArrayOf(7), bytesAt(dest))
+    }
+
+    /** Sent again before any create under the reservation landed, the create goes through with no name lookup first. */
+    @Test
+    fun createReservedCreatesTheFileUnderTheReservationWithoutANameLookupFirst() = runTest {
+        val drive = DriveEmulator()
+        val s = storage(drive)
+        val reserved = (s.reserveCreate(path) as Result.Ok).value!!
+        val id = reserved.substringBefore(':')
+        drive.requests.clear()
+        val created = s.createReserved(path, uploadSourceOf(byteArrayOf(4)), reserved)
+        assertIs<Result.Ok<ReservedCreate>>(created)
+        val meta = assertIs<ReservedCreate.Created>(created.value).meta
+        assertEquals("$id:1", meta.rev)
+        assertEquals("/upload/drive/v3/files", drive.requests.first().url.encodedPath, "no name lookup before the create")
+        assertContentEquals(byteArrayOf(4), drive.files.getValue(id).content)
+    }
+
+    /** The first create landed with its response lost: sent again, it gets Drive's 409 and creates nothing. */
+    @Test
+    fun createReservedAfterTheFirstCreateLandedAnswersReservationUsed() = runTest {
+        val drive = DriveEmulator()
+        val s = storage(drive)
+        val reserved = (s.reserveCreate(path) as Result.Ok).value!!
+        drive.dropResponseOf = { it.kind == DriveEmulator.Kind.CREATE }
+        assertIs<Result.Err>(s.create(path, uploadSourceOf(byteArrayOf(1)), reserved))
+        drive.dropResponseOf = { false }
+
+        assertEquals(Result.Ok(ReservedCreate.ReservationUsed), s.createReserved(path, uploadSourceOf(byteArrayOf(2)), reserved))
+        assertEquals(1, drive.files.size, "no second file")
+        assertContentEquals(byteArrayOf(1), drive.files.values.single().content)
+    }
+
+    /**
+     * The first create landed and its file was deleted since: sent again, the create gets the 409 too (the emulation's
+     * assumption, which Drive's documentation leaves open), and nothing is created.
+     */
+    @Test
+    fun createReservedAfterTheCreatedFileWasDeletedAnswersReservationUsed() = runTest {
+        val drive = DriveEmulator()
+        val s = storage(drive)
+        val reserved = (s.reserveCreate(path) as Result.Ok).value!!
+        assertIs<Result.Ok<CloudFileMeta>>(s.create(path, uploadSourceOf(byteArrayOf(1)), reserved))
+        assertIs<Result.Ok<Unit>>(s.delete(path))
+
+        assertEquals(Result.Ok(ReservedCreate.ReservationUsed), s.createReserved(path, uploadSourceOf(byteArrayOf(2)), reserved))
+        assertTrue(drive.files.isEmpty())
+    }
+
+    /**
+     * Another file of the name, with a lower id, was created meanwhile (the listing missed it): the create sent again
+     * goes through, loses the race resolution — its file is deleted — and fails with a conflict. A late first request
+     * then gets a 409.
+     */
+    @Test
+    fun createReservedLosingToAnotherFileOfTheNameDeletesItsFileAndConflicts() = runTest {
+        val drive = DriveEmulator()
+        val s = storage(drive)
+        assertIs<Result.Ok<CloudFileMeta>>(s.create(path, uploadSourceOf(byteArrayOf(9))))
+        val other = drive.files.values.single().id
+        val reserved = (s.reserveCreate(path) as Result.Ok).value!!
+
+        val sent = s.createReserved(path, uploadSourceOf(byteArrayOf(2)), reserved)
+        assertIs<Result.Err>(sent)
+        assertIs<SyncConflictException>(sent.exception)
+        assertEquals(listOf(other), drive.files.keys.toList(), "only the winner is left")
+        assertEquals(Result.Ok(ReservedCreate.ReservationUsed), s.createReserved(path, uploadSourceOf(byteArrayOf(3)), reserved))
+    }
+
+    /** A failure other than the 409 is a storage error: the outcome is still unknown. */
+    @Test
+    fun createReservedThatFailsOtherwiseIsAStorageError() = runTest {
+        val drive = DriveEmulator()
+        val s = storage(drive)
+        val reserved = (s.reserveCreate(path) as Result.Ok).value!!
+        drive.dropCreateBeforeServer = { true }
+        val sent = s.createReserved(path, uploadSourceOf(byteArrayOf(2)), reserved)
+        assertIs<Result.Err>(sent)
+        assertIs<CloudStorageException>(sent.exception)
+        assertTrue(drive.files.isEmpty())
+    }
+
+    /**
+     * The emulator itself: a create [DriveEmulator.delayCreate] holds back fails for the client and is carried out at
+     * [DriveEmulator.landDelayedCreates] — unless its id is in use by then.
+     */
+    @Test
+    fun theEmulatorCarriesOutADelayedCreateLaterUnlessItsIdIsInUse() = runTest {
+        val drive = DriveEmulator()
+        val s = storage(drive)
+        val first = (s.reserveCreate(path) as Result.Ok).value!!
+        val second = (s.reserveCreate(path) as Result.Ok).value!!
+        drive.delayCreate = { true }
+        assertIs<Result.Err>(s.create(path, uploadSourceOf(byteArrayOf(1)), first))
+        assertIs<Result.Err>(s.create("/other.json", uploadSourceOf(byteArrayOf(2)), second))
+        drive.delayCreate = { false }
+        assertTrue(drive.files.isEmpty(), "nothing carried out yet")
+        assertIs<Result.Ok<ReservedCreate>>(s.createReserved(path, uploadSourceOf(byteArrayOf(3)), first))
+
+        assertEquals(listOf("other.json"), drive.landDelayedCreates(), "the first id was in use by then")
+        assertContentEquals(byteArrayOf(3), drive.files.getValue(first.substringBefore(':')).content)
     }
 
     /** The emulator itself: `files.generateIds` refuses a space other than the app data folder's, as a 400. */

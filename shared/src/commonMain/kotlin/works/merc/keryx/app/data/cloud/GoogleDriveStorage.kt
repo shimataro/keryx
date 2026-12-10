@@ -11,6 +11,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
@@ -249,6 +250,30 @@ class GoogleDriveStorage(
     }
 
     /**
+     * [CloudStorage.createReserved]: the create sent again under the id [reserved] carries, with no name lookup first, so
+     * Drive itself answers whether the id was used — "Use a pre-generated ID to upload files" in
+     * https://developers.google.com/workspace/drive/api/guides/manage-uploads: uploads with pre-generated ids can be
+     * retried safely after an indeterminate error or timeout, and once the create succeeded a retry gets `409 Conflict`
+     * and no duplicate is created. `files.create` documents no other 409, so a 409 here is
+     * [ReservedCreate.ReservationUsed]. Whether an id whose file was since deleted also gets a 409 is not documented; it
+     * is taken to (see "Google Drive: an upload can overwrite another device's upload unnoticed" in
+     * docs/known-issues.md). A create that went through is reconciled with any file of the same name created meanwhile
+     * ([resolveCreateRace]): losing deletes this one and fails with [SyncConflictException].
+     */
+    override suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> {
+        val reservedId = DriveFile.fromRev(reserved)?.id
+            ?: return Result.Err(CloudStorageException("Not a reserved Google Drive file id: $reserved"))
+        return withToken { token ->
+            val name = cloudFileName(path)
+            val response = postCreate(token, name, sourcePath, reservedId)
+            if (response.status == HttpStatusCode.Conflict) return@withToken Result.Ok(ReservedCreate.ReservationUsed)
+            if (!response.status.isSuccess()) return@withToken mapError(response)
+            val created = parseDriveFile(response.bodyAsText()).valueOrElse { return@withToken it }
+            resolveCreateRace(token, name, created).map { ReservedCreate.Created(it) }
+        }
+    }
+
+    /**
      * Reconciles duplicate files created concurrently by retaining the file with the lowest ID.
      *
      * A listing that shows only the file we just created is not proof no one else is racing —
@@ -472,6 +497,15 @@ class GoogleDriveStorage(
      * [reservedId] when given. Returns the created file's id and version.
      */
     private suspend fun createFile(token: String, name: String, sourcePath: String, reservedId: String? = null): Result<DriveFile> {
+        val response = postCreate(token, name, sourcePath, reservedId)
+        if (!response.status.isSuccess()) {
+            return mapError(response)
+        }
+        return parseDriveFile(response.bodyAsText())
+    }
+
+    /** [createFile]'s request — the multipart `files.create` — answered as it came. */
+    private suspend fun postCreate(token: String, name: String, sourcePath: String, reservedId: String?): HttpResponse {
         val boundary = "keryx-${Random.nextLong().toULong()}"
         val metadata = buildJsonObject {
             reservedId?.let { put("id", it) }
@@ -487,7 +521,7 @@ class GoogleDriveStorage(
         }.encodeToByteArray()
         val closing = "\r\n--$boundary--\r\n".encodeToByteArray()
 
-        val response = client.post("$uploadBase/files") {
+        return client.post("$uploadBase/files") {
             bearerAuth(token)
             url {
                 parameters.append("uploadType", "multipart")
@@ -504,10 +538,6 @@ class GoogleDriveStorage(
                 )
             )
         }
-        if (!response.status.isSuccess()) {
-            return mapError(response)
-        }
-        return parseDriveFile(response.bodyAsText())
     }
 
     /** Overwrites the file's content with a simple media upload. Returns the resulting rev. */

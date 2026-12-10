@@ -271,8 +271,9 @@
 
 `key`(PK), `value`。既知キー: `last_synced_at`（Unix ミリ秒）, `ks_device_id`（現在の世代でのこの端末の同期 ID）,
 `ks_generation`, `ks_last_seq`（この端末が最後に確定した差分）, `ks_attempt`（送信中のファイル: 番号・名前・outbox の
-上限・全量送信かどうか）, `ks_pointer_rev`, `ks_pointer_pending`（作成専用のポインタの書き込みが行われた予約。
-書き込みの結果が分かるまで残し、応答が失われた作成も見つけられるようにする。[sync-architecture.ja.md](sync-architecture.ja.md) の
+上限・全量送信かどうか）, `ks_pointer_rev`, `ks_pointer_pending`（`<予約>|<1 または 0>`: 作成専用のポインタの
+書き込みが行われた予約と、そのポインタに `"created":true` が付いていたかどうか。書き込みの結果が分かるまで残し、応答が
+失われた作成も見つけられるように、見つからなければ同じポインタをその予約で送り直して確定させられるようにする。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「同期フロー」のステップ 1 参照）, `ks_received_at`（この端末が最後に受信を終えた時刻）, `ks_bases`（JSON:
 この端末が自分の世代のベースについて知っていること）, `ks_retire_pending`（`<old>|<new>`: リセットか自己修復が置き換えた世代で、
 そのポインタの書き込みが勝ったと分かったら引退の印を付けるもの）, `ks_retire_confirmed`（カンマ区切りの `<old>|<new>` の組:

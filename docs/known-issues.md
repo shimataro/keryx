@@ -662,9 +662,23 @@ the content, so two files with one name are the same file.
     [sync-architecture.md](sync-architecture.md)), so one that landed with its response lost is still found by that id
     while the listing misses it. Two creations at nearly the same time defeat that: the race resolution keeps the file
     with the lower id and deletes the other, so a device whose create's outcome it never learned (the response lost, or
-    the check after the create failing) and whose file was the one deleted finds a 404 by its id and, while the listing
-    still misses the winner's pointer, takes the pointer as absent — as it did before the reservation, and the case above
-    follows. The reservation does not make this worse.
+    the check after the create failing) and whose file was the one deleted finds a 404 by its id, gets "in use" when it
+    sends the creation again under that id, finds a 404 again and, while the listing still misses the winner's pointer,
+    takes the pointer as absent — as it did before the reservation, and the case above follows. The reservation does
+    not make this worse. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
+    pending: the device reads and joins that pointer, and the join drops the record without sending the creation again.
+    Should the original request still land after that, it makes a second pointer naming the generation the device left
+    — which no pointer was known to name, so it marked it when leaving (step 1 of "Sync Flow") — and this is the case
+    above: a device reading that pointer replaces the generation ("Self-repair").
+  - A creation whose reserved id does not find it (404) is settled by sending it again under the same id, which Drive
+    documents as safe and answers with `409 Conflict` once a create under the id has succeeded ("Use a pre-generated ID
+    to upload files" in the Drive API's upload guide). The documentation does not say what a create under the id of a
+    file that has since been deleted gets; Keryx takes it to be the same 409 (the file is then really absent, and the
+    device replaces its generation). Were Drive to create the file again instead, a pointer created by this device and
+    then removed from outside the app would be re-created for its generation rather than that generation replaced ("Never
+    pointed at again" in [sync-architecture.md](sync-architecture.md)) — the earlier builds' behavior, repaired as
+    above if that generation is retired; were it to answer another error, the device's syncs would fail until it
+    disconnects and connects again. A real fix needs Drive to document the answer.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's

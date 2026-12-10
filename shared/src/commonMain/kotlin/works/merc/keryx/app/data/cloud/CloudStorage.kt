@@ -41,6 +41,18 @@ import kotlin.time.TimeSource
  */
 class CloudFileMeta(val rev: String)
 
+/** What [CloudStorage.createReserved] did. */
+sealed interface ReservedCreate {
+    /** The file is created under the reservation; [meta] is the revision this write produced. */
+    class Created(val meta: CloudFileMeta) : ReservedCreate
+
+    /**
+     * The reservation is in use already: a create under it reached the server before — perhaps the very create whose
+     * outcome the caller is settling — whether or not that file still exists. Nothing was created.
+     */
+    data object ReservationUsed : ReservedCreate
+}
+
 /**
  * One file in the app's sync folder, as [CloudStorage.list] reports it.
  *
@@ -399,8 +411,9 @@ interface CloudStorage {
      *
      * [reserved], when given, is what [reserveCreate] returned for [path]: the file is created under the identity it
      * reserved, so [metadataListed] of an entry carrying [reserved] as its `rev` finds the file — or answers `null`
-     * when this create never reached the server — even before its name lookup shows it. Providers whose
-     * [reserveCreate] returns `null` never receive one.
+     * while this create has not been carried out — even before its name lookup shows it. `null` does not prove it never
+     * will be (the request may still be on its way); [createReserved] settles that. Providers whose [reserveCreate]
+     * returns `null` never receive one.
      */
     suspend fun create(path: String, sourcePath: String, reserved: String? = null): Result<CloudFileMeta>
 
@@ -413,6 +426,23 @@ interface CloudStorage {
      * while after its creation, reserves a file id (`files.generateIds`).
      */
     suspend fun reserveCreate(path: String): Result<String?> = Result.Ok(null)
+
+    /**
+     * Creates [path] from the local file [sourcePath] under [reserved], a [reserveCreate] result whose earlier [create]
+     * has an unknown outcome — sent again to settle it, the way a provider that reserves an identity lets a create be
+     * retried safely. Unlike [create], it does not look for an existing file of the name first: the request must reach
+     * the server so that the server, not a name lookup, says whether the reservation was used.
+     *
+     * Answers [ReservedCreate.Created] when this request created the file, or [ReservedCreate.ReservationUsed] when a
+     * create under [reserved] reached the server before (nothing is created then). A file of the same name created
+     * concurrently under another identity is reconciled as concurrent creates are: losing that leaves no file of this
+     * request behind and fails with [works.merc.keryx.app.core.SyncConflictException]. Any other failure is a storage
+     * error, after which the outcome is still unknown.
+     *
+     * Only a provider whose [reserveCreate] returns a reservation is ever asked; the default refuses.
+     */
+    suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> =
+        Result.Err(CloudStorageException("This storage makes no reservations to create under"))
 
     /**
      * Deletes [path]. Idempotent: succeeds with [Result.Ok] when the file is already absent.

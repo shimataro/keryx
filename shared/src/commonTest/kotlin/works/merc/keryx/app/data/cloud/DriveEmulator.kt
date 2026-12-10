@@ -41,9 +41,11 @@ import kotlinx.serialization.json.putJsonArray
  *   ("generateIds: Generates a set of file IDs which can be provided in create or copy requests") and
  *   https://developers.google.com/workspace/drive/api/guides/manage-uploads ("Use a pre-generated ID to upload
  *   files": uploads with pre-generated IDs can be retried safely after an indeterminate error or timeout; once the
- *   create succeeded, a retry gets `409 Conflict` and no duplicate file is created). An id the server never generated is
- *   answered with a 400 `badRequest`: the documentation does not say which error that gets, and the emulation only
- *   needs it refused. The upload itself is `POST /upload/drive/v3/files?uploadType=multipart` ("Upload both the media
+ *   create succeeded, a retry gets `409 Conflict` and no duplicate file is created). An id a file was created under
+ *   gets the 409 also once that file is deleted ([usedIds]): the documentation does not say what a deleted file's id
+ *   gets, and sync assumes this (see "Google Drive: an upload can overwrite another device's upload unnoticed" in
+ *   docs/known-issues.md). An id the server never generated is answered with a 400 `badRequest`: the documentation does
+ *   not say which error that gets, and the emulation only needs it refused. The upload itself is `POST /upload/drive/v3/files?uploadType=multipart` ("Upload both the media
  *   and its metadata, in a single request" — https://developers.google.com/workspace/drive/api/reference/rest/v3/files/create),
  *   placed in the app-data folder by `parents: ["appDataFolder"]`
  *   (https://developers.google.com/workspace/drive/api/guides/appdata).
@@ -57,7 +59,8 @@ import kotlinx.serialization.json.putJsonArray
  *
  * A request [dropResponseOf] matches is carried out and then fails with an [IOException], as a connection dropped
  * before the response arrived would; a create [dropCreateBeforeServer] matches fails the same way without being carried
- * out.
+ * out; and a create [delayCreate] matches fails the same way too, but the server carries it out later, when the test
+ * calls [landDelayedCreates] — a request still in flight on the server's side after the client gave up on it.
  */
 internal class DriveEmulator {
     class DriveFile(val id: String, var name: String, var version: Long, var content: ByteArray)
@@ -67,6 +70,9 @@ internal class DriveEmulator {
 
     /** Ids `files.generateIds` handed out that no file uses yet. */
     val generatedIds = mutableSetOf<String>()
+
+    /** Every id a file was created under, including the files deleted since: a create under one gets a 409. */
+    val usedIds = mutableSetOf<String>()
 
     /** Every request served, in order. */
     val requests = mutableListOf<HttpRequestData>()
@@ -79,6 +85,26 @@ internal class DriveEmulator {
 
     /** When it returns true for a create, the connection drops before the server carries it out (an [IOException]). */
     var dropCreateBeforeServer: (name: String) -> Boolean = { false }
+
+    /**
+     * When it returns true for a create, the client's connection drops (an [IOException]) while the server still holds
+     * the request: it is carried out only at [landDelayedCreates].
+     */
+    var delayCreate: (name: String) -> Boolean = { false }
+
+    /** The creates [delayCreate] held back, each carrying itself out and answering the name it created, or `null`. */
+    private val delayedCreates = mutableListOf<() -> String?>()
+
+    /**
+     * Carries out every create [delayCreate] held back, in order, as the server would once it got to them: each under the
+     * id it asked for, unless that id is in use by then (the create would get a 409, so nothing is created). Returns the
+     * names created.
+     */
+    fun landDelayedCreates(): List<String> {
+        val pending = delayedCreates.toList()
+        delayedCreates.clear()
+        return pending.mapNotNull { it() }
+    }
 
     /** What a request was, for [dropResponseOf]: its kind and, for a create, the name it creates. */
     data class DriveRequest(val kind: Kind, val name: String?)
@@ -190,16 +216,32 @@ internal class DriveEmulator {
         val name = metadata["name"]?.jsonPrimitive?.content ?: return error(HttpStatusCode.BadRequest, "badRequest", "name")
         if (dropCreateBeforeServer(name)) throw IOException("Emulated connection drop before the server saw the create of $name")
         val requestedId = metadata["id"]?.jsonPrimitive?.content
+        if (delayCreate(name)) {
+            delayedCreates += {
+                if (requestedId == null || (requestedId !in usedIds && requestedId in generatedIds)) {
+                    store(requestedId ?: newId(), name, media).name
+                } else {
+                    null
+                }
+            }
+            throw IOException("Emulated connection drop while the server still holds the create of $name")
+        }
         val id = when {
             requestedId == null -> newId()
-            requestedId in files -> return error(HttpStatusCode.Conflict, "conflict", "A file already exists with the provided ID.")
+            requestedId in usedIds -> return error(HttpStatusCode.Conflict, "conflict", "A file already exists with the provided ID.")
             requestedId !in generatedIds -> return error(HttpStatusCode.BadRequest, "badRequest", "The provided file ID is not usable.")
             else -> requestedId
         }
-        generatedIds -= id
-        val file = DriveFile(id, name, version = 1, content = media)
-        files[id] = file
+        val file = store(id, name, media)
         return done(DriveRequest(Kind.CREATE, name)) { okJson(metadataOf(file)) }
+    }
+
+    private fun store(id: String, name: String, content: ByteArray): DriveFile {
+        generatedIds -= id
+        usedIds += id
+        val file = DriveFile(id, name, version = 1, content = content)
+        files[id] = file
+        return file
     }
 
     /** Splits a two-part multipart/related [body] into its parts' contents (the bytes after each part's headers). */

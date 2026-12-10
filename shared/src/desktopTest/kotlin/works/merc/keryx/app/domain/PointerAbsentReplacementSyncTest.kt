@@ -800,11 +800,12 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     /**
      * The pointer creation under a reservation never reaches the cloud (it fails before the server sees it), so the
-     * reservation stays recorded. The next sync finds no pointer by name, and none under the reservation either (404):
-     * the pointer is really absent, and a replaces its generation as before.
+     * reservation stays recorded. The next sync finds no pointer by name, and none under the reservation either (404) —
+     * which does not prove the request will never land — so it sends the creation again under the same reservation: the
+     * pointer is created, naming g1 and saying it was created, and a stays in g1 with nothing replaced.
      */
     @Test
-    fun aPointerCreationThatNeverReachedTheCloudIsTakenAsAbsent() = runTest {
+    fun aPointerCreationThatNeverReachedTheCloudIsSentAgainAndKeepsItsGeneration() = runTest {
         val cloud = FakeCloudStorage().apply { reservesCreates = true }
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
@@ -812,18 +813,214 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertIs<Result.Err>(a.repo.sync())
         val g1 = a.generation()
         assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "no pointer was created")
-        assertEquals(cloud.reservations.last(), a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is unknown")
+        val reserved = cloud.reservations.last()
+        assertEquals("$reserved|1", a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is unknown")
 
         now += 60_000
         val listedBefore = cloud.metadataListedCount
         a.syncOk()
         assertEquals(listedBefore + 1, cloud.metadataListedCount, "the reservation was checked")
+        assertEquals(1, cloud.createReservedCount, "the creation was sent again")
+        assertEquals(g1, generationOf(cloud), "the pointer names g1")
+        assertEquals(reserved, cloud.files.getValue(pointerName).id, "created under the same reservation")
+        assertTrue(pointerCreated(cloud))
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertTrue(markersIn(cloud).isEmpty(), "no marker: ${markersIn(cloud)}")
+        assertEquals(setOf(g1), cloud.transportNames().map { it.generation }.toSet(), "no new generation")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+    }
+
+    /**
+     * The creation reaches the server only after the next sync's check through its reservation found nothing (404) — a
+     * request still in flight. Taken as absent, a would leave g1 and the late creation would then point at g1 again,
+     * which a had marked as lost (and another device may have joined meanwhile). Sent again under the same reservation
+     * instead, the creation is settled at once: a stays in g1, and the late request finds its reservation in use and
+     * creates nothing. b then joins g1, and neither device replaces anything later.
+     */
+    @Test
+    fun aPointerCreationThatLandsAfterItsReservationWasCheckedIsSettledBySendingItAgain() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        cloud.queueCreateDelayed(pointerName)
+        assertIs<Result.Err>(a.repo.sync(), "the creation's response was lost")
+        val g1 = a.generation()
+        assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "the server has not carried it out yet")
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g1, generationOf(cloud), "the pointer names g1")
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertTrue(markersIn(cloud).isEmpty(), "no marker: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 is not recorded as lost")
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        val pointerRev = cloud.files.getValue(pointerName).rev
+
+        assertEquals(emptyList(), cloud.landDelayedCreates(), "the late request finds its reservation in use")
+        assertEquals(pointerRev, cloud.files.getValue(pointerName).rev, "the pointer is untouched")
+
+        val b = device("b", cloud)
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        assertEquals(g1, b.generation(), "b joined g1")
+        now += 60_000
+        a.syncOk()
+        b.syncOk()
+        assertEquals(g1, generationOf(cloud), "nothing replaced g1 later")
+        assertEquals(setOf(g1), cloud.transportNames().map { it.generation }.toSet(), "no other generation")
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * The first request lands between the check through the reservation (404) and the creation sent again: the server
+     * answers that the reservation is in use, and a looks it up again, finds the pointer and reads it — staying in g1.
+     */
+    @Test
+    fun aPointerCreationThatLandsJustBeforeItIsSentAgainIsReadThroughItsReservation() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        cloud.queueCreateDelayed(pointerName)
+        assertIs<Result.Err>(a.repo.sync())
+        val g1 = a.generation()
+        var landed: List<String>? = null
+        cloud.createReservedHook = { if (landed == null) landed = cloud.landDelayedCreates() }
+
+        now += 60_000
+        val listedBefore = cloud.metadataListedCount
+        a.syncOk()
+        assertEquals(listOf(pointerName), landed, "the first request landed just before the second")
+        assertEquals(listedBefore + 2, cloud.metadataListedCount, "looked up through the reservation again")
+        assertEquals(g1, generationOf(cloud))
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertTrue(markersIn(cloud).isEmpty(), "no marker: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+    }
+
+    /**
+     * The creation landed (its response lost) and the pointer was then removed from outside the app. Sent again, the
+     * creation finds its reservation in use; looked up again, nothing is there: the pointer is really absent, and a
+     * replaces its generation as for any removed pointer.
+     */
+    @Test
+    fun aPointerCreatedAndRemovedSinceIsTakenAsAbsentAfterSendingItAgain() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val (a, _, g1) = firstDeviceWhosePointerCreationLostItsResponse(cloud)
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        val listedBefore = cloud.metadataListedCount
+        a.syncOk()
+        assertEquals(1, cloud.createReservedCount, "sent again")
+        assertEquals(listedBefore + 2, cloud.metadataListedCount, "looked up through the reservation again")
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
         assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+    }
+
+    /**
+     * Sending the creation again fails: the outcome is still unknown, so the reservation stays recorded, the sync fails
+     * and nothing is replaced or written. The next sync sends it again and a stays in g1.
+     */
+    @Test
+    fun aFailedResendOfAPendingPointerCreationKeepsItPendingAndReplacesNothing() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        cloud.queueCreateDelayed(pointerName)
+        assertIs<Result.Err>(a.repo.sync())
+        val g1 = a.generation()
+        val pending = a.state(SYNC_STATE_KS_POINTER_PENDING)
+        cloud.queueCreateReserved(Result.Err(CloudStorageException("simulated failure")))
+
+        now += 60_000
+        val writtenBefore = cloud.written.size
+        assertIs<Result.Err>(a.repo.sync(), "the failed resend is the sync's error")
+        assertEquals(writtenBefore, cloud.written.size, "nothing uploaded: ${cloud.written.drop(writtenBefore)}")
+        assertEquals(g1, a.generation())
+        assertTrue(markersIn(cloud).isEmpty())
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertEquals(pending, a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g1, generationOf(cloud))
+        assertEquals(g1, a.generation())
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals(emptyList(), cloud.landDelayedCreates())
+    }
+
+    /**
+     * A reset finding no pointer creates one without `"created"`, and that creation's outcome is unknown when the next
+     * sync checks its reservation (the request still in flight). Sent again, the pointer carries no `"created"` either,
+     * so another device in the replaced generation joins it without receiving from that generation, as from any
+     * reset's pointer.
+     */
+    @Test
+    fun aResetsPendingPointerCreationIsSentAgainWithoutCreated() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        cloud.queueCreateDelayed(pointerName)
+
+        now += 60_000
+        assertIs<Result.Err>(a.repo.resetCloudData(), "the reset's pointer write reported a failure")
+        val g2 = a.generation()
+        assertEquals("${cloud.reservations.last()}|0", a.state(SYNC_STATE_KS_POINTER_PENDING))
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g2, generationOf(cloud), "the reset's pointer is in place")
+        assertFalse(pointerCreated(cloud), "sent again without \"created\"")
+        assertEquals(g2, a.generation())
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+
+        b.syncOk()
+        assertEquals(g2, b.generation(), "b joined the reset's generation")
+        assertFalse(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is not marked as lost: ${markersIn(cloud)}")
+        assertNull(b.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    /**
+     * While a's creation is pending (the request in flight), b, a new device, creates the pointer for a generation of
+     * its own; the name lookup then misses it once. a sends its creation again, which loses to b's pointer: the record
+     * is dropped, nothing can land under the reservation any more, and a's next attempt reads b's pointer and joins it —
+     * receiving from g1 first, as for any created pointer.
+     */
+    @Test
+    fun aResentPointerCreationThatLosesToAnotherDevicesPointerJoinsIt() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        cloud.queueCreateDelayed(pointerName)
+        assertIs<Result.Err>(a.repo.sync())
+        val g1 = a.generation()
+        val b = device("b", cloud)
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        val gb = generationOf(cloud)
+        assertNotEquals(g1, gb)
+        hidePointerFromTheNextNameLookup(cloud)
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(1, cloud.createReservedCount, "sent again")
+        assertEquals(gb, generationOf(cloud), "b's pointer stays")
+        assertEquals(gb, a.generation(), "a joined b's generation")
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+        assertEquals(emptyList(), cloud.landDelayedCreates(), "the first request finds its reservation in use")
+        b.syncOk()
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
     }
 
     /**
@@ -845,7 +1042,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g1, a.generation(), "a stays in g1")
         assertTrue(markersIn(cloud).isEmpty())
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
-        assertEquals(cloud.reservations.last(), a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
+        assertEquals("${cloud.reservations.last()}|1", a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
 
         now += 60_000
         a.syncOk()
@@ -870,7 +1067,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertEquals(g2, a.generation(), "the creation landed")
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
-        assertEquals(cloud.reservations.last(), a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals("${cloud.reservations.last()}|0", a.state(SYNC_STATE_KS_POINTER_PENDING), "a reset's pointer is not created")
         assertFalse(pointerCreated(cloud), "a reset's pointer")
 
         b.db.insertFeed("fbNew", now = 3)
@@ -961,7 +1158,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g1 = generationOf(cloud)
         assertEquals(g1, a.generation(), "the creation landed")
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV), "no revision known")
-        assertEquals(cloud.reservations.last(), a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
+        assertEquals("${cloud.reservations.last()}|1", a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
         val b = device("b", cloud)
         b.db.insertFeed("fb", now = 2)
         b.syncOk()
