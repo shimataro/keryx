@@ -589,20 +589,23 @@ promise that nothing is deleted.
   creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
   from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
   leaves it, whether or not it has sent into it itself (its full send may have been deferred while the other devices
-  sent theirs). It first receives what the other devices sent into the generation, as an ordinary receive ("Receiving"),
-  so a change only a device that has since stopped syncing sent there is merged and carried by the new generation's
-  base — the generation's files go 30 days after its marker. A device that sent nothing and finds nothing only places
-  a marker of a generation without files, which is harmless. The receive never waits for what is missing: a delta
-  garbage-collected or a base gone only keeps that device's cursor below it while everything else is merged; the
-  merged copy a receive keeps for a full send's except-file is dropped, since the new base is sent whole; and no clone
-  check runs, since whichever copy wrote a file, the full send carries what was merged. A receive that fails fails the
-  sync, and the generation is left only by a later sync — never without its files received. Then it records the generation in `ks_retire_lost` and tries its marker `ks-<gen>-retired.json` ("Retirement
-  marker" above), and then creates a new generation as the first device does ("Joining, Reset, Disconnect") — joins it,
-  uploads its full state as the base and creates the pointer (`create`, carrying `"created":true`) — and goes on with
-  the sync there. The record
-  comes before the join, so however the attempt ends after it — a failed full send, a pointer creation lost to another
-  device, the process stopping — every later sync's step 1 tries the marker again until it is placed. So every pointer this build writes names a generation created for it, and a generation retired by another
-  device's reset is never made current again here, even once its pointer and its marker are both gone.
+  sent theirs). It leaves in this order: first it receives what the other devices sent into the generation ("The
+  receive" below); then it records the generation in `ks_retire_lost` and tries its marker `ks-<gen>-retired.json`
+  ("Retirement marker" above); then it creates a new generation as the first device does ("Joining, Reset,
+  Disconnect") — joins it, uploads its full state as the base and creates the pointer (`create`, carrying
+  `"created":true`) — and goes on with the sync there. The record comes before the join, so however the attempt ends
+  after it — a failed full send, a pointer creation lost to another device, the process stopping — every later sync's
+  step 1 tries the marker again until it is placed. So every pointer this build writes names a generation created for
+  it, and a generation retired by another device's reset is never made current again here, even once its pointer and
+  its marker are both gone.
+  - **The receive.** It is an ordinary receive ("Receiving"), so a change only a device that has since stopped syncing
+    sent there is merged and carried by the new generation's base — the generation's files go 30 days after its
+    marker. A device that sent nothing and finds nothing only places a marker of a generation without files, which is
+    harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
+    device's cursor below it while everything else is merged; the merged copy a receive keeps for a full send's
+    except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
+    file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
+    by a later sync — never without its files received.
   - **Leaving for a created pointer.** The device that replaces a generation need not be in the generation every other
     device is in: one that missed a reset while offline finds no pointer (removed from outside the app, with the
     reset's marker) and replaces the generation the reset retired, while the devices that took the reset are still in
