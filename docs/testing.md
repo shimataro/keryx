@@ -341,7 +341,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
     generation until exactly 30 days after the reset's pointer write and deleting it then, and when another device
     syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
     listed marker past 30 days in both; a device whose own generation another device's reset retired replacing it —
-    not pointing at it again — when the pointer is gone, marking it as replaced, with the other device rejoining and its
+    not pointing at it again — when the pointer is gone, marking it as lost, with the other device rejoining and its
     change made after the reset reaching the first, also with the reset's marker removed too (case (b) of the
     known issue, which nothing in the cloud then reveals); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
@@ -358,8 +358,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
     recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
     pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
-    starting a fresh generation instead without replacing it (no second marker), the record kept until the sync after
-    the device left it —; a first device
+    starting a fresh generation instead (its marker tried again under the same name, so no second marker), the record
+    kept until the sync after the device left it —; a first device
     stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
     finding another device's pointer marking its generation as it joins that one, while one that sent nothing is not
     marked and a generation a pointer named (replaced by another device's reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
@@ -386,12 +386,15 @@ Project-wide, this is on top of the three Android instrumented suites above:
     deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still listed
     deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync. With no pointer, a
     device that has sent into its own generation replacing it rather than pointing at it
-    (`PointerAbsentReplacementSyncTest`): a pointer removed from a sound generation — the generation replaced and marked,
-    the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a first device
+    (`PointerAbsentReplacementSyncTest`): a pointer removed from a sound generation — the generation replaced and marked
+    as lost, the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a
+    replacement whose full send fails (`queueCreate` from `BEFORE_SEND_UPLOAD`) after the marker tried before the join
+    failed too, the left generation staying in `ks_retire_lost` and marked by the next sync, which creates a new
+    generation; a first device
     stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
     marking the interrupted one, which a second device joins; two devices replacing at once (one's whole sync forced
-    inside the other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser's generation marked as lost and no
-    pending record left; an automatic sync on a metered network stopping before the replacement with the cloud and the
+    inside the other's `BEFORE_POINTER_CREATE`) settling on one winner, both marking the generation they left under the
+    one name, the loser's own new generation marked as lost and no pending record left; an automatic sync on a metered network stopping before the replacement with the cloud and the
     device's generation untouched, replacing once unrestricted; and a pointer the name lookup misses once (a queued
     `metadata` answer, Google Drive's lag) read through its known revision (`metadataListed`) — no replacement, the sync
     receiving as usual — or, rewritten meanwhile by another device's reset, read and joined.

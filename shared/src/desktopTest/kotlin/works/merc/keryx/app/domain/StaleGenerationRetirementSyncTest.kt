@@ -419,7 +419,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
      * A retired generation is never pointed at again: a and b share g1, b resets to g2 (and then adds a change only g2
      * holds), a does not sync meanwhile, and the pointer is removed from outside the app — with g1's marker too when
      * [removeMarker]. a's next sync finds no pointer while its own generation g1, which it has sent into, is retired;
-     * it replaces g1 by a new generation g3 rather than pointing at it, marking g1 as replaced by g3. Returns a, b, g1,
+     * it leaves g1 for a new generation g3 rather than pointing at it, marking g1 as lost. Returns a, b, g1,
      * g2 and g3.
      */
     private suspend fun TestScope.pointerGoneWithOwnRetiredGeneration(removeMarker: Boolean): PointerGone {
@@ -449,7 +449,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertTrue(g3 != g1 && g3 != g2, "a new generation, never g1 again: $g3")
         assertEquals(g3, a.generation())
         assertTrue(transportsOf(cloud, g3).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }, "a's full send is its base")
-        assertTrue(StaleCloudFiles.markerName(g1, g3) in markersIn(cloud), "g1 is marked as replaced by g3: ${cloud.names()}")
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertTrue(a.db.hasFeed("fa") && a.db.hasFeed("fb"))
         return PointerGone(a, b, g1, g2, g3)
@@ -478,7 +478,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     @Test
     fun withoutThePointerAndTheMarkerTheDeviceStillNeverPointsAtItsRetiredGenerationAgain() = runTest {
         val (a, b, g1, _, g3) = pointerGoneWithOwnRetiredGeneration(removeMarker = true)
-        assertEquals(setOf(StaleCloudFiles.markerName(g1, g3)), markersIn(a.cloud as FakeCloudStorage), "g1 is marked anew")
+        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(a.cloud as FakeCloudStorage), "g1 is marked anew")
 
         now += 60_000
         b.syncOk()

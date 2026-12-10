@@ -1622,7 +1622,7 @@ iOS version, remove the workaround and delete this entry.
 **Triage**: `Expires over time`
 
 **Status**: mostly closed — with the pointer gone, a sync of this build never points at a generation that already has
-files but replaces it as a reset does ("Never pointed at again" under "Stale Generations and Archives" in
+files but leaves it, marked, for a new one ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
 that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
 build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may

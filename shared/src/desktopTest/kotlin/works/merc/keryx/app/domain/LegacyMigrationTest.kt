@@ -392,7 +392,7 @@ class LegacyMigrationTest {
 
         val fresh = generationOf(cloud)
         assertTrue(fresh != own, "a new generation")
-        assertTrue(StaleCloudFiles.markerName(own, fresh) in cloud.names(), "the interrupted one is marked: ${cloud.names()}")
+        assertTrue(StaleCloudFiles.markerName(own) in cloud.names(), "the interrupted one is marked: ${cloud.names()}")
         assertTrue(a.db.hasFeed("lf1") && a.db.hasFeed("fa"))
         assertMigrated(cloud, original, a)
         val b = device("b", cloud)

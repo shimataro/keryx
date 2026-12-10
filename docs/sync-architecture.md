@@ -258,7 +258,8 @@ self-repair's or a replacement's generation to be marked retired once its pointe
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
 generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — same section) — it lost the pointer write, or left the generation before any
-pointer named it (`retireOwnGenerationIfNeverPointedAt`) — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
+pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own generation it left because no pointer
+named it any more (step 1's "Never pointed at again") — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_legacy_stub_rev`, `sync_index_pending` (present
@@ -294,11 +295,10 @@ Everything below runs under `SyncRepository`'s `mutex`.
    if it is still there, it is read through the same entry and counts as present.
    - Neither the pointer nor a full `keryx.db.gz` exists (no file, or the stub) → this is the first device ("Joining") — unless this device has
      already sent into its own generation (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`: a first device
-     interrupted before creating the pointer, or a generation whose pointer was removed from outside the app), which
-     it then replaces as a reset does, by a new generation whose base is its full state, and goes on with the sync
-     there ("Never pointed at again" under "Stale Generations and Archives"). A generation this device recorded as
-     lost (`ks_retire_lost`) is not replaced but simply left for a new one, as a first device's: that record already
-     marks it.
+     interrupted before creating the pointer, or a generation whose pointer was removed from outside the app): it then
+     records that generation in `ks_retire_lost` and tries its marker, and only then creates a new generation as the
+     first device does and goes on with the sync there ("Never pointed at again" under "Stale Generations and
+     Archives").
    - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
    - A recorded `ks_retire_pending` is settled: it moves to `ks_retire_confirmed` if the pointer names the reset's new
      generation, and is dropped otherwise ("Stale Generations and Archives"). Every pair in `ks_retire_confirmed` and
@@ -566,26 +566,29 @@ promise that nothing is deleted.
     and the sync after the repair, reading a pointer that names the replacement, removes it; a marker that failed is tried again by every sync's step 1 (no winner needs
     checking: unlike a reset's marker, which waits until its pointer write is known to have won, this one retires a
     generation this device has lost or is leaving whatever any pointer write's outcome, and a pointer still naming it is
-    repaired as above). While the generation is listed there, a sync that finds no pointer leaves it for a new
-    generation without replacing it ("Never pointed at again"): the record already marks it, and a second marker would
-    only postpone its deletion. A disconnect drops the record, which only leaves the generation unmarked.
+    repaired as above). A device leaving its own generation because no pointer names it any more ("Never pointed at
+    again") records and marks it the same way, whether or not a pointer once named it; one already recorded only gets
+    the same marker tried again, which is merely "already there". A disconnect drops the record, which only leaves the
+    generation unmarked.
 - **Never pointed at again.** This build never points at a generation that already has files with no pointer in place.
   In step 1's `Pointer.Absent` case a device that has sent into its own generation — a first device interrupted before
   creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
   from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
-  replaces it as a reset does ("Joining, Reset, Disconnect"): it joins a new generation, uploads its full state as the
-  base, records `ks_retire_pending`, creates the pointer (`create`, since there is none to check against) and marks the
-  generation it left `ks-<gen>-<new>-retired.json`, then goes on with the sync in the new generation as a first device
-  does. So every pointer this build writes names a generation created for it, and a generation retired by another
+  leaves it: it records the generation in `ks_retire_lost` and tries its marker `ks-<gen>-retired.json` ("Retirement
+  marker" above), and then creates a new generation as the first device does ("Joining, Reset, Disconnect") — joins it,
+  uploads its full state as the base and creates the pointer (`create`) — and goes on with the sync there. The record
+  comes before the join, so however the attempt ends after it — a failed full send, a pointer creation lost to another
+  device, the process stopping — every later sync's step 1 tries the marker again until it is placed. So every pointer this build writes names a generation created for it, and a generation retired by another
   device's reset is never made current again here, even once its pointer and its marker are both gone.
   - **What it costs.** When only the pointer was removed, a sound generation is replaced all the same: every other
     device sees the new generation and rejoins it with a full send, so data only another device held comes back, and
     nothing is received from the replaced generation (as after a reset — receiving from it would break a reset's
     meaning). An interrupted first device uploads its base once more instead of resuming.
-  - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it drops its
-    `ks_retire_pending`, marks the generation it created as lost, and its next attempt joins the winner's. A
-    replacement stopped after its base and before its pointer is replaced again by the next sync, which marks the
-    generation it created in turn; the first generation's marker may then never be placed, which only keeps its files.
+  - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it marks the
+    generation it created as lost, and its next attempt joins the winner's; both have already recorded and marked the
+    generation they left, under the one name. A replacement stopped after its base and before its pointer is replaced
+    again by the next sync, which marks the generation it created in turn; the first generation stays recorded until
+    its marker is placed.
   - **Network.** The replacement is a full send, so an automatic sync that may not make a bulk transfer stops before
     it ("Network Gate") and changes nothing in the cloud.
   - **Listing lag.** Since an absent pointer now replaces a generation, absence is confirmed through the pointer's
@@ -690,9 +693,9 @@ again" in [known-issues.md](known-issues.md).
   back, as it did when other devices merged the re-created file before. Once the pointer is replaced, a pre-delta
   `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data"). A sync
   that finds the pointer naming a retired generation replaces it by the same steps, without the pre-delta part
-  ("Self-repair" under "Stale Generations and Archives"), and so does a sync that finds no pointer while its own
-  generation has files ("Never pointed at again" there), whose sync then goes on — the pre-delta file's archive and
-  stub included.
+  ("Self-repair" under "Stale Generations and Archives"). A sync that finds no pointer while its own generation has
+  files instead marks that generation and creates a new one as the first device does ("Never pointed at again" there),
+  and its sync then goes on — the pre-delta file's archive and stub included.
 - **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
   and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files

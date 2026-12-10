@@ -22,10 +22,11 @@ import works.merc.keryx.app.platform.FileIO
  * under [SyncRepository]'s mutex, so nothing here runs concurrently with itself.
  *
  * A generation is marked only once it is known never to be pointed at again: the generation a reset
- * replaced (the pointer now names another), or a generation this device created that no pointer is known to have
+ * replaced (the pointer now names another), a generation this device created that no pointer is known to have
  * named and it is leaving — a first device's that lost the race to point at it, or whose pointer was never created or
  * written before another generation took over (a pointer write whose response was lost may have named it, but another
- * device's reset has then replaced it). The marker is an empty file ([StaleCloudFiles.markerName]) —
+ * device's reset has then replaced it) —, or this device's own generation that no pointer names any more, which it
+ * leaves for a new one rather than pointing at it again. The marker is an empty file ([StaleCloudFiles.markerName]) —
  * `ks-<gen>-retired.json` for a generation no pointer is known to have named, `ks-<gen>-<new>-retired.json` for one a
  * reset replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
  * second write of the same name is merely "already there". This build never points at a generation that already
@@ -207,7 +208,9 @@ internal class StaleGenerationCollector(
     /**
      * Marks [generation], which this device created and then lost the pointer write for (a first device's
      * creation, or a reset's replacement), or is leaving with no pointer known to have named it (`ks_pointer_rev`
-     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it).
+     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it),
+     * or is leaving because no pointer names it any more (with no pointer in the cloud, this device's own generation
+     * it has sent into is never pointed at again, whether or not a pointer once named it — [DeltaSync]'s step 1).
      * Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
      * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always

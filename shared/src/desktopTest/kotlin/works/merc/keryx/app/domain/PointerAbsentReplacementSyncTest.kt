@@ -11,6 +11,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
@@ -23,8 +24,8 @@ import works.merc.keryx.app.insertFeed
 
 /**
  * Step 1 of "Sync Flow" in `docs/sync-architecture.md` when no pointer is in the cloud and this device has already
- * sent into its own generation: the device never points at that generation again but replaces it as a reset does
- * ("Never pointed at again" under "Stale Generations and Archives") — and a pointer that only Google Drive's name
+ * sent into its own generation: the device never points at that generation again but marks it as lost and creates a
+ * new one as a first device does ("Never pointed at again" under "Stale Generations and Archives") — and a pointer that only Google Drive's name
  * lookup misses is read through its revision rather than taken as absent.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -54,7 +55,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     /**
      * Only the pointer is removed from outside the app; the generation itself is sound. a replaces it all the same
-     * (nothing tells the two cases apart), marking it as replaced; b rejoins with a full send that carries a change it
+     * (nothing tells the two cases apart), marking it as lost; b rejoins with a full send that carries a change it
      * had not sent yet, and both devices end with everything.
      */
     @Test
@@ -69,7 +70,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
         assertTrue(transportsOf(cloud, g2).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE })
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
@@ -90,9 +91,53 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     }
 
     /**
+     * The replacement's full send fails after a has left g1 for a new generation — and so does g1's marker, tried
+     * before the join. g1 stays recorded as lost, so a's next sync places its marker (from step 1), then leaves the
+     * generation its failed attempt created for another one, whose pointer it creates; b rejoins and both converge.
+     */
+    @Test
+    fun aReplacementWhoseFullSendFailsStillGetsTheLeftGenerationMarked() = runTest {
+        val cloud = FakeCloudStorage()
+        var failUpload = false
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, aHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_UPLOAD && failUpload) {
+                failUpload = false
+                cloud.queueCreate(Result.Err(CloudStorageException("simulated upload failure")))
+            }
+        })
+        cloud.files.remove(pointerName)
+        // The first create of a's next sync is g1's marker; the second, the full send's upload, fails from the hook.
+        cloud.queueCreate(Result.Err(CloudStorageException("simulated marker failure")))
+        failUpload = true
+
+        now += 60_000
+        assertIs<Result.Err>(a.repo.sync(), "the full send failed")
+        assertFalse(pointerName in cloud.names(), "no pointer was created")
+        assertTrue(markersIn(cloud).isEmpty(), "the marker failed too: ${markersIn(cloud)}")
+        val attempted = a.generation()
+        assertNotEquals(g1, attempted, "a had joined a new generation")
+        assertEquals(g1, a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 stays recorded, so a later sync marks it")
+
+        now += 60_000
+        a.syncOk()
+        val g2 = generationOf(cloud)
+        assertTrue(g2 != g1 && g2 != attempted, "a new generation: $g2")
+        assertEquals(g2, a.generation())
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked: ${markersIn(cloud)}")
+
+        b.syncOk()
+        assertEquals(g2, b.generation(), "b rejoined the new generation")
+        a.syncOk()
+        assertEquals(setOf("fa", "fb"), feedIds(a))
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "every lost generation is marked and forgotten")
+    }
+
+    /**
      * A first device stops after sending into its generation and before creating the pointer ([crashAt]: its base
      * uploaded but not committed, `ks_attempt` left; or committed, seq 1). Its next sync does not resume into that
-     * generation but makes a new one, uploading its base again, and marks the one it left as replaced.
+     * generation but makes a new one, uploading its base again, and marks the one it left as lost.
      */
     private suspend fun TestScope.firstDeviceInterruptedBeforeItsPointer(crashAt: SyncHookPoint) {
         val cloud = FakeCloudStorage()
@@ -115,7 +160,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val fresh = generationOf(cloud)
         assertNotEquals(own, fresh, "a new generation, not the interrupted one")
         assertEquals(fresh, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(own, fresh)), markersIn(cloud), "the interrupted one is marked")
+        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(cloud), "the interrupted one is marked")
         assertTrue(transportsOf(cloud, fresh).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE })
 
         val b = device("b", cloud)
@@ -136,7 +181,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     /**
      * a and b both find no pointer and replace their shared generation at once: b's whole sync runs inside a's
-     * [SyncHookPoint.BEFORE_POINTER_REPLACE], so b creates the pointer first. a's create then conflicts: a marks the
+     * [SyncHookPoint.BEFORE_POINTER_CREATE], so b creates the pointer first. a's create then conflicts: a marks the
      * generation it made as lost, keeps no pending retirement, and its next attempt joins b's.
      */
     @Test
@@ -144,7 +189,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val cloud = FakeCloudStorage()
         var inside: (suspend () -> Unit)? = null
         val (a, b, g1) = twoDevicesInOneGeneration(cloud, aHook = { point, _ ->
-            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_POINTER_CREATE) inside?.let { inside = null; it() }
         })
         cloud.files.remove(pointerName)
         var lost: String? = null
@@ -165,9 +210,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(winning, a.generation(), "a joined the winner's generation")
         assertEquals(winning, b.generation())
         val markers = markersIn(cloud)
-        assertTrue(StaleCloudFiles.markerName(g1, winning) in markers, "$markers")
-        assertTrue(StaleCloudFiles.markerName(lostGeneration) in markers, "a's lost generation is marked: $markers")
-        assertFalse(StaleCloudFiles.markerName(g1, lostGeneration) in markers, "a's replacement never happened")
+        assertEquals(setOf(StaleCloudFiles.markerName(g1), StaleCloudFiles.markerName(lostGeneration)), markers)
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertEquals(lostGeneration, a.state(SYNC_STATE_KS_RETIRE_LOST))
 
@@ -207,7 +250,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh, "replaced once the network allows it")
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud))
         assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 
