@@ -1779,8 +1779,10 @@ with no pointer (the pointer removed by hand, say) means there is no pre-delta d
 device starts as the first one.
 
 **Interruptions.** Every step is decided again from the cloud, so a crash anywhere converges on a later sync: before
-the pointer exists, the next sync finds no pointer and a full `keryx.db.gz` and starts over (the merge is idempotent; a
-send already recorded is resumed and its pointer created, step 0 and step 1 of "Sync Flow"); once the pointer exists,
+the pointer exists, the next sync finds no pointer and a full `keryx.db.gz` and starts over: the merge is idempotent,
+and a device that had already sent into its generation does not resume that send but receives from the generation and
+creates a new one (step 1 of "Sync Flow", "Never pointed at again"), and that same sync then archives the pre-delta file
+and puts the stub in place (steps 3–4); once the pointer exists,
 the legacy watch finds a full `keryx.db.gz` whose revision is not `ks_legacy_stub_rev` and finishes steps 3–4; after
 the stub's upload but before its revision is recorded, the watch downloads the stub and records it. The archive of
 step 3 is made by whichever runs it — the migration or the legacy watch — **while this device has no stub revision
