@@ -397,7 +397,10 @@ Project-wide, this is on top of the three Android instrumented suites above:
     reaches a device joining the new generation; a left generation with every base and a delta before the last one
     gone still received from past the gap and replaced; a receive from it that fails (a queued download error) failing
     the sync with nothing written to the cloud, the device still in its generation and nothing recorded, the next sync
-    receiving and replacing; the marker write tried before the join failing, and then the replacement's full send failing too (`queueCreate`
+    receiving and replacing; an unusable delta planted in it (not gzip) instead stopping the receive and the generation
+    left all the same — marked, replaced, no cloud-data reset offered and automatic syncs not suspended — with what
+    earlier syncs merged from it kept and what the stopped receive fetched (another device's later change) not merged,
+    that device leaving for the created pointer the same way and bringing its change along; the marker write tried before the join failing, and then the replacement's full send failing too (`queueCreate`
     from `BEFORE_SEND_UPLOAD`). The left generation then stays in `ks_retire_lost`, and the next sync places its marker and
     creates a new generation. A first device
     stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
@@ -417,7 +420,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
     ends with it, also after the reset's generation's files are deleted 30 days later. A reset's pointer, which carries
     no `"created"`, joined without receiving from the replaced generation and with only the reset's marker. On the
     created-pointer path, a failed receive (a download error queued from `downloadHook` on the left generation's first
-    file) failing the sync with nothing written and nothing recorded, the next sync receiving and rejoining; an
+    file) failing the sync with nothing written and nothing recorded, the next sync receiving and rejoining; an unusable
+    delta in the left generation stopping the receive instead, the device marking it and rejoining with no reset offered,
+    the changes that receive would have merged left out; an
     automatic sync on a metered network stopping before the receive with the cloud and the device untouched; and a stop
     after the left generation is recorded and before the join (a crash from `BEFORE_RETIRED_MARKER`) taken up by the
     next sync, which receives again and rejoins. A pointer creation whose outcome is unknown (`ks_pointer_pending`,

@@ -12,6 +12,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
@@ -683,6 +684,84 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val expected = setOf("fa", "fb", "fd", "fdLast")
         assertEquals(expected, feedIds(r.a))
         assertEquals(expected, feedIds(r.b))
+    }
+
+    // ---- A left generation whose cloud data is unusable ----
+
+    /** Plants an unusable delta of [generation] (not even gzip), which a receive reports as incompatible cloud data. */
+    private fun FakeCloudStorage.plantCorruptDelta(generation: String): String {
+        val name = TransportFileName(generation, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab")
+        put(name.fileName, "not gzip".encodeToByteArray())
+        return name.fileName
+    }
+
+    /** Whether [d] was offered the cloud-data reset, or had its automatic syncs suspended. */
+    private fun offeredAReset(d: SyncDevice): Boolean =
+        d.repo.autoSyncSuspended.value || d.notificationCenter.items.value.any { it.action == AppNotificationAction.ResetCloudData }
+
+    /**
+     * g1 holds an unusable delta when a leaves it with no pointer in place. The receive before leaving stops on it, and
+     * a leaves g1 all the same — recorded as lost and marked, then replaced by a new generation — with no reset offered
+     * and automatic syncs not suspended: a reset would replace the sound generation the pointer names, never the one
+     * left. What a merged from g1 in earlier syncs (b's "fb") reaches the new generation; b's later change, which the
+     * stopped receive would have merged together with the unusable file, does not reach it through a, and stays in g1's
+     * files. b, leaving g1 for a's created pointer, stops on the same file and leaves too; its full send carries its own
+     * change, so every device converges.
+     */
+    @Test
+    fun anUnusableFileInTheLeftGenerationStopsTheReceiveAndTheGenerationIsLeftAllTheSame() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        b.db.insertFeed("fbLast", now = 3)
+        b.syncOk()
+        cloud.plantCorruptDelta(g1)
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2, "replaced by a new generation")
+        assertEquals(g2, a.generation())
+        assertTrue(pointerCreated(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud), "g1 is marked as lost")
+        assertEquals(setOf("fa", "fb"), feedIds(a), "what earlier syncs merged from g1 is kept")
+        assertFalse(a.db.hasFeed("fbLast"), "folded together with the unusable file, so not merged")
+        assertFalse(offeredAReset(a))
+
+        now += 60_000
+        b.syncOk()
+        assertEquals(g2, b.generation(), "b left g1 for the created pointer despite the unusable file")
+        assertFalse(offeredAReset(b))
+        a.syncOk()
+        val expected = setOf("fa", "fb", "fbLast")
+        assertEquals(expected, feedIds(a))
+        assertEquals(expected, feedIds(b))
+    }
+
+    /**
+     * Leaving g2 for the created pointer's g3, b's receive from g2 stops on an unusable delta: b leaves g2 all the same
+     * — recorded as lost, marked, and g3 joined — with no reset offered. d's changes, which the stopped receive would
+     * have merged together with that file, stay in g2's files (recoverable by hand for the grace period); everything b
+     * holds reaches g3 through its full send.
+     */
+    @Test
+    fun anUnusableFileStopsTheReceiveBeforeLeavingForACreatedPointerAndTheGenerationIsLeftAllTheSame() = runTest {
+        val cloud = FakeCloudStorage()
+        val r = resetMissedThenPointerCreated(cloud)
+        cloud.plantCorruptDelta(r.g2)
+
+        now += 60_000
+        r.b.syncOk()
+        assertEquals(r.g3, r.b.generation(), "b rejoined g3")
+        assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud), "g2 is marked as lost: ${markersIn(cloud)}")
+        assertFalse(r.b.db.hasFeed("fdLast"), "folded together with the unusable file, so not merged")
+        assertFalse(offeredAReset(r.b))
+
+        r.a.syncOk()
+        val expected = setOf("fa", "fb")
+        assertEquals(expected, feedIds(r.a))
+        assertEquals(expected, feedIds(r.b))
+        assertEquals(r.g3, generationOf(cloud), "the created pointer's generation stays current")
     }
 
     // ---- A pointer creation whose outcome is unknown (ks_pointer_pending) ----

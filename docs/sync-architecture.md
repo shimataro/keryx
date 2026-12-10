@@ -624,7 +624,16 @@ promise that nothing is deleted.
     device's cursor below it while everything else is merged; the merged copy a receive keeps for a full send's
     except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
-    by a later sync — never without its files received.
+    by a later sync — never without its files received — with one exception: cloud data the receive finds unusable
+    (`CloudDataIncompatibleException`: a corrupt file, or a constraint violation that "Merge Failure Classification"
+    pins on the cloud rows). Failing the sync with it would offer the cloud-data reset and suspend automatic syncs
+    ("Automatic-Sync Suspension"), and a reset replaces the generation the pointer names — a sound one — not the one
+    being left, whose data a reset would discard anyway. So the receive stops there, and the device leaves the
+    generation all the same: the record, the marker, then the new generation or the join. A receive folds every file it
+    fetches into one file and merges that once, in one transaction ("Receiving"), so nothing of the stopped receive is
+    merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, while
+    what the stopped receive would have merged — every file it fetched, not only the unusable one — is left only in the
+    generation's files, recoverable by hand until they are deleted 30 days after its marker.
   - **Leaving for a created pointer.** The device that replaces a generation need not be in the generation every other
     device is in: one that missed a reset while offline finds no pointer (removed from outside the app, with the
     reset's marker) and replaces the generation the reset retired, while the devices that took the reset are still in
@@ -634,10 +643,10 @@ promise that nothing is deleted.
     or self-repair's pointer carries no such field: a reset discards the cloud data, so the generation it replaced is
     left without a receive. The field is read from the pointer itself, so a marker that has yet to be listed does not
     change which way a device goes. Should the receive fail, the sync fails and the device stays in its generation,
-    recording nothing; one stopped after the record and before the join receives again on its next sync (merging the
+    recording nothing (unusable cloud data excepted, "The receive" above); one stopped after the record and before the join receives again on its next sync (merging the
     same files again changes nothing) and then joins. A receive this way is made even from a generation a reset had
     retired before the replacement (a device that missed that reset receives from it too), and a generation whose
-    files are corrupt fails the sync until it is resolved, as in the `Pointer.Absent` case.
+    files are unusable stops the receive and is left all the same, as in the `Pointer.Absent` case.
   - **What it costs.** When only the pointer was removed, a sound generation is replaced all the same: every other
     device sees the new generation and rejoins it with a full send, so data only another device held comes back; what a
     device that no longer syncs sent into the replaced generation comes back through the receive above — by the

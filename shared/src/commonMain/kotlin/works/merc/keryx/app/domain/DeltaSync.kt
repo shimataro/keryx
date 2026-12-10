@@ -481,7 +481,14 @@ internal class DeltaSync(
      *
      * Returns `false`, having merged nothing, when the receive stopped before a base download the network does not
      * allow. A failure is returned for the sync to fail with: the generation is then left only by a later sync, never
-     * without its files received.
+     * without its files received — except [CloudDataIncompatibleException], which [DatabaseMerger] and the download's
+     * validation raise only once the cloud is confirmed as the cause (a corrupt file, a constraint violation from the
+     * cloud rows). Failing the sync with it would offer the cloud-data reset and suspend automatic syncs, and a reset
+     * replaces the generation the pointer names — a sound one — not the one being left, whose data a reset would have
+     * discarded anyway; so the receive stops there and `true` is returned, for the generation to be left all the same.
+     * A receive is one fold merged at its end in one transaction ([receive]), so nothing of the stopped receive is
+     * merged: what earlier receives merged stays, and the files this one would have merged stay in the generation
+     * left, recoverable by hand until its marker is past the grace period.
      */
     private suspend fun receiveBeforeLeaving(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
         val generation = checkNotNull(ownGeneration()) { "No generation" }
@@ -491,7 +498,15 @@ internal class DeltaSync(
         pruneCache { it in listed }
         val downloads = Downloads(tempDir)
         try {
-            return when (val received = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed).valueOrElse { return it }) {
+            val outcome = when (val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed)) {
+                is Result.Ok -> result.value
+                is Result.Err -> {
+                    if (result.exception !is CloudDataIncompatibleException) return result
+                    Log.warn(TAG, "Sync: generation $generation holds unusable cloud data; leaving it without the rest of its receive: ${result.exception.message}")
+                    return Result.Ok(true)
+                }
+            }
+            return when (val received = outcome) {
                 Received.Deferred -> Result.Ok(false)
                 is Received.Done -> {
                     received.path?.let(::deleteDb)
