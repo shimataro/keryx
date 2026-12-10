@@ -435,9 +435,10 @@ interface CloudStorage {
      *
      * Answers [ReservedCreate.Created] when this request created the file, or [ReservedCreate.ReservationUsed] when a
      * create under [reserved] reached the server before (nothing is created then). A file of the same name created
-     * concurrently under another identity is reconciled as concurrent creates are: losing that leaves no file of this
-     * request behind and fails with [works.merc.keryx.app.core.SyncConflictException]. Any other failure is a storage
-     * error, after which the outcome is still unknown.
+     * concurrently under another identity is reconciled as concurrent creates are: losing that fails with
+     * [works.merc.keryx.app.core.SyncConflictException], after a best-effort delete of this request's file. Should that
+     * delete fail, the file stays as a duplicate of the name with the larger identity, which a lookup by name never picks
+     * while the winner's file is there. Any other failure is a storage error, after which the outcome is still unknown.
      *
      * Only a provider whose [reserveCreate] returns a reservation is ever asked; the default refuses.
      */

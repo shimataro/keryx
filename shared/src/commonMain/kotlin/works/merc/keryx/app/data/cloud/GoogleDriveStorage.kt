@@ -258,7 +258,9 @@ class GoogleDriveStorage(
      * [ReservedCreate.ReservationUsed]. Whether an id whose file was since deleted also gets a 409 is not documented; it
      * is taken to (see "Google Drive: an upload can overwrite another device's upload unnoticed" in
      * docs/known-issues.md). A create that went through is reconciled with any file of the same name created meanwhile
-     * ([resolveCreateRace]): losing deletes this one and fails with [SyncConflictException].
+     * ([resolveCreateRace]): losing fails with [SyncConflictException] after a best-effort delete of this one, which, if
+     * that delete fails, stays as a duplicate with the larger id that [findFile]'s lowest-id rule never picks while the
+     * winner's file is there.
      */
     override suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> {
         val reservedId = DriveFile.fromRev(reserved)?.id
@@ -304,8 +306,9 @@ class GoogleDriveStorage(
                 // Lost the race — delete the file we just created so it does not linger as an orphan
                 // (the winner may have listed before ours became visible and so never sees it to clean
                 // up). Best-effort: a failed cleanup must not mask the conflict signal, and a
-                // double-delete with the winner is safe (404 == Ok). The sync flow will then download
-                // the winner's file and retry.
+                // double-delete with the winner is safe (404 == Ok). A failed cleanup leaves ours as a
+                // duplicate with the larger id, which findFile's lowest-id rule never picks while the
+                // winner's file is there. The sync flow will then download the winner's file and retry.
                 deleteById(token, created.id)
                 return Result.Err(SyncConflictException())
             }

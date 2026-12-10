@@ -173,7 +173,8 @@ duplicate is created). The create sent again skips the name lookup a `create` ma
 whatever the lagging lookup shows. It answers that the file is now created under the reservation, or that the
 reservation is in use (Drive's 409: a create under it landed before, so nothing is created); a file of the same name
 created meanwhile under another id is reconciled as two concurrent creates are (the lower id stays), and losing that
-deletes this request's file and is a conflict. Whether Drive also answers 409 for an id whose file has since been
+is a conflict, after a best-effort delete of this request's file (one whose delete fails stays as a duplicate with the
+larger id, which the name lookup never picks while the winner's file is there). Whether Drive also answers 409 for an id whose file has since been
 deleted is not documented; Keryx takes it to (see "Google Drive: an upload can overwrite another device's upload
 unnoticed" in [known-issues.md](known-issues.md)).
 
@@ -337,8 +338,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    stays in its generation; the first request can no longer land, its reservation being used. If the reservation is
    in use (a create under it landed after all), the pointer is looked up through it again and read if found; if it is
    gone, it was created and removed since, so it is absent and the record is dropped. If the creation sent again loses
-   to another device's pointer of the same name that the name lookup missed, its file is deleted, the record is
-   dropped, and the next attempt reads that pointer. Any other failure keeps the record and fails the sync. A failed
+   to another device's pointer of the same name that the name lookup missed, its file is deleted best-effort, the
+   record is dropped, and the next attempt reads that pointer. Any other failure keeps the record and fails the sync. A failed
    lookup (by revision or by reservation) fails the sync. `ks_pointer_pending` is dropped whenever `ks_pointer_rev` is
    recorded (the write's own response, or a read of a pointer naming this device's generation), on every join, and
    when the creation conflicts (another device's pointer is in place, which the name lookup finds); any other failure

@@ -669,7 +669,10 @@ the content, so two files with one name are the same file.
     pending: the device reads and joins that pointer, and the join drops the record without sending the creation again.
     Should the original request still land after that, it makes a second pointer naming the generation the device left
     — which no pointer was known to name, so it marked it when leaving (step 1 of "Sync Flow") — and this is the case
-    above: a device reading that pointer replaces the generation ("Self-repair").
+    above: a device reading that pointer replaces the generation ("Self-repair"). A reserved creation that loses the race
+    deletes its own file only best-effort: should that delete fail too, a duplicate pointer with the larger id remains.
+    It names the generation this device goes on to leave (marking it as it leaves), so it is the same duplicate pointer
+    "Self-repair" handles.
   - A creation whose reserved id does not find it (404) is settled by sending it again under the same id, which Drive
     documents as safe and answers with `409 Conflict` once a create under the id has succeeded ("Use a pre-generated ID
     to upload files" in the Drive API's upload guide). The documentation does not say what a create under the id of a

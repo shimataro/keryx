@@ -810,9 +810,10 @@ internal class DeltaSync(
      * - The reservation is in use: a create under it reached the server after all. Looked up through it again, the
      *   pointer is read if it is there; if not, it was created and has since been removed, so it is really absent, and
      *   the record is dropped.
-     * - Lost to another device's pointer of the same name ([SyncConflictException]): this request's file is gone and its
-     *   reservation used, so nothing can land under it any more; the record is dropped and the next attempt reads the
-     *   winner's pointer.
+     * - Lost to another device's pointer of the same name ([SyncConflictException]): the reservation is used, so nothing
+     *   can land under it any more, and this request's file is deleted best-effort (one left behind is a duplicate with
+     *   the larger id, which the name lookup never picks while the winner's pointer is there); the record is dropped and
+     *   the next attempt reads the winner's pointer.
      * - Any other failure keeps the record (the outcome is still unknown) and fails the sync.
      */
     private suspend fun resendPointerCreation(cloud: CloudStorage, pending: PendingCreation): Result<PointerLookup> {
