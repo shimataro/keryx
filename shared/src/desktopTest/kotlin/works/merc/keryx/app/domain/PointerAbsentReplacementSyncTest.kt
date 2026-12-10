@@ -35,17 +35,16 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     private val pointerName = SYNC_POINTER_PATH.removePrefix("/")
 
-    /** a and b share a generation, each with a feed of its own. Returns them and the generation. */
+    /**
+     * a and b share a generation, each with a feed of its own; a's automatic syncs follow [net] (unrestricted unless a
+     * test changes it). Returns them and the generation.
+     */
     private suspend fun TestScope.twoDevicesInOneGeneration(
         cloud: FakeCloudStorage,
         aHook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> },
-        automaticSyncScopeFlow: Net? = null,
+        net: Net = Net(),
     ): Triple<SyncDevice, SyncDevice, String> {
-        val a = if (automaticSyncScopeFlow == null) {
-            device("a", cloud, hook = aHook)
-        } else {
-            device("a", cloud, automaticSyncScopeFlow = automaticSyncScopeFlow.flow, hook = aHook)
-        }
+        val a = device("a", cloud, automaticSyncScopeFlow = net.flow, hook = aHook)
         val b = device("b", cloud)
         a.db.insertFeed("fa", now = 1)
         a.syncOk()
@@ -319,7 +318,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     fun anAutomaticSyncThatMayNotMakeABulkTransferDefersTheReplacement() = runTest {
         val cloud = FakeCloudStorage()
         val net = Net()
-        val (a, _, g1) = twoDevicesInOneGeneration(cloud, automaticSyncScopeFlow = net)
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud, net = net)
         cloud.files.remove(pointerName)
         net.set(METERED)
 
