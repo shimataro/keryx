@@ -393,9 +393,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
     reaches a device joining the new generation; a left generation with every base and a delta before the last one
     gone still received from past the gap and replaced; a receive from it that fails (a queued download error) failing
     the sync with nothing written to the cloud, the device still in its generation and nothing recorded, the next sync
-    receiving and replacing; a replacement whose full send fails (`queueCreate` from `BEFORE_SEND_UPLOAD`) after the marker tried before the join
-    failed too, the left generation staying in `ks_retire_lost` and marked by the next sync, which creates a new
-    generation; a first device
+    receiving and replacing; the marker write tried before the join failing, and then the replacement's full send failing too (`queueCreate`
+    from `BEFORE_SEND_UPLOAD`). The left generation then stays in `ks_retire_lost`, and the next sync places its marker and
+    creates a new generation. A first device
     stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
     marking the interrupted one, which a second device joins; two devices replacing at once (one's whole sync forced
     inside the other's `BEFORE_POINTER_CREATE`) settling on one winner, both marking the generation they left under the
