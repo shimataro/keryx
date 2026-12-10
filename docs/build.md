@@ -1011,9 +1011,11 @@ Flow:
        creating its own revision under that channel.
      - **Channel selection.** The channel is `edge` when the tag carries a pre-release suffix **or**
        the GitHub Release itself is marked as a pre-release, and `stable` otherwise (the deb/rpm/msi
-       skip checks above key on the tag suffix alone; only the Snap Store channel also honours the
-       Release's own pre-release flag, since a snap mis-channelled to `stable` is pushed to every
-       Store user by snapd's own auto-refresh with no way to recall it). Because a plain tag is a
+       skip checks above key on the tag suffix alone; only the Snap Store channel and the Play
+       tracks also honour the Release's own pre-release flag, since a snap mis-channelled to
+       `stable` is pushed to every Store user by snapd's own auto-refresh with no way to recall it,
+       and a Play production release can likewise be halted but not recalled — see "Publishing to
+       Google Play"). Because a plain tag is a
        full release even while the major version is still 0 (see "GitHub Release flags" below), a
        plain 0.x release goes to `stable`.
    - `:composeApp:createDistributable :composeApp:packageMsi` (Windows runner — `windows-latest` ships a compatible WiX Toolset version (v3/v4/v5) preinstalled, so no separate WiX setup step is needed; see [setup.md](setup.md)), attached as `Keryx-<version>-windows-x86_64.msi` **and `Keryx-<version>-windows-x86_64.zip`**. **For a pre-release tag, `packageMsi` is skipped and only the `.zip` is attached** — MSI's `ProductVersion` must be purely numeric (see below), so every pre-release of a given target version would collapse to the same `ProductVersion` under the fixed `upgradeUuid`, and WiX would not recognize a later pre-release or the eventual final release as an upgrade of an earlier one.
@@ -1323,11 +1325,12 @@ fails the job — which is why it is best completed in a rehearsal first.
   passwords have been seen to fail, for no identified reason. If the certificate will not import or
   sign, re-export it with a shorter password before suspecting anything else.
 
-**First run on GitHub.** Finally, cut a pre-release tag: the whole workflow runs (including the
-Play internal/alpha upload and the Snap `edge` channel), but no DMG is built for a pre-release and
+**First run on GitHub.** Finally, cut an `-alpha` pre-release tag: the whole workflow runs
+(including the Play internal/alpha upload and the Snap `edge` channel), but no DMG is built for a pre-release and
 GitHub's "latest" still points at the previous stable release. Read the `package-macos`
 log, then check an update end to end: point a build's `SUFeedURL` at the produced `appcast.xml` and
-update from an older build.
+update from an older build. (A `-beta` or `-rc` tag also publishes to Play's open testing track, so
+set up open testing in Play Console first — see "Publishing to Google Play".)
 
 ### GitHub Release flags
 
@@ -1340,9 +1343,9 @@ builds. The `release-notes` skill builds the "new release" URL that way.
 
 The flag is not only a label — it decides:
 
-- the **Snap Store channel** (`edge` for a pre-release, `stable` otherwise) and whether the **Play
-  tracks** include production (a release with no pre-release label goes to production only while
-  the flag is off — see "Publishing to Google Play"), as described above;
+- the **Snap Store channel** (`edge` for a pre-release, `stable` otherwise), as described above;
+- whether the **Play tracks** include production: a release with no pre-release label goes to
+  production only while the flag is off, as described below in "Publishing to Google Play";
 - which release GitHub calls **"Latest"**: `releases/latest` (the API, and `…/releases/latest/download/…`)
   is the newest release that is neither a pre-release nor a draft. F-Droid's update check reads
   `fdroid-version.json` from there (see "Publishing to F-Droid"), so with only pre-releases it would
@@ -1352,7 +1355,9 @@ The flag is not only a label — it decides:
 
 When publishing a maintenance release of an older line after a newer one exists (a 0.x fix after
 1.0, say), **untick "Set as the latest release"**; otherwise "Latest", and with it F-Droid, would
-point at the older line and F-Droid's version would go backwards.
+point at the older line and F-Droid's version would go backwards. On Google Play, every track
+already holds a newer build, so the publish leaves them all as they are and the job succeeds with a
+warning, publishing nothing (see the versionCode guard in "Publishing to Google Play").
 
 ### Publishing to Google Play
 
@@ -1430,8 +1435,10 @@ release runs finishing in the other order, a `publish-play.yml` retry of an olde
 hotfix (say `v0.31.1`) cut after a newer pre-release (`v0.32.0-beta.1`) already went to the
 testing tracks they share. Reading inside the edit makes the check race-free: committing any other
 edit for the app, or opening a new one as the same service account, invalidates this edit, so its
-commit fails rather than acting on what it read (the Play Developer API's "Concurrency
-considerations").
+commit fails rather than acting on what it read. Both behaviours are documented in the Play
+Developer API's [Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations): the first edit committed for an app
+invalidates every other edit for it, and creating a new edit invalidates the same user's earlier
+active edits for that app.
 
 **`publish-play.yml`** is a manual `workflow_dispatch` escape hatch for the same publish, given a
 `tag` (an existing GitHub Release) and `tracks` to target (comma-separated, default `internal,alpha`)

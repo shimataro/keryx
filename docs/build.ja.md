@@ -1013,9 +1013,10 @@ bash .github/scripts/test-play-tracks.sh   # jq が必要
        それぞれがそのチャンネル配下に独自のリビジョンを作る。
      - **チャンネルの選択。** タグにプレリリース接尾辞が付いている**か** GitHub Release 自体が
        プレリリースとしてマークされている場合に `edge`、それ以外は `stable` になる（上記の
-       deb/rpm/msi のスキップ判定はタグ接尾辞のみで決まるが、Snap Store のチャンネル判定だけは
-       Release 側のプレリリースフラグも見る——チャンネルを誤って `stable` にすると snapd 自身の
-       自動リフレッシュで全 Store ユーザーに配信されてしまい、取り消せないため）。接尾辞の無い
+       deb/rpm/msi のスキップ判定はタグ接尾辞のみで決まるが、Snap Store のチャンネル判定と Play の
+       トラック判定だけは Release 側のプレリリースフラグも見る——チャンネルを誤って `stable` にすると
+       snapd 自身の自動リフレッシュで全 Store ユーザーに配信されてしまい取り消せず、Play の製品版の
+       リリースも同じく停止はできても取り消せないため。後述の「Google Play への公開」参照）。接尾辞の無い
        タグはメジャーが 0 の間でも正式リリースなので（後述の「GitHub Release のフラグ」参照）、
        接尾辞の無い 0.x のリリースは `stable` になる。
    - Windows ランナーで `:composeApp:createDistributable :composeApp:packageMsi` を実行し（`windows-latest` には互換性のある WiX Toolset（v3/v4/v5）がプリインストール済みのため、別途 WiX のセットアップ手順は不要。[setup.ja.md](setup.ja.md) 参照）、`Keryx-<version>-windows-x86_64.msi` に加えて **`Keryx-<version>-windows-x86_64.zip`** としても添付する。**プレリリースタグの場合は `packageMsi` をスキップし、`.zip` のみを添付する** — MSI の `ProductVersion`（後述）は数値のみでなければならず、同一の対象バージョンに属するプレリリースはすべて同じ `ProductVersion` に潰れてしまうため、固定の `upgradeUuid` の下では WiX が後続のプレリリースや最終的な正式版を「アップグレード」として認識できない。
@@ -1311,10 +1312,12 @@ Snap Store、`deploy-pages` など）が動く。そのため、GitHub での初
 - `.p12` のパスワードは、短い（せいぜい数十文字の）ASCII の英数字にするのがよい。非常に長いパスワードでは、
   原因不明のまま失敗することがある。証明書を取り込めない・署名できないときは、ほかを疑う前に短いパスワードで書き出し直す。
 
-**GitHub での初回の実行。** 最後に、プレリリースのタグを切る。ワークフロー全体が動く（Play の internal/alpha への
+**GitHub での初回の実行。** 最後に、`-alpha` のプレリリースのタグを切る。ワークフロー全体が動く（Play の internal/alpha への
 アップロードと Snap の `edge` チャンネルも含む）が、プレリリースでは DMG は作られず、GitHub の「latest」も前の
 安定版のままである。`package-macos` のログを読み、そのあと更新を端から端まで確認する: 生成した
-`appcast.xml` にビルドの `SUFeedURL` を向けて、古いビルドから更新する。
+`appcast.xml` にビルドの `SUFeedURL` を向けて、古いビルドから更新する。（`-beta` / `-rc` のタグは
+Play のオープンテストのトラックにも公開されるので、先に Play Console でオープンテストを設定しておく
+こと — 「Google Play への公開」参照。）
 
 ### GitHub Release のフラグ
 
@@ -1328,9 +1331,9 @@ URL を組み立てる。
 
 このフラグは単なる表示ではなく、次のものを決める:
 
-- **Snap Store のチャンネル**（プレリリースは `edge`、それ以外は `stable`）と、**Play のトラック**
-  に製品版を含めるかどうか（プレリリースのラベルが無いリリースが製品版に出るのは、フラグがオフの
-  ときだけ — 「Google Play への公開」参照）。前述のとおり。
+- **Snap Store のチャンネル**（プレリリースは `edge`、それ以外は `stable`）。前述のとおり。
+- **Play のトラック**に製品版を含めるかどうか: プレリリースのラベルが無いリリースが製品版に出るのは、
+  フラグがオフのときだけ。後述の「Google Play への公開」のとおり。
 - GitHub が **「Latest」** と呼ぶリリース: `releases/latest`（API と `…/releases/latest/download/…`）
   は、プレリリースでもドラフトでもない最新のリリース。F-Droid の更新チェックはそこから
   `fdroid-version.json` を読む（後述の「F-Droid への公開」参照）ので、プレリリースしか無いと 404
@@ -1340,7 +1343,9 @@ URL を組み立てる。
 
 新しい系列が出たあとで古い系列の保守リリースを公開するとき（1.0 のあとの 0.x の修正など）は、
 **「Set as the latest release」のチェックを外す**こと。外さないと「Latest」、ひいては F-Droid が
-古い系列を指し、F-Droid の版が逆行してしまう。
+古い系列を指し、F-Droid の版が逆行してしまう。Google Play では、全トラックがすでに新しいビルドを
+持っているので、公開はどのトラックも変えずに、何も公開しないまま警告付きでジョブが成功する
+（「Google Play への公開」の versionCode のガード参照）。
 
 ### Google Play への公開
 
@@ -1387,7 +1392,7 @@ GitHub Release のプレリリースのフラグから、固定された 3 つ�
 - ベータ版やリリース候補も内部テストとクローズドテストに出す。クローズドテストのテスターは、
   オープンテストにも参加しない限り `beta` トラックを受け取らないため。
 - 安定版は `beta` に出さない。オープンテストのテスターは製品版のリリースも受け取るうえ、設定されて
-  いないオープンテストがあると edit 全体が失敗するため。**最初の `-beta` / `-rc` タグより前に、
+  いないオープンテストへ公開すると edit 全体が失敗するため。**最初の `-beta` / `-rc` タグより前に、
   Play Console でオープンテスト（国 / 地域とテスターの参加方法）を設定しておくこと。**
 - フラグとラベルが食い違うときは、`package-snap` のチャンネル選択と同じく狭い方を選ぶ。製品版の
   リリースは停止はできても取り消せないため。
@@ -1420,7 +1425,10 @@ Play Developer API の edit を 1 つだけ開き、AAB を 1 回アップロー
 （`v0.32.0-beta.1`）が共通のテストトラックに出た後に安定版の修正版（例えば `v0.31.1`）を切った場合で
 ある。edit の中で読むので、このチェックに競合はない。そのアプリの別の edit が commit されるか、
 同じサービスアカウントで新しい edit が開かれると、この edit は無効になり、読んだ内容に基づいて
-動く代わりに commit が失敗する（Play Developer API の「Concurrency considerations」）。
+動く代わりに commit が失敗する。この 2 つの挙動は Play Developer API の
+[Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations) に記載されている: あるアプリで最初に commit された edit が
+そのアプリのほかの edit をすべて無効にし、新しい edit を作ると同じユーザーがそのアプリで開いていた
+それまでの edit が無効になる。
 
 **`publish-play.yml`** は同じ公開処理を手動 `workflow_dispatch` で実行できる逃げ道で、既存の
 GitHub Release の `tag` と公開先の `tracks`（カンマ区切り、既定値 `internal,alpha`）を指定する —
