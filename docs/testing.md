@@ -342,8 +342,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
     listed marker past 30 days in both; a device whose own generation another device's reset retired replacing it —
     not pointing at it again — when the pointer is gone, marking it as lost, with the other device rejoining and its
-    change made after the reset reaching the first, also with the reset's marker removed too (case (b) of the
-    known issue, which nothing in the cloud then reveals); a marker the reset failed to place (failed
+    change made after the reset reaching the first, also with the reset's marker removed too (the pointer
+    and the marker both deleted from outside the app, so nothing in the cloud says the generation is retired); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
     file — which neither fails the reset nor skips replacing the pre-delta file) kept in `ks_retire_confirmed` and placed
     by the next sync; a reset whose pointer write failed without a conflict dropped without a marker once the pointer
