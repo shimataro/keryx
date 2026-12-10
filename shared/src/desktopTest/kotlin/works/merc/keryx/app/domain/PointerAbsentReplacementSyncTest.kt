@@ -417,6 +417,272 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(setOf("fa", "fb"), feedIds(b))
     }
 
+    /** Whether [cloud]'s pointer carries `"created":true` (created where none was in place). */
+    private fun pointerCreated(cloud: FakeCloudStorage): Boolean =
+        (SyncPointer.parse(checkNotNull(cloud.bytesOf(SYNC_POINTER_PATH)).decodeToString()) as Result.Ok).value.created
+
+    /**
+     * a and d share g1, and p joins it with its full send deferred (the network turns metered during the join's base
+     * download, under "Changes only"), so p has sent nothing there (`ks_last_seq = 0`). d sends a change and never
+     * syncs again; the pointer is removed. p, the first to sync, still receives d's change from g1 before leaving it,
+     * marks g1 as lost and creates the new generation, whose pointer says it was created; a rejoins and a device
+     * joining later finds d's change.
+     */
+    @Test
+    fun aDeviceThatHasNotSentIntoItsGenerationStillReceivesFromItBeforeReplacingIt() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val d = device("d", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        d.db.insertFeed("fd", now = 2)
+        d.syncOk()
+        val g1 = generationOf(cloud)
+        val net = Net()
+        val p = device("p", cloud, automaticSyncScopeFlow = net.flow)
+        cloud.downloadHook = { name -> if (name.startsWith("ks-$g1-")) net.set(METERED) }
+        assertIs<Result.Ok<Unit>>(p.repo.sync(SyncTrigger.AUTOMATIC))
+        cloud.downloadHook = null
+        assertTrue(p.repo.syncDeferredForNetwork.value, "p's full send waits for the network")
+        assertEquals(g1, p.generation())
+        assertEquals("0", p.state(SYNC_STATE_KS_LAST_SEQ), "p has sent nothing into g1")
+        assertNull(p.state(SYNC_STATE_KS_ATTEMPT))
+
+        d.db.insertFeed("fdLast", now = 3)
+        d.syncOk()
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        p.syncOk()
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2, "replaced by a new generation")
+        assertEquals(g2, p.generation())
+        assertTrue(pointerCreated(cloud), "the replacement's pointer says it was created")
+        assertTrue(p.db.hasFeed("fdLast"), "p received d's last change from g1 before leaving it")
+        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud), "g1 is marked as lost")
+
+        a.syncOk()
+        assertEquals(g2, a.generation(), "a rejoined the new generation")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g2, c.generation())
+        assertEquals(setOf("fa", "fd", "fdLast"), feedIds(c), "the new generation carries d's change")
+    }
+
+    /** The devices and generations of [resetMissedThenPointerCreated]. */
+    private class ResetMissed(val a: SyncDevice, val b: SyncDevice, val g1: String, val g2: String, val g3: String)
+
+    /**
+     * a and b share g1; while a is offline b resets the cloud data into g2. d joins g2, sends a change and never syncs
+     * again. The pointer and the reset's marker (`ks-<g1>-<g2>-retired.json`) are removed from outside the app, and a —
+     * still in g1 — finds no pointer and replaces g1 with g3, whose pointer says it was created. b, in g2, has not
+     * synced since d's change; its syncs follow [bNet] and its hook is [bHook].
+     */
+    private suspend fun TestScope.resetMissedThenPointerCreated(
+        cloud: FakeCloudStorage,
+        bNet: Net = Net(),
+        bHook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> },
+    ): ResetMissed {
+        val a = device("a", cloud)
+        val b = device("b", cloud, automaticSyncScopeFlow = bNet.flow, hook = bHook)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertFalse(pointerCreated(cloud), "a reset's pointer is not a created one")
+        val d = device("d", cloud)
+        d.db.insertFeed("fd", now = 3)
+        d.syncOk()
+        assertEquals(g2, d.generation())
+        d.db.insertFeed("fdLast", now = 4)
+        d.syncOk()
+        cloud.files.remove(pointerName)
+        cloud.files.remove(StaleCloudFiles.markerName(g1, g2))
+
+        now += 60_000
+        a.syncOk()
+        val g3 = generationOf(cloud)
+        assertTrue(g3 != g1 && g3 != g2, "a replaced g1 with a new generation")
+        assertTrue(pointerCreated(cloud))
+        assertFalse(a.db.hasFeed("fdLast"), "a never saw g2")
+        assertFalse(b.db.hasFeed("fdLast"), "b has not synced since d's change")
+        return ResetMissed(a, b, g1, g2, g3)
+    }
+
+    /**
+     * The pointer naming g3 was created where none was in place, so no reset retired b's generation g2: b receives d's
+     * change from g2 before leaving it, marks g2 as lost and rejoins g3, whose full send carries the change to a and to
+     * a device joining later. 30 days later g2's files are deleted, and d's change outlives them.
+     */
+    @Test
+    fun aDeviceLeavingItsGenerationForACreatedPointerReceivesFromItFirst() = runTest {
+        val cloud = FakeCloudStorage()
+        val r = resetMissedThenPointerCreated(cloud)
+        val a = r.a
+        val b = r.b
+        val g2 = r.g2
+        val g3 = r.g3
+
+        now += 60_000
+        b.syncOk()
+        assertEquals(g3, b.generation(), "b rejoined g3")
+        assertTrue(b.db.hasFeed("fdLast"), "b received d's last change from g2 before leaving it")
+        assertTrue(StaleCloudFiles.markerName(g2) in markersIn(cloud), "g2 is marked as lost: ${markersIn(cloud)}")
+
+        a.syncOk()
+        val c = device("c", cloud)
+        c.syncOk()
+        val expected = setOf("fa", "fb", "fd", "fdLast")
+        assertEquals(expected, feedIds(a))
+        assertEquals(expected, feedIds(b))
+        assertEquals(expected, feedIds(c))
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncOk()
+        b.syncOk()
+        assertTrue(transportsOf(cloud, g2).isEmpty(), "g2's files are gone: ${transportsOf(cloud, g2)}")
+        assertEquals(g3, generationOf(cloud))
+        val e = device("e", cloud)
+        e.syncOk()
+        assertEquals(expected, feedIds(e), "d's change outlives g2's files")
+    }
+
+    /**
+     * A reset's pointer carries no `"created"`: a device that was in the replaced generation joins the reset's without
+     * receiving from its own — a reset discards the cloud data — so a change only g1 held stays out, and g1 gets only
+     * the reset's marker, none as lost.
+     */
+    @Test
+    fun aResetsPointerIsJoinedWithoutReceivingFromTheReplacedGeneration() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        val d = device("d", cloud)
+        d.syncOk()
+        d.db.insertFeed("fdLast", now = 3)
+        d.syncOk()
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertFalse(pointerCreated(cloud))
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g2, a.generation())
+        assertFalse(a.db.hasFeed("fdLast"), "nothing was received from g1")
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "only the reset's marker")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    /**
+     * b's receive from g2 fails (a download error on g2's first file): the sync fails with it and b does not leave g2 —
+     * nothing written to the cloud, nothing recorded. The next sync receives and rejoins.
+     */
+    @Test
+    fun aFailedReceiveBeforeLeavingForACreatedPointerLeavesNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val r = resetMissedThenPointerCreated(cloud)
+        var failed = false
+        cloud.downloadHook = { name ->
+            if (!failed && name.startsWith("ks-${r.g2}-")) {
+                failed = true
+                cloud.queueDownload(Result.Err(CloudStorageException("simulated download failure")))
+            }
+        }
+        val namesBefore = cloud.names()
+
+        now += 60_000
+        assertIs<Result.Err>(r.b.repo.sync(), "the receive failed")
+        cloud.downloadHook = null
+        assertTrue(failed)
+        assertEquals(namesBefore, cloud.names(), "nothing written to the cloud")
+        assertEquals(r.g2, r.b.generation(), "b stays in g2")
+        assertNull(r.b.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertFalse(r.b.db.hasFeed("fdLast"))
+
+        now += 60_000
+        r.b.syncOk()
+        assertEquals(r.g3, r.b.generation())
+        assertTrue(r.b.db.hasFeed("fdLast"))
+        assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud))
+    }
+
+    /**
+     * Leaving g2 for the created pointer's g3 is a bulk transfer, so b's automatic sync under "Changes only" on a
+     * metered network stops before it — before the receive — and changes nothing in the cloud or in b. Once the network
+     * allows it, b receives and rejoins.
+     */
+    @Test
+    fun anAutomaticSyncThatMayNotMakeABulkTransferDefersLeavingForACreatedPointer() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net()
+        val r = resetMissedThenPointerCreated(cloud, bNet = net)
+        net.set(METERED)
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { downloaded += it }
+
+        now += 60_000
+        val namesBefore = cloud.names()
+        val writtenBefore = cloud.written.size
+        assertIs<Result.Ok<Unit>>(r.b.repo.sync(SyncTrigger.AUTOMATIC))
+        assertTrue(r.b.repo.syncDeferredForNetwork.value, "deferred")
+        assertTrue(downloaded.none { it.startsWith("ks-${r.g2}-") }, "nothing received from g2: $downloaded")
+        assertEquals(writtenBefore, cloud.written.size, "nothing written: ${cloud.written.drop(writtenBefore)}")
+        assertEquals(namesBefore, cloud.names())
+        assertEquals(r.g2, r.b.generation(), "b stays in g2")
+        assertNull(r.b.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertFalse(r.b.db.hasFeed("fdLast"))
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        cloud.downloadHook = null
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(r.b.repo.sync(SyncTrigger.AUTOMATIC))
+        assertEquals(r.g3, r.b.generation())
+        assertTrue(r.b.db.hasFeed("fdLast"))
+        assertFalse(r.b.repo.syncDeferredForNetwork.value)
+    }
+
+    /**
+     * b stops once g2 is recorded as lost and before the join (the process ends as its marker is about to be placed).
+     * b is still in g2 with g2 recorded; its next sync receives from g2 again — the same merge, so harmless — places
+     * the marker and rejoins g3.
+     */
+    @Test
+    fun aStopAfterRecordingTheLeftGenerationAndBeforeTheJoinIsTakenUpByTheNextSync() = runTest {
+        val cloud = FakeCloudStorage()
+        var crashOn: String? = null
+        val r = resetMissedThenPointerCreated(cloud, bHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && name == crashOn) {
+                crashOn = null
+                throw SimulatedCrash()
+            }
+        })
+        crashOn = StaleCloudFiles.markerName(r.g2)
+
+        now += 60_000
+        assertFailsWith<SimulatedCrash> { r.b.repo.sync() }
+        assertNull(crashOn, "b stopped at g2's marker")
+        assertEquals(r.g2, r.b.generation(), "b has not joined g3")
+        assertEquals(r.g2, r.b.state(SYNC_STATE_KS_RETIRE_LOST), "g2 is recorded as lost")
+        assertFalse(StaleCloudFiles.markerName(r.g2) in markersIn(cloud))
+        r.b.restart()
+
+        now += 60_000
+        r.b.syncOk()
+        assertEquals(r.g3, r.b.generation())
+        assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud))
+        r.a.syncOk()
+        val expected = setOf("fa", "fb", "fd", "fdLast")
+        assertEquals(expected, feedIds(r.a))
+        assertEquals(expected, feedIds(r.b))
+    }
+
     /** The next `metadata` of the pointer answers "absent", as Google Drive's name lookup can while it lags. */
     private fun hidePointerFromTheNextNameLookup(cloud: FakeCloudStorage) {
         var hidden = false

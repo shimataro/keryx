@@ -1657,3 +1657,32 @@ once the generation's files are gone, which also needs the device to have stayed
 ### What a real fix would need
 
 Updating that device.
+
+## Cloud sync: an earlier build rejoins a created pointer's generation without receiving from its own
+
+**Triage**: `Expires over time`
+
+**Status**: open only for devices running a build older than the pointer's `"created"` field; it closes once every
+device syncing to the folder is updated, and such a build cannot be changed after the fact.
+
+### Symptom
+
+When the pointer is removed from outside the app, a device of this build that finds no pointer replaces the generation
+it is in and creates a pointer carrying `"created":true` ("Cloud File Structure" and "Never pointed at again" under
+"Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). A device of this build in another
+generation — one a reset made, which the replacing device missed while offline — receives from its own generation
+before rejoining the new one, so a change only a device that has since stopped syncing sent there reaches the new
+generation. A device running an earlier build ignores the field (as it ignores every unknown field) and rejoins without
+receiving. If it is the only device left in that generation, such a change stays only in that generation's files, which
+are deleted 30 days after the generation is marked.
+
+### Why it is not closed
+
+The earlier build's behavior cannot be changed, and keeping it from reading the pointer at all (a new pointer format)
+would stop it syncing altogether. It needs a pointer removed from outside the app, a reset the replacing device missed,
+and a device that stopped syncing after sending into the reset's generation that no device of this build received
+from.
+
+### What a real fix would need
+
+Updating that device.

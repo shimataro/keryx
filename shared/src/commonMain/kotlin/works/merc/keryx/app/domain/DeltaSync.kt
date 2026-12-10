@@ -203,7 +203,11 @@ internal class DeltaSync(
 
     private sealed interface Pointer {
         data object Absent : Pointer
-        data class Present(val generation: String, val rev: String) : Pointer
+        /**
+         * The pointer at [rev] names [generation]; [created] when it carries `"created":true` — written where no
+         * pointer was in place, not over another one by a reset or self-repair ([SyncPointer]).
+         */
+        data class Present(val generation: String, val rev: String, val created: Boolean = false) : Pointer
     }
 
     /**
@@ -308,13 +312,21 @@ internal class DeltaSync(
      * fold or deletion follows.
      *
      * With no pointer in the cloud, this build never points at a generation that already has files: a device that
-     * has sent into its own generation ([sentInto]) receives what the other devices sent into it
-     * ([receiveBeforeLeaving]), then records it as lost and marks it ([StaleGenerationCollector.markLostGeneration])
-     * before leaving it, then creates a new one as a first device
-     * does and goes on with the sync there. So every pointer this build writes names a generation created for it, and
-     * a generation retired by another device's reset is never made current again here, even once its pointer and
-     * marker are both gone. The record comes before the join, so an attempt ended anywhere after it (a failed full
-     * send, a lost pointer creation) still leaves the generation to be marked by a later sync.
+     * has a generation of its own receives what the other devices sent into it ([receiveBeforeLeaving]), then
+     * records it as lost and marks it ([StaleGenerationCollector.markLostGeneration]) before leaving it, then creates
+     * a new one as a first device does — its pointer carrying `"created":true` ([SyncPointer]) — and goes on with the
+     * sync there. So every pointer this build writes names a generation created for it, and a generation retired by
+     * another device's reset is never made current again here, even once its pointer and marker are both gone. The
+     * record comes before the join, so an attempt ended anywhere after it (a failed full send, a lost pointer
+     * creation) still leaves the generation to be marked by a later sync.
+     *
+     * A pointer naming another generation that was created that way, not written by a reset or self-repair, retired
+     * this device's own generation without a reset: another device found no pointer and replaced the generation it
+     * was in, which need not be this one (a device that missed a reset while offline). So this device leaves its own
+     * the same way — received from, recorded as lost and marked — before joining the pointer's, and a change only a
+     * device that has since stopped syncing sent into it still reaches the new generation. A reset's or
+     * self-repair's pointer carries no such field, and the generation it replaced is left without a receive, as a
+     * reset discards the cloud data.
      */
     private suspend fun syncAttempt(
         cloud: CloudStorage,
@@ -343,15 +355,16 @@ internal class DeltaSync(
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
                 val own = ownGeneration()
-                if (own != null && sentInto(own)) {
-                    // This device already sent into its generation, which no pointer names now: a first device
-                    // interrupted before creating the pointer, or a generation whose pointer — and perhaps the
-                    // marker a reset retired it with — was removed from outside the app. Nothing here can tell the
-                    // two apart, and pointing at it again could make a retired generation whose files are about to
-                    // go current; so this device leaves it for a new generation whose base is its full state
-                    // ("Never pointed at again"). What the other devices sent into it is received first, so that base
-                    // carries it. The generation is recorded as lost and marked before the join, so however the
-                    // replacement below ends, a later sync places its marker.
+                if (own != null) {
+                    // This device has a generation, which no pointer names now: a first device interrupted before
+                    // creating the pointer, or a generation whose pointer — and perhaps the marker a reset retired it
+                    // with — was removed from outside the app. Nothing here can tell the two apart, and pointing at it
+                    // again could make a retired generation whose files are about to go current; so this device
+                    // leaves it for a new generation whose base is its full state ("Never pointed at again"). What the
+                    // other devices sent into it is received first, so that base carries it — even when this device
+                    // has sent nothing there itself (its full send deferred, say), since the others may have. The
+                    // generation is recorded as lost and marked before the join, so however the replacement below
+                    // ends, a later sync places its marker.
                     if (!bulkTransferAllowed()) return deferred("replacing this device's generation")
                     Log.warn(TAG, "Sync: no pointer names this device's generation $own; replacing it")
                     if (!receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }) {
@@ -380,10 +393,24 @@ internal class DeltaSync(
             }
             is Pointer.Present -> {
                 generation = pointer.generation
-                if (pointer.generation != ownGeneration()) {
-                    // Another device reset the cloud data: rejoining means its bases and a full send.
+                val own = ownGeneration()
+                if (pointer.generation != own) {
+                    // Another device reset the cloud data, or found no pointer and created one: rejoining means its
+                    // bases and a full send.
                     if (!bulkTransferAllowed()) return deferred("rejoining a new generation")
-                    retireOwnGenerationIfNeverPointedAt(cloud)
+                    if (own != null && pointer.created) {
+                        // No reset retired this device's generation: another device found no pointer and replaced
+                        // the generation it was in. Leave this one as that device left its own ("Never pointed at
+                        // again"): what the other devices sent into it is received first, so the full send below
+                        // carries it, and it is recorded as lost and marked before the join.
+                        Log.warn(TAG, "Sync: a created pointer names another generation; leaving $own after receiving from it")
+                        if (!receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }) {
+                            return deferred("downloading a base")
+                        }
+                        stale.markLostGeneration(cloud, own)
+                    } else {
+                        retireOwnGenerationIfNeverPointedAt(cloud)
+                    }
                     join(pointer.generation, pointer.rev)
                     joining = true
                 } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
@@ -440,7 +467,8 @@ internal class DeltaSync(
     }
 
     /**
-     * Before this device leaves its own generation, which no pointer names any more ([syncAttempt]): receives what the
+     * Before this device leaves its own generation, which no pointer names any more and no reset retired ([syncAttempt]
+     * — no pointer at all, or a created one naming another generation): receives what the
      * other devices sent into it, as an ordinary receive (not a joining one). A device that has stopped syncing may hold
      * its changes nowhere else, and the generation's files go once its marker is 30 days old; merged here, they reach
      * the new generation in its base, which is this device's full state. The merge is idempotent, and a gap — a delta
@@ -515,9 +543,8 @@ internal class DeltaSync(
     /**
      * Whether this device has sent into [generation], its own: `ks_attempt` names a file of it (a send under way,
      * perhaps uploaded), or [lastSeq] is at least 1 (the first delta or base is seq 1, so a device below it has sent
-     * nothing and its generation was never anyone's but its own to name). With no pointer in the cloud, a generation
-     * sent into is marked as lost and left for a new one rather than pointed at again ([syncAttempt]); one not sent
-     * into holds no files and is simply left.
+     * nothing and its generation was never anyone's but its own to name). A generation not sent into holds no files of
+     * this device's, so [retireOwnGenerationIfNeverPointedAt] leaves it unmarked.
      */
     private fun sentInto(generation: String): Boolean =
         SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == generation || lastSeq() >= 1
@@ -728,8 +755,8 @@ internal class DeltaSync(
             if (size > SYNC_POINTER_MAX_BYTES) {
                 return Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: too large"))
             }
-            val generation = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
-            return Result.Ok(Pointer.Present(generation, downloaded.rev))
+            val parsed = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
+            return Result.Ok(Pointer.Present(parsed.generation, downloaded.rev, parsed.created))
         } finally {
             FileIO.delete(path)
         }
@@ -754,20 +781,34 @@ internal class DeltaSync(
         }
     }
 
-    /** Creates the pointer for [generation]; a conflict means another device created one first. */
+    /**
+     * Creates the pointer for [generation] where none is in place (step 1's `Pointer.Absent`), carrying
+     * `"created":true` ([SyncPointer]); a conflict means another device created one first.
+     */
     private suspend fun createPointer(cloud: CloudStorage, generation: String): Result<Unit> {
         setPhase(SyncPhase.UPLOADING)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_CREATE, SYNC_POINTER_PATH)
-        val rev = writePointer(cloud, generation, expectedRev = null, createOnly = true).valueOrElse { return it }
+        val rev = writePointer(cloud, generation, expectedRev = null, createOnly = true, created = true).valueOrElse { return it }
         setState(SYNC_STATE_KS_POINTER_REV, rev)
         testHook?.invoke(SyncHookPoint.AFTER_POINTER_CREATE, SYNC_POINTER_PATH)
         return Result.Ok(Unit)
     }
 
-    private suspend fun writePointer(cloud: CloudStorage, generation: String, expectedRev: String?, createOnly: Boolean): Result<String> {
+    /**
+     * Writes the pointer for [generation]: created when [createOnly], else replaced checked against [expectedRev].
+     * [created] marks a pointer created where none was in place ([createPointer]); a reset's or self-repair's
+     * ([replaceGeneration]) never carries it, even when its write creates the file.
+     */
+    private suspend fun writePointer(
+        cloud: CloudStorage,
+        generation: String,
+        expectedRev: String?,
+        createOnly: Boolean,
+        created: Boolean = false,
+    ): Result<String> {
         val path = FileIO.join(tempDir, "ks-pointer-out.json")
         try {
-            FileIO.writeText(path, SyncPointer.encode(generation))
+            FileIO.writeText(path, SyncPointer.encode(generation, created))
             val written = if (createOnly) cloud.create(SYNC_POINTER_PATH, path) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
             return when (written) {
                 is Result.Ok -> Result.Ok(written.value.rev)

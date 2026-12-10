@@ -439,7 +439,7 @@ internal fun KeryxDatabase.hasFeed(id: String) = feedsQueries.getById(id).execut
 
 /** The generation [cloud]'s pointer names. */
 internal fun generationOf(cloud: FakeCloudStorage): String =
-    (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
+    (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value.generation
 
 /** SQL that inserts a minimal feed row, for planting rows in a transport file. */
 internal fun feedRow(id: String) =

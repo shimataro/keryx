@@ -147,8 +147,8 @@ class TransportCoverageTest {
 
     @Test
     fun thePointerRoundTripsAndRejectsWhatItCannotUse() {
-        assertEquals(Result.Ok(gen), SyncPointer.parse(SyncPointer.encode(gen)))
-        assertEquals(Result.Ok(gen), SyncPointer.parse("""{"format":3,"generation":"$gen","extra":1}"""))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(SyncPointer.encode(gen)))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse("""{"format":3,"generation":"$gen","extra":1}"""))
         for (bad in listOf("", "[]", """{"generation":"$gen"}""", """{"format":"3","generation":"$gen"}""", """{"format":2,"generation":"$gen"}""",
             """{"format":3}""", """{"format":3,"generation":"NOT-A-UUID"}""", """{"format":3,"generation":3}""")) {
             val result = SyncPointer.parse(bad)
@@ -158,6 +158,26 @@ class TransportCoverageTest {
         val newer = SyncPointer.parse("""{"format":4}""")
         assertIs<Result.Err>(newer)
         assertIs<SchemaVersionException>(newer.exception)
+    }
+
+    /**
+     * `"created":true` — a pointer created where none was in place — round-trips; a pointer without it (an earlier
+     * build's, a reset's) and any value other than the JSON boolean `true` read as not created, and unknown fields
+     * are still ignored. A pointer not created is written without the field, as before it existed.
+     */
+    @Test
+    fun thePointerCarriesCreatedOnlyAsTheBooleanTrue() {
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = true)), SyncPointer.parse(SyncPointer.encode(gen, created = true)))
+        assertTrue(""""created":true""" in SyncPointer.encode(gen, created = true))
+        assertFalse("created" in SyncPointer.encode(gen))
+        assertEquals(
+            Result.Ok(SyncPointer.Parsed(gen, created = true)),
+            SyncPointer.parse("""{"format":3,"generation":"$gen","created":true,"extra":"x"}"""),
+        )
+        for (notCreated in listOf("false", "\"true\"", "1", "null", "{}", "[true]")) {
+            val text = """{"format":3,"generation":"$gen","created":$notCreated}"""
+            assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(text), text)
+        }
     }
 
     @Test

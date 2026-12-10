@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -927,7 +928,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
      * marker is placed — but listed only after a lag, and a's retry does not see b's pointer either. a still holds the
      * lost generation in `ks_retire_lost` (it has not left it), so it does not point at it again — a pointer create
      * there would pass, as Drive's duplicate does — but starts a fresh generation. The first sync after a has left the
-     * lost generation forgets it, and a then joins b's.
+     * lost generation forgets it, and a then joins b's: b's pointer was created where none was in place, so a leaves
+     * the fresh generation as lost too (received from and marked), and forgets it by the sync after.
      */
     @Test
     fun aLostGenerationWhoseMarkerIsPlacedButNotListedYetIsNotPointedAtAgain() = runTest {
@@ -975,9 +977,13 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertNotEquals(gb, a.generation(), "but started a fresh one")
         assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "kept until a leaves the generation")
 
+        val fresh = a.generation()
+        a.syncOk()
+        assertEquals(fresh, a.state(SYNC_STATE_KS_RETIRE_LOST), "the lost one forgotten once a has left it; the fresh one left as lost")
+        assertEquals(gb, a.generation(), "a joined b's generation")
+        assertTrue(StaleCloudFiles.markerName(fresh) in markersIn(cloud), "${markersIn(cloud)}")
         a.syncOk()
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once a has left it")
-        assertEquals(gb, a.generation(), "a joined b's generation")
         b.syncOk()
         a.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))
@@ -1012,17 +1018,41 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
     /**
      * A first device that joined its generation and sent nothing into it (the crash came before its base's send was
-     * recorded: `ks_attempt` is removed to model that, and seq is 0) leaves it unmarked — it holds no files.
+     * recorded: `ks_attempt` is removed to model that, and seq is 0). b's pointer was created where none was in place,
+     * so a leaves its own generation as lost all the same — received from (nothing is there) and marked: a marker of
+     * a generation with no files, which is harmless.
      */
     @Test
-    fun aGenerationNothingWasSentIntoIsNotMarkedWhenLeft() = runTest {
-        val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.BEFORE_SEND_UPLOAD) { d ->
+    fun aGenerationNothingWasSentIntoIsMarkedWhenLeftForACreatedPointer() = runTest {
+        val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.BEFORE_SEND_UPLOAD, afterCrash = { d ->
             d.db.sync_stateQueries.delete(SYNC_STATE_KS_ATTEMPT)
-        }
+        })
         val cloud = a.cloud as FakeCloudStorage
         assertTrue(transportsOf(cloud, own).isEmpty())
-        assertTrue(markersIn(cloud).isEmpty(), "${cloud.names()}")
+        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(cloud), "${cloud.names()}")
         assertEquals(gb, a.generation())
+    }
+
+    /**
+     * The same, but b resets before a syncs again, so the pointer a finds is a reset's (no `"created"`): a leaves the
+     * generation it sent nothing into unmarked — it holds no files — with only the reset's marker in the cloud.
+     */
+    @Test
+    fun aGenerationNothingWasSentIntoIsNotMarkedWhenLeftForAResetsPointer() = runTest {
+        val (a, own, gReset) = firstDeviceInterruptedThenAnotherCreatesThePointer(
+            SyncHookPoint.BEFORE_SEND_UPLOAD,
+            afterCrash = { d -> d.db.sync_stateQueries.delete(SYNC_STATE_KS_ATTEMPT) },
+            beforeRejoin = { b ->
+                now += 60_000
+                assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+            },
+        )
+        val cloud = a.cloud as FakeCloudStorage
+        assertTrue(transportsOf(cloud, own).isEmpty())
+        assertFalse(StaleCloudFiles.markerName(own) in markersIn(cloud), "${cloud.names()}")
+        assertEquals(1, markersIn(cloud).size, "only the reset's marker: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertEquals(gReset, a.generation())
     }
 
     /**
@@ -1055,6 +1085,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     private suspend fun TestScope.firstDeviceInterruptedThenAnotherCreatesThePointer(
         crashAt: SyncHookPoint,
         afterCrash: (SyncDevice) -> Unit = {},
+        beforeRejoin: suspend (SyncDevice) -> Unit = {},
     ): Triple<SyncDevice, String, String> {
         val cloud = FakeCloudStorage()
         var crash = true
@@ -1072,6 +1103,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
         afterCrash(a)
         b.syncOk()
+        beforeRejoin(b)
         val gb = generationOf(cloud)
         assertNotEquals(own, gb)
         a.restart()

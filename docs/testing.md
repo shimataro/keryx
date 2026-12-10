@@ -359,10 +359,13 @@ Project-wide, this is on top of the three Android instrumented suites above:
     recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
     pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
     starting a fresh generation instead (its marker tried again under the same name, so no second marker), the record
-    kept until the sync after the device left it —; a first device
+    kept until the sync after the device left it, and the fresh generation left as lost in turn for the other device's
+    created pointer —; a first device
     stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
-    finding another device's pointer marking its generation as it joins that one, while one that sent nothing is not
-    marked and a generation a pointer named (replaced by another device's reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
+    finding another device's pointer marking its generation as it joins that one, while one that sent nothing is
+    marked as lost all the same when that pointer was created where none was (a harmless marker of a generation
+    without files) and not marked when it is a reset's, and a generation a pointer named (replaced by another device's
+    reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
@@ -385,7 +388,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
     rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and two devices
     deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still listed
     deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync. With no pointer, a
-    device that has sent into its own generation replacing it rather than pointing at it
+    device that has a generation of its own replacing it rather than pointing at it
     (`PointerAbsentReplacementSyncTest`): a pointer removed from a sound generation — the generation replaced and marked
     as lost, the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a change
     only the left generation holds (its device sending a delta and never syncing again) received before the
@@ -403,7 +406,20 @@ Project-wide, this is on top of the three Android instrumented suites above:
     device's generation untouched, replacing once unrestricted; and a pointer the name lookup misses once (a queued
     `metadata` answer, Google Drive's lag) read through its known revision (`metadataListed`) — no replacement, the sync
     receiving as usual — or, rewritten meanwhile by another device's reset, read and joined; and that check failing
-    (`queueMetadataListed`) failing the sync with nothing uploaded and the generation unchanged.
+    (`queueMetadataListed`) failing the sync with nothing uploaded and the generation unchanged. A device that has sent
+    nothing into its generation (its full send deferred by the network turning metered during the join's base
+    download) still receiving another device's last change from it before replacing it, marking it and creating a
+    pointer that carries `"created":true`, the change reaching a device joining later. Leaving for a created pointer: a
+    device that missed a reset while offline finds the pointer and the reset's marker removed and replaces its old
+    generation; a device in the reset's generation, into which a third device sent a change and stopped, receives that
+    change before rejoining, marks the reset's generation as lost, and every device — one joining later included —
+    ends with it, also after the reset's generation's files are deleted 30 days later. A reset's pointer, which carries
+    no `"created"`, joined without receiving from the replaced generation and with only the reset's marker. On the
+    created-pointer path, a failed receive (a download error queued from `downloadHook` on the left generation's first
+    file) failing the sync with nothing written and nothing recorded, the next sync receiving and rejoining; an
+    automatic sync on a metered network stopping before the receive with the cloud and the device untouched; and a stop
+    after the left generation is recorded and before the join (a crash from `BEFORE_RETIRED_MARKER`) taken up by the
+    next sync, which receives again and rejoins.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
@@ -451,7 +467,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - the pure rules (`TransportCoverageTest`, commonTest): what a base covers by vector or by name (a clone's duplicate
   not implied), when a covered delta is old enough to collect, domination as a strict order that a vector alone cannot
   satisfy for listed clone copies, the base cache, the pointer's parsing (`SchemaVersionException` for a newer format,
-  `CloudDataIncompatibleException` for anything unusable), the recorded send's encoding, and
+  `CloudDataIncompatibleException` for anything unusable; `"created"` round-tripping, read as true only for the JSON
+  boolean `true` and as false when missing, unknown fields ignored), the recorded send's encoding, and
   `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
   creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.
 - deferred reading-state syncs (`SyncRepositoryTest.kt`): `scheduleDeferredSync` waits the long window while `scheduleSync` uses the short one and returns to it after expiring, a structural change shortening a pending deferred window into one sync, `flushPendingSync` syncing only when changes are pending and waiting out a sync in flight, and waiting (up to its bound) for local writes still queued (`PendingLocalWrites`, counted by `SettingsRepositoryTest` / `SerialWriteQueueTest` through success, failure and a dropped write, and `HomeViewModelTest` for read/star writes), `flushOnLeavingForeground` skipping the app's own launch mark (`ExternalAppLaunchTest`), and the unsynced-changes flag surviving an error result, an exception and a cancellation and being re-armed by a change made mid-sync; `SyncSchedulerTest` for the default `scheduleDeferredSync` delegation; `ArticleRepositoryTest` for read/star writes that change nothing stamping and scheduling nothing; `RefreshCycleRunnerTest` for the startup cycle's post-refresh `scheduleSync`

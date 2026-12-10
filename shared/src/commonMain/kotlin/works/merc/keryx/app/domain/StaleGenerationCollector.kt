@@ -210,8 +210,9 @@ internal class StaleGenerationCollector(
      * creation, or a reset's replacement), or is leaving with no pointer known to have named it (`ks_pointer_rev`
      * unset — a pointer write whose response was lost may have named it before another device's reset replaced it),
      * or is leaving because no pointer names it any more (with no pointer in the cloud, this device's own generation
-     * it has sent into is never pointed at again, whether or not a pointer once named it — [DeltaSync]'s step 1).
-     * Recorded in
+     * is never pointed at again, whether or not a pointer once named it — [DeltaSync]'s step 1), or because a pointer
+     * created where none was in place (`"created":true`, [SyncPointer]) names another generation, so no reset retired
+     * this one (the same step). Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
      * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always
      * the one this device has just been in, so it is never forgotten here: a failed marker is retried by the next
