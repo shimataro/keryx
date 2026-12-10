@@ -715,7 +715,10 @@ again" in [known-issues.md](known-issues.md).
   (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. A
   teardown cancelled or cut short by the process ending after the tokens were deleted would otherwise leave
   `ks_generation` and `ks_last_seq ≥ 1` behind, and the first sync against the next provider's empty folder would
-  take the "no pointer, own generation already sent into" branch for a generation that provider never held.
+  take the "no pointer, own generation already sent into" branch ("Never pointed at again") for a generation that
+  provider never held: it would list and receive from that generation (finding nothing), record it in `ks_retire_lost`
+  and place a retirement marker for it in the new provider's folder — a file about a generation the folder never
+  had — before creating a new generation, where it should simply start as the first device.
 
 ### Validating Cloud Files
 
