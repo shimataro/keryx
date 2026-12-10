@@ -141,6 +141,75 @@ class GoogleDriveStorageTest {
         verify()
     }
 
+    @Test
+    fun metadataListedReadsTheFileByItsIdWithoutALookup() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond("""{"id":"F9","name":"keryx-sync.json","version":"r8","trashed":false}""", HttpStatusCode.OK) },
+        )
+        val r = s.metadataListed(CloudFileEntry("keryx-sync.json", "F9:r7", 0))
+        assertIs<Result.Ok<CloudFileMeta?>>(r)
+        assertEquals("F9:r8", r.value?.rev, "the file's current version, not the one passed in")
+        assertEquals(1, history.size, "no files.list name lookup")
+        assertEquals("/drive/v3/files/F9", history[0].url.encodedPath)
+        assertNull(history[0].url.parameters["alt"], "metadata only, never the contents")
+        verify()
+    }
+
+    @Test
+    fun metadataListedIsNullWhenTheIdIsGone() = runTest {
+        val (s, history, verify) = storage("tok", { respondError(HttpStatusCode.NotFound) })
+        val r = s.metadataListed(CloudFileEntry("keryx-sync.json", "F9:r7", 0))
+        assertIs<Result.Ok<CloudFileMeta?>>(r)
+        assertNull(r.value)
+        assertEquals(listOf("/drive/v3/files/F9"), history.map { it.url.encodedPath }, "no fallback to the name lookup")
+        verify()
+    }
+
+    @Test
+    fun metadataListedIsNullForATrashedFile() = runTest {
+        val (s, _, verify) = storage(
+            "tok",
+            { respond("""{"id":"F9","name":"keryx-sync.json","version":"r8","trashed":true}""", HttpStatusCode.OK) },
+        )
+        val r = s.metadataListed(CloudFileEntry("keryx-sync.json", "F9:r7", 0))
+        assertIs<Result.Ok<CloudFileMeta?>>(r)
+        assertNull(r.value)
+        verify()
+    }
+
+    @Test
+    fun metadataListedIsNullWhenTheIdNoLongerCarriesTheName() = runTest {
+        val (s, _, verify) = storage(
+            "tok",
+            { respond("""{"id":"F9","name":"keryx-archive.db.gz.bak","version":"r8","trashed":false}""", HttpStatusCode.OK) },
+        )
+        val r = s.metadataListed(CloudFileEntry("keryx-sync.json", "F9:r7", 0))
+        assertIs<Result.Ok<CloudFileMeta?>>(r)
+        assertNull(r.value)
+        verify()
+    }
+
+    @Test
+    fun metadataListedFallsBackToTheNameLookupWhenTheRevHoldsNoId() = runTest {
+        val (s, history, verify) = storage("tok", { respond(foundFile(id = "F3", version = "r2"), HttpStatusCode.OK) })
+        val r = s.metadataListed(CloudFileEntry("keryx-sync.json", "", 0))
+        assertIs<Result.Ok<CloudFileMeta?>>(r)
+        assertEquals("F3:r2", r.value?.rev)
+        assertEquals(listOf("/drive/v3/files"), history.map { it.url.encodedPath })
+        assertEquals("name = 'keryx-sync.json' and trashed = false", history[0].url.parameters["q"])
+        verify()
+    }
+
+    @Test
+    fun metadataListedMapsAFailureOtherThanNotFound() = runTest {
+        val (s, _, verify) = storage("tok", { respondError(HttpStatusCode.Unauthorized) })
+        val r = s.metadataListed(CloudFileEntry("keryx-sync.json", "F9:r7", 0))
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        verify()
+    }
+
     private fun driveError(reason: String) =
         """{"error":{"errors":[{"domain":"usageLimits","reason":"$reason","message":"m"}],"code":403,"message":"m"}}"""
 

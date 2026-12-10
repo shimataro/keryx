@@ -128,6 +128,29 @@ class GoogleDriveStorage(
         return if (missing) download("/${entry.name}", destPath) else result
     }
 
+    /**
+     * The current revision of the file [entry] names, read from the file itself by the id its `rev` carries
+     * (`files.get`) rather than through [metadata]'s name lookup, which `files.list`'s listing lag can leave
+     * without the file for a while after a write. `null` when that file is gone (404), trashed, or no longer
+     * carries [entry]'s name. Falls back to [metadata] when the rev holds no id (one this storage did not report).
+     */
+    override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
+        val file = DriveFile.fromRev(entry.rev) ?: return metadata("/${entry.name}")
+        return withToken(retryTransient = true) { token ->
+            val response = client.get("$apiBase/files/${file.id}") {
+                bearerAuth(token)
+                url { parameters.append("fields", "id,name,version,trashed") }
+            }
+            if (response.status.value == 404) return@withToken Result.Ok(null)
+            if (!response.status.isSuccess()) return@withToken mapError(response)
+            val obj = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+                ?: return@withToken Result.Err(CloudStorageException("Malformed file metadata response"))
+            if (obj["trashed"]?.jsonPrimitive?.content == "true") return@withToken Result.Ok(null)
+            if (obj["name"]?.jsonPrimitive?.content != entry.name) return@withToken Result.Ok(null)
+            parseDriveFile(obj).map { CloudFileMeta(it.rev) }
+        }
+    }
+
     /** Requests the contents of the file [id]. */
     private suspend fun getMedia(token: String, id: String): HttpResponse =
         client.get("$apiBase/files/$id") {

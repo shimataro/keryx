@@ -457,4 +457,17 @@ interface CloudStorage {
      */
     suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> =
         download("/${entry.name}", destPath)
+
+    /**
+     * [metadata] of the file [entry] names, for an [entry] whose `rev` this storage reported before (a listing, or
+     * an earlier write): its current revision, or `null` when it no longer exists.
+     *
+     * Unlike [metadata], whose answer a provider may derive from an eventually consistent name lookup (Google
+     * Drive's `files.list`, where a file can be missing for a while after a write), a provider that can address the
+     * file through what [entry]'s `rev` carries answers from the file itself — Google Drive by the id in the rev —
+     * so `null` means the file is really gone rather than not listed yet. The default is [metadata] by name, which
+     * is already consistent for Dropbox, OneDrive and Nextcloud (a request by path).
+     */
+    suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> =
+        metadata("/${entry.name}")
 }
