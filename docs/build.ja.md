@@ -948,13 +948,15 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 
 **ワークフローの lint。** 本節で扱うものの大半（`release.yml`、`publish-play.yml`、`publish-app-store.yml`、
 `.github/scripts/`）はリリースやストアへの提出のときにしか動かないため、
-`.github/workflows/lint-workflows.yml` が `.github/**` に触れる push のたびに静的検査する:
+`.github/workflows/lint-workflows.yml` が `.github/**` に触れる push のたびに検査する。静的検査は次のとおり:
 `.github/scripts/*.sh` に対する `shellcheck`（`ubuntu-latest` に同梱）と、全ワークフローに対する
 `actionlint` — 未定義の `inputs`/`matrix`/`needs` 参照、action に存在しない入力、
 式の型エラー、そして各 `run:` ブロックの shellcheck 検査。ただし `steps.<id>.outputs.<name>` の綴り
-誤りは検出できない（ステップの出力は実行時に `$GITHUB_OUTPUT` 経由で書かれるため）。また、
-`.github/scripts/test-play-tracks.sh` も実行し、`play-tracks.sh` の Play のトラックの規則が「Google Play
-への公開」の表どおりかを確かめる。この規則が製品版に何が出るかを決めるためである。actionlint は
+誤りは検出できない（ステップの出力は実行時に `$GITHUB_OUTPUT` 経由で書かれるため）。これらの静的検査に加えて、
+`.github/scripts/test-play-tracks.sh` も実行し、`play-tracks.sh` の Play のトラックの規則を確かめる。
+この規則が製品版に何が出るかを決めるためである。テストは「Google Play への公開」の表を読むのではなく、
+同じ期待値をテスト自身に直書きしているので、規則を変えるときは表・`play-tracks.sh`・テストの期待値を
+一緒に変える。actionlint は
 ランナーに同梱されていないので、ワークフローはバージョン固定のリリース tarball をダウンロードし、
 直書きした SHA-256 で検証してから使う。更新するときは `ACTIONLINT_VERSION` と `ACTIONLINT_SHA256` を
 一緒に変える（ダイジェストはそのリリースの `actionlint_<version>_checksums.txt` に載っている）。
@@ -1377,7 +1379,8 @@ GitHub Release のプレリリースのフラグから、固定された 3 つ�
 カンマ区切りリスト（`PLAY_TRACKS_ALPHA` / `_BETA` / `_STABLE`）のうち 1 つを選び、`release.yml` の
 「Resolve Play track」ステップがそれを呼ぶ（`alpha` は Play Console のクローズドテスト、`beta` は
 オープンテストを指す API 上の ID — `closed` という ID 自体は存在しない。`publish-play.yml` 自身の
-`tracks` 入力参照）。`test-play-tracks.sh` がこの表どおりかを確かめる:
+`tracks` 入力参照）。`test-play-tracks.sh` は、この表と同じ期待値をテスト自身に直書きして確かめる
+— 両方を一緒に変えること:
 
 | タグ | プレリリースのフラグ | トラック |
 | --- | --- | --- |

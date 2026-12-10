@@ -944,13 +944,15 @@ browser engine becomes a button that opens it externally).
 **Workflow lint.** Most of what this section describes (`release.yml`, `publish-play.yml`,
 `publish-app-store.yml`, `.github/scripts/`) only ever runs when a release is cut or a store
 submission is made, so `.github/workflows/lint-workflows.yml`
-checks it statically on every push that touches `.github/**`: `shellcheck` (preinstalled on
+checks it on every push that touches `.github/**`, statically with `shellcheck` (preinstalled on
 `ubuntu-latest`) over `.github/scripts/*.sh`, and `actionlint` over every workflow — undefined
 `inputs`/`matrix`/`needs` references, unknown action inputs, expression type errors, and each `run:`
 block through shellcheck. It cannot catch a misspelled `steps.<id>.outputs.<name>`, since step
-outputs are only written at run time through `$GITHUB_OUTPUT`. It also runs
-`.github/scripts/test-play-tracks.sh`, which checks the Play track rules in `play-tracks.sh` against
-the table in "Publishing to Google Play", since those rules decide what reaches production. actionlint is not preinstalled, so
+outputs are only written at run time through `$GITHUB_OUTPUT`. Beyond these static checks it also runs
+`.github/scripts/test-play-tracks.sh`, which checks the Play track rules in `play-tracks.sh`, since
+those rules decide what reaches production. The test hardcodes the same expectations as the table
+in "Publishing to Google Play" rather than reading it, so a change to the rules updates the table,
+`play-tracks.sh` and the test's expectations together. actionlint is not preinstalled, so
 the workflow downloads a pinned release tarball and verifies it against a hardcoded SHA-256; to
 upgrade, update `ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` together (the digest is listed in that
 release's `actionlint_<version>_checksums.txt`). A runner label that version does not know yet (now the
@@ -1387,7 +1389,8 @@ comma-separated lists of Play Developer API track ids (`PLAY_TRACKS_ALPHA` / `_B
 from the tag's pre-release label and the GitHub Release's pre-release flag, and `release.yml`'s
 "Resolve Play track" step calls it (`alpha` is the API's id for Play Console's closed testing and
 `beta` for open testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
-`tracks` input). `test-play-tracks.sh` checks it against this table:
+`tracks` input). `test-play-tracks.sh` checks it with the same expectations as this table, written
+into the test itself — change both together:
 
 | Tag | Pre-release flag | Tracks |
 | --- | --- | --- |
