@@ -241,10 +241,13 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
 being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
-`ks_retire_pending` (`<old>|<new>`: the generation a reset replaced, to be marked retired once the reset's pointer
+`ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
-or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — kept until the retirement marker is placed,
+or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
+generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true` named
+another generation (such a generation may have been named by a pointer, and this device need not have created it — see
+"Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
