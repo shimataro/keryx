@@ -678,30 +678,35 @@ internal class DeltaSync(
      */
     private suspend fun readPointer(cloud: CloudStorage): Result<Pointer> {
         val known = state(SYNC_STATE_KS_POINTER_REV)
+        val location = locatePointer(cloud, known).valueOrElse { return it } ?: return Result.Ok(Pointer.Absent)
+        val own = ownGeneration()
+        if (own != null && location.rev == known) return Result.Ok(Pointer.Present(own, location.rev))
+        val downloaded = downloadPointer(cloud, location.listed).valueOrElse { return it }
+        if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
+        return Result.Ok(downloaded)
+    }
+
+    /** Where [locatePointer] found the pointer: its revision, and the entry to read it through when only that found it. */
+    private class PointerLocation(val rev: String, val listed: CloudFileEntry?)
+
+    /**
+     * The pointer's location for [readPointer]: found by name, or — when the name lookup finds nothing while this
+     * device knows a revision of it ([known]) — through that revision ([CloudStorage.metadataListed]), to be read
+     * through the same entry. `null` when it is absent both ways, or by name with no revision known.
+     */
+    private suspend fun locatePointer(cloud: CloudStorage, known: String?): Result<PointerLocation?> {
         val meta = cloud.metadata(SYNC_POINTER_PATH).valueOrElse {
             Log.error(TAG, "Sync: pointer metadata failed: ${it.exception.message}")
             return it
         }
-        val listed: CloudFileEntry?
-        val rev: String
-        if (meta != null) {
-            listed = null
-            rev = meta.rev
-        } else {
-            known ?: return Result.Ok(Pointer.Absent)
-            val confirmed = cloud.metadataListed(pointerEntry(known)).valueOrElse {
-                Log.error(TAG, "Sync: confirming the pointer's absence failed: ${it.exception.message}")
-                return it
-            } ?: return Result.Ok(Pointer.Absent)
-            Log.info(TAG, "Sync: the pointer is missing from the name lookup but still exists; reading it by its revision")
-            listed = pointerEntry(confirmed.rev)
-            rev = confirmed.rev
-        }
-        val own = ownGeneration()
-        if (own != null && rev == known) return Result.Ok(Pointer.Present(own, rev))
-        val downloaded = downloadPointer(cloud, listed).valueOrElse { return it }
-        if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
-        return Result.Ok(downloaded)
+        if (meta != null) return Result.Ok(PointerLocation(meta.rev, listed = null))
+        if (known == null) return Result.Ok(null)
+        val confirmed = cloud.metadataListed(pointerEntry(known)).valueOrElse {
+            Log.error(TAG, "Sync: confirming the pointer's absence failed: ${it.exception.message}")
+            return it
+        } ?: return Result.Ok(null)
+        Log.info(TAG, "Sync: the pointer is missing from the name lookup but still exists; reading it by its revision")
+        return Result.Ok(PointerLocation(confirmed.rev, listed = pointerEntry(confirmed.rev)))
     }
 
     /**
