@@ -689,12 +689,12 @@ internal class DeltaSync(
             rev = meta.rev
         } else {
             known ?: return Result.Ok(Pointer.Absent)
-            val confirmed = cloud.metadataListed(CloudFileEntry(cloudFileName(SYNC_POINTER_PATH), known, 0)).valueOrElse {
+            val confirmed = cloud.metadataListed(pointerEntry(known)).valueOrElse {
                 Log.error(TAG, "Sync: confirming the pointer's absence failed: ${it.exception.message}")
                 return it
             } ?: return Result.Ok(Pointer.Absent)
             Log.info(TAG, "Sync: the pointer is missing from the name lookup but still exists; reading it by its revision")
-            listed = CloudFileEntry(cloudFileName(SYNC_POINTER_PATH), confirmed.rev, 0)
+            listed = pointerEntry(confirmed.rev)
             rev = confirmed.rev
         }
         val own = ownGeneration()
@@ -703,6 +703,12 @@ internal class DeltaSync(
         if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
         return Result.Ok(downloaded)
     }
+
+    /**
+     * The pointer as a listed entry at [rev], for [CloudStorage.metadataListed] and [CloudStorage.downloadListed]: they
+     * address the file by its name and revision only, so the size, which no listing reported here, is given as 0.
+     */
+    private fun pointerEntry(rev: String) = CloudFileEntry(cloudFileName(SYNC_POINTER_PATH), rev, size = 0)
 
     /**
      * Downloads and parses the pointer: the generation it names, with the revision downloaded — by name, or through
