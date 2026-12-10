@@ -944,11 +944,18 @@ browser engine becomes a button that opens it externally).
 **Workflow lint.** Most of what this section describes (`release.yml`, `publish-play.yml`,
 `publish-app-store.yml`, `.github/scripts/`) only ever runs when a release is cut or a store
 submission is made, so `.github/workflows/lint-workflows.yml`
-checks it statically on every push that touches `.github/**`: `shellcheck` (preinstalled on
+checks it on every push that touches `.github/**`, statically with `shellcheck` (preinstalled on
 `ubuntu-latest`) over `.github/scripts/*.sh`, and `actionlint` over every workflow — undefined
 `inputs`/`matrix`/`needs` references, unknown action inputs, expression type errors, and each `run:`
 block through shellcheck. It cannot catch a misspelled `steps.<id>.outputs.<name>`, since step
-outputs are only written at run time through `$GITHUB_OUTPUT`. actionlint is not preinstalled, so
+outputs are only written at run time through `$GITHUB_OUTPUT`. Beyond these static checks it also runs
+`.github/scripts/test-play-tracks.sh`, which checks the Play track rules in `play-tracks.sh`, since
+those rules decide what reaches production. The test hardcodes the same expectations as the table
+in "Publishing to Google Play" rather than reading it, so a change to the rules updates the table,
+`play-tracks.sh` and the test's expectations together. `test-publish-play.sh` then runs
+`publish-play.sh` end to end against a stubbed `curl` (with a throwaway key it generates), checking
+which tracks it publishes to, whether it commits, and its job summary when some or all tracks are
+skipped. actionlint is not preinstalled, so
 the workflow downloads a pinned release tarball and verifies it against a hardcoded SHA-256; to
 upgrade, update `ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` together (the digest is listed in that
 release's `actionlint_<version>_checksums.txt`). A runner label that version does not know yet (now the
@@ -959,6 +966,8 @@ run read. Run the same checks locally, with no install, via Docker (keep the ima
 ```bash
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/scripts/*.sh
+bash .github/scripts/test-play-tracks.sh   # needs jq
+bash .github/scripts/test-publish-play.sh  # needs jq, openssl and bash 4.4+
 ```
 
 Flow:
@@ -1008,9 +1017,11 @@ Flow:
        creating its own revision under that channel.
      - **Channel selection.** The channel is `edge` when the tag carries a pre-release suffix **or**
        the GitHub Release itself is marked as a pre-release, and `stable` otherwise (the deb/rpm/msi
-       skip checks above key on the tag suffix alone; only the Snap Store channel also honours the
-       Release's own pre-release flag, since a snap mis-channelled to `stable` is pushed to every
-       Store user by snapd's own auto-refresh with no way to recall it). Because a plain tag is a
+       skip checks above key on the tag suffix alone; only the Snap Store channel and the Play
+       tracks also honour the Release's own pre-release flag, since a snap mis-channelled to
+       `stable` is pushed to every Store user by snapd's own auto-refresh with no way to recall it,
+       and a Play production release can likewise be halted but not recalled — see "Publishing to
+       Google Play"). Because a plain tag is a
        full release even while the major version is still 0 (see "GitHub Release flags" below), a
        plain 0.x release goes to `stable`.
    - `:composeApp:createDistributable :composeApp:packageMsi` (Windows runner — `windows-latest` ships a compatible WiX Toolset version (v3/v4/v5) preinstalled, so no separate WiX setup step is needed; see [setup.md](setup.md)), attached as `Keryx-<version>-windows-x86_64.msi` **and `Keryx-<version>-windows-x86_64.zip`**. **For a pre-release tag, `packageMsi` is skipped and only the `.zip` is attached** — MSI's `ProductVersion` must be purely numeric (see below), so every pre-release of a given target version would collapse to the same `ProductVersion` under the fixed `upgradeUuid`, and WiX would not recognize a later pre-release or the eventual final release as an upgrade of an earlier one.
@@ -1320,11 +1331,12 @@ fails the job — which is why it is best completed in a rehearsal first.
   passwords have been seen to fail, for no identified reason. If the certificate will not import or
   sign, re-export it with a shorter password before suspecting anything else.
 
-**First run on GitHub.** Finally, cut a pre-release tag: the whole workflow runs (including the
-Play internal/alpha upload and the Snap `edge` channel), but no DMG is built for a pre-release and
+**First run on GitHub.** Finally, cut an `-alpha` pre-release tag: the whole workflow runs
+(including the Play internal/alpha upload and the Snap `edge` channel), but no DMG is built for a pre-release and
 GitHub's "latest" still points at the previous stable release. Read the `package-macos`
 log, then check an update end to end: point a build's `SUFeedURL` at the produced `appcast.xml` and
-update from an older build.
+update from an older build. (A `-beta` or `-rc` tag also publishes to Play's open testing track, so
+set up open testing in Play Console first — see "Publishing to Google Play".)
 
 ### GitHub Release flags
 
@@ -1337,8 +1349,9 @@ builds. The `release-notes` skill builds the "new release" URL that way.
 
 The flag is not only a label — it decides:
 
-- the **Snap Store channel** (`edge` for a pre-release, `stable` otherwise) and the **Play tracks**
-  (`PLAY_TRACKS_PRERELEASE` / `PLAY_TRACKS_STABLE`, both `internal,alpha` for now), as described above;
+- the **Snap Store channel** (`edge` for a pre-release, `stable` otherwise), as described above;
+- whether the **Play tracks** include production: a release with no pre-release label goes to
+  production only while the flag is off, as described below in "Publishing to Google Play";
 - which release GitHub calls **"Latest"**: `releases/latest` (the API, and `…/releases/latest/download/…`)
   is the newest release that is neither a pre-release nor a draft. F-Droid's update check reads
   `fdroid-version.json` from there (see "Publishing to F-Droid"), so with only pre-releases it would
@@ -1348,7 +1361,9 @@ The flag is not only a label — it decides:
 
 When publishing a maintenance release of an older line after a newer one exists (a 0.x fix after
 1.0, say), **untick "Set as the latest release"**; otherwise "Latest", and with it F-Droid, would
-point at the older line and F-Droid's version would go backwards.
+point at the older line and F-Droid's version would go backwards. On Google Play, every track
+already holds a newer build, so the publish leaves them all as they are and the job succeeds with a
+warning, publishing nothing (see the versionCode guard in "Publishing to Google Play").
 
 ### Publishing to Google Play
 
@@ -1362,8 +1377,8 @@ Play Console listing (`works.merc.keryx`):
    JSON key for it (Keys tab → Add key → JSON) and keep the file.
 3. In Play Console → Users and permissions → Invite new users, add the service account's email,
    open the "App permissions" tab, add this one app, and grant it the
-   **"Release apps to testing tracks"** permission (production access can be added later, once
-   this account's own product-level access is approved — see below).
+   **"Release apps to testing tracks"** and **"Release to production, exclude devices, and use
+   Play App Signing"** permissions — nothing at the account level.
 4. Set the JSON key's full file contents as the `PLAY_SERVICE_ACCOUNT_JSON` repository secret. Both
    `release.yml` and `publish-play.yml` read it; `release.yml`'s own publish step is skipped
    entirely for as long as this secret is unset, the same skip-if-unconfigured pattern
@@ -1373,18 +1388,36 @@ Play Console listing (`works.merc.keryx`):
    (a precondition failure, not the same thing as the per-track access above), so the very first
    release of the app has to be created by hand.
 
-**Track constants.** `release.yml`'s "Resolve Play track" step hardcodes `PLAY_TRACKS_PRERELEASE`
-and `PLAY_TRACKS_STABLE`, each a comma-separated list of Play Developer API track ids — currently
-`internal,alpha` for both, i.e. internal testing *and* closed testing (`alpha` is the API's id for
-Play Console's closed testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
-`tracks` input). A GitHub Release marked as a pre-release publishes to the former, everything else
-to the latter (the same `github.event.release.prerelease` flag `package-snap`'s own
-channel-selection step above uses). Neither includes `production`/`beta` because a **personal**
-Google Play developer account created on or after 2023-11-13 cannot use "production" or "open
-testing" at all until it clears Play's own testing requirement: a closed test with 12 or more
-opted-in testers, sustained continuously for 14 days, followed by an approved application for
-production access. Once product-level access is approved, change these two constants (e.g. adding
-`beta`/`production`) and the workflow needs no further changes.
+**Track constants.** `.github/scripts/play-tracks.sh resolve` picks one of three hardcoded,
+comma-separated lists of Play Developer API track ids (`PLAY_TRACKS_ALPHA` / `_BETA` / `_STABLE`)
+from the tag's pre-release label and the GitHub Release's pre-release flag, and `release.yml`'s
+"Resolve Play track" step calls it (`alpha` is the API's id for Play Console's closed testing and
+`beta` for open testing — "closed" itself is not a valid track id; see `publish-play.yml`'s own
+`tracks` input). `test-play-tracks.sh` checks it with the same expectations as this table, written
+into the test itself — change both together:
+
+| Tag | Pre-release flag | Tracks |
+| --- | --- | --- |
+| `-alpha` / `-alpha.N` | either | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| `-beta` / `-beta.N`, `-rc` / `-rc.N` | either | `PLAY_TRACKS_BETA` = `internal,alpha,beta` |
+| no label | on | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| no label | off | `PLAY_TRACKS_STABLE` = `internal,alpha,production` |
+| any other label | — | the step fails (`versionCodeOf` already refuses such a tag) |
+
+- `versionCodeOf` orders the labels alpha < beta < rc < no label, so each track only ever moves
+  forward as the labels advance.
+- A beta or release candidate still goes to internal and closed testing: closed testers do not
+  receive the `beta` track unless they also opt in to the open test.
+- A stable release is not sent to `beta`: open testers receive production releases anyway, and an
+  open test that was never set up would fail the whole edit. **Set up open testing in Play Console
+  (its countries / regions and how testers join) before the first `-beta` or `-rc` tag.**
+- When the flag and the label disagree, the narrower set wins, as in `package-snap`'s channel
+  selection: a production release can be halted but not recalled.
+- A stable release goes to every user at once (`status: "completed"`), not as a staged rollout.
+- Because every publish commits with `CANCEL_IN_REVIEW_AND_SUBMIT` (below), publishing anything
+  while a production release is still in review cancels that review and resubmits it together
+  with the new changes, so its review starts over. Hold back a GitHub Release while a production
+  review you are waiting on is in progress.
 
 Play refuses a second upload of a `versionCode` it has already seen, so publishing one build to
 several tracks can't be done as one upload per track. `.github/scripts/publish-play.sh` instead
@@ -1396,6 +1429,23 @@ newer build superseding an older release still in review is the intended outcome
 `ERROR_IF_IN_REVIEW` would fail the automatic publish until that review finished. The script
 calls the API directly with `curl`/`jq`/`openssl` (signing the service account's OAuth JWT itself) rather than through a third-party action; it validates each track id
 before making any request.
+
+The script never moves a track back to an older build. Before assigning anything, it reads every
+track inside the same edit (`edits.tracks.list`) and skips — with a warning — each listed track
+that already holds this `versionCode` or a higher one, in any release status. An older build can
+otherwise arrive after a newer one: two release runs finishing in the other order, a
+`publish-play.yml` retry of an older tag that was never published, or a stable hotfix (say
+`v0.31.1`) cut after a newer pre-release (`v0.32.0-beta.1`) already went to the testing tracks
+they share. Reading inside the edit makes the check race-free: committing any other edit for the
+app, or opening a new one as the same service account, invalidates this edit, so its commit fails
+rather than acting on what it read. Both behaviours are documented in the Play Developer API's
+[Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations): the first edit committed for an app invalidates every other
+edit for it, and creating a new edit invalidates the same user's earlier active edits for that app.
+If every listed track is skipped, nothing is published and the job still succeeds with a warning:
+Play already serves a newer build, which is the right outcome. Either way the job summary lists
+the tracks published to and the ones skipped, so a skipped production track shows without reading
+the log. Re-running an already published tag fails earlier, at the upload, since Play refuses a
+`versionCode` it has seen (above); that failure only means the build is already there.
 
 **`publish-play.yml`** is a manual `workflow_dispatch` escape hatch for the same publish, given a
 `tag` (an existing GitHub Release) and `tracks` to target (comma-separated, default `internal,alpha`)

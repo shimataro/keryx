@@ -5,6 +5,10 @@
 # several tracks has to upload it once and then reference that versionCode from every track's
 # release, all inside the same edit. The edit is committed only after every step succeeded; on
 # any failure it is deleted instead, so a track is never left published without the others.
+# A track that already holds this versionCode or a newer one is skipped rather than moved back to
+# an older build; if every requested track is skipped, nothing is published and the run still
+# succeeds (Play already serves a newer build). Published and skipped tracks are listed in the job
+# summary.
 #
 # Shared by release.yml's publish-play job and publish-play.yml. See docs/build.md's
 # "Publishing to Google Play".
@@ -17,6 +21,7 @@
 #   WHATSNEW_DIR          Directory of whatsnew-<locale> files (release notes, one per locale).
 set -euo pipefail
 
+script_dir=$(dirname "$0")
 API="https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 UPLOAD_API="https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications"
 SCOPE="https://www.googleapis.com/auth/androidpublisher"
@@ -115,7 +120,54 @@ version_code=$(api POST "$UPLOAD_API/$PACKAGE_NAME/edits/$edit_id/bundles?upload
   --data-binary "@$AAB_PATH" | jq -er .versionCode)
 echo "Uploaded bundle as versionCode $version_code."
 
-for track in "${tracks[@]}"; do
+# Never move a track back to an older build: a release run for an older tag can reach this point
+# after a newer one (parallel runs, a publish-play.yml retry, or a stable hotfix cut after a newer
+# pre-release already went to the shared testing tracks). play-tracks.sh's `select` skips any
+# track already holding this versionCode or a higher one. Reading the tracks inside this same edit
+# makes the check race-free: committing any other edit for the app, or opening a new one as this
+# service account, invalidates this edit, so its commit below fails instead of acting on what it
+# read here (https://developers.google.com/android-publisher/concurrency-considerations).
+current_tracks=$(api GET "$API/$PACKAGE_NAME/edits/$edit_id/tracks")
+decisions=$("$script_dir/play-tracks.sh" select "$version_code" "$TRACKS" <<< "$current_tracks")
+assigned_tracks=()
+skipped_tracks=()
+while read -r decision track highest; do
+  case "$decision" in
+    assign) assigned_tracks+=("$track") ;;
+    skip)
+      skipped_tracks+=("$track (holds $highest)")
+      echo "::warning::Track '$track' already holds versionCode $highest (>= $version_code); leaving it unchanged."
+      ;;
+    *) fail "Unexpected play-tracks.sh select output: '$decision $track $highest'." ;;
+  esac
+done <<< "$decisions"
+
+# Job summary: which tracks this run published to and which it left alone, so a skipped production
+# track is visible without reading the log.
+write_summary() {
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  {
+    echo "### Google Play: versionCode $version_code"
+    echo
+    echo "- Published to: ${assigned_tracks[*]:-none}"
+    if [ "${#skipped_tracks[@]}" -gt 0 ]; then
+      local joined
+      joined=$(printf '%s, ' "${skipped_tracks[@]}")
+      echo "- Skipped (already on a newer or equal versionCode): ${joined%, }"
+    fi
+  } >> "$GITHUB_STEP_SUMMARY"
+}
+
+# Every requested track already serves this build or a newer one — a maintenance release of an
+# older line, or a run that arrived after a newer one. That is the right outcome, not a failure:
+# publish nothing (the cleanup trap deletes the uncommitted edit) and succeed.
+if [ "${#assigned_tracks[@]}" -eq 0 ]; then
+  echo "::warning::Every requested track already holds versionCode $version_code or a newer one; nothing published."
+  write_summary
+  exit 0
+fi
+
+for track in "${assigned_tracks[@]}"; do
   body=$(jq -cn --arg track "$track" --arg versionCode "$version_code" --argjson notes "$release_notes" \
     '{track: $track, releases: [{versionCodes: [$versionCode], status: "completed"}
       + (if ($notes | length) > 0 then {releaseNotes: $notes} else {} end)]}')
@@ -130,4 +182,5 @@ done
 # release.yml's automatic publish until the older review finished.
 api POST "$API/$PACKAGE_NAME/edits/$edit_id:commit?changesInReviewBehavior=CANCEL_IN_REVIEW_AND_SUBMIT" > /dev/null
 edit_id=""
-echo "Committed: versionCode $version_code published to ${tracks[*]}."
+echo "Committed: versionCode $version_code published to ${assigned_tracks[*]}."
+write_summary

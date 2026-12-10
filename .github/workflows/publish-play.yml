@@ -37,7 +37,7 @@ on:
       # not a valid track id — a closed track beyond `alpha` gets a developer-chosen custom name,
       # created manually in Play Console, which is why this is free text rather than a choice).
       # publish-play.sh validates each id before publishing. See docs/build.md's "Publishing to
-      # Google Play" for how these map to account access tiers.
+      # Google Play" for which tracks release.yml picks for each kind of tag.
       tracks:
         description: "Comma-separated Google Play tracks (internal=Internal testing, alpha=Closed testing, beta=Open testing, production=Production)"
         required: true

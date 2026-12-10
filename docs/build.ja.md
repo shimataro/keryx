@@ -948,11 +948,17 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 
 **ワークフローの lint。** 本節で扱うものの大半（`release.yml`、`publish-play.yml`、`publish-app-store.yml`、
 `.github/scripts/`）はリリースやストアへの提出のときにしか動かないため、
-`.github/workflows/lint-workflows.yml` が `.github/**` に触れる push のたびに静的検査する:
+`.github/workflows/lint-workflows.yml` が `.github/**` に触れる push のたびに検査する。静的検査は次のとおり:
 `.github/scripts/*.sh` に対する `shellcheck`（`ubuntu-latest` に同梱）と、全ワークフローに対する
 `actionlint` — 未定義の `inputs`/`matrix`/`needs` 参照、action に存在しない入力、
 式の型エラー、そして各 `run:` ブロックの shellcheck 検査。ただし `steps.<id>.outputs.<name>` の綴り
-誤りは検出できない（ステップの出力は実行時に `$GITHUB_OUTPUT` 経由で書かれるため）。actionlint は
+誤りは検出できない（ステップの出力は実行時に `$GITHUB_OUTPUT` 経由で書かれるため）。これらの静的検査に加えて、
+`.github/scripts/test-play-tracks.sh` も実行し、`play-tracks.sh` の Play のトラックの規則を確かめる。
+この規則が製品版に何が出るかを決めるためである。テストは「Google Play への公開」の表を読むのではなく、
+同じ期待値をテスト自身に直書きしているので、規則を変えるときは表・`play-tracks.sh`・テストの期待値を
+一緒に変える。さらに `test-publish-play.sh` が、`curl` を差し替えて（鍵はその場で使い捨てのものを
+生成する）`publish-play.sh` を最初から最後まで実行し、一部または全部のトラックがスキップされたときに、
+どのトラックに公開するか、commit するか、ジョブのサマリーに何を書くかを確かめる。actionlint は
 ランナーに同梱されていないので、ワークフローはバージョン固定のリリース tarball をダウンロードし、
 直書きした SHA-256 で検証してから使う。更新するときは `ACTIONLINT_VERSION` と `ACTIONLINT_SHA256` を
 一緒に変える（ダイジェストはそのリリースの `actionlint_<version>_checksums.txt` に載っている）。
@@ -963,6 +969,8 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 ```bash
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/scripts/*.sh
+bash .github/scripts/test-play-tracks.sh   # jq が必要
+bash .github/scripts/test-publish-play.sh  # jq・openssl・bash 4.4 以上が必要
 ```
 
 フロー:
@@ -1010,9 +1018,10 @@ docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/script
        それぞれがそのチャンネル配下に独自のリビジョンを作る。
      - **チャンネルの選択。** タグにプレリリース接尾辞が付いている**か** GitHub Release 自体が
        プレリリースとしてマークされている場合に `edge`、それ以外は `stable` になる（上記の
-       deb/rpm/msi のスキップ判定はタグ接尾辞のみで決まるが、Snap Store のチャンネル判定だけは
-       Release 側のプレリリースフラグも見る——チャンネルを誤って `stable` にすると snapd 自身の
-       自動リフレッシュで全 Store ユーザーに配信されてしまい、取り消せないため）。接尾辞の無い
+       deb/rpm/msi のスキップ判定はタグ接尾辞のみで決まるが、Snap Store のチャンネル判定と Play の
+       トラック判定だけは Release 側のプレリリースフラグも見る——チャンネルを誤って `stable` にすると
+       snapd 自身の自動リフレッシュで全 Store ユーザーに配信されてしまい取り消せず、Play の製品版の
+       リリースも同じく停止はできても取り消せないため。後述の「Google Play への公開」参照）。接尾辞の無い
        タグはメジャーが 0 の間でも正式リリースなので（後述の「GitHub Release のフラグ」参照）、
        接尾辞の無い 0.x のリリースは `stable` になる。
    - Windows ランナーで `:composeApp:createDistributable :composeApp:packageMsi` を実行し（`windows-latest` には互換性のある WiX Toolset（v3/v4/v5）がプリインストール済みのため、別途 WiX のセットアップ手順は不要。[setup.ja.md](setup.ja.md) 参照）、`Keryx-<version>-windows-x86_64.msi` に加えて **`Keryx-<version>-windows-x86_64.zip`** としても添付する。**プレリリースタグの場合は `packageMsi` をスキップし、`.zip` のみを添付する** — MSI の `ProductVersion`（後述）は数値のみでなければならず、同一の対象バージョンに属するプレリリースはすべて同じ `ProductVersion` に潰れてしまうため、固定の `upgradeUuid` の下では WiX が後続のプレリリースや最終的な正式版を「アップグレード」として認識できない。
@@ -1308,10 +1317,12 @@ Snap Store、`deploy-pages` など）が動く。そのため、GitHub での初
 - `.p12` のパスワードは、短い（せいぜい数十文字の）ASCII の英数字にするのがよい。非常に長いパスワードでは、
   原因不明のまま失敗することがある。証明書を取り込めない・署名できないときは、ほかを疑う前に短いパスワードで書き出し直す。
 
-**GitHub での初回の実行。** 最後に、プレリリースのタグを切る。ワークフロー全体が動く（Play の internal/alpha への
+**GitHub での初回の実行。** 最後に、`-alpha` のプレリリースのタグを切る。ワークフロー全体が動く（Play の internal/alpha への
 アップロードと Snap の `edge` チャンネルも含む）が、プレリリースでは DMG は作られず、GitHub の「latest」も前の
 安定版のままである。`package-macos` のログを読み、そのあと更新を端から端まで確認する: 生成した
-`appcast.xml` にビルドの `SUFeedURL` を向けて、古いビルドから更新する。
+`appcast.xml` にビルドの `SUFeedURL` を向けて、古いビルドから更新する。（`-beta` / `-rc` のタグは
+Play のオープンテストのトラックにも公開されるので、先に Play Console でオープンテストを設定しておく
+こと — 「Google Play への公開」参照。）
 
 ### GitHub Release のフラグ
 
@@ -1325,8 +1336,9 @@ URL を組み立てる。
 
 このフラグは単なる表示ではなく、次のものを決める:
 
-- **Snap Store のチャンネル**（プレリリースは `edge`、それ以外は `stable`）と **Play のトラック**
-  （`PLAY_TRACKS_PRERELEASE` / `PLAY_TRACKS_STABLE`。今はどちらも `internal,alpha`）。前述のとおり。
+- **Snap Store のチャンネル**（プレリリースは `edge`、それ以外は `stable`）。前述のとおり。
+- **Play のトラック**に製品版を含めるかどうか: プレリリースのラベルが無いリリースが製品版に出るのは、
+  フラグがオフのときだけ。後述の「Google Play への公開」のとおり。
 - GitHub が **「Latest」** と呼ぶリリース: `releases/latest`（API と `…/releases/latest/download/…`）
   は、プレリリースでもドラフトでもない最新のリリース。F-Droid の更新チェックはそこから
   `fdroid-version.json` を読む（後述の「F-Droid への公開」参照）ので、プレリリースしか無いと 404
@@ -1336,7 +1348,9 @@ URL を組み立てる。
 
 新しい系列が出たあとで古い系列の保守リリースを公開するとき（1.0 のあとの 0.x の修正など）は、
 **「Set as the latest release」のチェックを外す**こと。外さないと「Latest」、ひいては F-Droid が
-古い系列を指し、F-Droid の版が逆行してしまう。
+古い系列を指し、F-Droid の版が逆行してしまう。Google Play では、全トラックがすでに新しいビルドを
+持っているので、公開はどのトラックも変えずに、何も公開しないまま警告付きでジョブが成功する
+（「Google Play への公開」の versionCode のガード参照）。
 
 ### Google Play への公開
 
@@ -1351,9 +1365,9 @@ URL を組み立てる。
    生成し（鍵タブ → 鍵を追加 → JSON）、そのファイルを保管する。
 3. Play Console → ユーザーと権限 → 新しいユーザーを招待 で、サービスアカウントのメール
    アドレスを追加し、「アプリの権限」タブでこのアプリ 1 つを追加して
-   **「テスト版トラックとしてのアプリのリリース」**権限を付与する
-   （製品版への権限は後述のとおりこのアカウント自身の製品版アクセスが承認された後に追加すれば
-   よい）。
+   **「テスト版トラックとしてのアプリのリリース」**と
+   **「製品版としてのリリース、デバイスの除外、Play App Signing の使用」**の権限を付与する
+   （アカウント単位の権限は付けない）。
 4. JSON 鍵ファイルの内容全体を `PLAY_SERVICE_ACCOUNT_JSON` としてリポジトリの Secrets に設定
    する。`release.yml` と `publish-play.yml` の両方がこれを読む。`release.yml` 側の公開ステップは
    このシークレットが未設定の間はスキップされ続ける — 上記 `SNAPCRAFT_STORE_CREDENTIALS` と同じ
@@ -1363,18 +1377,35 @@ URL を組み立てる。
    することがある（上記のトラック単位のアクセス権限とは別の precondition failure）ため、アプリの
    最初のリリースだけは手動で作成する必要がある。
 
-**トラックの定数。** `release.yml` の「Resolve Play track」ステップは `PLAY_TRACKS_PRERELEASE` と
-`PLAY_TRACKS_STABLE` を固定している。どちらも Play Developer API のトラック ID のカンマ区切り
-リストで、現在は両方とも `internal,alpha`、つまり内部テスト*と*クローズドテストの両方である
-（`alpha` は Play Console のクローズドテストを指す API 上の ID — `closed` という ID 自体は存在しない。
-`publish-play.yml` 自身の `tracks` 入力参照）。GitHub Release がプレリリースとしてマークされて
-いれば前者へ、それ以外は後者へ公開する（`package-snap` 自身のチャンネル選択ステップが使っている
-のと同じ `github.event.release.prerelease` フラグ）。どちらにも `production`/`beta` を含めないのは、
-2023-11-13 以降に作成された**個人用**の Google Play デベロッパーアカウントが、Play 自身のテスト
-要件——12人以上のオプトイン済みテスターによるクローズドテストを14日間連続で維持し、その後製品版
-アクセスの申請が承認されること——をクリアするまで「製品版」も「オープンテスト」もまったく使えない
-ため。製品版アクセスが承認されたら、この2つの定数を変更する（`beta`/`production` を加えるなど）
-だけでよく、ワークフロー自体に他の変更は不要。
+**トラックの定数。** `.github/scripts/play-tracks.sh resolve` が、タグのプレリリースのラベルと
+GitHub Release のプレリリースのフラグから、固定された 3 つの Play Developer API のトラック ID の
+カンマ区切りリスト（`PLAY_TRACKS_ALPHA` / `_BETA` / `_STABLE`）のうち 1 つを選び、`release.yml` の
+「Resolve Play track」ステップがそれを呼ぶ（`alpha` は Play Console のクローズドテスト、`beta` は
+オープンテストを指す API 上の ID — `closed` という ID 自体は存在しない。`publish-play.yml` 自身の
+`tracks` 入力参照）。`test-play-tracks.sh` は、この表と同じ期待値をテスト自身に直書きして確かめる
+— 両方を一緒に変えること:
+
+| タグ | プレリリースのフラグ | トラック |
+| --- | --- | --- |
+| `-alpha` / `-alpha.N` | どちらでも | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| `-beta` / `-beta.N`、`-rc` / `-rc.N` | どちらでも | `PLAY_TRACKS_BETA` = `internal,alpha,beta` |
+| ラベルなし | オン | `PLAY_TRACKS_ALPHA` = `internal,alpha` |
+| ラベルなし | オフ | `PLAY_TRACKS_STABLE` = `internal,alpha,production` |
+| それ以外のラベル | — | ステップが失敗する（そのようなタグは `versionCodeOf` が既に拒否する） |
+
+- `versionCodeOf` はラベルを alpha < beta < rc < ラベルなし の順に並べるので、ラベルが進むにつれて
+  各トラックは前にしか進まない。
+- ベータ版やリリース候補も内部テストとクローズドテストに出す。クローズドテストのテスターは、
+  オープンテストにも参加しない限り `beta` トラックを受け取らないため。
+- 安定版は `beta` に出さない。オープンテストのテスターは製品版のリリースも受け取るうえ、設定されて
+  いないオープンテストへ公開すると edit 全体が失敗するため。**最初の `-beta` / `-rc` タグより前に、
+  Play Console でオープンテスト（国 / 地域とテスターの参加方法）を設定しておくこと。**
+- フラグとラベルが食い違うときは、`package-snap` のチャンネル選択と同じく狭い方を選ぶ。製品版の
+  リリースは停止はできても取り消せないため。
+- 安定版は段階的公開ではなく、全ユーザーに一度に公開する（`status: "completed"`）。
+- どの公開も `CANCEL_IN_REVIEW_AND_SUBMIT` で commit する（後述）ので、製品版のリリースが審査中に
+  何かを公開すると、その審査は取り消されて新しい変更と一緒に送り直され、審査が最初からやり直しに
+  なる。待っている製品版の審査が進行中の間は、GitHub Release を出すのを控えること。
 
 Play は一度見た `versionCode` の再アップロードを拒否するため、1 つのビルドを複数トラックへ公開する
 のにトラックごとにアップロードすることはできない。そこで `.github/scripts/publish-play.sh` は
@@ -1386,6 +1417,24 @@ Play Developer API の edit を 1 つだけ開き、AAB を 1 回アップロー
 `ERROR_IF_IN_REVIEW` にするとその審査が終わるまで自動公開が失敗してしまうためである。
 スクリプトは third-party action を使わず `curl`/`jq`/`openssl` で API を直接呼び（サービスアカウントの OAuth JWT も自前で署名する）、リクエストを送る前に各トラック ID を
 検証する。
+
+スクリプトはトラックを古いビルドに戻さない。何かを割り当てる前に、同じ edit の中で全トラックを
+読み（`edits.tracks.list`）、この `versionCode` かそれより大きいものを既に持つトラックは、
+リリースの状態を問わず警告を出してスキップする。そうしないと、古いビルドが新しいビルドの後から
+届くことがある — 2 つのリリースの実行が逆の順に終わる場合、まだ公開されていない古いタグで
+`publish-play.yml` を再実行した場合、あるいは新しいプレリリース（`v0.32.0-beta.1`）が共通のテスト
+トラックに出た後に安定版の修正版（例えば `v0.31.1`）を切った場合である。edit の中で読むので、
+このチェックに競合はない。そのアプリの別の edit が commit されるか、同じサービスアカウントで新しい
+edit が開かれると、この edit は無効になり、読んだ内容に基づいて動く代わりに commit が失敗する。
+この 2 つの挙動は Play Developer API の [Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations) に記載されている:
+あるアプリで最初に commit された edit がそのアプリのほかの edit をすべて無効にし、新しい edit を
+作ると同じユーザーがそのアプリで開いていたそれまでの edit が無効になる。指定された全トラックが
+スキップになった場合は何も公開せず、警告を出したうえでジョブは成功する。Play がすでに新しい
+ビルドを配信しているので、それが正しい結果だからである。いずれの場合も、公開したトラックと
+スキップしたトラックがジョブのサマリーに一覧で出るので、製品版のトラックがスキップされたことは
+ログを読まなくても分かる。公開済みのタグを再実行すると、Play は一度見た `versionCode` を拒否する
+ので（前述）、それより前のアップロードの段階で失敗する。この失敗は、そのビルドがすでに公開済みで
+あることを示すだけである。
 
 **`publish-play.yml`** は同じ公開処理を手動 `workflow_dispatch` で実行できる逃げ道で、既存の
 GitHub Release の `tag` と公開先の `tracks`（カンマ区切り、既定値 `internal,alpha`）を指定する —
