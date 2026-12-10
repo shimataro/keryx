@@ -266,6 +266,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - `WindowGeometryTest` (dialog window geometry: owner-centering and the screen-bounds clamp, the auto-fit arithmetic `fitWindowSize`/`sizeMatches`, and `nextDialogFit`'s drift-correction state machine — including the regression case where a size applied behind Compose's back *after* the fit had settled must still be corrected, plus the per-target attempt cap that keeps a window manager that refuses the geometry from spinning the guard forever, and the `presentable` flag that keeps a dialog invisible until its fit has landed — including its release once that cap is spent, so a window manager refusing the geometry can never leave a dialog invisible)
 - the merge/fold algebra (`SyncAlgebraTest`, over `TransportFixtures`' hand-built transport files): `MergeSql` and `ReduceSql` idempotent, commutative over every order of three files, associative over folds of folds, and merging a fold equal to merging its inputs; each field group following its own winner, ties decided by value; the article body group ranked by `body_updated_at` so a newer body wins whatever reads or stars the other side made, and a light row never erasing a body; the star and the deletion as two independent groups — a deletion, a later star and a still later unstar on three devices converging in every merge and fold order, and a star kept beside a newer deletion. `SyncMergerTest` covers the local writes against a merge: same-millisecond stamps, a star made after a merged deletion keeping that deletion and showing the article, an unstar of a deleted row stamping an undelete, a cleanup after a merged undelete winning the deletion group, and `body_updated_at` moving only when a body column changes (never on a read, star or deletion). `FeedIdentityMergeTest` covers a star on one row and a cleanup of the other surviving a feed identity merge (sync and local), and `ArticleVisibilityQueriesTest` that every list, unread count, `aliveFlagsIn` / `idsByFeeds` and mark-all-read query shows a starred deleted article — with a guard that fails on an `articles.sq` filter on `deleted_at IS NULL` alone outside its allow-list (`FtsSearchTest` covers search). `SchemaV3MigrationTest` covers `2.sqm` initializing `body_updated_at` from `updated_at`; `SyncCaptureTriggerTest` that a `body_updated_at` change is recorded as heavy
 - cloud-data corruption/incompatibility recovery (`SyncRepositoryTest.kt`/`SyncMergerTest.kt`: constraint-violating cloud data — a NOT-NULL-violating NULL only the cloud DB's own laxer schema allowed — classified as `CloudDataIncompatibleException` alongside corrupt-file and foreign-schema cases, `SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` guarding the inverse, and `SyncRepositoryTest.aFailureAfterTheMergeCommittedIsNeverBlamedOnTheCloud` guarding that a post-commit `FtsManager.indexMissing()` failure — which shares the same ambiguous SQLite error code as a broken cloud schema — is never misclassified as the cloud's fault; `core/SqliteFileTest.kt` for the downloaded-bytes SQLite-header rejection symmetric with the upload-side check)
+- `GoogleDriveStorage.metadataListed` (`GoogleDriveStorageTest.kt`): read by the id in the rev with no name lookup (the current version returned), `null` for a 404, a trashed file or one renamed, the name lookup for a rev without an id, and any other failure mapped
 - `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the archive name the pre-delta migration uses (the UTC-formatted stamp and the
   archive's id, two archives of one second named apart, an id that is not a lowercase UUID refused), and
   for telling an archive name's form (`cloudBackupForm`: `CURRENT` for the `keryx-archive-<stamp>-<id>` names this
@@ -339,9 +340,10 @@ Project-wide, this is on top of the three Android instrumented suites above:
     from `BEFORE_RETIRED_MARKER` and the resetting device not syncing again), with another device keeping the
     generation until exactly 30 days after the reset's pointer write and deleting it then, and when another device
     syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
-    listed marker past 30 days in both; a device whose own generation is retired — by a reset's marker, whose
-    name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
-    pointing at it without the marker); a marker the reset failed to place (failed
+    listed marker past 30 days in both; a device whose own generation another device's reset retired replacing it —
+    not pointing at it again — when the pointer is gone, marking it as replaced, with the other device rejoining and its
+    change made after the reset reaching the first, also with the reset's marker removed too (case (b) of the
+    known issue, which nothing in the cloud then reveals); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
     file — which neither fails the reset nor skips replacing the pre-delta file) kept in `ks_retire_confirmed` and placed
     by the next sync; a reset whose pointer write failed without a conflict dropped without a marker once the pointer
@@ -356,7 +358,8 @@ Project-wide, this is on top of the three Android instrumented suites above:
     on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
     recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
     pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
-    starting a fresh generation instead, the record kept until the sync after the device left it —; a first device
+    starting a fresh generation instead without replacing it (no second marker), the record kept until the sync after
+    the device left it —; a first device
     stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
     finding another device's pointer marking its generation as it joins that one, while one that sent nothing is not
     marked and a generation a pointer named (replaced by another device's reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
@@ -367,8 +370,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
     other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
     record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
-    marker placed after the check and before the pointer's creation (forced from `BEFORE_POINTER_CREATE`) repaired in the
-    same sync; a generation known to be retired only from `ks_retire_lost` repaired; a lost
+    generation known to be retired only from `ks_retire_lost` repaired; a lost
     generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
     `ks_retire_lost` while the pointer names it — so repaired rather than rejoined — and forgotten by the sync after; the replaced generation kept until
     exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
@@ -382,7 +384,17 @@ Project-wide, this is on top of the three Android instrumented suites above:
     there is nothing to delete, one pointer read more when there is; a device left in a generation since deleted
     rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and two devices
     deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still listed
-    deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync.
+    deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync. With no pointer, a
+    device that has sent into its own generation replacing it rather than pointing at it
+    (`PointerAbsentReplacementSyncTest`): a pointer removed from a sound generation — the generation replaced and marked,
+    the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a first device
+    stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
+    marking the interrupted one, which a second device joins; two devices replacing at once (one's whole sync forced
+    inside the other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser's generation marked as lost and no
+    pending record left; an automatic sync on a metered network stopping before the replacement with the cloud and the
+    device's generation untouched, replacing once unrestricted; and a pointer the name lookup misses once (a queued
+    `metadata` answer, Google Drive's lag) read through its known revision (`metadataListed`) — no replacement, the sync
+    receiving as usual — or, rewritten meanwhile by another device's reset, read and joined.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
@@ -399,7 +411,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
   device, and not archived); the stub replacement losing every revision check (a transient failure after
   `SYNC_MAX_RETRY` attempts, finished by the next sync); a crash at each step — after the merge, around the base's
   upload and commit, after the pointer, before the archive, before and after the stub — converging on the next sync
-  in one generation with a quiet sync after it; the legacy watch absorbing a full database written over the stub
+  with a quiet sync after it, every generation besides the pointer's marked (a crash after the base reached the cloud
+  and before the pointer leaves that generation replaced); a migration stopped after its base commit and before the
+  pointer replacing its generation and still archiving and stubbing the pre-delta file; the legacy watch absorbing a full database written over the stub
   (Google Drive's case), putting the stub back and the rows reaching the other device; a stub with no pointer treated
   as a first device's cloud; a corrupt, wrongly typed or dangling pre-delta file as `CloudDataIncompatibleException` (a
   corrupt one downloaded twice), and one of a newer `user_version` — including 1000 with tables in it — as

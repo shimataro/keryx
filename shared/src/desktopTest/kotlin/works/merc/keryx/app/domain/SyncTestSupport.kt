@@ -136,6 +136,17 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(files[base(path)]?.let { CloudFileMeta(it.rev) })
     }
 
+    var metadataListedCount = 0
+
+    /**
+     * The file itself, as a provider addressing it by what the entry's rev carries answers (Google Drive by id): never
+     * from [queueMetadata]'s queue, which stands for the name lookup's listing lag, and never hooked by [metadataHook].
+     */
+    override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
+        metadataListedCount++
+        return Result.Ok(files[entry.name]?.let { CloudFileMeta(it.rev) })
+    }
+
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> {
         downloadCount++
         downloadGate?.await()

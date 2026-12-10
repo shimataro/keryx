@@ -1619,60 +1619,41 @@ iOS version, remove the workaround and delete this entry.
 
 ## Cloud sync: a retired generation can be made current again
 
-**Triage**: `Must fix before release`, `Fixable with a redesign`, `Expires over time`
+**Triage**: `Expires over time`
 
-**Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
-generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
-[sync-architecture.md](sync-architecture.md)). Two cases remain:
-
-- (a) a device still running a build older than the markers re-creates a deleted pointer and no device of this build
-  has since made a sync that may transfer in bulk; this closes once every device syncing to the folder is updated, and
-  such a build cannot be changed after the fact;
-- (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
-  and no build repairs it.
-
-(a) is the `Expires over time` part; (b) is what `Must fix before release` and `Fixable with a redesign` cover.
+**Status**: mostly closed — with the pointer gone, a sync of this build never points at a generation that already has
+files but replaces it as a reset does ("Never pointed at again" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
+that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
+build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may
+transfer in bulk. This closes once every device syncing to the folder is updated; such a build cannot be changed after
+the fact.
 
 ### Symptom
 
-If the pointer is deleted from outside the app, a device whose own generation was retired can recreate the pointer for
-it (the "no pointer, own generation already sent into" branch of "Sync Flow"):
-
-- (a) A build older than the retirement markers does not look for them, so such a device does this whenever the
-  pointer is gone.
-- (b) A device of this build checks for the marker first, but a device retired by another device's reset still holds
-  the pointer's revision, so it never recorded the generation as lost (`ks_retire_lost`); with the marker deleted too,
-  nothing tells it the generation was retired, and it makes the generation current again.
+If the pointer is deleted from outside the app, a device running a build older than the retirement markers whose own
+generation was retired can recreate the pointer for it (that build's "no pointer, own generation already sent into"
+branch): it does not look for markers, so it does this whenever the pointer is gone.
 
 A sync deletes a marked generation's files once the marker and the pointer it read are 30 days old, so that
 generation's base may be gone: devices that join it wait for a base that never appears, and data only that device held
 does not reach them (it believes it has sent it).
 
-In case (a), the next sync of a device running this build that may make a bulk transfer (an automatic sync on a
-metered network waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md))
-lists the generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the
-earlier build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts
-until a device running this build makes such a sync after the pointer was re-created — for example while every device
-syncing to the folder runs an earlier build, or while those of this build sync only automatically on a metered
-network. In case (b) no marker is left to list, so nothing repairs it.
+The next sync of a device running this build that may make a bulk transfer (an automatic sync on a metered network
+waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) lists the
+generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the earlier
+build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts until a
+device running this build makes such a sync after the pointer was re-created — for example while every device syncing
+to the folder runs an earlier build, or while those of this build sync only automatically on a metered network.
 
 ### Why it is not closed
 
-- (a) The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair
-  needs a device of this build to make a sync that may transfer in bulk and to see the marker.
-- (b) With both the marker and the pointer gone, nothing left in the cloud says the generation was retired, and a base
-  missing from a listing cannot be told from listing lag (below).
+The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair needs a
+device of this build to make a sync that may transfer in bulk and to see the marker.
 
-Either case needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses
-data only once the generation's files are gone, which also needs the device to have stayed on the old generation for
-30 days.
+It needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses data only
+once the generation's files are gone, which also needs the device to have stayed on the old generation for 30 days.
 
 ### What a real fix would need
 
-- (a) Updating that device.
-- (b) A repair that recognizes a generation whose bases are all gone, told apart from garbage collection — which deletes
-  a base, the first one included, once another dominates it — and from listing lag: for example the pointer names a
-  base that garbage collection keeps while the pointer names it (a fold that dominates it rewrites the pointer), and a
-  device reads that base by name rather than from a listing, replacing the generation only when it is gone. That is a
-  change to the pointer format: with today's pointer, a base missing from a listing cannot be told apart from Google
-  Drive's and OneDrive's listing lag.
+Updating that device.

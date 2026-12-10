@@ -44,6 +44,7 @@ import works.merc.keryx.app.core.looksLikeSqliteFile
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
+import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.ContentDigest
@@ -79,8 +80,8 @@ internal enum class SyncHookPoint {
     BEFORE_RETIRED_MARKER,
 
     /**
-     * This device is about to create the pointer (none in the cloud), after any check that its generation is not
-     * retired; the create is next.
+     * This device, as the first device of the generation it has just created, is about to create the pointer (none
+     * in the cloud); the create is next.
      */
     BEFORE_POINTER_CREATE,
 
@@ -305,6 +306,12 @@ internal class DeltaSync(
      * must start over. When step 2's listing shows that the pointer names a retired generation, the attempt
      * replaces that generation ([repairRetiredGeneration]) and ends there, as a reset does: no receive, send,
      * fold or deletion follows.
+     *
+     * With no pointer in the cloud, this build never points at a generation that already has files: a device that
+     * has sent into its own generation ([sentInto]) replaces it by a new one ([replaceGeneration], marking it
+     * retired) and goes on with the sync in the new one, as a first device does in the generation it creates. So
+     * every pointer this build writes names a generation created for it, and a generation retired by another
+     * device's reset is never made current again here, even once its pointer and marker are both gone.
      */
     private suspend fun syncAttempt(
         cloud: CloudStorage,
@@ -332,21 +339,24 @@ internal class DeltaSync(
                     val found = legacy.absorb(cloud).valueOrElse { return it }
                     if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
                 }
-                val attemptGeneration = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation
-                val own = ownGenerationUnlessRetired(cloud).valueOrElse { return it }
-                if (own != null && attemptGeneration == own) {
-                    if (!resumeAttempt(cloud, own, bulkTransferAllowed).valueOrElse { return it }) {
-                        return deferred("resuming a full send")
+                val own = ownGeneration()
+                if (own != null && sentInto(own) && !stale.isRecordedLost(own)) {
+                    // This device already sent into its generation, which no pointer names now: a first device
+                    // interrupted before creating the pointer, or a generation whose pointer — and perhaps the
+                    // marker a reset retired it with — was removed from outside the app. Nothing here can tell the
+                    // two apart, and pointing at it again could make a retired generation whose files are about to
+                    // go current; so it is replaced as a reset replaces one, by a new generation whose base is this
+                    // device's full state, and marked retired ("Never pointed at again"). A generation already
+                    // recorded as lost gets its own marker from that record, so it is simply left for a fresh one
+                    // below: a second, later marker would only postpone its deletion.
+                    if (!bulkTransferAllowed()) return deferred("replacing this device's generation")
+                    Log.warn(TAG, "Sync: no pointer names this device's generation $own; replacing it")
+                    when (replaceGeneration(cloud, expectedRev = null, replaced = own).valueOrElse { return it }) {
+                        Replaced.Won -> Unit
+                        // Another device created the pointer first: the next attempt joins its generation.
+                        Replaced.Lost -> return null
                     }
-                }
-                if (own != null && lastSeq() >= 1) {
-                    // This device already sent into its generation (as its first device, perhaps
-                    // interrupted before creating the pointer): point at it.
-                    when (val created = createPointer(cloud, own)) {
-                        is Result.Err -> return if (created.exception is SyncConflictException) null else created
-                        is Result.Ok -> Unit
-                    }
-                    generation = own
+                    generation = checkNotNull(ownGeneration()) { "No generation after replacing one" }
                 } else {
                     // Joining a new generation as its first device means a full send as its base.
                     if (!bulkTransferAllowed()) return deferred("creating a generation")
@@ -432,8 +442,8 @@ internal class DeltaSync(
     /**
      * The self-repair of a pointer that names a retired [generation] ("Stale Generations and Archives"): a
      * generation with a retirement marker, or one this device lost the pointer write for, was made current again —
-     * by an earlier build re-creating a removed pointer, the gap between [ownGenerationUnlessRetired]'s check and
-     * [createPointer], or Google Drive's duplicate pointer. Its files may already be gone (a marker is what lets them
+     * by an earlier build re-creating a removed pointer, or Google Drive's duplicate pointer (this build never points
+     * at an existing generation with no pointer in place, see [syncAttempt]). Its files may already be gone (a marker is what lets them
      * go), so a receive could wait for its base for ever; instead the generation is replaced exactly as a reset
      * replaces it ([replaceGeneration]), and every device, an earlier build's included, rejoins the new one with a
      * full send. A marker is positive evidence, so a listing that lags only delays this to a later sync and never
@@ -468,33 +478,11 @@ internal class DeltaSync(
     }
 
     /**
-     * This device's own generation, to be pointed at again with no pointer in the cloud — or `null` when it has
-     * none or it is retired (carries a marker, [StaleGenerationCollector.isRetired], or lost the pointer write
-     * here, [StaleGenerationCollector.isRecordedLost] — recorded until this device leaves it, so neither an unplaced
-     * marker nor one the listing does not show yet lets it be pointed at again), so the caller
-     * starts a new one whose full send carries everything this device holds. A generation whose marker the listing
-     * shows (its pointer replaced, perhaps since removed by hand) is not made current again. One can still be: its
-     * marker placed just before this check but hidden by Google Drive's or OneDrive's listing lag, or landing between
-     * this check and [createPointer], since no provider can make the creation conditional on the marker's absence. It
-     * is then replaced by the next listing that shows the marker, this sync's own included
-     * ([repairRetiredGeneration]); its files go only once the marker is 30 days old, long past any lag.
-     *
-     * The marker is looked up only once this device has sent into the generation ([sentInto]). Anything earlier
-     * holds no files that a marker could be about, and the lookup would be a wasted request.
-     */
-    private suspend fun ownGenerationUnlessRetired(cloud: CloudStorage): Result<String?> {
-        val own = ownGeneration() ?: return Result.Ok(null)
-        if (!sentInto(own)) return Result.Ok(own)
-        // A generation this device lost the pointer write for is retired whether or not its marker got placed.
-        if (!stale.isRecordedLost(own) && !stale.isRetired(cloud, own).valueOrElse { return it }) return Result.Ok(own)
-        Log.warn(TAG, "Sync: this device's generation is retired; starting a new one")
-        return Result.Ok(null)
-    }
-
-    /**
      * Whether this device has sent into [generation], its own: `ks_attempt` names a file of it (a send under way,
      * perhaps uploaded), or [lastSeq] is at least 1 (the first delta or base is seq 1, so a device below it has sent
-     * nothing and its generation was never anyone's but its own to name).
+     * nothing and its generation was never anyone's but its own to name). With no pointer in the cloud, a generation
+     * sent into is replaced rather than pointed at again ([syncAttempt]); one not sent into holds no files, and one
+     * recorded as lost is marked through that record, so either is simply left for a fresh one.
      */
     private fun sentInto(generation: String): Boolean =
         SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == generation || lastSeq() >= 1
@@ -503,7 +491,7 @@ internal class DeltaSync(
      * Before this device leaves its own generation for the one the pointer names: marks it as lost
      * ([StaleGenerationCollector.markLostGeneration]) when no pointer ever named it and it holds files this device
      * sent ([sentInto]) — a first device stopped after its base and before creating the pointer, or whose creation
-     * then lost, and a reset whose pointer write failed without a conflict. "Never named" is `ks_pointer_rev` being
+     * then lost, and a reset or a replacement of this device's own generation whose pointer write failed without a conflict. "Never named" is `ks_pointer_rev` being
      * `null`: every way this device's generation becomes the pointer's — creating the pointer, reading it, a reset's
      * or self-repair's successful write — records the revision, and joining a new generation clears it (true of every
      * build since delta sync, v0.30.0). A generation once named keeps its revision and is never marked here: a reset
@@ -575,8 +563,9 @@ internal class DeltaSync(
     }
 
     /**
-     * Replaces the generation the pointer names by a new one — what a reset does, and what a sync does to a pointer
-     * naming a retired generation ([repairRetiredGeneration]): join a new generation, upload this device's full
+     * Replaces the generation the pointer names by a new one — what a reset does, what a sync does to a pointer
+     * naming a retired generation ([repairRetiredGeneration]), and what a sync does to this device's own generation
+     * when no pointer names it ([syncAttempt], with [expectedRev] `null`): join a new generation, upload this device's full
      * state as its base, then write the pointer checked against [expectedRev] — the revision the caller read before
      * the join, which clears `ks_pointer_rev` — creating it when [expectedRev] is `null`. [replaced], the
      * generation being replaced when it is known, is recorded first (`ks_retire_pending`) and marked once the write
@@ -641,23 +630,55 @@ internal class DeltaSync(
 
     // ---- Step 1: the pointer ----
 
+    /**
+     * Step 1: the pointer, downloaded only when its revision is not `ks_pointer_rev`.
+     *
+     * `metadata` finding no pointer is not taken at its word while this device knows the pointer's revision
+     * (`ks_pointer_rev`): Google Drive answers it through an eventually consistent name lookup, which can miss a
+     * pointer for a while after it was written, and a pointer that looks absent now makes this device replace its own
+     * generation ([syncAttempt]). [CloudStorage.metadataListed] then asks the file that revision addresses (Drive: by
+     * its id); only if that is gone too is the pointer absent. Found that way, the pointer is read through the same
+     * entry ([CloudStorage.downloadListed]), since a download by name would miss it the same way. A pointer rewritten
+     * between the two can be reported under the confirmed revision rather than the downloaded one; that revision is
+     * then only out of date, so a revision-checked write against it conflicts and the next sync downloads it again.
+     */
     private suspend fun readPointer(cloud: CloudStorage): Result<Pointer> {
+        val known = state(SYNC_STATE_KS_POINTER_REV)
         val meta = cloud.metadata(SYNC_POINTER_PATH).valueOrElse {
             Log.error(TAG, "Sync: pointer metadata failed: ${it.exception.message}")
             return it
-        } ?: return Result.Ok(Pointer.Absent)
+        }
+        val listed: CloudFileEntry?
+        val rev: String
+        if (meta != null) {
+            listed = null
+            rev = meta.rev
+        } else {
+            known ?: return Result.Ok(Pointer.Absent)
+            val confirmed = cloud.metadataListed(CloudFileEntry(cloudFileName(SYNC_POINTER_PATH), known, 0)).valueOrElse {
+                Log.error(TAG, "Sync: confirming the pointer's absence failed: ${it.exception.message}")
+                return it
+            } ?: return Result.Ok(Pointer.Absent)
+            Log.info(TAG, "Sync: the pointer is missing from the name lookup but still exists; reading it by its revision")
+            listed = CloudFileEntry(cloudFileName(SYNC_POINTER_PATH), confirmed.rev, 0)
+            rev = confirmed.rev
+        }
         val own = ownGeneration()
-        if (own != null && meta.rev == state(SYNC_STATE_KS_POINTER_REV)) return Result.Ok(Pointer.Present(own, meta.rev))
-        val downloaded = downloadPointer(cloud).valueOrElse { return it }
+        if (own != null && rev == known) return Result.Ok(Pointer.Present(own, rev))
+        val downloaded = downloadPointer(cloud, listed).valueOrElse { return it }
         if (downloaded.generation == own) setState(SYNC_STATE_KS_POINTER_REV, downloaded.rev)
         return Result.Ok(downloaded)
     }
 
-    /** Downloads and parses the pointer: the generation it names, with the revision downloaded. */
-    private suspend fun downloadPointer(cloud: CloudStorage): Result<Pointer.Present> {
+    /**
+     * Downloads and parses the pointer: the generation it names, with the revision downloaded — by name, or through
+     * [listed] when given ([CloudStorage.downloadListed]).
+     */
+    private suspend fun downloadPointer(cloud: CloudStorage, listed: CloudFileEntry? = null): Result<Pointer.Present> {
         val path = FileIO.join(tempDir, "ks-pointer.json")
         try {
-            val downloaded = cloud.download(SYNC_POINTER_PATH, path).valueOrElse { return it }
+            val downloaded = (if (listed != null) cloud.downloadListed(listed, path) else cloud.download(SYNC_POINTER_PATH, path))
+                .valueOrElse { return it }
             val size = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
             if (size > SYNC_POINTER_MAX_BYTES) {
                 return Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: too large"))

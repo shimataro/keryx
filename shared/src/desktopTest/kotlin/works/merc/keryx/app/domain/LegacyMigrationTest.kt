@@ -355,8 +355,49 @@ class LegacyMigrationTest {
             val b = device("b-$point", cloud)
             b.syncOk()
             assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"), "$point: a second device sees everything")
-            assertEquals(1, cloud.transportNames().map { it.generation }.distinct().size, "$point: one generation")
+            // A first device stopped after sending into its generation and before creating the pointer replaces that
+            // generation in its next sync (it never points at a generation that already has files): the one it left
+            // carries a marker, so it goes after the grace period.
+            val current = generationOf(cloud)
+            val marked = cloud.names().mapNotNull(StaleCloudFiles::markerGeneration).toSet()
+            val left = cloud.transportNames().map { it.generation }.toSet() - current
+            assertTrue(marked.containsAll(left), "$point: every generation besides the current one is retired: $left, $marked")
         }
+    }
+
+    /**
+     * A first device migrating the pre-delta file stops after its base reached the cloud and before it created the
+     * pointer. Its next sync replaces that generation by a new one (it never points at a generation that already has
+     * files with no pointer in place) — and the migration's archive and stub still follow, as for a first device.
+     */
+    @Test
+    fun aMigrationStoppedBeforeThePointerReplacesItsGenerationAndStillArchivesTheFile() = slowTest {
+        val (cloud, original) = legacyCloud()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        var crashed = false
+        a.repo.testHook = { p, _ ->
+            if (p == SyncHookPoint.AFTER_SEND_COMMIT && !crashed) {
+                crashed = true
+                throw SimulatedCrash()
+            }
+        }
+        assertFailsWith<SimulatedCrash> { a.repo.sync() }
+        val own = checkNotNull(a.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION))
+        assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "stopped before the pointer")
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "and before the stub")
+        a.restart()
+
+        a.syncOk()
+
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != own, "a new generation")
+        assertTrue(StaleCloudFiles.markerName(own, fresh) in cloud.names(), "the interrupted one is marked: ${cloud.names()}")
+        assertTrue(a.db.hasFeed("lf1") && a.db.hasFeed("fa"))
+        assertMigrated(cloud, original, a)
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"), "a second device sees everything")
     }
 
     // ---- The legacy watch ----

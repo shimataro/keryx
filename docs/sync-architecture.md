@@ -97,7 +97,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
-/ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
+/ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair or replacement) that replaced <gen> by <new>
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
 ```
@@ -140,6 +140,12 @@ A listed sync file is downloaded through its listing entry (`CloudStorage.downlo
 query before every download, so it downloads by the id the listed `rev` (`<id>:<version>`) carries — one request per
 file instead of two. When that id is gone (404) or the entry's `rev` holds no id, it falls back to the lookup by name:
 a file of the same name is the same content, since sync file names carry their content's hash.
+
+Whether a file whose revision this device holds is really gone is asked through that revision
+(`CloudStorage.metadataListed`), which by default is a plain `metadata` by name. Google Drive's `metadata` resolves the
+name with a `files.list` query, which its listing lag can leave without a file for a while after a write, so it reads
+the file by the id the `rev` carries (`files.get`): gone (404), trashed or renamed is absent, and a `rev` that holds no
+id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking the pointer as absent.
 
 A rate limit (a 429, a 503 with `Retry-After`, or Google Drive's rate-limit 403) is waited out and the operation run
 again inside the storage layer (see "Layer-by-Layer Handling" in [error-design.md](error-design.md)). During a
@@ -247,8 +253,8 @@ move from the same edges.
 sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
 revision whose generation is `ks_generation`), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's, or a
-self-repair's, generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
+time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's, a
+self-repair's or a replacement's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
 generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — same section) — it lost the pointer write, or left the generation before any
@@ -283,11 +289,16 @@ Everything below runs under `SyncRepository`'s `mutex`.
    disconnecting. The sweep is best effort: a file that cannot be deleted is logged and left for the next sweep, and
    never stops the step around it (only a recorded send is ever uploaded).
 1. **Read the pointer.** `metadata(keryx-sync.json)`; the file is downloaded only when its revision differs from
-   `ks_pointer_rev`.
+   `ks_pointer_rev`. When `metadata` finds no pointer but `ks_pointer_rev` is set, the pointer is looked up through
+   that revision (`metadataListed`, "Listing"), since Google Drive's name lookup can miss it for a while after a write;
+   if it is still there, it is read through the same entry and counts as present.
    - Neither the pointer nor a full `keryx.db.gz` exists (no file, or the stub) → this is the first device ("Joining") — unless this device has
-     already sent into its own generation (`ks_last_seq ≥ 1`: a first device interrupted before creating the
-     pointer), which then creates the pointer for that generation, unless that generation carries a retirement
-     marker ("Stale Generations and Archives").
+     already sent into its own generation (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`: a first device
+     interrupted before creating the pointer, or a generation whose pointer was removed from outside the app), which
+     it then replaces as a reset does, by a new generation whose base is its full state, and goes on with the sync
+     there ("Never pointed at again" under "Stale Generations and Archives"). A generation this device recorded as
+     lost (`ks_retire_lost`) is not replaced but simply left for a new one, as a first device's: that record already
+     marks it.
    - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
    - A recorded `ks_retire_pending` is settled: it moves to `ks_retire_confirmed` if the pointer names the reset's new
      generation, and is dropped otherwise ("Stale Generations and Archives"). Every pair in `ks_retire_confirmed` and
@@ -516,7 +527,7 @@ promise that nothing is deleted.
   conflict, since Nextcloud also reports a lock as a conflict; otherwise the write counts as failed —, never deleted), marks generation `<gen>` as one
   the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
   generation places a marker of its own, dated by that reset: a generation made current again with its marker left in
-  place (by an earlier build, a pointer removed by hand, or the window in "Never pointed at again") and then replaced
+  place (by an earlier build, a pointer rewritten by hand, or Google Drive's duplicate pointer) and then replaced
   once more — by a reset, or by the self-repair below, which places the same form of marker — is kept for 30 days from
   that later replacement. The markers alone do not guarantee that, though: a reset's
   marker is written after its pointer, best effort, and only the resetting device holds the record that finishes a
@@ -555,25 +566,35 @@ promise that nothing is deleted.
     and the sync after the repair, reading a pointer that names the replacement, removes it; a marker that failed is tried again by every sync's step 1 (no winner needs
     checking: unlike a reset's marker, which waits until its pointer write is known to have won, this one retires a
     generation this device has lost or is leaving whatever any pointer write's outcome, and a pointer still naming it is
-    repaired as above). While the generation is listed there this device never points at it again, even when a pointer
-    hidden by Google Drive's listing lag and a marker that is missing — or placed, but not listed yet — would otherwise
-    let it. A disconnect drops the record, which only leaves the generation unmarked.
-- **Never pointed at again.** In step 1's `Pointer.Absent` case, before a device points at its own generation again
-  (resuming its first send or re-creating the pointer, "Sync Flow"), it looks for that generation's markers of either
-  form (a listing of `ks-<gen>-`, since a reset's marker names a generation this device may not know); if there is one
-  it joins a fresh generation as a first device instead. Every other way to a pointer
-  names a new id, so this build makes a generation with a marker current only through the gap between this check and
-  the pointer's creation — a marker placed in between, since no provider can make the creation conditional on the
-  marker's absence —, a marker placed just before the check that Google Drive's or OneDrive's listing lag still hides
-  from it, or Google Drive's duplicate pointer ("What can be lost" under "Google Drive: an upload can
-  overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md)). Each way the self-repair
-  below replaces that generation as soon as a listing shows its marker — the creating device's own in the same sync,
-  or any later sync of this build. No file of a generation goes before its marker is 30 days old, and the marker
-  stays, so by the time any file could go the marker is long past any listing lag: the lag can only delay the check's
-  answer, never let a generation whose files are already gone be made current unseen.
-- **Self-repair.** A pointer can still name a generation that must not be current: through the gap, the listing lag and
-  Google Drive's duplicate pointer above, or a device running an earlier build re-creating a removed pointer for its own
-  retired generation. Its files may already be gone, and a receive waits for a base until a listing shows it, so the
+    repaired as above). While the generation is listed there, a sync that finds no pointer leaves it for a new
+    generation without replacing it ("Never pointed at again"): the record already marks it, and a second marker would
+    only postpone its deletion. A disconnect drops the record, which only leaves the generation unmarked.
+- **Never pointed at again.** This build never points at a generation that already has files with no pointer in place.
+  In step 1's `Pointer.Absent` case a device that has sent into its own generation — a first device interrupted before
+  creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
+  from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
+  replaces it as a reset does ("Joining, Reset, Disconnect"): it joins a new generation, uploads its full state as the
+  base, records `ks_retire_pending`, creates the pointer (`create`, since there is none to check against) and marks the
+  generation it left `ks-<gen>-<new>-retired.json`, then goes on with the sync in the new generation as a first device
+  does. So every pointer this build writes names a generation created for it, and a generation retired by another
+  device's reset is never made current again here, even once its pointer and its marker are both gone.
+  - **What it costs.** When only the pointer was removed, a sound generation is replaced all the same: every other
+    device sees the new generation and rejoins it with a full send, so data only another device held comes back, and
+    nothing is received from the replaced generation (as after a reset — receiving from it would break a reset's
+    meaning). An interrupted first device uploads its base once more instead of resuming.
+  - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it drops its
+    `ks_retire_pending`, marks the generation it created as lost, and its next attempt joins the winner's. A
+    replacement stopped after its base and before its pointer is replaced again by the next sync, which marks the
+    generation it created in turn; the first generation's marker may then never be placed, which only keeps its files.
+  - **Network.** The replacement is a full send, so an automatic sync that may not make a bulk transfer stops before
+    it ("Network Gate") and changes nothing in the cloud.
+  - **Listing lag.** Since an absent pointer now replaces a generation, absence is confirmed through the pointer's
+    known revision first (step 1), so Google Drive's name lookup missing the pointer does not set off a replacement.
+    A pointer hidden from a device that has no revision of it (one that never read it) is Google Drive's
+    duplicate-pointer case ("What can be lost" under "Google Drive: an upload can overwrite another device's upload
+    unnoticed" in [known-issues.md](known-issues.md)), handled as below.
+- **Self-repair.** A pointer can still name a generation that must not be current: through Google Drive's duplicate
+  pointer, or a device running an earlier build re-creating a removed pointer for its own retired generation. Its files may already be gone, and a receive waits for a base until a listing shows it, so the
   devices would wait for ever. So when step 2's listing shows a marker of either form for the generation the pointer
   names, or that generation is in this device's `ks_retire_lost`, the sync replaces it exactly as a reset does ("Joining,
   Reset, Disconnect"): it joins a new generation, uploads its full state as the base, records `ks_retire_pending`,
@@ -616,7 +637,7 @@ promise that nothing is deleted.
   every file listed under its name, since Google Drive can hold two files of one name and a delete by name removes
   both, so an archive sharing its name with a younger one, or one of unknown age, stays.
   The pointer is written only when a generation becomes current (a first device's creation, a reset's or a
-  self-repair's replacement, a re-creation where none exists), so every generation it does not name stopped being current at the latest when it was
+  self-repair's replacement, a replacement where none exists), so every generation it does not name stopped being current at the latest when it was
   last written: its age bounds a retirement from below even while the reset's own marker has not arrived, or never
   will, and an older marker of a generation made current again (see "Retirement marker" above) cannot date it. The
   pointer counts only when the listing shows it with one revision, the one this sync read (`ks_pointer_rev`), and its
@@ -634,20 +655,18 @@ promise that nothing is deleted.
   `ks_stale_delete_after`) and wraps around to the start, so a delete that keeps failing is retried only once the rest
   have had their turn and never holds back the files after it. That re-read does not cover a pointer rewritten during the deletions that
   follow it: no provider offers a delete conditional on another file's revision. This build never points again at a
-  generation whose marker is 30 days old — a device makes its own generation current again only with no pointer in
-  place, and a marker that old is long visible to the check ("Never pointed at again") — so only an earlier build, or a
-  pointer removed or rewritten by hand, can name such a generation in that window. The self-repair, or "Cloud sync: a
-  retired generation can be made current again" in [known-issues.md](known-issues.md), covers that case.
+  generation that has files — with no pointer in place it replaces its own rather than pointing at it ("Never pointed
+  at again") — so only an earlier build, or a pointer rewritten by hand, can name such a generation in that window. The
+  self-repair, or "Cloud sync: a retired generation can be made current again" in [known-issues.md](known-issues.md),
+  covers that case.
 - **Best effort.** A delete or a marker that fails is logged and left to a later sync; it never fails the sync or the
   reset.
 
 A device running an earlier build does not look for markers, so it can still make a retired generation current; the
-self-repair above undoes that at the next sync of a device running this build. A device of this build can do the same
-when the marker and the pointer are both deleted from outside the app: one retired by another device's reset never
-recorded the generation as lost, so with no marker left nothing tells it, and nothing repairs it. What remains — no
-sync of this build after an earlier build's re-creation, or the marker and the pointer both deleted from outside the
-app, whatever build the device runs — is in "Cloud sync: a retired generation can be made current again" in
-[known-issues.md](known-issues.md).
+self-repair above undoes that at the next sync of a device running this build. A device of this build never does, even
+when the marker and the pointer are both deleted from outside the app ("Never pointed at again"). What remains — no
+sync of this build after an earlier build's re-creation — is in "Cloud sync: a retired generation can be made current
+again" in [known-issues.md](known-issues.md).
 
 ### Joining, Reset, Disconnect
 
@@ -661,7 +680,8 @@ app, whatever build the device runs — is in "Cloud sync: a retired generation 
   base is still the fold of the deltas it covers. A device that loses a concurrent pointer creation marks the generation it
   created as retired, sees the other generation on its next sync and rejoins; the base it sent is never pointed at. One
   stopped after its base and before creating the pointer, which finds another device's pointer on its next sync, marks
-  its generation as it rejoins ("Retirement marker" under "Stale Generations and Archives").
+  its generation as it rejoins ("Retirement marker" under "Stale Generations and Archives"); one that finds no pointer
+  replaces its generation by a new one ("Never pointed at again" there).
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked
@@ -670,7 +690,9 @@ app, whatever build the device runs — is in "Cloud sync: a retired generation 
   back, as it did when other devices merged the re-created file before. Once the pointer is replaced, a pre-delta
   `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data"). A sync
   that finds the pointer naming a retired generation replaces it by the same steps, without the pre-delta part
-  ("Self-repair" under "Stale Generations and Archives").
+  ("Self-repair" under "Stale Generations and Archives"), and so does a sync that finds no pointer while its own
+  generation has files ("Never pointed at again" there), whose sync then goes on — the pre-delta file's archive and
+  stub included.
 - **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
   and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files
@@ -683,8 +705,7 @@ app, whatever build the device runs — is in "Cloud sync: a retired generation 
   (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. A
   teardown cancelled or cut short by the process ending after the tokens were deleted would otherwise leave
   `ks_generation` and `ks_last_seq ≥ 1` behind, and the first sync against the next provider's empty folder would
-  take the "no pointer, own generation already sent into" branch — create a pointer to the old generation without
-  ever sending a full base — so this device's data would never reach the new provider.
+  take the "no pointer, own generation already sent into" branch for a generation that provider never held.
 
 ### Validating Cloud Files
 
@@ -834,6 +855,7 @@ before every bulk transfer, before any local state is changed for it, and once i
 
 - pointer absent and `keryx.db.gz` changed — before it is absorbed ("Migration");
 - pointer absent and this device would create a new generation as its first device — before joining;
+- pointer absent and this device has sent into its own generation — before replacing it ("Never pointed at again");
 - the pointer names another generation — before rejoining;
 - the recorded send to resume (step 0) is a full send — before its upload;
 - the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and before its archive is uploaded;
@@ -853,7 +875,7 @@ may have sent nothing, so the pending-changes flag is restored as on a failure, 
 (only a completed sync records it), and the deferral is raised requiring `FULL`.
 
 The outcome also says where the sync stopped (`DeferralStage`). A stop before the receive was done (`RECEIVE`: a base,
-a join or rejoin, a self-repair, the pre-delta file, a resumed full send) is remembered (`receiveDeferralPending`); while it holds and
+a join or rejoin, a self-repair or the replacement of this device's own generation, the pre-delta file, a resumed full send) is remembered (`receiveDeferralPending`); while it holds and
 the network still does not allow `FULL`, an `AUTOMATIC` sync is deferred at its entry without touching the network, as
 a scope `NONE` is, since listing the cloud again would only stop at the same transfer. A stop at `FULL_SEND` (the
 receive finished; only the full send is left) is not remembered, so another sync can still receive other devices'
