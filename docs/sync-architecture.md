@@ -313,7 +313,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    that revision (`metadataListed`, "Listing"), since Google Drive's name lookup can miss it for a while after a write;
    if it is still there, it is read through the same entry and counts as present. With no `ks_pointer_rev` but a
    `ks_pointer_pending`, it is looked up the same way through that reservation: a pointer creation of this device's
-   (a first device's, a replacement's, or a reset's or self-repair's with no pointer in place) is made under a
+   (a first device's, a replacement's, or a reset's with no pointer in place) is made under a
    reservation recorded before it ("Listing"), so one that landed with its response lost — which another device may
    already have joined — is found even while the name lookup misses it, rather than taken as absent and its generation
    left. A 404 there means the creation never landed, and the pointer is absent. A failed lookup (by revision or by

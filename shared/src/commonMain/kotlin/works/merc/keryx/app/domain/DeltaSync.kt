@@ -804,7 +804,8 @@ internal class DeltaSync(
     /**
      * Writes the pointer for [generation]: created when [createOnly], else replaced checked against [expectedRev].
      * [created] marks a pointer created where none was in place ([createPointer]); a reset's or self-repair's
-     * ([replaceGeneration]) never carries it, even when its write creates the file.
+     * ([replaceGeneration]) never carries it, even when a reset's write creates the file (a self-repair always
+     * replaces a pointer it read, so it never creates one).
      *
      * A creation is made under a reservation ([CloudStorage.reserveCreate]) recorded first in `ks_pointer_pending`, so
      * that should it reach the cloud with its response lost, the next [readPointer] still finds the pointer by it when
