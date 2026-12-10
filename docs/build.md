@@ -1428,20 +1428,20 @@ before making any request.
 
 The script never moves a track back to an older build. Before assigning anything, it reads every
 track inside the same edit (`edits.tracks.list`) and skips — with a warning — each listed track
-that already holds this `versionCode` or a higher one, in any release status. If every listed
-track is skipped, nothing is published and the job still succeeds with a warning: Play already
-serves a newer build, which is the right outcome. Either way the job summary lists the tracks
-published to and the ones skipped, so a skipped production track shows without reading the log.
-Re-running an already published tag fails earlier, at the upload, since Play refuses a
-`versionCode` it has seen (above); that failure only means the build is already there. An older build can otherwise arrive after a newer one: two
-release runs finishing in the other order, a `publish-play.yml` retry of an older tag, or a stable
-hotfix (say `v0.31.1`) cut after a newer pre-release (`v0.32.0-beta.1`) already went to the
-testing tracks they share. Reading inside the edit makes the check race-free: committing any other
-edit for the app, or opening a new one as the same service account, invalidates this edit, so its
-commit fails rather than acting on what it read. Both behaviours are documented in the Play
-Developer API's [Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations): the first edit committed for an app
-invalidates every other edit for it, and creating a new edit invalidates the same user's earlier
-active edits for that app.
+that already holds this `versionCode` or a higher one, in any release status. An older build can
+otherwise arrive after a newer one: two release runs finishing in the other order, a
+`publish-play.yml` retry of an older tag that was never published, or a stable hotfix (say
+`v0.31.1`) cut after a newer pre-release (`v0.32.0-beta.1`) already went to the testing tracks
+they share. Reading inside the edit makes the check race-free: committing any other edit for the
+app, or opening a new one as the same service account, invalidates this edit, so its commit fails
+rather than acting on what it read. Both behaviours are documented in the Play Developer API's
+[Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations): the first edit committed for an app invalidates every other
+edit for it, and creating a new edit invalidates the same user's earlier active edits for that app.
+If every listed track is skipped, nothing is published and the job still succeeds with a warning:
+Play already serves a newer build, which is the right outcome. Either way the job summary lists
+the tracks published to and the ones skipped, so a skipped production track shows without reading
+the log. Re-running an already published tag fails earlier, at the upload, since Play refuses a
+`versionCode` it has seen (above); that failure only means the build is already there.
 
 **`publish-play.yml`** is a manual `workflow_dispatch` escape hatch for the same publish, given a
 `tag` (an existing GitHub Release) and `tracks` to target (comma-separated, default `internal,alpha`)
