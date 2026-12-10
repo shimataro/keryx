@@ -11,7 +11,32 @@ platform limitation), or closing the hole needs a redesign outside the scope of 
 (see "Error handling and race conditions" in `.claude/CLAUDE.md`). Every entry whose cause is known
 states what a real fix would need — which may be a change upstream.
 
+## Triage labels
+
+Every entry carries a `**Triage**` line with one or more of the labels below, listed in the table's
+order, which runs from most to least severe — so an entry's first label is its most severe one. Each
+label is written as code (in backticks), and labels are separated by `, `. A new
+entry gets its labels when it is added. A resolved entry gets no label: it is deleted.
+
+An entry with several cases may carry a label that fits only one of them; its `**Status**` line then says which
+case each such label covers. `Must fix before release` and `Should fix before release` go only on an entry this
+side can fix, now or with a redesign: an entry labelled `Not fixable (external)` never carries them, and its
+Status says what it can lose instead.
+
+| Label | Meaning |
+| --- | --- |
+| `Must fix before release` | Left as is, it corrupts data, opens a vulnerability or causes a comparably serious failure; to be fixed before the next release |
+| `Should fix before release` | Not serious, but fixing it makes the product noticeably better; to be fixed before the next release |
+| `Fixable with a redesign` | Hard to fix in the current architecture, but a redesign of it would close it |
+| `Not fixable (external)` | Caused by an OS, framework or external API: the real fix is upstream, and nothing on this side is planned to close it — a way around the component, where one exists, has been judged not worth its cost |
+| `Re-check on each update` | Its workaround or mitigation is still needed only as long as the OS or library defect is there; re-check on each update |
+| `Expires over time` | Goes away by itself — once older builds stop syncing, or when a planned release removes the mechanism |
+| `Accepted as spec` | Can be treated as specified behavior |
+| `Non-shipping build only` | Affects only a build that is not released, or CI; no user sees it |
+
 ## macOS: clicking a notification banner does not restore a tray-hidden window
+
+**Triage**: `Not fixable (external)`, `Non-shipping build only`
 
 **Status**: not fixed — external (JDK/AWT) limitation. Applies to the **Compose macOS build only**,
 which is kept for internal verification and not released; the shipped macOS app is the native
@@ -75,7 +100,10 @@ gets notification clicks through `UNUserNotificationCenterDelegate` in the ordin
 
 ## Article list crashes the UI thread during heavy scroll + selection churn
 
-**Status**: not fixed — upstream Compose defect, waiting on a library update.
+**Triage**: `Not fixable (external)`, `Re-check on each update`
+
+**Status**: not fixed — upstream Compose defect, waiting on a library update. When it fires, the window
+stops responding until the app is restarted; no data is lost.
 
 ### Symptom
 
@@ -257,6 +285,8 @@ and the node-count mitigation (revert the temporary change).
 
 ## macOS: clicking exactly at a list row's edge selects the neighbouring row
 
+**Triage**: `Accepted as spec`, `Non-shipping build only`
+
 **Status**: not fixed — it is macOS's own behaviour, reproduced with the same aim in Apple's Notes
 app. The app-side geometry it was first blamed on was measured and found exact. The genuine
 hit-area defects the investigation *did* uncover are fixed — see "What was actually fixed" below.
@@ -343,6 +373,8 @@ one edge for the other: clicking near the *top* of a highlight would then select
 There is no bias that fixes both edges, and the platform's own apps do not apply one.
 
 ## A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY
+
+**Triage**: `Should fix before release`, `Fixable with a redesign`
 
 **Status**: not fixed — a real fix needs a purpose-built JDBC driver that issues `BEGIN IMMEDIATE`
 (see "What a real fix would need" below), a change to the core data-access layer outside the scope of
@@ -442,6 +474,8 @@ See `testing.md`'s note on concurrent-write tests for the general pattern.
 
 ## A sync merge holds the database's write lock for its whole length
 
+**Triage**: `Fixable with a redesign`
+
 **Status**: not fixed — closing it needs a redesign of the merge outside the scope of the change that
 found it (see "What a real fix would need"). Delta sync narrows it: an ordinary sync merges only the few rows
 that changed, so the long hold is now limited to the merges that apply a whole base — a device joining, or
@@ -490,6 +524,8 @@ in-transaction checks — and the FTS rule that the merge is followed by the `se
 
 ## Home reads the database on the main thread while it is constructed
 
+**Triage**: `Should fix before release`, `Fixable with a redesign`
+
 **Status**: not fixed — moving the first database open and the first reads off the main thread needs the
 whole startup flow redesigned, which is outside the scope of the change that found it (see "What a real fix
 would need"). The re-key map's own load (`IdRemaps`) was moved to the background; the
@@ -523,6 +559,8 @@ that step or become asynchronous, with `initialHomePane` decided once they have 
 to what Home shows on its first frame, so it needs the layout's own handling of a not-yet-restored selection.
 
 ## `tags.v2_id` / `folders.v2_id` are temporary and must be removed eventually
+
+**Triage**: `Expires over time`
 
 **Status**: not fixed — a deliberate transitional column. It is needed only while devices that ran schema
 version 2 are upgrading, and removing it needs the steps under "What a real fix would need".
@@ -577,10 +615,14 @@ The removal must be performed by a schema migration after version 3 (i.e., versi
 
 ## Google Drive: an upload can overwrite another device's upload unnoticed
 
+**Triage**: `Not fixable (external)`, `Expires over time`
+
 **Status**: not fixed — external (Google Drive API) limitation: Drive offers no conditional content
 update. Delta sync confines it to the two files that are ever replaced — the sync pointer and the
 pre-delta `keryx.db.gz` stub; delta and base files are never overwritten. One case can still lose data (see
 "What can be lost").
+The stub's case goes away at v1.0.0 (the `Expires over time` part); the pointer's stays for as long as Drive offers
+no conditional content update.
 
 ### Symptom
 
@@ -636,6 +678,8 @@ A server-side precondition on Drive's content update (an `If-Match` on `files.up
 With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
 
 ## Delta sync measures a delta's age by the clock of the device that wrote it
+
+**Triage**: `Fixable with a redesign`
 
 **Status**: not fixed — closing it needs a time source the devices share, which the providers do not offer
 in a form every one of them supports (a redesign outside delta sync's scope). With ordinary clocks nothing
@@ -697,6 +741,8 @@ promise.
 
 ## Delta sync: a base naming one copy of a `(device, seq)` stops implying the other copies
 
+**Triage**: `Accepted as spec`
+
 **Status**: not fixed — no data is lost, and the extra work ends with the next fold. The simple way to close it
 would weaken the last defense against the clock case above.
 
@@ -734,6 +780,8 @@ file within a bounded time of its creation, the rule can be dropped safely.
 
 ## Delta sync: a base built under a clock running behind cannot dominate a newer input base
 
+**Triage**: `Accepted as spec`
+
 **Status**: not fixed — no data is lost, and it lasts only as long as the clock difference.
 
 ### Symptom
@@ -761,6 +809,8 @@ enter the domination rule. Alternatively, a cutoff per vector component, which c
 the validation, folding, garbage-collection and domination rules.
 
 ## Delta sync: a row's search tokens are not replaced when its text changes
+
+**Triage**: `Fixable with a redesign`
 
 **Status**: partly fixed. The case that left an article unsearchable by its body on one device — the one
 `SyncSimulationTest`'s seed 37 found — is closed by `ks_search_awaiting_body`. The underlying cause remains:
@@ -820,6 +870,8 @@ becomes unnecessary once a body arriving later simply re-indexes the row.
 
 ## Sync: a feed identity collision no device observes leaves two feeds
 
+**Triage**: `Accepted as spec`
+
 **Status**: not fixed — no data is lost and every device ends the same; closing it needs evidence of identity
 beyond a shared URL, which is a redesign of feed identity discovery.
 
@@ -862,6 +914,8 @@ Whichever is chosen, it must stay an identity edge — a grow-only set whose can
 alone — so the result never depends on the order files arrive in.
 
 ## Linux/GNOME: the tray menu briefly shows the previous label when it opens
+
+**Triage**: `Not fixable (external)`, `Accepted as spec`
 
 **Status**: not fixed — external (GNOME Shell AppIndicator extension) design limitation, and not
 fixable from Keryx's side at all (see "Why no emission timing helps" below). Cosmetic only: the
@@ -945,6 +999,8 @@ environment. The dynamic label is correct and instant on macOS, Windows, KDE Pla
 fallback, and that is not worth trading away.
 
 ## A feed body's own JavaScript runs inside the article reader
+
+**Triage**: `Accepted as spec`
 
 **Status**: half fixed — the stylesheet half is closed (the reader's document declares a
 `style-src 'unsafe-inline'` CSP, so an external stylesheet a feed body reaches for is never
@@ -1054,6 +1110,8 @@ Link" — must be checked on a device so they are not cancelled too.
 
 ## Android: a preloaded neighbour article can delay the article on screen when both load the same script
 
+**Triage**: `Should fix before release`
+
 **Status**: not fixed — part of the cause is external (Chromium serializing requests for one URL),
 and closing it needs the carousel's preloading to be coordinated across its pages, a redesign outside
 the change that found it. Applies to the narrow-layout reader carousel on Android only
@@ -1104,6 +1162,8 @@ full document at all (a placeholder, an article without a body). The cost is tha
 right after an article is opened shows a little later.
 
 ## Linux on arm64: the article reader has no native web-view binary, and the window freezes
+
+**Triage**: `Fixable with a redesign`
 
 **Status**: worked around, not fixed — the reader falls back to a Compose-drawn simplified view on
 any platform/architecture pair the web-view library ships no binary for
@@ -1211,8 +1271,12 @@ more visible, but doesn't by itself justify replacing the app's entry point.
 
 ## CI-only: macOS `packageDmg` fails with `hdiutil detach` "Resource busy"
 
+**Triage**: `Not fixable (external)`, `Non-shipping build only`
+
 **Status**: external (macOS runner) flakiness, mitigated with a retry rather than fixed. jpackage's
-own DMG step is outside this app's control.
+own DMG step is outside this app's control. When the retries do not clear it, the CI run's
+macOS packaging step fails and has to be re-run; no released build or user is affected (`packageDmg` runs only
+in CI, and releases build the DMG another way).
 
 ### Symptom
 
@@ -1256,8 +1320,11 @@ short of GitHub or the JDK addressing it upstream.
 
 ## macOS: dropping a folder between folders crashed inside SwiftUI
 
+**Triage**: `Not fixable (external)`, `Re-check on each update`
+
 **Status**: worked around, not fixed — external (SwiftUI) defect. Every feed and folder drop is
-decided and applied without SwiftUI's drop handling (`Home/Sidebar/SidebarDropGuard.swift`).
+decided and applied without SwiftUI's drop handling (`Home/Sidebar/SidebarDropGuard.swift`). While the
+workaround holds, nothing is lost; without it, every such drop crashes the app and the drop is not made.
 
 ### Symptom
 
@@ -1368,10 +1435,13 @@ SwiftUI's internals, at the cost of drawing the rows, selection and metrics the 
 
 ## iOS: a row jumps when a swipe starts
 
+**Triage**: `Not fixable (external)`, `Re-check on each update`
+
 **Status**: worked around, not fixed — external (UIKit/SwiftUI) defect. A row with a context menu
 and swipe actions (both part of the spec, `external-spec.md` §9) jumps when a swipe starts. Keryx
 avoids it on the article list and the sidebar by pointing each menu's press highlight at a clear view
-(see "Workaround" below); the defect itself is still there.
+(see "Workaround" below); the defect itself is still there. While the workaround holds, nothing is lost;
+without it, a swipe's first frames are drawn wrong — visual only, the swipe still works.
 
 ### Symptom
 
@@ -1487,9 +1557,12 @@ Once it is fixed on every supported iOS version, remove the workaround and delet
 
 ## iOS: the pull-to-refresh spinner disappears after navigating
 
+**Triage**: `Not fixable (external)`, `Re-check on each update`
+
 **Status**: worked around, not fixed — external (UIKit) defect. Keryx replaces a refresh control UIKit
 has dropped from the window when the user starts dragging the list (see "Workaround" below); the
-defect itself is still there.
+defect itself is still there. While the workaround holds, nothing is lost; without it, a pull shows no
+spinner, though the refresh still runs and its progress shows in the bottom bar and the feed rows' spinners.
 
 ### Symptom
 
@@ -1546,6 +1619,8 @@ iOS version, remove the workaround and delete this entry.
 
 ## Cloud sync: a retired generation can be made current again
 
+**Triage**: `Must fix before release`, `Fixable with a redesign`, `Expires over time`
+
 **Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
 generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)). Two cases remain:
@@ -1555,6 +1630,8 @@ generation's retirement marker ("Self-repair" under "Stale Generations and Archi
   such a build cannot be changed after the fact;
 - (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
   and no build repairs it.
+
+(a) is the `Expires over time` part; (b) is what `Must fix before release` and `Fixable with a redesign` cover.
 
 ### Symptom
 

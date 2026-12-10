@@ -81,8 +81,13 @@ Also check:
      steps and ask for the result; if it cannot be run, the entry is **Unconfirmed**.
    - Fixed upstream → **Fixable** (removing the workaround and the entry is planned in Step 4).
      Still broken → **Incorrect** (update the re-check date and versions in Step 3).
-2. **Template.** The entry has a `**Status**` line, and — when its cause is known — a "What a real
-   fix would need" section.
+2. **Template.** The entry has a `**Triage**` line (its translation's equivalent, e.g. `**区分**`), a
+   `**Status**` line, and — when its cause is known — a "What a real fix would need" section. The
+   triage labels must be ones the file's "Triage labels" table defines, in that table's order, each
+   in backticks and separated by `, ` (in every translation too), and must still fit the entry (e.g.
+   no `Re-check on each update` once the workaround is gone, no `Should fix before release` on an
+   entry whose fix has been dropped). A missing, unknown, out-of-order, misformatted or
+   no-longer-fitting label → **Incorrect**.
 3. **Point-in-time external claims** with no way to re-check them ("the newest release is …", a bare
    year), per review-docs' checklist → **Incorrect** (rephrase to point at how to re-check).
 4. **Translation parity.** Each listed translation has the same headings, order and tables as the
