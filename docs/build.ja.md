@@ -956,7 +956,9 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 `.github/scripts/test-play-tracks.sh` も実行し、`play-tracks.sh` の Play のトラックの規則を確かめる。
 この規則が製品版に何が出るかを決めるためである。テストは「Google Play への公開」の表を読むのではなく、
 同じ期待値をテスト自身に直書きしているので、規則を変えるときは表・`play-tracks.sh`・テストの期待値を
-一緒に変える。actionlint は
+一緒に変える。さらに `test-publish-play.sh` が、`curl` を差し替えて（鍵はその場で使い捨てのものを
+生成する）`publish-play.sh` を最初から最後まで実行し、一部または全部のトラックがスキップされたときに、
+どのトラックに公開するか、commit するか、ジョブのサマリーに何を書くかを確かめる。actionlint は
 ランナーに同梱されていないので、ワークフローはバージョン固定のリリース tarball をダウンロードし、
 直書きした SHA-256 で検証してから使う。更新するときは `ACTIONLINT_VERSION` と `ACTIONLINT_SHA256` を
 一緒に変える（ダイジェストはそのリリースの `actionlint_<version>_checksums.txt` に載っている）。
@@ -968,6 +970,7 @@ WebView ライブラリが `linux-aarch64` バイナリを同梱していない�
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/scripts/*.sh
 bash .github/scripts/test-play-tracks.sh   # jq が必要
+bash .github/scripts/test-publish-play.sh  # jq・openssl・bash 4.4 以上が必要
 ```
 
 フロー:

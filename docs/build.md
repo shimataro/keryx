@@ -952,7 +952,10 @@ outputs are only written at run time through `$GITHUB_OUTPUT`. Beyond these stat
 `.github/scripts/test-play-tracks.sh`, which checks the Play track rules in `play-tracks.sh`, since
 those rules decide what reaches production. The test hardcodes the same expectations as the table
 in "Publishing to Google Play" rather than reading it, so a change to the rules updates the table,
-`play-tracks.sh` and the test's expectations together. actionlint is not preinstalled, so
+`play-tracks.sh` and the test's expectations together. `test-publish-play.sh` then runs
+`publish-play.sh` end to end against a stubbed `curl` (with a throwaway key it generates), checking
+which tracks it publishes to, whether it commits, and its job summary when some or all tracks are
+skipped. actionlint is not preinstalled, so
 the workflow downloads a pinned release tarball and verifies it against a hardcoded SHA-256; to
 upgrade, update `ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` together (the digest is listed in that
 release's `actionlint_<version>_checksums.txt`). A runner label that version does not know yet (now the
@@ -964,6 +967,7 @@ run read. Run the same checks locally, with no install, via Docker (keep the ima
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable .github/scripts/*.sh
 bash .github/scripts/test-play-tracks.sh   # needs jq
+bash .github/scripts/test-publish-play.sh  # needs jq, openssl and bash 4.4+
 ```
 
 Flow:

@@ -31,10 +31,12 @@ jobs:
       - name: shellcheck (.github/scripts)
         run: shellcheck .github/scripts/*.sh
 
-      # The Play track rules decide what reaches production, and otherwise only run on release
-      # day; jq ships preinstalled on ubuntu-latest.
-      - name: Test Play track rules
-        run: bash .github/scripts/test-play-tracks.sh
+      # The Play track rules and publish-play.sh's handling of them decide what reaches production,
+      # and otherwise only run on release day; jq and openssl ship preinstalled on ubuntu-latest.
+      - name: Test Play publishing scripts
+        run: |
+          bash .github/scripts/test-play-tracks.sh
+          bash .github/scripts/test-publish-play.sh
 
       # actionlint is not preinstalled. A pinned release tarball verified against a hardcoded
       # SHA-256, rather than piping the project's download script from its main branch into bash.
