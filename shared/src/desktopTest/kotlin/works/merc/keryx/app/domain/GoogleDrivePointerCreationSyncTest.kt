@@ -180,14 +180,28 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         val g1 = a.generation()
         drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
 
+        val reserved = assertNotNull(a.state(SYNC_STATE_KS_POINTER_PENDING)).substringBefore(':')
+        val requestsBefore = drive.requests.size
+
         now += 60_000
-        val createsBefore = drive.requests.count { it.url.encodedPath == "/upload/drive/v3/files" }
         a.syncOk()
         val g2 = generationOf(drive)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(drive))
-        assertTrue(drive.requests.count { it.url.encodedPath == "/upload/drive/v3/files" } > createsBefore + 1, "sent again, then replaced")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+
+        // The sync's lookups of the reserved id and its creates, in order: the lookup by the reservation, the creation
+        // sent again (409: the reservation is used), the lookup again (404: created and deleted since), then the
+        // replacement's creates — g2's pointer among them, since the only create before them created nothing.
+        val byReservation = "GET /drive/v3/files/$reserved"
+        val create = "POST /upload/drive/v3/files"
+        val trace = drive.requests.drop(requestsBefore)
+            .filter { it.url.parameters["alt"] == null }
+            .map { "${it.method.value} ${it.url.encodedPath}" }
+            .filter { it == byReservation || it == create }
+        assertEquals(listOf(byReservation, create, byReservation), trace.take(3), "looked up, sent again, looked up again: $trace")
+        assertTrue(trace.drop(3).isNotEmpty() && trace.drop(3).all { it == create }, "then the replacement's creates: $trace")
+        assertNotEquals(reserved, drive.fileNamed(pointerName)?.id, "g2's pointer is a new file")
     }
 }
