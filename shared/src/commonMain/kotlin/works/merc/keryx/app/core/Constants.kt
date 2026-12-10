@@ -413,6 +413,17 @@ const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
 const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
 
 /**
+ * The generations this device left after receiving from them ("Never pointed at again"), each with the names of its
+ * transport files this device has already seen (JSON, `domain/TrailingReceiveRecord`). Every later sync goes on
+ * receiving what is listed there and not yet seen (the trailing receive, `domain/DeltaSync`), so a delta that reached
+ * the generation after this device left it — or that the listing it left by did not show — still reaches the new
+ * generation, and keeps that generation's files from its own deletion. Started by the join that leaves the generation,
+ * ended once the generation's files may be deleted and nothing listed is left to receive, or when the device joins
+ * that generation. Its `ks_` prefix clears it on a disconnect.
+ */
+const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
+
+/**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
  * index has caught up with it (`FtsManager.indexMissing()`), so an indexing failure after the commit is
  * retried by the next sync even when it has nothing to merge. No `ks_` prefix: the work belongs to the

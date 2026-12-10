@@ -115,6 +115,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(setOf("fa", "fb", "fbLast"), feedIds(a))
 
         now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        // The sync in which g1's files may go ends a's receiving from g1 ("Receiving afterwards"); the next deletes them.
+        a.syncOk()
         a.syncOk()
         assertTrue(transportsOf(cloud, g1).isEmpty(), "g1's files are gone: ${transportsOf(cloud, g1)}")
         assertTrue(a.db.hasFeed("fbLast"), "still in a after g1's files went")

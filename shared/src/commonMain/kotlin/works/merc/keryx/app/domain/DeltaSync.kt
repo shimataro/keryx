@@ -38,6 +38,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -219,15 +220,30 @@ internal class DeltaSync(
      * names of the retired generations' files and archives the same listing showed old enough to delete
      * ([doomed], see [StaleCloudFiles.deletable]), and whether the generation the pointer names must not be
      * current ([currentRetired]: the listing shows its retirement marker, or this device lost the pointer write for
-     * it) — which [syncAttempt] repairs by replacing it.
+     * it) — which [syncAttempt] repairs by replacing it — and, for every generation this device still receives from
+     * ([SYNC_STATE_KS_TRAILING_RECEIVE]), its files the same listing shows ([trailing]).
      */
     private class Listing(
         val deltas: Map<TransportFileName, CloudFileEntry>,
         val bases: MutableMap<TransportFileName, CloudFileEntry>,
         val doomed: List<String>,
         val currentRetired: Boolean,
+        val trailing: Map<String, TrailingFiles> = emptyMap(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
+    }
+
+    /**
+     * A generation this device left and still receives from ([receiveTrailing]): its files a listing shows,
+     * deduplicated as [Listing]'s, and whether that listing lets its files be deleted ([StaleCloudFiles.generationMayGo]),
+     * which is what ends the trailing receive.
+     */
+    private class TrailingFiles(
+        val deltas: Map<TransportFileName, CloudFileEntry>,
+        val bases: Map<TransportFileName, CloudFileEntry>,
+        val mayGo: Boolean,
+    ) {
+        val names: Set<String> get() = (deltas.keys + bases.keys).mapTo(mutableSetOf()) { it.fileName }
     }
 
     /**
@@ -263,13 +279,13 @@ internal class DeltaSync(
      * These are the unpacked copies, gone with the attempt; the downloads themselves stay in
      * [syncCacheDir] until merged, for the next sync to reuse.
      */
-    private class Downloads(private val tempDir: String) {
+    private class Downloads(private val tempDir: String, private val prefix: String = "ks-in") {
         private val paths = mutableMapOf<String, String>()
         private var counter = 0
 
         fun pathFor(name: TransportFileName): String? = paths[name.fileName]
 
-        fun newPath(): String = FileIO.join(tempDir, "ks-in-${counter++}.db")
+        fun newPath(): String = FileIO.join(tempDir, "$prefix-${counter++}.db")
 
         fun record(name: TransportFileName, path: String) {
             paths[name.fileName] = path
@@ -340,6 +356,9 @@ internal class DeltaSync(
         setPhase(SyncPhase.CHECKING)
         val generation: String
         var joining = false
+        // This device's generation it leaves in this attempt after receiving from it, with the names that receive saw:
+        // the join that leaves it starts receiving from it in later syncs too ([receiveTrailing]).
+        var leaving: Pair<String, Set<String>>? = null
         // Null: settling a pointer creation of this device's lost it to another device's pointer, which the next
         // attempt reads.
         val pointer = readPointer(cloud).valueOrElse { return it } ?: return null
@@ -373,15 +392,15 @@ internal class DeltaSync(
                     // ends, a later sync places its marker.
                     if (!bulkTransferAllowed()) return deferred("replacing this device's generation")
                     Log.warn(TAG, "Sync: no pointer names this device's generation $own; replacing it")
-                    if (!receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }) {
-                        return deferred("downloading a base")
-                    }
+                    val seen = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
+                        ?: return deferred("downloading a base")
+                    leaving = own to seen
                     stale.markLostGeneration(cloud, own)
                 }
                 // Joining a new generation as its first device means a full send as its base.
                 if (!bulkTransferAllowed()) return deferred("creating a generation")
                 val fresh = newId()
-                join(fresh, pointerRev = null)
+                join(fresh, pointerRev = null, leaving = leaving)
                 sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse { return it }
                 when (val created = createPointer(cloud, fresh)) {
                     // Another device created the pointer first: the next read sees its generation
@@ -410,14 +429,14 @@ internal class DeltaSync(
                         // again"): what the other devices sent into it is received first, so the full send below
                         // carries it, and it is recorded as lost and marked before the join.
                         Log.warn(TAG, "Sync: a created pointer names another generation; leaving $own after receiving from it")
-                        if (!receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }) {
-                            return deferred("downloading a base")
-                        }
+                        val seen = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
+                            ?: return deferred("downloading a base")
+                        leaving = own to seen
                         stale.markLostGeneration(cloud, own)
                     } else {
                         retireOwnGenerationIfNeverPointedAt(cloud)
                     }
-                    join(pointer.generation, pointer.rev)
+                    join(pointer.generation, pointer.rev, leaving = leaving)
                     joining = true
                 } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
                     return deferred("resuming a full send")
@@ -435,8 +454,9 @@ internal class DeltaSync(
         val listing = list(cloud, generation).valueOrElse { return it }
         if (listing.currentRetired) return repairRetiredGeneration(cloud, generation, bulkTransferAllowed)
         // Only a listed file may be reused: anything else is gone from the cloud, of another
-        // generation, or a download that never completed.
-        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
+        // generation (but one this device still receives from), or a download that never completed.
+        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
+            listing.trailing.values.flatMap { it.names }
         pruneCache { it in listed }
         if (!joining && cloneDetectedInListing(listing)) {
             if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
@@ -456,6 +476,8 @@ internal class DeltaSync(
                 join(generation, state(SYNC_STATE_KS_POINTER_REV))
                 exceptPath = receivedPath(receive(cloud, listing, joining = true, downloads, bulkTransferAllowed).valueOrElse { return it }) { return it }
             }
+            // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
+            receiveTrailing(cloud, listing, bulkTransferAllowed)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             exceptPath?.let(::deleteDb)
@@ -483,23 +505,26 @@ internal class DeltaSync(
      * copy wrote a file, the full send carries what was merged. The merged copy a receive leaves as a full send's
      * except-file is discarded, since the new generation's base is sent whole.
      *
-     * Returns `false`, having merged nothing, when the receive stopped before a base download the network does not
-     * allow. A failure is returned for the sync to fail with: the generation is then left only by a later sync, never
-     * without its files received — except [CloudDataIncompatibleException], which [DatabaseMerger] and the download's
-     * validation raise only once the cloud is confirmed as the cause (a corrupt file, a constraint violation from the
-     * cloud rows). Failing the sync with it would offer the cloud-data reset and suspend automatic syncs, and a reset
-     * replaces the generation the pointer names — a sound one — not the one being left, whose data a reset would have
-     * discarded anyway; so the receive stops there and `true` is returned, for the generation to be left all the same.
-     * A receive is one fold merged at its end in one transaction ([receive]), so nothing of the stopped receive is
-     * merged: what earlier receives merged stays, and the files this one would have merged stay in the generation
-     * left, recoverable by hand until its marker is past the grace period.
+     * Returns the names of the generation's files its listing showed — every one of them received, covered, gone, or
+     * left behind with unusable data — for the join that leaves the generation to record ([join]): later syncs go on
+     * receiving what that listing did not show ([receiveTrailing]). `null`, having merged nothing, when the receive
+     * stopped before a base download the network does not allow. A failure is returned for the sync to fail with: the
+     * generation is then left only by a later sync, never without its files received — except
+     * [CloudDataIncompatibleException], which [DatabaseMerger] and the download's validation raise only once the cloud
+     * is confirmed as the cause (a corrupt file, a constraint violation from the cloud rows). Failing the sync with it
+     * would offer the cloud-data reset and suspend automatic syncs, and a reset replaces the generation the pointer
+     * names — a sound one — not the one being left, whose data a reset would have discarded anyway; so the receive
+     * stops there and the listed names are returned all the same, for the generation to be left. A receive is one fold
+     * merged at its end in one transaction ([receive]), so nothing of the stopped receive is merged: what earlier
+     * receives merged stays, and the files this one would have merged stay in the generation left, recoverable by hand
+     * until its marker is past the grace period.
      */
-    private suspend fun receiveBeforeLeaving(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
+    private suspend fun receiveBeforeLeaving(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean): Result<Set<String>?> {
         val generation = checkNotNull(ownGeneration()) { "No generation" }
         val listing = list(cloud, generation).valueOrElse { return it }
         // Only a listed file may be reused, as in the main flow.
         val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
-        pruneCache { it in listed }
+        pruneCache { it in listed || listing.trailing.values.any { trailing -> it in trailing.names } }
         val downloads = Downloads(tempDir)
         try {
             val outcome = when (val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed)) {
@@ -507,19 +532,172 @@ internal class DeltaSync(
                 is Result.Err -> {
                     if (result.exception !is CloudDataIncompatibleException) return result
                     Log.warn(TAG, "Sync: generation $generation holds unusable cloud data; leaving it without the rest of its receive: ${result.exception.message}")
-                    return Result.Ok(true)
+                    return Result.Ok(listed)
                 }
             }
             return when (val received = outcome) {
-                Received.Deferred -> Result.Ok(false)
+                Received.Deferred -> Result.Ok(null)
                 is Received.Done -> {
                     received.path?.let(::deleteDb)
-                    Result.Ok(true)
+                    Result.Ok(listed)
                 }
             }
         } finally {
             downloads.deleteAll()
             pruneMergedFromCache(listing)
+        }
+    }
+
+    // ---- The trailing receive ----
+
+    /**
+     * The trailing receive ("Never pointed at again"): for every generation this device left after receiving from it
+     * and still records ([SYNC_STATE_KS_TRAILING_RECEIVE]), merges the files [listing] shows there that it has not seen
+     * — a delta that reached the generation after the receive before leaving listed it, or one that listing did not
+     * show yet — so a change only a device that has since stopped syncing sent there still reaches the current
+     * generation. The merge runs with capture on ([mergeTrailing]): what it changes is recorded in the outbox and goes
+     * out with this sync's send, as the pre-delta merge's changes do.
+     *
+     * It never fails the sync: the generation left is not the current one, and a problem there must not stop this one
+     * ([receiveTrailingFrom] says what happens instead).
+     */
+    private suspend fun receiveTrailing(cloud: CloudStorage, listing: Listing, bulkTransferAllowed: suspend () -> Boolean) {
+        for ((generation, files) in listing.trailing.entries.sortedBy { it.key }) {
+            receiveTrailingFrom(cloud, generation, files, bulkTransferAllowed)
+        }
+    }
+
+    /**
+     * [receiveTrailing] for one [generation]: fetches and validates every file of [files] not yet seen (bases first,
+     * each name order), folds them into one file and merges that in one transaction, which also records their names as
+     * seen. Afterwards — or right away, with nothing left to fetch — the record of the generation ends once its files may
+     * be deleted ([TrailingFiles.mayGo]): every file the listing showed has then been seen, and the generation's files go
+     * from the next sync on (until then this device's own deletions skip them, [StaleCloudFiles.deletable]'s `keep`).
+     *
+     * - A base the network does not allow now ([bulkTransferAllowed]) stops the receive from this generation for this
+     *   sync, having merged and recorded nothing; a later sync takes it up.
+     * - A transient failure (a download, a validation that could not decide, a merge failing) is logged and merges and
+     *   records nothing; the next sync tries again. A failure after the merge's commit (indexing) leaves the names
+     *   recorded, since they commit with the merge, and `sync_index_pending` retries the indexing.
+     * - Unusable cloud data ([CloudDataIncompatibleException], from a file's validation or from the merge) is not offered
+     *   as a reset, which would replace the sound current generation: as when the receive before leaving stops on it,
+     *   every file this receive fetched is recorded as seen and merged not at all — left in the generation's files,
+     *   recoverable by hand until they are deleted — and files listed later are still received.
+     * - Cancellation merges nothing (the merge is one transaction).
+     */
+    private suspend fun receiveTrailingFrom(
+        cloud: CloudStorage,
+        generation: String,
+        files: TrailingFiles,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ) {
+        val seen = trailingRecord()[generation] ?: return
+        val unseen = files.bases.keys.filter { it.fileName !in seen }.sortedBy { it.fileName } +
+            files.deltas.keys.filter { it.fileName !in seen }.sortedBy { it.fileName }
+        if (unseen.isEmpty()) {
+            endTrailingIfDone(generation, files)
+            return
+        }
+        // Its own download paths and fold file: the ordinary receive's are still in use until the send.
+        val source = Listing(deltas = files.deltas, bases = files.bases.toMutableMap(), doomed = emptyList(), currentRetired = false)
+        val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
+        val accumulator = FileIO.join(tempDir, "ks-trailing.db")
+        var accumulatorCreated = false
+        val fetched = mutableListOf<String>()
+        try {
+            for (name in unseen) {
+                if (name.kind == TransportFileKind.BASE && !bulkTransferAllowed()) {
+                    Log.info(TAG, "Sync: receiving from left generation $generation waits for a network that allows bulk transfers")
+                    return
+                }
+                val coverage = when (val result = fetch(cloud, name, source, downloads)) {
+                    is Result.Ok -> result.value
+                    is Result.Err -> {
+                        settleTrailingFailure(generation, result.exception, fetched + name.fileName)
+                        return
+                    }
+                }
+                fetched += name.fileName
+                // Gone meanwhile: nothing to merge, and nothing to wait for.
+                if (coverage == null) continue
+                if (!accumulatorCreated) {
+                    TransportFiles.createEmpty(accumulator, TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis()))
+                    accumulatorCreated = true
+                }
+                setPhase(SyncPhase.MERGING)
+                TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+            }
+            val record = trailingRecord().toMutableMap()
+            record[generation] = seen + fetched
+            if (accumulatorCreated) {
+                mergeTrailing(accumulator, record).valueOrElse {
+                    settleTrailingFailure(generation, it.exception, fetched)
+                    return
+                }
+            } else {
+                saveTrailingRecord(record)
+            }
+            Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
+            endTrailingIfDone(generation, files)
+        } finally {
+            downloads.deleteAll()
+            if (accumulatorCreated) deleteDb(accumulator)
+        }
+    }
+
+    /**
+     * What a failed [receiveTrailingFrom] leaves: for unusable cloud data, [fetched] — every file of [generation] it
+     * fetched, the unusable one included — recorded as seen, merged not at all; for anything else, nothing (the next
+     * sync tries again).
+     */
+    private fun settleTrailingFailure(generation: String, failure: KeryxException, fetched: List<String>) {
+        if (failure !is CloudDataIncompatibleException) {
+            Log.warn(TAG, "Sync: receiving from left generation $generation failed; the next sync tries again: ${failure.message}")
+            return
+        }
+        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving the files of this receive unmerged: ${failure.message}")
+        db.transaction {
+            val record = trailingRecord().toMutableMap()
+            val seen = record[generation]
+            if (seen != null) {
+                record[generation] = seen + fetched
+                saveTrailingRecord(record)
+            }
+        }
+    }
+
+    /** Ends the trailing receive from [generation] once its files may be deleted ([TrailingFiles.mayGo]). */
+    private fun endTrailingIfDone(generation: String, files: TrailingFiles) {
+        if (!files.mayGo) return
+        db.transaction {
+            val record = trailingRecord().toMutableMap()
+            if (record.remove(generation) != null) saveTrailingRecord(record)
+        }
+        Log.info(TAG, "Sync: left generation $generation's files may go now; receiving from it ends")
+    }
+
+    /**
+     * The trailing receive's merge: one [DatabaseMerger.mergeTransport] transaction of [MergeSql.transport], the
+     * trailing-receive [record] with the merged names seen, and [MARK_INDEX_PENDING_SQL] — **with capture on**: no
+     * `sync_merging` row, so every row the merge changes enters the outbox and goes out as this device's change to the
+     * current generation (the files merged belong to a generation no other device receives from any more), and
+     * [OutboxPruneSql] is left out, since it would drop exactly those entries. `sync_applied` and `sync_cursor` are the
+     * current generation's, and are not touched. The post-commit steps are [mergeAndRefresh]'s.
+     */
+    private suspend fun mergeTrailing(accumulator: String, record: Map<String, Set<String>>): Result<Unit> {
+        // Generation ids and parsed transport file names only (TrailingReceiveRecord.encode): no quote reaches SQL.
+        val encoded = checkNotNull(TrailingReceiveRecord.encode(record)) { "An empty trailing-receive record" }
+        check('\'' !in encoded) { "Malformed trailing-receive record" }
+        val statements = buildList {
+            addAll(MergeSql.transport)
+            add(
+                "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_KS_TRAILING_RECEIVE', '$encoded') " +
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            add(MARK_INDEX_PENDING_SQL)
+        }
+        return mergeAndRefresh {
+            DatabaseMerger.mergeTransport(localDbPath = localDbPath, transportPath = accumulator, mergeStatements = statements)
         }
     }
 
@@ -1016,10 +1194,19 @@ internal class DeltaSync(
      * `sync_applied`, the outbox, the base cache and a pending send cleared, recording on and a full send
      * due, so every write from then on is recorded and everything before it is in the full send. Every
      * saved send file goes afterwards ([sweepPendingFiles]), orphans included.
+     *
+     * [leaving] — the generation this device leaves after receiving from it, with the names that receive saw
+     * ([receiveBeforeLeaving]) — is added to [SYNC_STATE_KS_TRAILING_RECEIVE] in the same transaction, so leaving it
+     * and going on receiving from it ([receiveTrailing]) happen together or not at all. [generation] itself leaves that
+     * record: once joined, the ordinary receive takes it over.
      */
-    private fun join(generation: String, pointerRev: String?) {
+    private fun join(generation: String, pointerRev: String?, leaving: Pair<String, Set<String>>? = null) {
         val device = newId()
         db.transaction {
+            val trailing = trailingRecord().toMutableMap()
+            if (leaving != null) trailing[leaving.first] = trailing[leaving.first].orEmpty() + leaving.second
+            trailing.remove(generation)
+            saveTrailingRecord(trailing)
             setState(SYNC_STATE_KS_DEVICE_ID, device)
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")
@@ -1135,26 +1322,38 @@ internal class DeltaSync(
             Log.error(TAG, "Sync: listing failed: ${it.exception.message}")
             return it
         }
-        val deltas = mutableMapOf<TransportFileName, CloudFileEntry>()
-        val bases = mutableMapOf<TransportFileName, CloudFileEntry>()
+        val trailingGenerations = trailingRecord().keys - generation
+        val deltas = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
+        val bases = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         for (entry in entries) {
             // Anything that does not match the pattern is not ours, and is ignored.
-            val name = TransportFileName.parse(entry.name)?.takeIf { it.generation == generation } ?: continue
-            val target = if (name.kind == TransportFileKind.DELTA) deltas else bases
+            val name = TransportFileName.parse(entry.name)
+                ?.takeIf { it.generation == generation || it.generation in trailingGenerations } ?: continue
+            val target = (if (name.kind == TransportFileKind.DELTA) deltas else bases).getOrPut(name.generation) { mutableMapOf() }
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
         }
+        val pointerRev = state(SYNC_STATE_KS_POINTER_REV)
         return Result.Ok(
             Listing(
-                deltas = deltas,
-                bases = bases,
+                deltas = deltas[generation].orEmpty(),
+                bases = bases[generation] ?: mutableMapOf(),
                 doomed = StaleCloudFiles.deletable(
                     entries,
                     generation,
-                    state(SYNC_STATE_KS_POINTER_REV),
+                    pointerRev,
                     after = state(SYNC_STATE_KS_STALE_DELETE_AFTER),
+                    // A generation this device still receives from keeps its files until that receive is over.
+                    keep = trailingGenerations,
                 ),
                 currentRetired = StaleCloudFiles.isRetiredIn(entries, generation) || stale.isRecordedLost(generation),
+                trailing = trailingGenerations.associateWith { left ->
+                    TrailingFiles(
+                        deltas = deltas[left].orEmpty(),
+                        bases = bases[left].orEmpty(),
+                        mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev),
+                    )
+                },
             ),
         )
     }
@@ -2121,8 +2320,17 @@ internal class DeltaSync(
             return
         }
         val listed = (listing.deltaNames + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
+        // A file of a generation this device still receives from stays until it has been seen.
+        val trailingUnseen = try {
+            val record = trailingRecord()
+            listing.trailing.flatMap { (generation, files) -> files.names - record[generation].orEmpty() }.toSet()
+        } catch (e: Exception) {
+            Log.warn(TAG, "Sync: reading the trailing-receive record to prune the download cache failed: ${e.message}")
+            emptySet()
+        }
         pruneCache { name ->
-            name in listed && name !in merged.applied && knownBases[name].let { it == null || merged.lacks(it) }
+            name in trailingUnseen ||
+                name in listed && name !in merged.applied && knownBases[name].let { it == null || merged.lacks(it) }
         }
     }
 
@@ -2149,6 +2357,13 @@ internal class DeltaSync(
     }
 
     private fun loadBases(): Map<String, BaseCoverage> = SyncBaseCache.decode(state(SYNC_STATE_KS_BASES))
+
+    private fun trailingRecord(): Map<String, Set<String>> = TrailingReceiveRecord.decode(state(SYNC_STATE_KS_TRAILING_RECEIVE))
+
+    private fun saveTrailingRecord(record: Map<String, Set<String>>) {
+        val encoded = TrailingReceiveRecord.encode(record)
+        if (encoded == null) deleteState(SYNC_STATE_KS_TRAILING_RECEIVE) else setState(SYNC_STATE_KS_TRAILING_RECEIVE, encoded)
+    }
 
     private fun saveBases(bases: Collection<BaseCoverage>) = setState(SYNC_STATE_KS_BASES, SyncBaseCache.encode(bases.distinctBy { it.name }))
 

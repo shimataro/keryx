@@ -866,6 +866,10 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         a.syncOk()
         assertTrue(cloud.names().containsAll(lostFiles))
         now = markedAt + KS_STALE_GENERATION_GRACE_MS
+        // a left its lost generation after receiving from it (the winner's pointer is a created one), so the sync in
+        // which its files may go ends a's receiving from it ("Receiving afterwards"); the next deletes them.
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(lostFiles))
         a.syncOk()
         assertTrue(cloud.names().none { it in lostFiles })
         b.syncOk()

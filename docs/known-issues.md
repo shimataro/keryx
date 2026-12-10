@@ -1710,3 +1710,35 @@ from.
 ### What a real fix would need
 
 Updating that device.
+
+## Delta sync: a delta reaching a left generation after its grace period is not carried over
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. It needs a delta that reaches a generation no pointer names, or first shows in its listing, only
+once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
+never syncs again afterwards.
+
+### Symptom
+
+A device that leaves its generation ("Never pointed at again" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)) goes on receiving from it in later syncs ("Receiving afterwards"), so a
+delta its leaving listing did not show, or one uploaded later, still reaches the current generation through its outbox.
+That receive ends in a sync in which the generation's files may be deleted, and from then on any device's stale-file
+deletion removes them. A delta that only reaches that generation afterwards (a device offline the whole time, which
+sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first
+shows only then — is deleted unmerged with the rest, or left in the generation's files without any device receiving
+it.
+
+### Why it is not closed
+
+Keeping the receive going for longer only moves the boundary: a device's deletion cannot know whether a device that
+has not synced for 30 days will still send, and no device keeps a left generation's files from another device's
+deletion. Closing it needs the devices to agree when a left generation's files may go.
+
+### What a real fix would need
+
+Coordinating stale-generation deletion across devices — for example each device recording in the cloud which left
+generations it has finished receiving from, and a generation's files going only once every device that was in it has
+recorded so (with a rule for devices that never sync again) — or a device that finds its generation gone rejoining
+with its unsent changes through a full send rather than sending into it.

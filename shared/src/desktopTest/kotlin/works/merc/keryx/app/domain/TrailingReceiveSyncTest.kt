@@ -1,0 +1,377 @@
+package works.merc.keryx.app.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.AppNotificationAction
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
+import works.merc.keryx.app.core.MeteredSyncMode
+import works.merc.keryx.app.core.NetworkCondition
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.data.cloud.DriveEmulator
+import works.merc.keryx.app.data.cloud.GoogleDriveStorage
+import works.merc.keryx.app.insertFeed
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The trailing receive ("Never pointed at again" in `docs/sync-architecture.md`): a device that left its generation
+ * after receiving from it goes on receiving, in later syncs, what that generation's listing shows and it has not seen
+ * (`ks_trailing_receive`) — so a delta the listing it left by did not show, or one uploaded after that listing, still
+ * reaches the new generation through this device's outbox, even when the device that sent it never syncs again.
+ * Every interleaving is forced through a hook, the listing's lag through [DriveEmulator.hideFromListings] or
+ * [FakeCloudStorage.listingDelay], never timing.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
+
+    private val pointerName = SYNC_POINTER_PATH.removePrefix("/")
+
+    /** a and b share a generation, each with a feed of its own. Returns them and the generation. */
+    private suspend fun TestScope.twoDevicesInOneGeneration(
+        cloud: FakeCloudStorage,
+        aHook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> },
+        net: Net = Net(),
+    ): Triple<SyncDevice, SyncDevice, String> {
+        val a = device("a", cloud, automaticSyncScopeFlow = net.flow, hook = aHook)
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        return Triple(a, b, generationOf(cloud))
+    }
+
+    /** [d]'s trailing-receive record. */
+    private fun trailing(d: SyncDevice): Map<String, Set<String>> = TrailingReceiveRecord.decode(d.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+
+    /** A delta of [b]'s next number in [generation], as b's next send would name it, holding [statements]. */
+    private fun FakeCloudStorage.plantNextDeltaOf(b: SyncDevice, generation: String, vararg statements: String): String {
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong() + 1
+        return plantDelta(generation, device, seq, *statements).fileName
+    }
+
+    /** Whether [d] was offered the cloud-data reset, or had its automatic syncs suspended. */
+    private fun offeredAReset(d: SyncDevice): Boolean =
+        d.repo.autoSyncSuspended.value || d.notificationCenter.items.value.any { it.action == AppNotificationAction.ResetCloudData }
+
+    // ---- A delta the receive before leaving did not see ----
+
+    /**
+     * On Google Drive, b's last delta into g1 is missing from `files.list` when a leaves g1 (the pointer removed) and
+     * for a's next listing, and b never syncs again. a's next sync receives it from g1 all the same, and c, joining a's
+     * new generation, gets b's change through a.
+     */
+    @Test
+    fun aDeltaTheLeavingListingDidNotShowIsReceivedLaterAndReachesTheNewGeneration() = slowTest {
+        val drive = DriveEmulator()
+        fun driveDevice(label: String) =
+            SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" }), clock, backgroundScope, ids)
+                .also { devices += it }
+        val a = driveDevice("a")
+        val b = driveDevice("b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        b.db.insertFeed("fbLast", now = 3)
+        b.repo.testHook = { point, name ->
+            // Once the upload has landed, the next two listings that would show it leave it out.
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) drive.hideFromListings(name, 2)
+        }
+        b.syncOk()
+        val g1 = TransportFileName.parse(checkNotNull(drive.files.values.map { it.name }.firstOrNull { it.startsWith("ks-") && it.endsWith(".db.gz") }))!!.generation
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fbLast"), "neither the leaving listing nor the new generation's showed b's last delta")
+        assertTrue(g1 in trailing(a), "a goes on receiving from g1: ${trailing(a)}")
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLast"), "received from g1 once the listing shows it")
+
+        val c = driveDevice("c")
+        c.syncOk()
+        assertEquals(setOf("fa", "fb", "fbLast"), feedIds(c), "b's last change reached the new generation through a")
+    }
+
+    /**
+     * b's delta lands in g1 after a's receive before leaving listed g1 (forced at [SyncHookPoint.BEFORE_RETIRED_MARKER],
+     * between that receive and the join), and b never syncs again. The same sync of a, listing g1 again after the join,
+     * receives it, and c gets it from a's new generation.
+     */
+    @Test
+    fun aDeltaUploadedAfterTheLeavingListingIsReceivedInTheSameSync() = runTest {
+        val cloud = FakeCloudStorage()
+        lateinit var b: SyncDevice
+        var g1 = ""
+        var planted: String? = null
+        val (a, bDevice, gen) = twoDevicesInOneGeneration(cloud, aHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && planted == null) {
+                planted = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+            }
+        })
+        b = bDevice
+        g1 = gen
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, generationOf(cloud), "replaced by a new generation")
+        assertTrue(planted != null, "the delta landed between the leaving receive and the join")
+        assertTrue(a.db.hasFeed("fbLate"), "the same sync received it from g1")
+        assertTrue(planted in trailing(a).getValue(g1), "and recorded it as seen")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fbLate"), "it reached the new generation: ${feedIds(c)}")
+    }
+
+    /**
+     * The same, with the listing lagging ([FakeCloudStorage.listingDelay]) instead: the delta b sent before a left g1
+     * is missing from a's next two listings, the receive before leaving's and the new generation's, and the sync after
+     * receives it.
+     */
+    @Test
+    fun aDeltaALaggingListingHidAtTheLeaveIsReceivedByTheNextSync() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        b.db.insertFeed("fbLast", now = 3)
+        cloud.listingDelay = { 2L }
+        b.syncOk()
+        cloud.listingDelay = { 0L }
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fbLast"))
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLast"))
+        assertTrue(g1 in trailing(a))
+    }
+
+    // ---- Capture ----
+
+    /**
+     * The trailing merge runs with capture on: right before a's next send, the outbox holds the feed the merge added,
+     * and nothing for a feed the merged file carries unchanged from a's own copy.
+     */
+    @Test
+    fun theTrailingMergeRecordsWhatItChangesAndNothingElse() = runTest {
+        val cloud = FakeCloudStorage()
+        var captured: List<String>? = null
+        var aRef: SyncDevice? = null
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, aHook = { point, _ ->
+            val armed = aRef
+            if (point == SyncHookPoint.BEFORE_SEND_UPLOAD && armed != null && captured == null) {
+                captured = armed.outbox().filter { it.tbl == "feeds" }.map { it.pk }
+            }
+        })
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+
+        // "fb" with an older stamp than a's copy: the merge keeps a's row, which changes nothing.
+        cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"), feedRow("fb"))
+        aRef = a
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"))
+        assertEquals(listOf("fbLate"), captured, "only the changed row is recorded for sending")
+    }
+
+    // ---- Failures ----
+
+    /**
+     * The trailing receive's download fails: the sync still succeeds, the delta stays unseen, and the next sync
+     * receives it.
+     */
+    @Test
+    fun aTransientFailureDoesNotFailTheSyncAndIsRetried() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+        cloud.downloadHook = { name -> if (name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not recorded as seen")
+        assertFalse(offeredAReset(a))
+
+        cloud.downloadHook = null
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"))
+        assertTrue(late in trailing(a).getValue(g1))
+    }
+
+    /**
+     * Unusable cloud data in the left generation: every file this trailing receive fetched — the valid delta before it
+     * included — is recorded as seen and merged not at all, the sync succeeds, and no reset is offered. A delta listed
+     * afterwards is still received.
+     */
+    @Test
+    fun unusableDataInTheLeftGenerationIsRecordedAsSeenWithoutFailingTheSync() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val valid = cloud.plantNextDeltaOf(b, g1, feedRow("fbFoldedWithIt"))
+        // Sorts after every other device's delta: fetched last.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab").fileName
+        cloud.put(corrupt, "not gzip".encodeToByteArray())
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertFalse(offeredAReset(a))
+        assertFalse(a.db.hasFeed("fbFoldedWithIt"), "fetched together with the unusable file, so not merged")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(valid, corrupt)), "${trailing(a)}")
+
+        val later = TransportFileName(
+            g1, TransportFileKind.DELTA, checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID)),
+            checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong() + 2, now, "0123456789ab",
+        ).let { cloud.plantDelta(g1, it.device, it.number, feedRow("fbLater")).fileName }
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLater"), "files listed afterwards are still received")
+        assertTrue(later in trailing(a).getValue(g1))
+    }
+
+    // ---- Deletion and the end of the record ----
+
+    /**
+     * g1 is past its grace period while a still receives from it, and the download of an unseen delta fails: a's own
+     * deletion leaves g1's files alone in that sync. The next sync receives the delta and ends the record; the one
+     * after deletes g1's files.
+     */
+    @Test
+    fun aLeftGenerationIsNotDeletedByThisDeviceWhileItStillReceivesFromIt() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        cloud.downloadHook = { name -> if (name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        a.syncOk()
+        assertTrue(late in cloud.names(), "not deleted while unseen")
+        assertTrue(deletedBy("a").none { TransportFileName.parse(it)?.generation == g1 }, "${deletedBy("a")}")
+        assertTrue(g1 in trailing(a))
+
+        cloud.downloadHook = null
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"))
+        assertNull(trailing(a)[g1], "the record ends once g1's files may go and nothing listed is unseen")
+        assertTrue(transportsOf(cloud, g1).isNotEmpty(), "the sync that ended it still kept g1's files")
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(transportsOf(cloud, g1).isEmpty(), "deleted by the sync after: ${transportsOf(cloud, g1)}")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fbLate"))
+    }
+
+    /** Within the grace period the record stays even with nothing left to receive. */
+    @Test
+    fun theRecordStaysWhileTheLeftGenerationsFilesMayNotGo() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        now += KS_STALE_GENERATION_GRACE_MS / 2
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+    }
+
+    // ---- The network ----
+
+    /**
+     * On a metered network ("changes only"), a delta of the left generation is received, but a base is not downloaded:
+     * nothing of that generation is merged or recorded in that sync, the sync still completes, and an unrestricted
+     * network's sync receives both.
+     */
+    @Test
+    fun aMeteredNetworkReceivesDeltasButLeavesABaseOfTheLeftGenerationForLater() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net(mode = MeteredSyncMode.DELTAS_ONLY)
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, net = net)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        net.set(METERED)
+        val delta = cloud.plantNextDeltaOf(b, g1, feedRow("fbDelta"))
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertTrue(a.db.hasFeed("fbDelta"), "a delta is received on a metered network")
+        assertTrue(delta in trailing(a).getValue(g1))
+
+        val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val base = cloud.plantBase(g1, bDevice, mapOf(bDevice to 10L), feedRow("fbBase")).fileName
+        val before = trailing(a)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertFalse(a.db.hasFeed("fbBase"), "the base waits for an unrestricted network")
+        assertEquals(before, trailing(a), "nothing recorded")
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertTrue(a.db.hasFeed("fbBase"))
+        assertTrue(base in trailing(a).getValue(g1))
+    }
+
+    // ---- Joining and disconnecting ----
+
+    /** A device joining a generation its record names stops receiving from it that way: the ordinary receive takes over. */
+    @Test
+    fun joiningARecordedGenerationEndsItsRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        val (_, _, g1) = twoDevicesInOneGeneration(cloud)
+        val c = device("c", cloud)
+        c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(mapOf(g1 to emptySet()))))
+        c.syncOk()
+        assertEquals(g1, c.generation())
+        assertNull(c.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+    }
+
+    @Test
+    fun disconnectingDropsTheRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+        a.repo.clearSyncFailureState()
+        assertNull(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+    }
+}

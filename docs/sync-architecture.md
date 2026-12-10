@@ -201,7 +201,7 @@ Each file carries `PRAGMA user_version` and:
   id the row carrying it was re-keyed to, the sender's `ks_v2_edge` (see "Local Bookkeeping") split by kind. Rows
   connected by edges are one identity. Filled in full by a full send (and so by a base uploaded from one) — less the
   edges its except file already carries; an ordinary delta carries the edges recorded in the outbox up to its
-  high-water mark (an edge a pre-delta merge added, see "Local Bookkeeping") and the folder edges a feed's folder
+  high-water mark (an edge a merge run with capture on added, see "Local Bookkeeping") and the folder edges a feed's folder
   reference needs (an alias with no row in the file, see "Sending"); a fold unions them, adding the
   `(v2_id, id)` of every input tag or folder row that carries a `v2_id` (a row keeps only one `v2_id` per id, so a
   link would otherwise be lost when two files carry the same id with different `v2_id`s). No reference check
@@ -250,7 +250,7 @@ extend).
 | `ks_feed_folder_raw(feed_id, folder_updated_at, folder_id)` | Per feed, its raw folder assignment — the folder id and stamp as the winning version wrote them, whether or not that folder is alive here. The source of truth for a feed's folder: every local move writes it, the merge records the winner into it, and a send carries it; `feeds.folder_id` / `folder_updated_at` are a cache resolved from it (see "Merge"). Every feed has exactly one row, created with the feed. Its `folder_id` is kept exactly as written — never mapped or replaced afterwards — so it can name an alias of a folder identity this device holds no row for (resolved through `ks_id_remap`); only a pre-delta file's orphan reference is recorded as NULL. This device's data, kept across joining and disconnect |
 | `ks_feed_folder_resolved` (view) | The one definition of a feed's resolved folder: the raw `folder_id` mapped one hop through `ks_id_remap`, while that folder exists and is alive, else NULL, with the raw stamp. Triggers write it into `feeds` whenever a raw row changes, a folder is inserted, deleted or revived, or a folder entry of `ks_id_remap` is added, changed or removed — in every transaction, the merge's included |
 | `ks_id_remap(kind, old_id, new_id)` | Every re-key, by `kind`: `tag` / `folder` — the v2→v3 migration's (`domain/TagFolderIdRekey.kt`) and any a merge makes, which records every alias of an identity it maps onto the canonical id, including aliases only another device's file used (a feed's raw folder assignment can name one, and `ks_feed_folder_resolved` resolves it through this table) —, and `feed` / `article` — a merge's or a refresh's redirect merge's move of a feed, and of each article of the folded feeds, onto its canonical id (see "Identities of feeds and articles"). Recorded through `domain/IdRemapSql.kt`, which folds chains within a kind so an old id maps in one hop to the id its row has now. Ids held outside the database follow it: `domain/IdRemaps.kt` loads the tag, folder and feed moves (not the article ones) in the background after startup and republishes them after every merge's commit, and from that value `SettingsRepository` rewrites the same ids in `local_settings.json` and `HomeViewModel` its selection and expansion; an article id held across a move is resolved one at a time from this table instead. Every write taking a tag, folder, feed or article id resolves it through the table in the same statement. Kept indefinitely, so re-applying it is a no-op. The merges' identity steps read its moves as identity edges too, which normally duplicate edges already in `ks_v2_edge` / `ks_feed_edge` (see "Identities of tags and folders" and "Identities of feeds and articles" under "Merge") |
-| `ks_v2_edge(kind, v2_id, id)` | The identity edges of tags and folders (`kind` `tag` / `folder`): a pre-upgrade id and a row id the row carrying it was re-keyed to; rows connected by edges are one identity. A grow-only set: the v2→v3 re-key records the edge of every row carrying a `v2_id`, and every merge adds the cloud file's edge tables (transport files only) and the `(v2_id, id)` of its and main's rows that carry a `v2_id`; never deleted. Full sends carry it, and an edge added while capture is on and no `sync_merging` row exists — only the pre-delta merge's — is also recorded in `sync_outbox` by a trigger and rides in the next ordinary delta (see "Transport schema"); the re-key (capture off) and a transport merge (`sync_merging`) record nothing. Unlike `sync_applied` it is not cleared on joining or disconnecting: an edge is a fact about two ids, not about the connection |
+| `ks_v2_edge(kind, v2_id, id)` | The identity edges of tags and folders (`kind` `tag` / `folder`): a pre-upgrade id and a row id the row carrying it was re-keyed to; rows connected by edges are one identity. A grow-only set: the v2→v3 re-key records the edge of every row carrying a `v2_id`, and every merge adds the cloud file's edge tables (transport files only) and the `(v2_id, id)` of its and main's rows that carry a `v2_id`; never deleted. Full sends carry it, and an edge added while capture is on and no `sync_merging` row exists — only the pre-delta merge's and the trailing receive's — is also recorded in `sync_outbox` by a trigger and rides in the next ordinary delta (see "Transport schema"); the re-key (capture off) and a transport merge (`sync_merging`) record nothing. Unlike `sync_applied` it is not cleared on joining or disconnecting: an edge is a fact about two ids, not about the connection |
 | `ks_feed_edge(a, b)` | The identity edges of feeds: two feed ids that held the same `url` at some point, normalized `a < b`; feeds connected by edges are one feed. A grow-only set: every merge adds the URL collisions it observes (between main and the file, and inside the file) and, for a transport file, its `feed_edges`; a refresh whose same-host permanent redirect lands on another feed's URL adds that pair. Never deleted. A trigger records every edge added while capture is on in `sync_outbox` — inside a merge too, the one exception to "a merge never records what it writes" — so the next ordinary delta carries it, and full sends carry the whole table (see "Transport schema"). Not cleared on joining or disconnecting, like `ks_v2_edge` |
 | `feed_fetch_state(feed_id, etag, last_modified, error_count, last_error)` | A feed's fetch state on this device — never synced |
 
@@ -295,7 +295,9 @@ pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's o
 named it any more, or because a created pointer named another one (step 1's "Never pointed at again") — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
-"When"), `ks_legacy_stub_rev`, `sync_index_pending` (present
+"When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
+files already received or found unusable there — kept until its files may be deleted and every file listed there has
+been seen, or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -380,7 +382,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    If the listing shows a retirement marker of the generation the pointer names, or that generation is one this device
    created and recorded as lost (`ks_retire_lost`), the sync replaces it as a reset does and ends there, before the
    receive ("Self-repair" under "Stale Generations and Archives").
-3. **Receive** (see "Receiving").
+3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
+   afterwards" under "Never pointed at again").
 4. **Send** (see "Sending").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
@@ -657,6 +660,25 @@ promise that nothing is deleted.
     merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, while
     what the stopped receive would have merged — every file it fetched, not only the unusable one — is left only in the
     generation's files, recoverable by hand until they are deleted 30 days after its marker.
+  - **Receiving afterwards.** The receive before leaving sees only what its listing shows: a delta that listing did not
+    show yet (Google Drive's `files.list` can lag behind an upload, "Listing"), or one uploaded after it, would
+    otherwise be left only in the generation's files, even though the device that sent it may never sync again. So the
+    join records the generation left, with the names that receive listed, in `ks_trailing_receive` (in the join's
+    transaction), and every later sync — the one that left included, after its own receive and before its send — lists
+    that generation's files too and receives those not recorded yet: bases first, then deltas, folded into one file
+    and merged in one transaction **with capture on** (no `sync_merging`, as the pre-delta merge), which records their
+    names in the same transaction. It updates no `sync_applied` or `sync_cursor` and prunes no outbox entries, so what
+    it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
+    brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
+    transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
+    transfer ("Network Gate"), while deltas are still received on a restricted one; and unusable cloud data offers no
+    reset — every file that receive fetched is recorded as seen and merged not at all, as when the receive before
+    leaving stops on it, and files listed later are still received. While the generation is recorded, this device's
+    own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
+    be deleted ("When" below) and every file listed there has been seen; joining that generation also ends it, and a
+    disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
+    carried over — see "Delta sync: a delta reaching a left generation after its grace period is not carried over" in
+    [known-issues.md](known-issues.md).
   - **Leaving for a created pointer.** The device that replaces a generation need not be in the generation every other
     device is in: one that missed a reset while offline finds no pointer (removed from outside the app, with the
     reset's marker) and replaces the generation the reset retired, while the devices that took the reset are still in
@@ -673,7 +695,8 @@ promise that nothing is deleted.
   - **What it costs.** When only the pointer was removed, a sound generation is replaced all the same: every other
     device sees the new generation and rejoins it with a full send, so data only another device held comes back; what a
     device that no longer syncs sent into the replaced generation comes back through the receive above — by the
-    replacing device, and by every device leaving its own generation for the created pointer. An interrupted first
+    replacing device, and by every device leaving its own generation for the created pointer — and what reaches it
+    later, until its files may go, through receiving afterwards. An interrupted first
     device uploads its base once more instead of resuming.
   - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it marks the
     generation it created as lost, and its next attempt joins the winner's; both have already recorded and marked the
@@ -729,7 +752,8 @@ promise that nothing is deleted.
   shows it, which a sync deleting that name would otherwise remove in its place. The marker itself, the pointer, the
   `keryx.db.gz` stub, the current generation, a generation without a marker, an archive in the earlier form, a
   `keryx-archive-` name without an id, and anything else (a user's own file in Nextcloud's folder) are never touched.
-  Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
+  Nor is a generation this device still receives from ("Receiving afterwards" under "Never pointed at again"): its
+  record ends in a sync in which its files may go, so they go from the next sync on. Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
   create a second pointer (see "What can be lost" in [known-issues.md](known-issues.md)), and the generation a marker
   names may be the one it names. The files stay until a later sync lists one pointer.
 - **The cloud storage's clock.** Age is the listing response's `Date` header minus the file's server-side
@@ -973,6 +997,10 @@ before every bulk transfer, before any local state is changed for it, and once i
   unknown bases fetched for a gap), discarding what was folded so far: the merge runs only at the end, so nothing of
   that receive is merged or recorded;
 - sending while `full_pending` is set — before the full send.
+
+Receiving from a generation this device left ("Receiving afterwards" under "Never pointed at again") follows the same
+rule without stopping the sync: before a base of that generation it stops receiving from it for this sync, having
+merged and recorded nothing of it, and the sync goes on; its deltas are received on any network.
 
 There is no partial sync — sending deltas past a skipped base: clone detection relies on the bases, and a send under
 a stale generation or a clone's identity would go to the wrong place. A receive merged before the stop stays merged
@@ -1223,7 +1251,8 @@ Merge SQL (`MergeSql`) key points:
 
   Running the step twice changes nothing. A delta or base merge records none of the re-key in the outbox
   (`sync_merging`), and none needs sending: every device reaches the same canonical ids from the same edges. The
-  pre-delta merge runs with capture on, so what it writes is sent like any other row it changes. **Subscription state
+  pre-delta merge and the trailing receive ("Receiving afterwards" under "Never pointed at again") run with capture
+  on, so what they write is sent like any other row they change. **Subscription state
   stays plain last-write-wins**: a feed folded with a tombstone carrying a newer `deleted_updated_at` comes out
   unsubscribed, exactly as when two devices hold one URL under the same id; the identity step only puts rows of one
   feed on one id and invents no rule of its own. Once the merge has committed, `DeltaSync` republishes `ks_id_remap`
