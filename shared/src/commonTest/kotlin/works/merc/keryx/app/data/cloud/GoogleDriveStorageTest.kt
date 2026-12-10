@@ -442,6 +442,80 @@ class GoogleDriveStorageTest {
         verify()
     }
 
+    // ---- A revision-checked upload the name query misses ----
+
+    private fun fileById(name: String = "keryx.db", version: String = "r1", trashed: Boolean = false) =
+        """{"id":"F1","name":"$name","version":"$version","trashed":$trashed}"""
+
+    @Test
+    fun uploadMissedByTheNameQueryUpdatesTheExpectedFileByItsId() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(notFound, HttpStatusCode.OK) },
+            { respond(fileById(), HttpStatusCode.OK) },
+            { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
+        )
+        val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals("F1:r2", r.value.rev)
+        assertEquals(
+            listOf("GET /drive/v3/files", "GET /drive/v3/files/F1", "PATCH /upload/drive/v3/files/F1"),
+            history.map { "${it.method.value} ${it.url.encodedPath}" },
+            "updated by id, never created",
+        )
+        verify()
+    }
+
+    /** The name query misses the file, and the file the expected rev names is not the one expected: a conflict, no write. */
+    private fun assertConflictWithoutWriteAfterTheIdRead(byId: MockRequestHandler) = runTest {
+        val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) }, byId)
+        val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
+        assertIs<Result.Err>(r)
+        assertIs<SyncConflictException>(r.exception)
+        assertEquals(listOf("GET /drive/v3/files", "GET /drive/v3/files/F1"), history.map { "${it.method.value} ${it.url.encodedPath}" })
+        verify()
+    }
+
+    @Test
+    fun uploadMissedByTheNameQueryConflictsWhenTheFileHasAnotherVersion() =
+        assertConflictWithoutWriteAfterTheIdRead { respond(fileById(version = "r2"), HttpStatusCode.OK) }
+
+    @Test
+    fun uploadMissedByTheNameQueryConflictsWhenTheFileIsGone() =
+        assertConflictWithoutWriteAfterTheIdRead { respondError(HttpStatusCode.NotFound) }
+
+    @Test
+    fun uploadMissedByTheNameQueryConflictsWhenTheFileCarriesAnotherName() =
+        assertConflictWithoutWriteAfterTheIdRead { respond(fileById(name = "keryx-archive.db.gz.bak"), HttpStatusCode.OK) }
+
+    @Test
+    fun uploadMissedByTheNameQueryConflictsWhenTheFileIsTrashed() =
+        assertConflictWithoutWriteAfterTheIdRead { respond(fileById(trashed = true), HttpStatusCode.OK) }
+
+    @Test
+    fun uploadMissedByTheNameQueryConflictsWithoutARequestWhenTheExpectedRevHoldsNoId() = runTest {
+        val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) })
+        val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "1")
+        assertIs<Result.Err>(r)
+        assertIs<SyncConflictException>(r.exception)
+        assertEquals(listOf("GET /drive/v3/files"), history.map { "${it.method.value} ${it.url.encodedPath}" })
+        verify()
+    }
+
+    @Test
+    fun uploadMissedByTheNameQueryFailsWithTheIdReadsError() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(notFound, HttpStatusCode.OK) },
+            { respondError(HttpStatusCode.Unauthorized) },
+        )
+        val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        assertEquals(2, history.size, "no write")
+        verify()
+    }
+
     @Test
     fun uploadWithNullExpectedRevOverwritesRegardlessOfExisting() = runTest {
         val (s, history, verify) = storage(

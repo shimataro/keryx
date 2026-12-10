@@ -635,7 +635,9 @@ Every other provider makes the revision check part of the write itself (Dropbox'
 of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
 precondition: neither `files.update` nor its media upload documents an ETag / `If-Match` check or a
 `412` response in the Drive API v3 reference. `GoogleDriveStorage.upload` therefore reads the current
-`version` and compares it before writing, which leaves a window between the read and the write. To
+`version` and compares it before writing, which leaves a window between the read and the write. When its
+name query finds no file — `files.list` can lag behind a write — it reads the file the expected revision names
+by its id instead, and never creates one, so the lag cannot turn a revision-checked write into a second file. To
 re-check whether this still holds, look in the official `files.update` reference (and its media upload)
 for an ETag / `If-Match` precondition or a documented `412`.
 

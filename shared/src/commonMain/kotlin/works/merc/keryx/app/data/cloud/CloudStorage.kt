@@ -389,7 +389,9 @@ interface CloudStorage {
     /**
      * Uploads the local file [sourcePath] to [path]. When [expectedRev] is non-null, the write
      * fails with [works.merc.keryx.app.core.SyncConflictException] if the remote rev differs
-     * (another device wrote first).
+     * (another device wrote first) — or if the file is not there at all: a revision-checked write
+     * only ever replaces the file it expects, and never creates one. With a `null` [expectedRev] a
+     * missing file is created.
      *
      * Streams the file rather than taking its bytes, for the same reason as [download].
      *

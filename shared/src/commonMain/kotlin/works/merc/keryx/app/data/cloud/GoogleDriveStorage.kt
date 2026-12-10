@@ -58,7 +58,12 @@ private const val PROVIDER_NAME = "Google Drive"
  *
  * Drive has no native compare-and-set for content updates, so an [upload] with a
  * non-null `expectedRev` re-reads the current `rev` and fails with
- * [SyncConflictException] if it changed since the caller's [download]. An overwrite
+ * [SyncConflictException] if it changed since the caller's [download]. That read is the name
+ * query, which `files.list`'s listing lag can leave without a file written moments ago; when it
+ * finds nothing, the file the expected `rev` names is read by its id instead (`files.get`, which
+ * the lag does not affect), and the write goes to that file only if it still carries the name and
+ * the expected `rev`. A revision-checked upload never creates a file: one that is gone is a
+ * conflict, as it is for every provider. An overwrite
  * landing between that check and the write is not detected; the overwritten device
  * merges its changes into the cloud file again on its next sync, and those that survive the
  * ordinary merge rules return to the cloud. The overwrite itself loses them from the cloud
@@ -138,18 +143,26 @@ class GoogleDriveStorage(
     override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
         val file = DriveFile.fromRev(entry.rev) ?: return metadata("/${entry.name}")
         return withToken(retryTransient = true) { token ->
-            val response = client.get("$apiBase/files/${file.id}") {
-                bearerAuth(token)
-                url { parameters.append("fields", "id,name,version,trashed") }
-            }
-            if (response.status.value == 404) return@withToken Result.Ok(null)
-            if (!response.status.isSuccess()) return@withToken mapError(response)
-            val obj = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
-                ?: return@withToken Result.Err(CloudStorageException("Malformed file metadata response"))
-            if (obj["trashed"]?.jsonPrimitive?.content == "true") return@withToken Result.Ok(null)
-            if (obj["name"]?.jsonPrimitive?.content != entry.name) return@withToken Result.Ok(null)
-            parseDriveFile(obj).map { CloudFileMeta(it.rev) }
+            getFileById(token, file.id, entry.name).map { found -> found?.let { CloudFileMeta(it.rev) } }
         }
+    }
+
+    /**
+     * The file [id] read by its id (`files.get`), which — unlike [findFile]'s name query — `files.list`'s listing lag
+     * does not affect. `null` when that file is gone (404), trashed, or no longer carries [name].
+     */
+    private suspend fun getFileById(token: String, id: String, name: String): Result<DriveFile?> {
+        val response = client.get("$apiBase/files/$id") {
+            bearerAuth(token)
+            url { parameters.append("fields", "id,name,version,trashed") }
+        }
+        if (response.status.value == 404) return Result.Ok(null)
+        if (!response.status.isSuccess()) return mapError(response)
+        val obj = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+            ?: return Result.Err(CloudStorageException("Malformed file metadata response"))
+        if (obj["trashed"]?.jsonPrimitive?.content == "true") return Result.Ok(null)
+        if (obj["name"]?.jsonPrimitive?.content != name) return Result.Ok(null)
+        return parseDriveFile(obj)
     }
 
     /** Requests the contents of the file [id]. */
@@ -175,6 +188,15 @@ class GoogleDriveStorage(
     ): Result<CloudFileMeta> = withToken { token ->
         val name = cloudFileName(path)
         val existing = findFile(token, name).valueOrElse { return@withToken it }
+            ?: expectedRev?.let { expected ->
+                // The name query can miss a file a recent write created or listed (files.list lags behind writes).
+                // A revision-checked write never creates the file: it reads the file the expected rev names by its
+                // id, and a file gone, trashed or renamed is a conflict, as a missing file is for every provider.
+                val byId = DriveFile.fromRev(expected)?.let { file ->
+                    getFileById(token, file.id, name).valueOrElse { return@withToken it }
+                }
+                byId ?: return@withToken Result.Err(SyncConflictException())
+            }
         if (existing == null) {
             createFile(token, name, sourcePath).map { CloudFileMeta(it.rev) }
         } else {
