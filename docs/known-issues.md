@@ -102,7 +102,8 @@ gets notification clicks through `UNUserNotificationCenterDelegate` in the ordin
 
 **Triage**: `Not fixable (external)`, `Re-check on each update`
 
-**Status**: not fixed — upstream Compose defect, waiting on a library update.
+**Status**: not fixed — upstream Compose defect, waiting on a library update. When it fires, the window
+stops responding until the app is restarted; no data is lost.
 
 ### Symptom
 
@@ -1273,7 +1274,9 @@ more visible, but doesn't by itself justify replacing the app's entry point.
 **Triage**: `Not fixable (external)`, `Non-shipping build only`
 
 **Status**: external (macOS runner) flakiness, mitigated with a retry rather than fixed. jpackage's
-own DMG step is outside this app's control.
+own DMG step is outside this app's control. When the retries do not clear it, the CI run's
+macOS packaging step fails and has to be re-run; no released build or user is affected (`packageDmg` runs only
+in CI, and releases build the DMG another way).
 
 ### Symptom
 
@@ -1320,7 +1323,8 @@ short of GitHub or the JDK addressing it upstream.
 **Triage**: `Not fixable (external)`, `Re-check on each update`
 
 **Status**: worked around, not fixed — external (SwiftUI) defect. Every feed and folder drop is
-decided and applied without SwiftUI's drop handling (`Home/Sidebar/SidebarDropGuard.swift`).
+decided and applied without SwiftUI's drop handling (`Home/Sidebar/SidebarDropGuard.swift`). While the
+workaround holds, nothing is lost; without it, every such drop crashes the app and the drop is not made.
 
 ### Symptom
 
@@ -1436,7 +1440,8 @@ SwiftUI's internals, at the cost of drawing the rows, selection and metrics the 
 **Status**: worked around, not fixed — external (UIKit/SwiftUI) defect. A row with a context menu
 and swipe actions (both part of the spec, `external-spec.md` §9) jumps when a swipe starts. Keryx
 avoids it on the article list and the sidebar by pointing each menu's press highlight at a clear view
-(see "Workaround" below); the defect itself is still there.
+(see "Workaround" below); the defect itself is still there. While the workaround holds, nothing is lost;
+without it, a swipe's first frames are drawn wrong — visual only, the swipe still works.
 
 ### Symptom
 
@@ -1556,7 +1561,8 @@ Once it is fixed on every supported iOS version, remove the workaround and delet
 
 **Status**: worked around, not fixed — external (UIKit) defect. Keryx replaces a refresh control UIKit
 has dropped from the window when the user starts dragging the list (see "Workaround" below); the
-defect itself is still there.
+defect itself is still there. While the workaround holds, nothing is lost; without it, a pull shows no
+spinner, though the refresh still runs and its progress shows in the bottom bar and the feed rows' spinners.
 
 ### Symptom
 
