@@ -1753,8 +1753,9 @@ running this version that finds no pointer but a `keryx.db.gz`:
 1. Merges `keryx.db.gz` as before (validated, migrated to the current schema, `MergeSql`) and remembers its
    revision. The merge runs with capture as it stands (no `sync_merging`): on a device that has not joined yet nothing
    is recorded, and the full send of step 2 carries the rows; on a device that already sent into its own generation
-   (an earlier attempt interrupted before creating the pointer) the rows it changes enter the outbox and follow as a
-   delta.
+   (an earlier attempt interrupted before creating the pointer) the rows it changes enter the outbox, but the device
+   then receives from that generation and leaves it for a new one ("Never pointed at again" under "Stale Generations
+   and Archives"), and the new generation's base — its full state — carries the merged rows.
 2. Joins: its full send becomes the first base, and it creates the pointer. If a pointer already exists (another
    device migrated first), this is an ordinary join.
 3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new id (`create`; any
