@@ -207,7 +207,10 @@ Whether a file whose revision this device holds is really gone is asked through 
 (`CloudStorage.metadataListed`), which by default is a plain `metadata` by name. Google Drive's `metadata` resolves the
 name with a `files.list` query, which its listing lag can leave without a file for a while after a write, so it reads
 the file by the id the `rev` carries (`files.get`): gone (404), trashed or renamed is absent, and a `rev` that holds no
-id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking the pointer as absent.
+id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking the pointer as absent. A listed
+sync file whose download failed is taken as gone only once its name finds nothing either ("Gone meanwhile" under
+"Receiving"): Drive may list two copies of one name, and the listed copy's id being gone leaves the other, which a
+download falls back to by name.
 
 A create-only write whose outcome may have to be found again — the pointer's creation, whose response can be lost after
 the file was created — is made under a reservation (`CloudStorage.reserveCreate`), which the caller records before
@@ -474,8 +477,8 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      knows — so a joining device whose listing does not show the generation's base yet keeps looking for it. The
      receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
      "Never pointed at again").
-   - **Gone meanwhile.** A listed file whose download fails while `metadata` finds it absent (garbage-collected, the
-     listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it. A delta
+   - **Gone meanwhile.** A listed file whose download fails while neither its listing entry (`metadataListed`) nor its
+     name (`metadata`) finds it (garbage-collected, the listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it. A delta
      found gone this way can leave a gap the listing hid, so the gaps are looked for again without it, and if one is
      left, every listed base this device does not know and has not fetched in this receive is fetched then, in the same
      receive, as for a gap the listing shows: a garbage-collected delta can stay listed for a while, and its change may

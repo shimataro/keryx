@@ -2027,7 +2027,7 @@ internal class DeltaSync(
     /**
      * Downloads and validates [name] ("Validating Cloud Files") into a file [downloads] records, and
      * returns its coverage — or `null` when the download failed because the file no longer exists
-     * (`metadata` finds nothing). A file failing check 3 is downloaded once more; failing again, it is
+     * (neither its listing entry nor its name finds it, [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt.
      */
     private suspend fun fetch(cloud: CloudStorage, name: TransportFileName, listing: Listing, downloads: Downloads): Result<BaseCoverage?> {
@@ -2233,9 +2233,16 @@ internal class DeltaSync(
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
                 // Asked the way the download was made: a name lookup can miss a listed file (Google Drive's lag), which
-                // must not make a failed download look like a file gone.
-                val lookup = if (entry != null) cloud.metadataListed(entry) else cloud.metadata(cloudPathOf(name.fileName))
-                val gone = lookup.let { it is Result.Ok && it.value == null }
+                // must not make a failed download look like a file gone. A listed file is gone only once its name finds
+                // nothing either: the entry's own copy can be gone (Google Drive's id) while another of the same name and
+                // content is still there — the one a download by the listing entry falls back to — so its absence alone
+                // would take a file still in the cloud for one gone.
+                fun absent(lookup: Result<CloudFileMeta?>) = lookup is Result.Ok && lookup.value == null
+                val gone = if (entry != null) {
+                    absent(cloud.metadataListed(entry)) && absent(cloud.metadata(cloudPathOf(name.fileName)))
+                } else {
+                    absent(cloud.metadata(cloudPathOf(name.fileName)))
+                }
                 if (gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone

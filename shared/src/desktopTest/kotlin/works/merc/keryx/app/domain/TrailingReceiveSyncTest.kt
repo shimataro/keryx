@@ -307,6 +307,136 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(late in trailing(a).getValue(g1))
     }
 
+    // ---- Google Drive: a listed copy gone while another of the same name stays ----
+
+    /** A device on [drive]'s Google Drive. */
+    private fun TestScope.driveDevice(drive: DriveEmulator, label: String) =
+        SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" }), clock, backgroundScope, ids)
+            .also { devices += it }
+
+    /** The generation [drive]'s pointer names. */
+    private fun generationOf(drive: DriveEmulator): String =
+        (SyncPointer.parse(checkNotNull(drive.fileNamed(pointerName)).content.decodeToString()) as Result.Ok).value.generation
+
+    /**
+     * Two copies of one delta into [generation] holding [feed], as Drive can hold two files of one name: the first one
+     * stored is the one a listing entry names (equal sizes keep the first listed). Returns the name.
+     */
+    private fun DriveEmulator.plantTwoCopies(generation: String, feed: String): String {
+        val (name, bytes) = SyncFiles.transportFile(
+            TransportMeta(generation, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow(feed),
+        )
+        for (id in listOf("idcopy0001", "idcopy0002")) files[id] = DriveEmulator.DriveFile(id, name.fileName, 1, bytes)
+        return name.fileName
+    }
+
+    /**
+     * Arms [drive] for the next sync: the next full listing still shows the copies of [name], and right after it the
+     * copies in [remove] are deleted; while [failDownloads] says so, every download of a copy of [name] that is left
+     * loses its response (a dropped connection, retried and then given up).
+     */
+    private fun DriveEmulator.afterTheListing(name: String, remove: List<String>, failDownloads: () -> Boolean) {
+        var listed = false
+        dropResponseOf = { request ->
+            when {
+                request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed -> {
+                    listed = true
+                    remove.forEach { files.remove(it) }
+                    false
+                }
+                request.kind == DriveEmulator.Kind.GET && request.name == name -> failDownloads()
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * On Google Drive, a left generation holds two copies of one delta. Right after a's listing names the first, that
+     * copy is deleted, and downloading the other — the fallback by name — fails. The listed copy's id being gone is not
+     * the file being gone, since its name still finds the other: the delta is not recorded as seen, and the next sync,
+     * downloading the other copy, merges it.
+     */
+    @Test
+    fun aListedDriveCopyGoneWhileAnotherOfItsNameStaysIsNotTakenAsGone() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+
+        val late = drive.plantTwoCopies(g1, "fLate")
+        drive.afterTheListing(late, remove = listOf("idcopy0001"), failDownloads = { true })
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not taken as gone while its name finds a copy: ${trailing(a)}")
+
+        drive.dropResponseOf = { false }
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "the other copy is merged")
+        assertTrue(late in trailing(a).getValue(g1))
+    }
+
+    /** As above, but with both copies deleted after the listing: the delta is gone, and recorded as seen unmerged. */
+    @Test
+    fun aListedDriveDeltaWhoseEveryCopyIsGoneIsTakenAsGone() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        now += 60_000
+        a.syncOk()
+
+        val late = drive.plantTwoCopies(g1, "fLate")
+        drive.afterTheListing(late, remove = listOf("idcopy0001", "idcopy0002"), failDownloads = { false })
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertTrue(late in trailing(a).getValue(g1), "gone, so settled: ${trailing(a)}")
+    }
+
+    /**
+     * The same in the current generation: the listed copy gone while the other's download fails is a failed download,
+     * which fails the sync (not a file gone, which would let it complete without the delta), and the next sync merges
+     * the other copy.
+     */
+    @Test
+    fun aListedDriveCopyGoneInTheCurrentGenerationIsAFailedDownload() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val late = drive.plantTwoCopies(generationOf(drive), "fLate")
+        drive.afterTheListing(late, remove = listOf("idcopy0001"), failDownloads = { true })
+
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudStorageException>(result.exception)
+        assertFalse(a.db.hasFeed("fLate"))
+
+        drive.dropResponseOf = { false }
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "the other copy is merged")
+    }
+
     /**
      * The left generation holds two valid deltas of b's and an unusable one whose name sorts last, and b never syncs
      * again. The trailing receive merges the two valid ones and records all three as seen, the unusable one merged not
