@@ -280,9 +280,12 @@ class GoogleDriveStorage(
      * [ReservedCreate.ReservationUsed]. Whether an id whose file was since deleted also gets a 409 is not documented; it
      * is taken to (see "Google Drive: an upload can overwrite another device's upload unnoticed" in
      * docs/known-issues.md). A create that went through is reconciled with any file of the same name created meanwhile
-     * ([resolveCreateRace]): losing fails with [SyncConflictException] after a best-effort delete of this one, which, if
-     * that delete fails, stays as a duplicate with the larger id that [findFile]'s lowest-id rule never picks while the
-     * winner's file is there.
+     * ([resolveCreateRace]): losing fails with [SyncConflictException] after a best-effort delete of this one. The
+     * listing that decides may not show this request's file yet, so the file kept may have the lower id; should the
+     * delete fail, [findFile]'s lowest-id rule may later pick this one — a duplicate of the name, handled as any Google
+     * Drive duplicate is ([deleteDuplicates], the sync's duplicate-pointer handling and its self-repair). Taking this
+     * request's own file into the minimum would not help: this device would then delete the file another device, seeing
+     * only its own, believes won.
      */
     override suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> {
         val reservedId = DriveFile.fromRev(reserved)?.id
@@ -328,9 +331,11 @@ class GoogleDriveStorage(
                 // Lost the race — delete the file we just created so it does not linger as an orphan
                 // (the winner may have listed before ours became visible and so never sees it to clean
                 // up). Best-effort: a failed cleanup must not mask the conflict signal, and a
-                // double-delete with the winner is safe (404 == Ok). A failed cleanup leaves ours as a
-                // duplicate with the larger id, which findFile's lowest-id rule never picks while the
-                // winner's file is there. The sync flow will then download the winner's file and retry.
+                // double-delete with the winner is safe (404 == Ok). This listing may not show ours yet,
+                // so ours may have the lower id: a failed cleanup then leaves a duplicate findFile's
+                // lowest-id rule may later pick, handled as any duplicate is (deleteDuplicates, the sync's
+                // duplicate-pointer handling and self-repair). The sync flow will then download the
+                // winner's file and retry.
                 deleteById(token, created.id)
                 return Result.Err(SyncConflictException())
             }
