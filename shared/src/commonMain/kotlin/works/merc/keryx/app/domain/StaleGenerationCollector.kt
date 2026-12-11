@@ -47,9 +47,9 @@ internal class StaleGenerationCollector(
     /**
      * Places [generation]'s retirement marker — the reset's form naming [replacedBy] when given, else the fixed
      * one. `Ok` once it is there — written now, or already there: a conflict on `create` counts only once
-     * `metadata` finds the marker, since a conflict does not prove it (Nextcloud also reports a locked folder or
-     * file — a 423 from its MKCOL, temporary PUT or MOVE — as one). A conflict with no marker found, a failed
-     * `metadata`, and any other failure are returned for the caller to log, so the caller's record stays and a later
+     * `metadata` finds the marker, since a conflict alone is not taken as proof (a storage may answer one having
+     * written nothing; see "Only what every cloud storage offers" in `docs/sync-architecture.md`). A conflict with
+     * no marker found, a failed `metadata`, and any other failure are returned for the caller to log, so the caller's record stays and a later
      * sync tries again. Writing the empty local file the upload reads can throw an [IOException]; failing to remove
      * it afterwards is only logged, so it never replaces the outcome.
      */

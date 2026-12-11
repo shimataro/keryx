@@ -259,14 +259,22 @@ class NextcloudStorageTest {
     }
 
     @Test
-    fun uploadPreconditionFailedAndLockedAreConflicts() = runTest {
-        for (status in listOf(HttpStatusCode.PreconditionFailed, HttpStatusCode.Locked)) {
-            val (s, _, verify) = storage(credentials, { respond("", status) })
-            val r = s.upload(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(5)), expectedRev = "\"e1\"")
-            assertIs<Result.Err>(r)
-            assertIs<SyncConflictException>(r.exception, "status $status")
-            verify()
-        }
+    fun uploadPreconditionFailedIsAConflict() = runTest {
+        val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.PreconditionFailed) })
+        val r = s.upload(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(5)), expectedRev = "\"e1\"")
+        assertIs<Result.Err>(r)
+        assertIs<SyncConflictException>(r.exception)
+        verify()
+    }
+
+    /** A 423 wrote nothing: not "another device wrote first", so a storage error for the next sync to retry. */
+    @Test
+    fun uploadLockedIsAStorageErrorNotAConflict() = runTest {
+        val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.Locked) })
+        val r = s.upload(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(5)), expectedRev = "\"e1\"")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception, "a lock wrote nothing: not a conflict")
+        verify()
     }
 
     @Test
@@ -317,7 +325,7 @@ class NextcloudStorageTest {
     }
 
     @Test
-    fun createOntoALockedDestinationIsAConflictAndRemovesTheTempFile() = runTest {
+    fun createOntoALockedDestinationIsAStorageErrorAndRemovesTheTempFile() = runTest {
         val (s, history, verify) = storage(
             credentials,
             { respond("", HttpStatusCode.Created) },
@@ -327,23 +335,23 @@ class NextcloudStorageTest {
         )
         val r = s.create(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(7)))
         assertIs<Result.Err>(r)
-        assertIs<SyncConflictException>(r.exception)
+        assertIs<CloudStorageException>(r.exception, "a lock created nothing: not a conflict")
         assertEquals(listOf("MKCOL", "PUT", "MOVE", "DELETE"), history.map { it.method.value })
         verify()
     }
 
     @Test
-    fun createWhenTheFolderIsLockedIsAConflict() = runTest {
+    fun createWhenTheFolderIsLockedIsAStorageError() = runTest {
         val (s, history, verify) = storage(credentials, { respond("", HttpStatusCode.Locked) }) // MKCOL
         val r = s.create(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(7)))
         assertIs<Result.Err>(r)
-        assertIs<SyncConflictException>(r.exception)
+        assertIs<CloudStorageException>(r.exception, "a lock created nothing: not a conflict")
         assertEquals(listOf("MKCOL"), history.map { it.method.value })
         verify()
     }
 
     @Test
-    fun createWhenTheTempUploadIsLockedIsAConflictAndRemovesTheTempFile() = runTest {
+    fun createWhenTheTempUploadIsLockedIsAStorageErrorAndRemovesTheTempFile() = runTest {
         val (s, history, verify) = storage(
             credentials,
             { respond("", HttpStatusCode.Created) },
@@ -352,7 +360,7 @@ class NextcloudStorageTest {
         )
         val r = s.create(CLOUD_DB_GZ_PATH, uploadSourceOf(byteArrayOf(7)))
         assertIs<Result.Err>(r)
-        assertIs<SyncConflictException>(r.exception)
+        assertIs<CloudStorageException>(r.exception, "a lock created nothing: not a conflict")
         assertEquals(listOf("MKCOL", "PUT", "DELETE"), history.map { it.method.value })
         assertEquals("$base/Keryx/.upload-1.tmp", history[2].url.toString())
         verify()

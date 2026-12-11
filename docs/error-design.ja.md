@@ -149,8 +149,15 @@ sealed class KeryxException(message: String) : Exception(message) {
   - `FeedFetcher`: 304 / 301・308（恒久リダイレクト、URL 更新）/ 302・303・307（一時）/ 410 / 404 /
     4xx / タイムアウト（定数回リトライ）を判別。HTML ページなら `FeedDiscovery` で候補を探し
     `FeedDiscoveryException` を返す。最大 5 回のリダイレクトループガードあり。
-  - `DropboxStorage`: 401/403 → `CloudAuthException`、409（upload）→ `SyncConflictException`、
-    409 `path/not_found`（get_metadata）→ 存在しない、を判別。
+  - `DropboxStorage`: 401/403 → `CloudAuthException`、409 `path/conflict`（upload）→ `SyncConflictException`、
+    409 `path/not_found`（get_metadata）→ 存在しない、を判別。Dropbox はアップロードのエラーをすべて 409 で返すので、
+    競合とするのは `path/conflict` のタグ（そのパスにファイルがある、またはリビジョンを確かめる `strict_conflict` の
+    書き込みで別のリビジョンがあるかファイルがない）だけである。`path/insufficient_space` は
+    `CloudStorageFullException`（下記）、それ以外の 409（`path/too_many_write_operations`、`path/disallowed_name`、
+    `payload_too_large` など）は何も書いておらず、ただの `CloudStorageException` とする。
+  - `NextcloudStorage`: 412（古い `If-Match`、または `Overwrite: F` の `MOVE` の移動先がすでにある）→
+    `SyncConflictException`。423（Locked: 別の書き込みがファイルか `/Keryx` をロックしている）は何も書いておらず、ただの
+    `CloudStorageException` とする。同期は失敗し、次の同期がやり直す。書き込みなので、操作の中ではやり直さない。
   - **流量制限（全プロバイダー共通）**（`data/cloud/CloudStorage.kt`）: 429、`Retry-After` を伴う 503（OneDrive と
     Nextcloud の流量制限の返し方）、および `error.errors[].reason` が `userRateLimitExceeded` / `rateLimitExceeded` の
     Google Drive の 403——これを認証エラーとして扱うと、ユーザーに再接続を促してしまう——は、それ自体の失敗ではなく
@@ -177,9 +184,9 @@ sealed class KeryxException(message: String) : Exception(message) {
   - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
     文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
     して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
-    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返すが、容量不足を `SyncConflictException` にしては
-    ならない: 送信は `create` の conflict を「同じファイルがすでにある」と受け取るので、クラウドに届いていない変更を
-    コミットし、outbox から消してしまう。待っても空きは増えないので、操作の中ではやり直さない。
+    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返し、エラーのタグ（`path/conflict`）で区別する:
+    容量不足を `SyncConflictException` にしてはならない。そうすると、ポインタの書き込みはほかの端末に負けたと受け取り、
+    送信は無駄にファイルを検索することになる。待っても空きは増えないので、操作の中ではやり直さない。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
     メッセージ文字列ではない）から分類する。`CloudDataIncompatibleException` にするのは、クラウドが原因だと確かめられた
     場合に限る——ダウンロードしたファイルの破損、クラウドの行による制約違反（ローカル DB を原因から除外できたとき）や

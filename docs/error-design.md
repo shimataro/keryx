@@ -154,7 +154,8 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
 
 - **DataSource layer**: Converts Ktor / SQLite exceptions into `KeryxException` subclasses. Never leaks raw exceptions upward.
   - `FeedFetcher`: Distinguishes 304 / 301·308 (permanent redirect, URL update) / 302·303·307 (temporary) / 410 / 404 / 4xx / timeout (retried a fixed number of times). If the response is an HTML page, `FeedDiscovery` looks for candidates and returns `FeedDiscoveryException`. Maximum 5 redirect loop guard.
-  - `DropboxStorage`: 401/403 → `CloudAuthException`, 409 (upload) → `SyncConflictException`, 409 `path/not_found` (get_metadata) → does not exist.
+  - `DropboxStorage`: 401/403 → `CloudAuthException`, 409 `path/conflict` (upload) → `SyncConflictException`, 409 `path/not_found` (get_metadata) → does not exist. Dropbox answers every upload error with 409, so only the `path/conflict` tag (a file is at the path, or a revision-checked `strict_conflict` write finds another revision or none) is a conflict; `path/insufficient_space` is `CloudStorageFullException` (below), and every other 409 (`path/too_many_write_operations`, `path/disallowed_name`, `payload_too_large`, …) wrote nothing and is a plain `CloudStorageException`.
+  - `NextcloudStorage`: 412 (a stale `If-Match`, or a `MOVE` onto an occupied destination with `Overwrite: F`) → `SyncConflictException`. A 423 (Locked: another write holds a lock on the file or `/Keryx`) wrote nothing and is a plain `CloudStorageException`, so the sync fails and the next one tries again; as a write, it is not retried within the operation.
   - **Rate limits, every provider** (`data/cloud/CloudStorage.kt`): a 429, or a 503 that names a `Retry-After`
     (how OneDrive and Nextcloud throttle), and Google Drive's 403 whose `error.errors[].reason` is
     `userRateLimitExceeded` / `rateLimitExceeded` — which would otherwise read as an authentication failure and tell
@@ -182,10 +183,10 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
   - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
     message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
     as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
-    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, but a full account must
-    never become a `SyncConflictException`: a send takes a conflict on `create` to mean the same file is already
-    there, and would commit — and drop from the outbox — changes that never reached the cloud. It is not retried
-    within the operation, since waiting frees no space.
+    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, told apart by its error
+    tag (`path/conflict`): a full account must never become a `SyncConflictException`, which would tell a pointer
+    write it lost to another device and make a send look its file up for nothing. It is not retried within the
+    operation, since waiting frees no space.
   - `DatabaseMerger.merge` classifies a merge failure from SQLite's **error code** (`SQLiteException.resultCode`,
     not message text). It becomes `CloudDataIncompatibleException` only once the cloud is confirmed as the cause — a
     corrupt downloaded file, a constraint violation from the cloud rows (the local DB ruled out) or from migrating the

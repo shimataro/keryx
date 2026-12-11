@@ -41,9 +41,9 @@ open class CloudStorageException(message: String) : KeryxException(message)
 /**
  * The cloud storage has no room left for the write (Google Drive's 403 `storageQuotaExceeded`,
  * Dropbox's 409 `insufficient_space`, a 507 from OneDrive or Nextcloud). A storage error of its own
- * because its next step differs — free up space, not "try again later" or "reconnect" — and because
- * Dropbox reports it with the same status as a lost write guard, which a send must never mistake for
- * "the file is already there".
+ * because its next step differs — free up space, not "try again later" or "reconnect". Dropbox reports
+ * it with the same status as a lost write guard (`path/conflict`), so it is told apart by its error tag
+ * and never mistaken for a conflict.
  */
 class CloudStorageFullException(message: String) : CloudStorageException(message)
 

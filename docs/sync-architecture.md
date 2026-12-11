@@ -166,7 +166,7 @@ both are written with the provider's revision check (Dropbox: `rev`, a real serv
 `strict_conflict` so a write is refused, not turned into a new file, once the file has been deleted; Google
 Drive: `<id>:<version>`, compared client-side, so not atomic — see "Google Drive: an upload can overwrite another
 device's upload unnoticed" in [known-issues.md](known-issues.md); OneDrive: `eTag` via `If-Match`; Nextcloud:
-`ETag` via `If-Match`, 412/423 → conflict). No lock file is used. On Nextcloud these files live in the `/Keryx/`
+`ETag` via `If-Match`, 412 → conflict). No lock file is used. On Nextcloud these files live in the `/Keryx/`
 folder of the user's own files rather than an app folder.
 
 ### Listing (`CloudStorage.list`)
@@ -623,7 +623,7 @@ promise that nothing is deleted.
 
 - **Retirement marker.** An empty file `ks-<gen>-retired.json`, or `ks-<gen>-<new>-retired.json` when a reset replaced
   `<gen>` by `<new>` (written with `create`; one already there is fine — but only once `metadata` finds it after the
-  conflict, since Nextcloud also reports a lock as a conflict; otherwise the write counts as failed —, never deleted), marks generation `<gen>` as one
+  conflict, since a storage can answer a conflict having written nothing; otherwise the write counts as failed —, never deleted), marks generation `<gen>` as one
   the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
   generation places a marker of its own, dated by that reset: a generation made current again with its marker left in
   place (by an earlier build, a pointer rewritten by hand, or Google Drive's duplicate pointer) and then replaced
@@ -1791,19 +1791,20 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   successful `propstat`.
 - **Revisions.** The revision is the file's ETag, which Nextcloud compares byte for byte, quotes
   included. An `If-Match` that does not match (or names a file that is not there) answers 412 — with no expected
-  revision the `PUT` sends no `If-Match` at all and writes unconditionally — and a concurrent overwrite holding the
-  file's lock 423 — both are `SyncConflictException`. The written revision is read from the write's
+  revision the `PUT` sends no `If-Match` at all and writes unconditionally —, a `SyncConflictException`. A concurrent
+  write holding the file's lock answers 423, which wrote nothing: a plain storage error, not a conflict, so the sync
+  fails and the next one tries again. The written revision is read from the write's
   own `OC-ETag` / `ETag` header (`headerRevOrConflictOr` in `CloudStorage.kt`), never from a follow-up
   request.
 - **Create without overwriting.** Nextcloud does not apply `If-None-Match: *` atomically, so it cannot
   guard the first upload. `create` instead makes sure `/Keryx` exists (`MKCOL`; 405 means it already
   does), uploads to a temporary `/Keryx/.upload-<uuid>.tmp`, then `MOVE`s it onto the real name with
   `Overwrite: F` — an existing destination answers 412 (a conflict) instead of being overwritten, and
-  one another write holds locked answers 423 (likewise a conflict), and
   the window in which two devices can both believe they are creating the file shrinks from the whole
-  upload to the move itself. A 423 from the `MKCOL` or the temporary upload (another write holding a
-  lock on `/Keryx` or that path) is a conflict too, left to the sync's retry rather than reported as a
-  storage error. The temporary file is deleted again whenever the move does not happen. One
+  upload to the move itself. A 423 from any step — the `MKCOL`, the temporary upload or the move (another write
+  holding a lock on `/Keryx` or that path) — created nothing, so it is a storage error, never a conflict: taken as one,
+  it would read as "the file is already there". The sync fails, the notification center shows it like any other
+  storage error, and the next sync tries again. The temporary file is deleted again whenever the move does not happen. One
   whose delete also fails stays in `/Keryx`; its name never matches the sync file pattern, so the listing
   ignores it. It is not cleaned up later, which is accepted.
 - **Rename.** `MOVE` with `Overwrite: F` and a full-URL `Destination`: a missing source (404) counts as
