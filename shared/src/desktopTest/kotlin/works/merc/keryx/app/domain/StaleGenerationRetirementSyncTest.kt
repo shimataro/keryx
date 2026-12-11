@@ -789,7 +789,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     /**
      * A reset that loses its pointer write to another device's reset (forced: b resets from inside a's
      * reset, between a's base upload and its pointer write) marks the generation it created, which nothing
-     * will ever point at, and joins b's; the base goes 30 days after the marker by the server's clock.
+     * will ever point at, and joins b's; the base goes 30 days after the marker by the server's clock. b's pointer
+     * replaced g1, not a's lost generation, so a leaves that one after receiving from it, and goes on receiving from it
+     * until its files may go: the sync in which they may ends that, and the next deletes them.
      */
     @Test
     fun aResetLosingThePointerWriteMarksItsOwnGenerationAndJoinsTheWinners() = runTest {
@@ -827,6 +829,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertTrue(cloud.names().containsAll(lostFiles))
 
         now = markedAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
         a.syncOk()
         assertTrue(cloud.names().none { it in lostFiles }, "${cloud.names()}")
         assertTrue(transportsOf(cloud, gb).isNotEmpty())
@@ -1038,11 +1041,12 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
     /**
-     * The same, but b resets before a syncs again, so the pointer a finds is a reset's (no `"created"`): a leaves the
-     * generation it sent nothing into unmarked — it holds no files — with only the reset's marker in the cloud.
+     * The same, but b resets before a syncs again, so the pointer a finds is a reset's, whose `"replaced"` names b's
+     * generation, not a's: no reset retired a's, so a leaves it as for a created pointer — received from (nothing is
+     * there) and marked as lost, beside the reset's marker.
      */
     @Test
-    fun aGenerationNothingWasSentIntoIsNotMarkedWhenLeftForAResetsPointer() = runTest {
+    fun aGenerationNothingWasSentIntoIsMarkedWhenLeftForAResetsPointerThatReplacedAnother() = runTest {
         val (a, own, gReset) = firstDeviceInterruptedThenAnotherCreatesThePointer(
             SyncHookPoint.BEFORE_SEND_UPLOAD,
             afterCrash = { d -> d.db.sync_stateQueries.delete(SYNC_STATE_KS_ATTEMPT) },
@@ -1053,9 +1057,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         )
         val cloud = a.cloud as FakeCloudStorage
         assertTrue(transportsOf(cloud, own).isEmpty())
-        assertFalse(StaleCloudFiles.markerName(own) in markersIn(cloud), "${cloud.names()}")
-        assertEquals(1, markersIn(cloud).size, "only the reset's marker: ${markersIn(cloud)}")
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertTrue(StaleCloudFiles.markerName(own) in markersIn(cloud), "${cloud.names()}")
+        assertEquals(2, markersIn(cloud).size, "the reset's marker and a's: ${markersIn(cloud)}")
         assertEquals(gReset, a.generation())
     }
 

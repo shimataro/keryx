@@ -357,7 +357,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     `BEFORE_POINTER_REPLACE`, the upload failed), which the second reset, replacing that generation, confirms; a
     disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking nothing;
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
-    joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
+    joining the winner's (receiving from it first, since the winner's `"replaced"` names another generation, so its
+    files go one sync after the grace period), and a first device losing the pointer's creation marking its generation, each going after
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
     `ks_retire_lost` until a later sync places it — so does a conflict on the marker's `create` with no marker there,
     on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
@@ -369,7 +370,7 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
     finding another device's pointer marking its generation as it joins that one, while one that sent nothing is
     marked as lost all the same when that pointer was created where none was (a harmless marker of a generation
-    without files) and not marked when it is a reset's, and a generation a pointer named (replaced by another device's
+    without files), also when it is a reset's whose `"replaced"` names another generation, and a generation a pointer named (replaced by another device's
     reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
@@ -453,6 +454,19 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     create Drive carries out only after the lookup by that id (`DriveEmulator.delayCreate`, `landDelayedCreates`) settled
     by sending it again, the late request getting a 409 and no second pointer appearing; and a pointer created and then
     deleted, sent again, answered with a 409 and replaced.
+    A reset's or self-repair's pointer naming the generation it replaced (`ReplacedPointerSyncTest`): a reset whose
+    revision-checked write creates the pointer after it was removed meanwhile (`FakeCloudStorage.revisionCheckedUploadCreatesMissing`,
+    what OneDrive does not document refusing) while another device found none, created a generation and a third device
+    joined it and sent a change — all forced from the resetting device's `BEFORE_POINTER_REPLACE` — the device in that
+    generation receiving the change before leaving it and marking it, a device joining later getting it though its
+    sender never synced again; two resets at once, the later write overwriting the earlier one unnoticed
+    (`FakeCloudStorage.skipNextRevisionCheck`, Google Drive's non-atomic check; the earlier reset, a join and a change
+    forced from the same hook), the devices in the overwritten reset's generation receiving from it and marking it, the
+    change reaching a device joining later, and every device converging; a device in the generation the pointer names
+    as replaced joining without receiving, with only the reset's marker, and so is one reading an earlier build's reset
+    pointer with no `"replaced"`; a reset over an unreadable pointer writing `"replaced":null`, the other device
+    receiving from its own generation and marking it before rejoining; and a device that missed two resets receiving from
+    its generation past its missing bases and a deleted delta, marking it once more.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
@@ -501,7 +515,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   not implied), when a covered delta is old enough to collect, domination as a strict order that a vector alone cannot
   satisfy for listed clone copies, the base cache, the pointer's parsing (`SchemaVersionException` for a newer format,
   `CloudDataIncompatibleException` for anything unusable; `"created"` round-tripping, read as true only for the JSON
-  boolean `true` and as false when missing, unknown fields ignored), the recorded send's encoding, and
+  boolean `true` and as false when missing, unknown fields ignored; `"replaced"` round-tripping as a generation id or
+  `null`, left out when absent, and read as unknown for `null`, a number or a malformed id), the recorded send's encoding, and
   `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
   creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.
 - deferred reading-state syncs (`SyncRepositoryTest.kt`): `scheduleDeferredSync` waits the long window while `scheduleSync` uses the short one and returns to it after expiring, a structural change shortening a pending deferred window into one sync, `flushPendingSync` syncing only when changes are pending and waiting out a sync in flight, and waiting (up to its bound) for local writes still queued (`PendingLocalWrites`, counted by `SettingsRepositoryTest` / `SerialWriteQueueTest` through success, failure and a dropped write, and `HomeViewModelTest` for read/star writes), `flushOnLeavingForeground` skipping the app's own launch mark (`ExternalAppLaunchTest`), and the unsynced-changes flag surviving an error result, an exception and a cancellation and being re-armed by a change made mid-sync; `SyncSchedulerTest` for the default `scheduleDeferredSync` delegation; `ArticleRepositoryTest` for read/star writes that change nothing stamping and scheduling nothing; `RefreshCycleRunnerTest` for the startup cycle's post-refresh `scheduleSync`

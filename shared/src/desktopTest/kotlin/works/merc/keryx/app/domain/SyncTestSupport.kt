@@ -256,11 +256,30 @@ internal class FakeCloudStorage : CloudStorage {
         return CloudFileMeta(rev)
     }
 
+    /**
+     * When true, a revision-checked [upload] to a name with no file creates it instead of conflicting — what OneDrive
+     * might do, since it does not document refusing it ("OneDrive: a revision-checked upload to a removed file is
+     * undocumented" in `docs/known-issues.md`).
+     */
+    var revisionCheckedUploadCreatesMissing = false
+
+    /**
+     * When true, the next revision-checked [upload] writes without checking, then this goes back to false: Google
+     * Drive's check passed before another device's write landed, so this write overwrites it unnoticed ("Google Drive:
+     * an upload can overwrite another device's upload unnoticed" in `docs/known-issues.md`).
+     */
+    var skipNextRevisionCheck = false
+
     override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> {
         val data = File(sourcePath).readBytes()
         uploadCount++
         uploadQueue.removeFirstOrNull()?.let { return it }
         val current = files[base(path)]
+        if (expectedRev != null && skipNextRevisionCheck) {
+            skipNextRevisionCheck = false
+            return Result.Ok(store(path, data))
+        }
+        if (expectedRev != null && current == null && revisionCheckedUploadCreatesMissing) return Result.Ok(store(path, data))
         if (expectedRev != null && current?.rev != expectedRev) return Result.Err(SyncConflictException())
         return Result.Ok(store(path, data))
     }

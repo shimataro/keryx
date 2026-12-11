@@ -180,6 +180,36 @@ class TransportCoverageTest {
         }
     }
 
+    /**
+     * `"replaced"` — the generation a reset's or self-repair's write replaced — round-trips as a generation id or JSON
+     * `null`, and is left out when absent (an earlier build's pointer, or one created where none was). Read back, a
+     * missing field is [SyncPointer.Replaced.Absent], a generation id [SyncPointer.Replaced.Generation], and `null`,
+     * a number or a malformed id [SyncPointer.Replaced.Unknown].
+     */
+    @Test
+    fun thePointerCarriesTheGenerationItReplaced() {
+        val other = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        val named = SyncPointer.Replaced.Generation(other)
+        assertTrue(""""replaced":"$other"""" in SyncPointer.encode(gen, replaced = named))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = named)), SyncPointer.parse(SyncPointer.encode(gen, replaced = named)))
+        assertTrue(""""replaced":null""" in SyncPointer.encode(gen, replaced = SyncPointer.Replaced.Unknown))
+        assertEquals(
+            Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Unknown)),
+            SyncPointer.parse(SyncPointer.encode(gen, replaced = SyncPointer.Replaced.Unknown)),
+        )
+        assertFalse("replaced" in SyncPointer.encode(gen))
+        assertFalse("replaced" in SyncPointer.encode(gen, created = true))
+
+        fun read(field: String?) = SyncPointer.parse(
+            if (field == null) """{"format":3,"generation":"$gen"}""" else """{"format":3,"generation":"$gen","replaced":$field}""",
+        )
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = named)), read("\"$other\""))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Absent)), read(null))
+        for (unknown in listOf("null", "3", "\"NOT-A-UUID\"", "true", "{}")) {
+            assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Unknown)), read(unknown), unknown)
+        }
+    }
+
     @Test
     fun aSendAttemptRoundTripsAndRejectsMalformedRecords() {
         val name = delta(a, 7)

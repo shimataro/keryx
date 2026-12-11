@@ -649,7 +649,11 @@ the content, so two files with one name are the same file.
 
 - **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
   losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
-  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+  with its full state, so nothing is lost. Another device may already have joined the losing reset's generation and
+  sent into it: the winning pointer names in `"replaced"` the generation its writer replaced, not the overwritten one,
+  so every device in the overwritten reset's generation receives from it before leaving and marks it ("Cloud File
+  Structure" in [sync-architecture.md](sync-architecture.md)), and a change sent there reaches the winning generation
+  even when the device that sent it never syncs again. Two first devices creating the pointer at once resolve the same way.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
@@ -709,10 +713,11 @@ With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive 
 
 **Status**: not fixed — external (Microsoft Graph) documentation gap. Under RFC 9110 OneDrive does not create the
 file. A 412 is taken as a conflict; a 404 or another error fails that sync for now, and the next sync reads the
-pointer again and finds it gone. Either way nothing is lost. Should Microsoft create the file against the RFC, the
-pointer written is one without `"created":true` — the hole `strict_conflict` closes on Dropbox: a device that started
-a generation of its own meanwhile can leave it without receiving from it ("Never pointed at again" in
-[sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is the stub.
+pointer again and finds it gone. Either way nothing is lost. Should Microsoft create the file against the RFC, nothing
+is lost either: the pointer written names in `"replaced"` the generation its writer replaced, so a device that started a
+generation of its own meanwhile receives from it before leaving it ("Cloud File Structure" and "Never pointed at again"
+in [sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is
+the stub. The entry stays because the behavior is still undocumented.
 
 ### Symptom
 
@@ -1721,7 +1726,8 @@ Updating that device.
 
 **Triage**: `Expires over time`
 
-**Status**: open only for devices running a build older than the pointer's `"created"` field; it closes once every
+**Status**: open only for devices running a build older than the pointer's `"created"` field (for a reset's or
+self-repair's pointer, its `"replaced"` field); it closes once every
 device syncing to the folder is updated, and such a build cannot be changed after the fact.
 
 ### Symptom
@@ -1732,7 +1738,8 @@ it is in and creates a pointer carrying `"created":true` ("Cloud File Structure"
 generation — one a reset made, which the replacing device missed while offline — receives from its own generation
 before rejoining the new one, so a change only a device that has since stopped syncing sent there reaches the new
 generation. A device running an earlier build ignores the field (as it ignores every unknown field) and rejoins without
-receiving. If it is the only device left in that generation, such a change stays only in that generation's files, which
+receiving; it ignores a reset's or self-repair's `"replaced"` the same way, so it also rejoins without receiving when
+that names a generation other than its own. If it is the only device left in that generation, such a change stays only in that generation's files, which
 are deleted 30 days after the generation is marked.
 
 ### Why it is not closed

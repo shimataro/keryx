@@ -210,9 +210,28 @@ internal class DeltaSync(
         data object Absent : Pointer
         /**
          * The pointer at [rev] names [generation]; [created] when it carries `"created":true` — written where no
-         * pointer was in place, not over another one by a reset or self-repair ([SyncPointer]).
+         * pointer was in place, not over another one by a reset or self-repair ([SyncPointer]) — and [replaced], what
+         * its `"replaced"` says of the generation a reset's or self-repair's write replaced.
          */
-        data class Present(val generation: String, val rev: String, val created: Boolean = false) : Pointer
+        data class Present(
+            val generation: String,
+            val rev: String,
+            val created: Boolean = false,
+            val replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
+        ) : Pointer {
+            /**
+             * Whether a device leaving [own], a generation of its own, for this pointer receives from [own] first: the
+             * pointer was [created] where none was in place, or it replaced a generation other than [own] — or one
+             * its writer could not tell. A write that created a pointer removed meanwhile, or (Google Drive) overwrote
+             * another device's, replaced a generation its writer never saw, so only a pointer whose `"replaced"` names
+             * [own] — or an earlier build's reset with no such field — retired [own] by a reset.
+             */
+            fun leavesAfterReceiving(own: String): Boolean = created || when (replaced) {
+                SyncPointer.Replaced.Absent -> false
+                is SyncPointer.Replaced.Generation -> replaced.generation != own
+                SyncPointer.Replaced.Unknown -> true
+            }
+        }
     }
 
     /**
@@ -345,8 +364,11 @@ internal class DeltaSync(
      * was in, which need not be this one (a device that missed a reset while offline). So this device leaves its own
      * the same way — received from, recorded as lost and marked — before joining the pointer's, and a change only a
      * device that has since stopped syncing sent into it still reaches the new generation. A reset's or
-     * self-repair's pointer carries no such field, and the generation it replaced is left without a receive, as a
-     * reset discards the cloud data.
+     * self-repair's pointer names the generation it replaced in `"replaced"` ([SyncPointer]): only a device whose own
+     * generation is that one leaves it without a receive, as a reset discards the cloud data. Any other — the write
+     * created a pointer removed meanwhile, or overwrote another device's write unnoticed (Google Drive), or could not
+     * tell what it replaced (`null`) — leaves its own as for a created pointer ([Pointer.Present.leavesAfterReceiving]).
+     * An earlier build's reset pointer carries no `"replaced"`, and is read as replacing this device's generation.
      */
     private suspend fun syncAttempt(
         cloud: CloudStorage,
@@ -423,12 +445,13 @@ internal class DeltaSync(
                     // Another device reset the cloud data, or found no pointer and created one: rejoining means its
                     // bases and a full send.
                     if (!bulkTransferAllowed()) return deferred("rejoining a new generation")
-                    if (own != null && pointer.created) {
+                    if (own != null && pointer.leavesAfterReceiving(own)) {
                         // No reset retired this device's generation: another device found no pointer and replaced
-                        // the generation it was in. Leave this one as that device left its own ("Never pointed at
-                        // again"): what the other devices sent into it is received first, so the full send below
-                        // carries it, and it is recorded as lost and marked before the join.
-                        Log.warn(TAG, "Sync: a created pointer names another generation; leaving $own after receiving from it")
+                        // the generation it was in, or a reset's write replaced a generation other than this one
+                        // (or one it could not tell). Leave this one as a device with no pointer leaves its own
+                        // ("Never pointed at again"): what the other devices sent into it is received first, so the
+                        // full send below carries it, and it is recorded as lost and marked before the join.
+                        Log.warn(TAG, "Sync: the pointer names another generation and did not replace $own by a reset; leaving it after receiving from it")
                         val seen = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
                             ?: return deferred("downloading a base")
                         leaving = own to seen
@@ -496,7 +519,8 @@ internal class DeltaSync(
 
     /**
      * Before this device leaves its own generation, which no pointer names any more and no reset retired ([syncAttempt]
-     * — no pointer at all, or a created one naming another generation): receives what the
+     * — no pointer at all, a created one naming another generation, or a reset's or self-repair's whose `"replaced"`
+     * does not name this device's generation): receives what the
      * other devices sent into it, as an ordinary receive (not a joining one). A device that has stopped syncing may hold
      * its changes nowhere else, and the generation's files go once its marker is 30 days old; merged here, they reach
      * the new generation in its base, which is this device's full state. The merge is idempotent, and a gap — a delta
@@ -718,7 +742,8 @@ internal class DeltaSync(
      * [generation] hold stays there for the grace period, as after a reset.
      *
      * Returns the attempt's result, or `null` when another device replaced the pointer first (the next attempt
-     * reads its generation and joins it as usual).
+     * reads its generation and joins it as usual). Like a reset's, the pointer written names [generation] in
+     * `"replaced"` ([SyncPointer]), so only the devices in [generation] leave it without a receive.
      */
     private suspend fun repairRetiredGeneration(
         cloud: CloudStorage,
@@ -756,11 +781,12 @@ internal class DeltaSync(
      * `null`: every way this device's generation becomes the pointer's — creating the pointer, reading it, a reset's
      * or self-repair's successful write — records the revision, and joining a new generation clears it (true of every
      * build since delta sync, v0.30.0). A generation once named keeps its revision and is never marked here: a reset
-     * that replaced it places its own marker. A pointer write that landed with its response lost leaves the revision
-     * unknown; should another device's reset then replace that generation, this marks a generation that is retired
-     * anyway: an extra marker, which can postpone its deletion, when that reset marked it too, or its only one, which
-     * lets it go after the grace period like any retired generation's, when that reset could not. A generation already
-     * recorded as lost is not marked twice.
+     * that replaced it places its own marker — and the pointer that replaced it names it in `"replaced"`, since a
+     * pointer that does not has [syncAttempt] leave the generation after receiving from it instead. A pointer write
+     * that landed with its response lost leaves the revision unknown; should another device's reset then replace that
+     * generation, this marks a generation that is retired anyway: an extra marker, which can postpone its deletion,
+     * when that reset marked it too, or its only one, which lets it go after the grace period like any retired
+     * generation's, when that reset could not. A generation already recorded as lost is not marked twice.
      */
     private suspend fun retireOwnGenerationIfNeverPointedAt(cloud: CloudStorage) {
         val own = ownGeneration() ?: return
@@ -791,7 +817,9 @@ internal class DeltaSync(
      * before is marked retired ([StaleGenerationCollector]) — recorded first, so a marker the reset did
      * not place is placed by a later sync — and an unusable pre-delta `keryx.db.gz` is archived and
      * replaced by the stub ([LegacyCloudFile.replaceOnReset]), so the legacy watch stops failing every
-     * sync on it.
+     * sync on it. A pointer replaced carries the generation it named in `"replaced"` — JSON `null` when that could not
+     * be told ([replacedGeneration]) — so only the devices in that generation leave it without a receive ([SyncPointer]);
+     * a pointer created where none was carries no such field.
      */
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
@@ -827,8 +855,10 @@ internal class DeltaSync(
      * Replaces the generation the pointer names by a new one — what a reset does, and what a sync does to a pointer
      * naming a retired generation ([repairRetiredGeneration]): join a new generation, upload this device's full
      * state as its base, then write the pointer checked against [expectedRev] — the revision the caller read before
-     * the join, which clears `ks_pointer_rev` — creating it when [expectedRev] is `null`. [replaced], the
-     * generation being replaced when it is known, is recorded first (`ks_retire_pending`) and marked once the write
+     * the join, which clears `ks_pointer_rev` — creating it when [expectedRev] is `null`. A replacing write (an
+     * [expectedRev]) names [replaced] in the pointer's `"replaced"`, or JSON `null` when it is not known
+     * ([SyncPointer]); a creation carries no such field. [replaced], the
+     * generation being replaced when it is known, is also recorded first (`ks_retire_pending`) and marked once the write
      * wins ([StaleGenerationCollector]). Losing the write forgets that record and marks the new generation as lost
      * ([StaleGenerationCollector.markLostGeneration]). Any other failure is returned as is; a recorded retirement
      * is then settled by the next sync's step 1.
@@ -840,7 +870,12 @@ internal class DeltaSync(
         setPhase(SyncPhase.UPLOADING)
         if (replaced != null) stale.recordRetirePending(old = replaced, new = generation)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_REPLACE, SYNC_POINTER_PATH)
-        val written = writePointer(cloud, generation, expectedRev = expectedRev, createOnly = expectedRev == null)
+        val written = if (expectedRev == null) {
+            writePointer(cloud, generation, expectedRev = null, createOnly = true)
+        } else {
+            val named = replaced?.let { SyncPointer.Replaced.Generation(it) } ?: SyncPointer.Replaced.Unknown
+            writePointer(cloud, generation, expectedRev = expectedRev, createOnly = false, replaced = named)
+        }
         return when (written) {
             is Result.Ok -> {
                 recordPointerRev(written.value)
@@ -1045,7 +1080,7 @@ internal class DeltaSync(
                 return Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: too large"))
             }
             val parsed = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
-            return Result.Ok(Pointer.Present(parsed.generation, downloaded.rev, parsed.created))
+            return Result.Ok(Pointer.Present(parsed.generation, downloaded.rev, parsed.created, parsed.replaced))
         } finally {
             FileIO.delete(path)
         }
@@ -1056,7 +1091,8 @@ internal class DeltaSync(
      * device's own when [rev] is the one it last read or wrote, otherwise read from the pointer itself.
      * `null` when it cannot be told — the pointer unreadable (a broken pointer is what a reset repairs),
      * or changed since [rev] (the reset's revision-checked write then fails anyway) — and the reset
-     * then retires nothing: the old generation only stays in the cloud.
+     * then retires nothing: the old generation only stays in the cloud, and the pointer it writes carries
+     * `"replaced":null`, so every device receives from its own generation before leaving it ([SyncPointer]).
      */
     private suspend fun replacedGeneration(cloud: CloudStorage, rev: String): String? {
         val own = ownGeneration()
@@ -1087,7 +1123,11 @@ internal class DeltaSync(
      * Writes the pointer for [generation]: created when [createOnly], else replaced checked against [expectedRev].
      * [created] marks a pointer created where none was in place ([createPointer]); a reset's or self-repair's
      * ([replaceGeneration]) never carries it, even when a reset's write creates the file (a self-repair always
-     * replaces a pointer it read, so it never creates one).
+     * replaces a pointer it read, so it never creates one). [replaced] is what a replacing write
+     * ([replaceGeneration]) names as the generation it replaced ([SyncPointer]); a creation never carries it. A
+     * revision-checked write that creates the file anyway (a pointer removed meanwhile, on a storage that does not
+     * refuse it) or overwrites another device's write unnoticed (Google Drive) therefore still names the generation
+     * its writer replaced, and a device in any other generation receives from its own before leaving it.
      *
      * A creation is made under a reservation ([CloudStorage.reserveCreate]) recorded first in `ks_pointer_pending`, so
      * that should it reach the cloud with its response lost, the next [readPointer] still finds the pointer by it when
@@ -1105,8 +1145,10 @@ internal class DeltaSync(
         expectedRev: String?,
         createOnly: Boolean,
         created: Boolean = false,
+        replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
     ): Result<String> {
-        val written = withPointerFile(generation, created) { path ->
+        require(!createOnly || replaced == SyncPointer.Replaced.Absent) { "A pointer creation names no replaced generation" }
+        val written = withPointerFile(generation, created, replaced) { path ->
             if (createOnly) createPointerFile(cloud, path, created) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
         }
         return when (written) {
@@ -1116,10 +1158,15 @@ internal class DeltaSync(
     }
 
     /** Runs [write] with a local file holding the pointer for [generation] ([SyncPointer.encode]), deleted afterwards. */
-    private inline fun <T> withPointerFile(generation: String, created: Boolean, write: (path: String) -> T): T {
+    private inline fun <T> withPointerFile(
+        generation: String,
+        created: Boolean,
+        replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
+        write: (path: String) -> T,
+    ): T {
         val path = FileIO.join(tempDir, "ks-pointer-out.json")
         try {
-            FileIO.writeText(path, SyncPointer.encode(generation, created))
+            FileIO.writeText(path, SyncPointer.encode(generation, created, replaced))
             return write(path)
         } finally {
             FileIO.delete(path)
