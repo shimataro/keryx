@@ -105,9 +105,11 @@ change it has not yet sent, every device holds and shows the same subscriptions,
 settings (device-local settings, fetch errors and the search index excepted); a device that has not synced yet, an
 offline one say, catches up when it does. Where keeping data and saving cloud storage, transfers or time cannot all
 be had, sync keeps the data: old sync data can stay in the cloud storage longer, and devices can take longer to match,
-but they always match in the end. One known exception: a change a device sends into sync data the other devices
-have already moved on from, and that reaches it only once that old data may be deleted (the device having been
-offline all that time and never syncing again), is not carried over — see
+but they always match in the end. Two known exceptions, in which a change sent into sync data the other devices have
+already moved on from is not carried over: when it reaches that old data, or the cloud storage first shows it there,
+only once that data may be deleted, and the device that sent it never syncs again; and when a newer version of the
+app sent it there in time, but every device still receiving from that old data is an older version that cannot take
+it in, and another device deletes the data before they are updated — see
 [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over).
 
 Details are in [sync-architecture.md](sync-architecture.md).
