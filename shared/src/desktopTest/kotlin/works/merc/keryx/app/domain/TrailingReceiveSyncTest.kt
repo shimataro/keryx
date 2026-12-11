@@ -842,6 +842,12 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val seen = trailing(a).getValue(g1)
         assertTrue(first in seen && last in seen, "$seen")
         assertFalse(newerName.fileName in seen, "the newer file stays unseen: $seen")
+        // c was never in g1, so it receives only the current generation: checked before b syncs, which would send what
+        // its own trailing receive gets from g1, this shows that a sent its own change and what it received.
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("faNew"), "a's own change was sent")
+        assertTrue(c.db.hasFeed("fFirst") && c.db.hasFeed("fLast"), "and what a's trailing receive merged with it")
         // b left g1 too, so its own trailing receive meets the newer file as well.
         b.repo.sync()
         assertTrue(b.db.hasFeed("faNew"), "a's own change was sent")
