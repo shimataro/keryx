@@ -2199,7 +2199,10 @@ internal class DeltaSync(
             val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download(cloudPathOf(name.fileName), part)
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
-                val gone = cloud.metadata(cloudPathOf(name.fileName)).let { it is Result.Ok && it.value == null }
+                // Asked the way the download was made: a name lookup can miss a listed file (Google Drive's lag), which
+                // must not make a failed download look like a file gone.
+                val lookup = if (entry != null) cloud.metadataListed(entry) else cloud.metadata(cloudPathOf(name.fileName))
+                val gone = lookup.let { it is Result.Ok && it.value == null }
                 if (gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone

@@ -272,6 +272,35 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * The trailing receive's download of a listed delta fails while a lookup by name misses it (Google Drive's lag), though
+     * the file is still there by its listing entry: the fetch is a failure, not a file gone, so the delta is not recorded
+     * as seen; once downloads recover, the next sync merges it.
+     */
+    @Test
+    fun aFailedDownloadWhoseNameLookupMissesAListedFileIsNotTakenAsGone() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+        cloud.downloadHook = { name -> if (name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        cloud.metadataHook = { path -> if (path.removePrefix("/") == late) cloud.queueMetadata(Result.Ok(null)) }
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertFalse(late in trailing(a).getValue(g1), "a failed download is not a file gone: ${trailing(a)}")
+
+        cloud.downloadHook = null
+        cloud.metadataHook = null
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"), "merged once downloads recover")
+        assertTrue(late in trailing(a).getValue(g1))
+    }
+
+    /**
      * The left generation holds two valid deltas of b's and an unusable one whose name sorts last, and b never syncs
      * again. The trailing receive merges the two valid ones and records all three as seen, the unusable one merged not
      * at all; the sync succeeds, no reset is offered, and b's changes reach a device joining a's new generation.
