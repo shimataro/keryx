@@ -388,7 +388,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     generation marked only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
     lookups, another device's change forced inside the first leaving's `BEFORE_RETIRED_MARKER`), its change kept by the
     repair's receive; a repair over unusable data, or whose receive's download fails, replacing the generation all the
-    same with no reset offered, what it did not receive arriving through receiving afterwards; a receive stopped before
+    same with no reset offered, what it did not receive arriving through receiving afterwards; a repair over a delta of
+    a newer transport schema failing the sync with `SchemaVersionException` instead, nothing written and the device
+    still in the generation; a receive stopped before
     a base download when the network turns metered after the repair's own gate (`FakeCloudStorage.listHook`), with
     nothing written and the pointer and the device's generation unchanged; two devices repairing at once (one's whole sync forced inside the
     other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending

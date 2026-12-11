@@ -17,6 +17,7 @@ import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
@@ -636,6 +637,43 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         val c = device("c", cloud)
         c.syncOk()
         assertTrue(c.db.hasFeed("fAfter"), "${feedIds(c)}")
+    }
+
+    /**
+     * g1 holds a delta of a newer transport schema when it is marked: the repair's receive stops on it, and unlike
+     * unusable data or a failed download it fails the sync with [SchemaVersionException] — the "update the app" case —
+     * rather than repairing past a file this build could never merge. Nothing is written to the cloud, a stays in g1, no
+     * reset is offered, and nothing is recorded for receiving afterwards.
+     */
+    @Test
+    fun aRepairOverANewerTransportFileAsksForAnUpdate() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val (newer, newerBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, ids(), 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        cloud.put(newer.fileName, newerBytes)
+        cloud.plantMarker(g1)
+
+        now += 60_000
+        val writtenBefore = cloud.written.size
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "$result")
+        assertIs<SchemaVersionException>(result.exception)
+        assertEquals(g1, generationOf(cloud), "the pointer is untouched")
+        assertEquals(g1, a.generation())
+        assertEquals(writtenBefore, cloud.written.size, "nothing written: ${cloud.written.drop(writtenBefore)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertTrue(trailing(a).isEmpty(), "${trailing(a)}")
+        assertFalse(offeredAReset(a))
     }
 
     /**

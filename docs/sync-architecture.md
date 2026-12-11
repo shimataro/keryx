@@ -817,7 +817,10 @@ promise that nothing is deleted.
   a full send, so data only another device held comes back. A failure of that receive does not stop the repair:
   unusable data, a failed download, even a failed listing leave the generation all the same with what earlier receives
   settled recorded as seen, and receiving afterwards takes up the rest — a repair waiting on a generation whose files
-  may be partly gone or broken could otherwise never finish. The pointer writes `"replaced":null`, so every device in
+  may be partly gone or broken could otherwise never finish. A file of a newer transport schema is the exception
+  (`SchemaVersionException`): it is not broken but needs a newer build, which receiving afterwards could not merge
+  either, so the sync fails with it and asks the user to update the app ("Validating Cloud Files"), changing nothing
+  in the cloud; the repair runs once the app is updated. The pointer writes `"replaced":null`, so every device in
   the replaced generation — or in one the repair's write overwrote unnoticed — receives from its own before leaving it
   too ("Leaving for a pointer that did not replace this generation" above). This also covers a sound generation marked
   only because the pointer looked absent twice within one sync (the name lookup and the revision lookup both missing

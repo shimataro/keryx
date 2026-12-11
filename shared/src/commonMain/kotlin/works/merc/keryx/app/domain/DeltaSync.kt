@@ -555,7 +555,10 @@ internal class DeltaSync(
      *
      * With [tolerateFailure] (a self-repair, [repairRetiredGeneration]) any failure of the receive — its listing's
      * included — is taken as unusable data is: the generation is left all the same with what earlier receives settled
-     * returned as seen (nothing, when the listing failed), and the trailing receive takes up the rest.
+     * returned as seen (nothing, when the listing failed), and the trailing receive takes up the rest. A
+     * [SchemaVersionException] (a file of a newer transport schema) is still returned: that file is not unusable but
+     * needs a newer build, which the sync failing with it asks the user for, and a repair going on would leave it to a
+     * trailing receive that could never merge it either.
      */
     private suspend fun receiveBeforeLeaving(
         cloud: CloudStorage,
@@ -581,7 +584,7 @@ internal class DeltaSync(
                 is Result.Err -> {
                     if (result.exception is CloudDataIncompatibleException) {
                         Log.warn(TAG, "Sync: generation $generation holds unusable cloud data; leaving the rest of its receive to the trailing receive: ${result.exception.message}")
-                    } else if (tolerateFailure) {
+                    } else if (tolerateFailure && result.exception !is SchemaVersionException) {
                         Log.warn(TAG, "Sync: receiving from generation $generation failed; leaving the rest of its receive to the trailing receive: ${result.exception.message}")
                     } else {
                         return result
