@@ -101,6 +101,18 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   it having written nothing (a lock, a refused write), so whatever counts a file as there on such an answer confirms it
   with a lookup by name first ("Sending", step 3; a retirement marker in "Stale Generations and Archives"), or, like a
   fold's base, deletes nothing on its account before such a lookup ("Bases and Garbage Collection").
+- **When guarantees and costs pull apart, no data lost comes first.** Where a design choice cannot have everything,
+  it is decided in this order: (1) no data is lost; (2) every device ends with the same data — later, if need be, but
+  certainly once whatever held it up is gone; (3) everything else — cloud storage used, transfers and requests, speed,
+  how soon devices converge or old files go, and the simplicity of the code. The second gives way to the first only in
+  time, never for good: keeping data by leaving a sync unable ever to move on solves nothing. Not a loss in this
+  sense: a value superseded by its field group's own rule or a fold rule, or removed by a logical deletion (see "No
+  data is lost by a sync"), and data the user asked to discard after a confirmation — a reset of the cloud sync data.
+  When in doubt, the choice that cannot lose anything wins; only between choices that both lose nothing do (2) and
+  (3) decide. Choices made this way: an old generation or archive whose age cannot be told is kept rather than deleted
+  ("Stale Generations and Archives"); a device receives from its generation before leaving it, at the cost of a
+  download ("Never pointed at again"); a self-repair whose receive fails goes on with what it merged and receives the
+  rest afterwards, rather than stopping or discarding it ("Self-repair").
 - **The transport files are SQLite** (gzip-compressed), in a dedicated *transport schema* — the synced tables and
   columns only, with no UNIQUE or foreign-key constraints, plus a few metadata tables. The merge attaches them with
   `ATTACH DATABASE`, as before.

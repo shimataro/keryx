@@ -103,7 +103,9 @@ precedence over its `summary`, and internal bookkeeping values (for example, a r
 its latest fetch and update times), nothing is dropped. Once every device has synced the same changes and none holds a
 change it has not yet sent, every device holds and shows the same subscriptions, folders, tags, read/star state and
 settings (device-local settings, fetch errors and the search index excepted); a device that has not synced yet, an
-offline one say, catches up when it does.
+offline one say, catches up when it does. Where keeping data and saving cloud storage, transfers or time cannot all
+be had, sync keeps the data: old sync data can stay in the cloud storage longer, and devices can take longer to match,
+but they always match in the end.
 
 Details are in [sync-architecture.md](sync-architecture.md).
 

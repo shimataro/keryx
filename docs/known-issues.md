@@ -31,7 +31,7 @@ Status says what it can lose instead.
 | `Not fixable (external)` | Caused by an OS, framework or external API: the real fix is upstream, and nothing on this side is planned to close it — a way around the component, where one exists, has been judged not worth its cost |
 | `Re-check on each update` | Its workaround or mitigation is still needed only as long as the OS or library defect is there; re-check on each update |
 | `Expires over time` | Goes away by itself — once older builds stop syncing, or when a planned release removes the mechanism |
-| `Accepted as spec` | Can be treated as specified behavior |
+| `Accepted as spec` | Can be treated as specified behavior. Never on an entry that can lose data: where keeping data costs something else, keeping it wins ("When guarantees and costs pull apart, no data lost comes first" in [sync-architecture.md](sync-architecture.md)) |
 | `Non-shipping build only` | Affects only a build that is not released, or CI; no user sees it |
 
 ## macOS: clicking a notification banner does not restore a tray-hidden window
