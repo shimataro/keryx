@@ -1285,6 +1285,9 @@ class SyncRepositoryTest {
             cloud.files[name] = cloud.files.getValue(name).let { FakeCloudStorage.StoredFile(it.bytes, it.rev, Long.MAX_VALUE, it.modifiedAt) }
         }
         val vanished = hidden.first()
+        // The feed the hidden delta carries, which only the cached base brings to b.
+        val vanishedFeeds = SyncFiles.query(checkNotNull(cloud.bytesOf(vanished)), "SELECT id FROM feeds").map { checkNotNull(it.single()) }
+        assertTrue(vanishedFeeds.isNotEmpty(), "the hidden delta carries a feed")
         val downloaded = transportDownloads(cloud)
         b.syncOk()
         val needed = basesOf(cloud).single().fileName
@@ -1302,6 +1305,7 @@ class SyncRepositoryTest {
         cloud.files.remove(corrupt.fileName)
         b.syncOk()
 
+        assertTrue(vanishedFeeds.all { b.db.hasFeed(it) }, "the retry merged the base, bringing the hidden delta's $vanishedFeeds")
         assertEquals(1, downloaded.count { it == needed }, "the base is downloaded once, not again after the failure: $downloaded")
         assertEquals(emptyList(), b.cachedNames(), "merged, it is dropped")
     }
