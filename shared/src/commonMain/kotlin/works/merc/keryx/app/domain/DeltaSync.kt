@@ -42,7 +42,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
-import works.merc.keryx.app.core.looksLikeSqliteFile
+import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -111,6 +111,9 @@ internal enum class SyncHookPoint {
 
     /** The stub is in place; recording its revision is next. */
     AFTER_STUB_UPLOAD,
+
+    /** The named downloaded file (a delta or base) was unpacked; checking its header and hash is next. */
+    AFTER_UNPACK,
 }
 
 /**
@@ -1994,7 +1997,7 @@ internal class DeltaSync(
      * The cached download of [name], unpacked into [plain] and validated, or `null` (the copy removed)
      * when there is none or it fails any check.
      */
-    private fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched.Valid? {
+    private suspend fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched.Valid? {
         val cached = cachedPath(name)
         if (!FileIO.exists(cached)) return null
         setPhase(SyncPhase.MERGING)
@@ -2022,21 +2025,22 @@ internal class DeltaSync(
     }
 
     /**
-     * Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. Only a
-     * [GzipFormatException] — the file itself at fault — is such a failure; anything else, such as
-     * [plain] not being writable, is a local failure and is thrown.
+     * Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. Only the
+     * file's own content is such a failure — a [GzipFormatException], a header that is not SQLite's, a
+     * hash that does not match; anything else — [plain] not being writable, or reading it back for the
+     * header or the hash failing — is a local failure and is thrown.
      */
-    private fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
+    private suspend fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
         try {
             Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
         } catch (e: GzipFormatException) {
             return "not a valid gzip file (${e.message})"
         }
-        return when {
-            !looksLikeSqliteFile(plain) -> "not a SQLite file"
-            ContentDigest.sha256File(plain)?.lowercase()?.startsWith(name.hash12) != true -> "hash mismatch"
-            else -> ""
-        }
+        testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName)
+        if (!hasSqliteHeader(plain)) return "not a SQLite file"
+        // Null only when the file cannot be read: a local failure, not a mismatch.
+        val digest = ContentDigest.sha256File(plain) ?: throw IllegalStateException("Could not read the unpacked file")
+        return if (digest.lowercase().startsWith(name.hash12)) "" else "hash mismatch"
     }
 
     private suspend fun downloadAndValidateUnchecked(
@@ -2074,9 +2078,9 @@ internal class DeltaSync(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // A local failure (unpacking into [plain] failed — a full disk, say) is not the cloud file's fault: a
-                // transient failure, as a local write failure during the download itself is. The download is a valid
-                // gzip file, so it stays cached for the next sync.
+                // A local failure (unpacking into [plain], or reading it back, failed — a full disk, say) is not the
+                // cloud file's fault: a transient failure, as a local write failure during the download itself is. The
+                // download is a valid gzip file, so it stays cached for the next sync.
                 Log.error(TAG, "Sync: unpacking $name failed locally: ${e.message}")
                 return Fetched.Failed(Result.Err(CloudStorageException("Unpacking a downloaded file failed: ${e.message}")))
             }

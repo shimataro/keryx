@@ -725,7 +725,7 @@ class SyncSimulationTest {
             else -> null
         }
         // One raw draw reduced by the hook count, so adding a hook point never changes how far the stream advances.
-        val crashAt = if (r.nextInt(4) == 0) SyncHookPoint.entries[Math.floorMod(r.nextInt(), SyncHookPoint.entries.size)] else null
+        val crashAt = if (r.nextInt(4) == 0) CRASH_POINTS[Math.floorMod(r.nextInt(), CRASH_POINTS.size)] else null
         val other = devices.filter { it !== device }[r.nextInt(devices.size - 1)]
         val interleaveAt = if (r.nextInt(6) == 0) listOf(SyncHookPoint.BEFORE_BASE_UPLOAD, SyncHookPoint.BEFORE_GC_DELETE)[r.nextInt(2)] else null
         var interleaved = false
@@ -1011,5 +1011,12 @@ class SyncSimulationTest {
 
         /** RFC 822 weekday names, starting from 2024-01-01 (a Monday). */
         val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+        /**
+         * The hook points a crash is simulated at. [SyncHookPoint.AFTER_UNPACK] is left out: it sits inside the check
+         * that takes anything thrown there for a local failure to read the unpacked file back — what it exists to inject
+         * — so a throw there cannot stand for the process stopping.
+         */
+        val CRASH_POINTS = SyncHookPoint.entries.filter { it != SyncHookPoint.AFTER_UNPACK }
     }
 }

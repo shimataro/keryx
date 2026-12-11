@@ -7,6 +7,9 @@ import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.insertFeed
 import java.io.File
@@ -184,5 +187,87 @@ internal class UnpackFailureSyncTest : StaleCloudFilesSyncTestBase() {
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "replaced by the stub")
         assertTrue(PreDeltaFiles.backups(cloud).any { cloud.bytesOf(it)!!.contentEquals(written) }, "after archiving it")
+    }
+    // ---- Reading the unpacked file back ----
+
+    /**
+     * Deletes every unpacked download in [device]'s temporary directory while [target] says so, at
+     * [SyncHookPoint.AFTER_UNPACK] — between the unpack and the header and hash checks — so reading it back fails
+     * locally, as an I/O error would.
+     */
+    private fun readBackFailure(device: () -> SyncDevice, target: (String) -> Boolean): suspend (SyncHookPoint, String) -> Unit = { point, name ->
+        if (point == SyncHookPoint.AFTER_UNPACK && target(name)) {
+            device().tempDir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".db") && "-in-" in it.name }.forEach { it.delete() }
+        }
+    }
+
+    /**
+     * The unpacked copy of b's delta cannot be read back for its header and hash check: a local failure, not a corrupt
+     * file. The sync fails transiently with no reset offered, and once the cause is gone the next sync merges the delta.
+     */
+    @Test
+    fun anUnpackedFileThatCannotBeReadBackFailsTheSyncTransiently() = runTest {
+        val cloud = FakeCloudStorage()
+        var failing = false
+        lateinit var a: SyncDevice
+        var target = ""
+        a = device("a", cloud, hook = readBackFailure({ a }) { failing && it == target })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.syncOk()
+        b.db.insertFeed("fbLast", now = 2)
+        b.syncOk()
+        val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val bSeq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        target = cloud.transportNames().single { it.kind == TransportFileKind.DELTA && it.device == bDevice && it.number == bSeq }.fileName
+        failing = true
+
+        now += 60_000
+        assertTransientFailure(a.repo.sync(), a)
+        assertFalse(a.db.hasFeed("fbLast"))
+
+        failing = false
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLast"), "received once the cause is gone")
+    }
+
+    /**
+     * The same local failure on a delta of a generation a has left: the trailing receive does not record it as seen
+     * (nor offer a reset, nor fail the sync), and once the cause is gone the next sync merges it.
+     */
+    @Test
+    fun anUnpackedFileOfALeftGenerationThatCannotBeReadBackIsNotRecordedAsSeen() = runTest {
+        val cloud = FakeCloudStorage()
+        var target: String? = null
+        lateinit var a: SyncDevice
+        a = device("a", cloud, hook = readBackFailure({ a }) { it == target })
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        fun trailing() = TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+        assertTrue(g1 in trailing(), "a receives from g1 afterwards: ${trailing()}")
+
+        val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val late = cloud.plantDelta(g1, bDevice, checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong() + 1, feedRow("fbLate")).fileName
+        target = late
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertFalse(late in trailing().getValue(g1), "not recorded as seen: ${trailing()}")
+        assertFalse(offeredAReset(a))
+
+        target = null
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"), "merged once the cause is gone")
+        assertTrue(late in trailing().getValue(g1))
     }
 }

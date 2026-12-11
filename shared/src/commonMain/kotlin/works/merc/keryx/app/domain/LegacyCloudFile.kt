@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_LEGACY_STUB_REV
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.cloudBackupPath
+import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.looksLikeSqliteFile
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -112,13 +113,13 @@ internal class LegacyCloudFile(
                 setPhase(SyncPhase.MERGING)
                 problem = try {
                     Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
-                    if (looksLikeSqliteFile(plain)) "" else "not a SQLite file"
+                    if (hasSqliteHeader(plain)) "" else "not a SQLite file"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: GzipFormatException) {
                     "not a valid gzip file (${e.message})"
                 } catch (e: Exception) {
-                    // A local failure (unpacking into [plain] failed), not the pre-delta file's: transient.
+                    // A local failure (unpacking into [plain], or reading it back, failed), not the pre-delta file's: transient.
                     Log.error(TAG, "Sync: unpacking the pre-delta file failed locally: ${e.message}")
                     return Result.Err(CloudStorageException("Unpacking the pre-delta file failed: ${e.message}"))
                 }
