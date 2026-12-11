@@ -360,6 +360,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     whose creation only seemed to win (`queueCreateOf`, both lookups missing the pointer) marking nothing, and one whose
     generation no pointer ever named marking it as lost; a reset on Google Drive while `files.list` misses the pointer
     (`GoogleDriveRevisionCheckedWriteSyncTest`, `DriveEmulator`) replacing it in place and marking the replaced generation;
+    a duplicate pointer with a larger id deleted by a sync whose listing shows both, stale deletion going on in the next
+    (the same test, `DriveEmulator.listingDate` giving every listed file an age; `GoogleDriveDeleteDuplicatesTest` for
+    the storage keeping the lowest id);
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
     joining the winner's (receiving from it first, since the winner's `"replaced"` names another generation, so its
     files go one sync after the grace period), and a first device losing the pointer's creation marking its generation, each going after

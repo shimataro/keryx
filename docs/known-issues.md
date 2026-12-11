@@ -659,9 +659,15 @@ the content, so two files with one name are the same file.
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
     It keeps the lost generation recorded (`ks_retire_lost`) until it has left it and the pointer it read does not name
     it, so that pointer names a fresh generation, never the retired one, whether or not the marker is listed yet. No
-    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file, so the
-    retired generation's files stay while a listing shows both pointers; a listing that shows only one lets the usual 30-day rule apply, which is
-    harmless here, since neither pointer names the retired generation. A device reading either pointer syncs into a
+    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file and ends no
+    receiving from a left generation, so the retired generation's files stay while a listing shows both pointers; a
+    listing that shows only one lets the usual 30-day rule apply, which is harmless here, since neither pointer names the
+    retired generation. A duplicate left in place would hold those up for good, so a sync whose listing shows two
+    pointers deletes, at its end and best-effort, every pointer file but the one with the lowest id — the one every
+    device's lookup by name reads ("What" under "Stale Generations and Archives" in
+    [sync-architecture.md](sync-architecture.md)); one the name lookup does not show yet is left alone, and the next sync
+    that lists one pointer deletes as usual. Nothing rests on that deletion: it only lets the deletion of stale files and
+    the end of receiving from a left generation go on. A device reading either pointer syncs into a
     generation that is not retired. Should a pointer still name a retired generation (an earlier build), a device of
     this build that lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").
   - A pointer creation is made under a reserved file id (`ks_pointer_pending`, step 1 of "Sync Flow" in

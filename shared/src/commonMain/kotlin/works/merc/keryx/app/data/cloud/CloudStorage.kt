@@ -461,6 +461,15 @@ interface CloudStorage {
     suspend fun delete(path: String): Result<Unit>
 
     /**
+     * Deletes every file under the name of [path] except the one a lookup by name picks, on a storage that can hold
+     * more than one file under one name (Google Drive, which keeps the lowest id); the default does nothing, since no
+     * other storage can. A file the storage's own lookup does not show yet is left alone, so the one every device
+     * reads is never deleted for a duplicate. It only restores what a duplicate holds up (the deletion of stale files);
+     * no guarantee rests on it.
+     */
+    suspend fun deleteDuplicates(path: String): Result<Unit> = Result.Ok(Unit)
+
+    /**
      * Renames (moves) [from] to [to] within the provider's app folder.
      *
      * Idempotent on a missing source: succeeds with [Result.Ok] when [from] does not exist, so a

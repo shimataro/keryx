@@ -169,7 +169,7 @@ object StaleCloudFiles {
     }
 
     /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */
-    private fun hasDuplicatePointer(entries: List<CloudFileEntry>): Boolean =
+    fun hasDuplicatePointer(entries: List<CloudFileEntry>): Boolean =
         entries.filter { it.name == POINTER_NAME }.mapTo(mutableSetOf()) { it.rev }.size > 1
 
     /**

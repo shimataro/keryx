@@ -115,6 +115,12 @@ internal class DriveEmulator {
      * The next [count] `files.list` responses that would show a file named [name] leave it out, as Drive's listing can
      * for a while after a write. `files.get` by id still finds it.
      */
+    /**
+     * The HTTP `Date` a `files.list` response carries, or none when `null` (the default): with it, a listing reports
+     * every file's age as this date minus the fixed `modifiedTime` every file has (2026-01-01).
+     */
+    var listingDate: String? = null
+
     fun hideFromListings(name: String, count: Int) {
         hiddenListings[name] = count
     }
@@ -166,9 +172,19 @@ internal class DriveEmulator {
                     }
                 }
                 done(DriveRequest(Kind.LIST, nameFilter)) {
-                    okJson(buildJsonObject {
+                    val body = buildJsonObject {
                         putJsonArray("files") { shown.forEach { add(metadataOf(it)) } }
-                    })
+                    }
+                    val date = listingDate
+                    if (date == null) {
+                        okJson(body)
+                    } else {
+                        respond(
+                            body.toString(),
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()), HttpHeaders.Date to listOf(date)),
+                        )
+                    }
                 }
             }
             request.method == HttpMethod.Get && path.startsWith("/drive/v3/files/") -> {

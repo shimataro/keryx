@@ -100,4 +100,49 @@ internal class GoogleDriveRevisionCheckedWriteSyncTest : StaleCloudFilesSyncTest
         assertEquals(g2, b.generation())
         assertEquals(setOf("fa", "fb"), feedIds(b))
     }
+
+    /**
+     * Drive holds a second pointer file with a larger id (a creation that lost the race and whose cleanup failed), and
+     * g1, retired by a's reset, is long past its 30 days. While the listing shows both pointers no stale file is deleted;
+     * a's sync deletes the duplicate — keeping the pointer every device reads — so its next sync deletes g1's files.
+     */
+    @Test
+    fun aDuplicatePointerWithTheLargerIdIsDeletedAndStaleDeletionResumes() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice("a", drive)
+        val b = driveDevice("b", drive)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        val g1 = generationOf(drive)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(drive)
+        assertNotEquals(g1, g2)
+        b.syncOk()
+        assertEquals(g2, b.generation())
+        val pointerId = checkNotNull(drive.fileNamed(pointerName)).id
+        val duplicateId = "id999999"
+        drive.files[duplicateId] = DriveEmulator.DriveFile(duplicateId, pointerName, 1, SyncPointer.encode(g2).encodeToByteArray())
+        val g1Files = drive.files.values.filter { it.name.startsWith("ks-$g1-") && !it.name.endsWith("-retired.json") }.map { it.name }
+        assertTrue(g1Files.isNotEmpty())
+        // Every file is long past 30 days by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(listOf(pointerId), drive.files.values.filter { it.name == pointerName }.map { it.id }, "the duplicate is deleted")
+        val names = drive.files.values.map { it.name }
+        assertTrue(names.containsAll(g1Files), "nothing stale is deleted while the listing shows two pointers: $names")
+
+        now += 60_000
+        a.syncOk()
+        val after = drive.files.values.map { it.name }
+        assertTrue(after.none { it in g1Files }, "stale deletion resumes once one pointer is listed: $after")
+        assertEquals(g2, generationOf(drive))
+        b.syncOk()
+        assertEquals(g2, b.generation())
+        assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
 }

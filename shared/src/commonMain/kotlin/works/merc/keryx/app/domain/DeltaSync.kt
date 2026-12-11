@@ -43,6 +43,7 @@ import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.looksLikeSqliteFile
+import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -240,7 +241,8 @@ internal class DeltaSync(
      * ([doomed], see [StaleCloudFiles.deletable]), and whether the generation the pointer names must not be
      * current ([currentRetired]: the listing shows its retirement marker, or this device lost the pointer write for
      * it) — which [syncAttempt] repairs by replacing it — and, for every generation this device still receives from
-     * ([SYNC_STATE_KS_TRAILING_RECEIVE]), its files the same listing shows ([trailing]).
+     * ([SYNC_STATE_KS_TRAILING_RECEIVE]), its files the same listing shows ([trailing]); and whether it shows the
+     * pointer with more than one revision ([duplicatePointer], see [deleteDuplicatePointers]).
      */
     private class Listing(
         val deltas: Map<TransportFileName, CloudFileEntry>,
@@ -248,6 +250,7 @@ internal class DeltaSync(
         val doomed: List<String>,
         val currentRetired: Boolean,
         val trailing: Map<String, TrailingFiles> = emptyMap(),
+        val duplicatePointer: Boolean = false,
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
@@ -508,6 +511,7 @@ internal class DeltaSync(
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
             compact(cloud, generation, listing, downloads).valueOrElse { return it }
+            if (listing.duplicatePointer) deleteDuplicatePointers(cloud)
             stale.collect(cloud, listing.doomed, state(SYNC_STATE_KS_POINTER_REV))
         } finally {
             exceptPath?.let(::deleteDb)
@@ -855,6 +859,21 @@ internal class DeltaSync(
         if (state(SYNC_STATE_KS_POINTER_REV) != null || !sentInto(own) || stale.isRecordedLost(own)) return
         Log.info(TAG, "Sync: generation $own was never pointed at; marking it retired before leaving it")
         stale.markLostGeneration(cloud, own)
+    }
+
+    /**
+     * Deletes a duplicate pointer the listing showed (Google Drive: two pointer files of one name, see
+     * [CloudStorage.deleteDuplicates]), keeping the one every device's lookup by name reads. While a listing shows two
+     * pointers of different revisions no stale file is deleted ([StaleCloudFiles.deletable]) and no trailing receive
+     * ends ([StaleCloudFiles.generationMayGo]); the duplicate was left by a creation that lost the race, so it would
+     * otherwise hold those up for good. Best effort and only in a sync that got this far: a failure is logged and
+     * leaves the duplicate to the next sync, and nothing else rests on it.
+     */
+    private suspend fun deleteDuplicatePointers(cloud: CloudStorage) {
+        Log.warn(TAG, "Sync: the listing shows more than one pointer; deleting the duplicates")
+        cloud.deleteDuplicates(SYNC_POINTER_PATH).onErr {
+            Log.warn(TAG, "Sync: deleting a duplicate pointer failed; the next sync tries again: ${it.messageText}")
+        }
     }
 
     /**
@@ -1510,6 +1529,7 @@ internal class DeltaSync(
                         mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev),
                     )
                 },
+                duplicatePointer = StaleCloudFiles.hasDuplicatePointer(entries),
             ),
         )
     }

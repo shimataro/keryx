@@ -86,8 +86,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   one path can end up holding two files. Atomic compare-and-set (overwrite only while the revision matches), exclusive
   create (fail when the name exists), locks, transactions across files, strong consistency, reserved ids or
   idempotency keys, and undocumented behavior are not part of the baseline, even where a provider offers them. A
-  provider-specific capability may be used to narrow a race's window, to save transfers or requests, or to notice a
-  problem sooner, but never as the sole ground of a guarantee: the guarantee must hold without it, and when it
+  provider-specific capability may be used to narrow a race's window, to save transfers or requests, to notice a
+  problem sooner, or to clear away what the baseline's weaknesses left behind (Google Drive's duplicate pointer, deleted
+  by id — "What" under "Stale Generations and Archives"), but never as the sole ground of a guarantee: the guarantee must hold without it, and when it
   behaves other than expected. The pointer's revision-checked write (Dropbox's `rev` with `strict_conflict`, the
   `If-Match` of OneDrive and Nextcloud) and Google Drive's reserved id for the pointer's creation
   (`files.generateIds`) are such double guards: a pointer write that created a pointer removed meanwhile, or overwrote
@@ -850,7 +851,12 @@ promise that nothing is deleted.
   Nor is a generation this device still receives from ("Receiving afterwards" under "Never pointed at again"): its
   record ends in a sync in which its files may go, so they go from the next sync on. Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
   create a second pointer (see "What can be lost" in [known-issues.md](known-issues.md)), and the generation a marker
-  names may be the one it names. The files stay until a later sync lists one pointer.
+  names may be the one it names. The files stay until a later sync lists one pointer. So that a duplicate does not
+  hold this up for good, a sync whose listing showed two pointers deletes, right before its deletions (and only when it
+  gets that far), every pointer file but the one a lookup by name reads (`CloudStorage.deleteDuplicates`: on Drive the
+  lowest id; on every other storage it does nothing). It is best-effort — a failure is logged and left to the next
+  sync — and nothing rests on it: it only lets the deletion go on, as the provider-specific capability "Only what every
+  cloud storage offers" above allows.
 - **The cloud storage's clock.** Age is the listing response's `Date` header minus the file's server-side
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that

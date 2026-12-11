@@ -364,6 +364,16 @@ class GoogleDriveStorage(
     }
 
     /**
+     * Keeps the file [findFile] picks for [path] — the lowest id, which every device reads — and deletes the other files
+     * of that name.
+     */
+    override suspend fun deleteDuplicates(path: String): Result<Unit> = withToken { token ->
+        val files = listFilesByName(token, cloudFileName(path)).valueOrElse { return@withToken it }
+        val keep = files.minByOrNull { it.id } ?: return@withToken Result.Ok(Unit)
+        deleteAll(token, files, keepId = keep.id)
+    }
+
+    /**
      * Deletes every file in [files] except the one whose id is [keepId], in list order.
      *
      * @return `Result.Ok` once all are deleted (or there was nothing to delete); otherwise, the first
