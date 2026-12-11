@@ -331,7 +331,7 @@ named it any more, or because a pointer that did not replace it by a reset — a
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
-files already received or found unusable there — kept until its files may be deleted and every file listed there has
+files already merged, covered, found gone, or found unusable (with the files fetched together with them) there — kept until its files may be deleted and every file listed there has
 been seen, or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
@@ -452,7 +452,9 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      that received within that time has seen every delta that can have gone; one that has not may have missed deltas
      that left no gap behind (the last deltas of an identity that went quiet), which only the bases still hold.
      `ks_received_at` is recorded only by a receive that left no gap, missed no file, and saw at least one base it
-     knows — so a joining device whose listing does not show the generation's base yet keeps looking for it.
+     knows — so a joining device whose listing does not show the generation's base yet keeps looking for it. The
+     receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
+     "Never pointed at again").
    - **Gone meanwhile.** A listed file whose download fails while `metadata` finds it absent (garbage-collected, the
      listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it.
 2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
@@ -685,7 +687,9 @@ promise that nothing is deleted.
   its marker are both gone.
   - **The receive.** It is an ordinary receive ("Receiving"), so a change only a device that has since stopped syncing
     sent there is merged and carried by the new generation's base — the generation's files go 30 days after its
-    marker. A device that sent nothing and finds nothing only places a marker of a generation without files, which is
+    marker. It is exhaustive, though: as when joining, every listed base this device does not know, or knows to cover
+    something it lacks, is fetched however recently the device received, since a change only a base holds — its delta
+    garbage-collected, perhaps still listed — would otherwise be left behind as seen ("Receiving afterwards" below). A device that sent nothing and finds nothing only places a marker of a generation without files, which is
     harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
     device's cursor below it while everything else is merged; the merged copy a receive keeps for a full send's
     except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
@@ -697,14 +701,18 @@ promise that nothing is deleted.
     being left, whose data a reset would discard anyway. So the receive stops there, and the device leaves the
     generation all the same: the record, the marker, then the new generation or the join. A receive folds every file it
     fetches into one file and merges that once, in one transaction ("Receiving"), so nothing of the stopped receive is
-    merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, while
-    what the stopped receive would have merged — every file it fetched, not only the unusable one — is left only in the
-    generation's files, recoverable by hand until they are deleted 30 days after its marker.
+    merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, and only
+    what those syncs settled is recorded as seen. Every other file is left to the trailing receive ("Receiving
+    afterwards" below), which stops on the unusable file in turn: that file and the files fetched together with it are
+    left only in the generation's files, recoverable by hand until they are deleted 30 days after its marker, while the
+    files after it are received by later syncs.
   - **Receiving afterwards.** The receive before leaving sees only what its listing shows: a delta that listing did not
     show yet (Google Drive's `files.list` can lag behind an upload, "Listing"), or one uploaded after it, would
     otherwise be left only in the generation's files, even though the device that sent it may never sync again. So the
-    join records the generation left, with the names that receive listed, in `ks_trailing_receive` (in the join's
-    transaction), and every later sync — the one that left included, after its own receive and before its send — lists
+    join records the generation left, with the names of the files that receive settled — merged then or before, covered
+    by a base merged or known, or found gone — in `ks_trailing_receive` (in the join's transaction); a file it listed and
+    did not settle (one after an unusable file, say) is not recorded, so it is received like one it never listed. Every
+    later sync — the one that left included, after its own receive and before its send — lists
     that generation's files too and receives those not recorded yet: bases first, then deltas, folded into one file
     and merged in one transaction **with capture on** (no `sync_merging`, as the pre-delta merge), which records their
     names in the same transaction. It updates no `sync_applied` or `sync_cursor` and prunes no outbox entries, so what
@@ -712,8 +720,8 @@ promise that nothing is deleted.
     brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
     transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
     transfer ("Network Gate"), while deltas are still received on a restricted one; and unusable cloud data offers no
-    reset — every file that receive fetched is recorded as seen and merged not at all, as when the receive before
-    leaving stops on it, and files listed later are still received. While the generation is recorded, this device's
+    reset — every file that receive fetched, the unusable one included, is recorded as seen and merged not at all, and
+    the files it did not get to, and those listed later, are received by the next sync. While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
     be deleted ("When" below) and every file listed there has been seen; joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
@@ -742,7 +750,8 @@ promise that nothing is deleted.
     device sees the new generation and rejoins it with a full send, so data only another device held comes back; what a
     device that no longer syncs sent into the replaced generation comes back through the receive above — by the
     replacing device, and by every device leaving its own generation for the created pointer — and what reaches it
-    later, until its files may go, through receiving afterwards. An interrupted first
+    later, until its files may go, through receiving afterwards. Since the receive before leaving is exhaustive, a
+    device leaving may download one base it would otherwise have skipped. An interrupted first
     device uploads its base once more instead of resuming. Since a reset's or self-repair's pointer names only the
     generation it replaced, a device that missed two or more of them while offline (its generation g0, the pointer
     naming g2 and replacing g1) receives from g0 before leaving it and marks g0 once more, which postpones g0's deletion

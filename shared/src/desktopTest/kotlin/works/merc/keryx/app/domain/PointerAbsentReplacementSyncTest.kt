@@ -25,6 +25,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.insertFeed
 
 /**
@@ -693,12 +694,19 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     // ---- A left generation whose cloud data is unusable ----
 
+    /** The device of [plantCorruptDelta]'s file: its name sorts after every other device's. */
+    private val corruptDevice = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+
     /** Plants an unusable delta of [generation] (not even gzip), which a receive reports as incompatible cloud data. */
     private fun FakeCloudStorage.plantCorruptDelta(generation: String): String {
-        val name = TransportFileName(generation, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab")
+        val name = TransportFileName(generation, TransportFileKind.DELTA, corruptDevice, 1, now, "0123456789ab")
         put(name.fileName, "not gzip".encodeToByteArray())
         return name.fileName
     }
+
+    /** Plants a valid delta of [generation] holding feed [feedId], whose name sorts right after [plantCorruptDelta]'s. */
+    private fun FakeCloudStorage.plantDeltaAfterTheCorruptOne(generation: String, feedId: String): String =
+        plantDelta(generation, corruptDevice, 2, feedRow(feedId)).fileName
 
     /** Whether [d] was offered the cloud-data reset, or had its automatic syncs suspended. */
     private fun offeredAReset(d: SyncDevice): Boolean =
@@ -711,7 +719,9 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
      * left. What a merged from g1 in earlier syncs (b's "fb") reaches the new generation; b's later change, which the
      * stopped receive would have merged together with the unusable file, does not reach it through a, and stays in g1's
      * files. b, leaving g1 for a's created pointer, stops on the same file and leaves too; its full send carries its own
-     * change, so every device converges.
+     * change, so every device converges. A valid delta whose name sorts after the unusable one was never settled by the
+     * stopped receive, so it is not recorded as seen: a's trailing receive, stopping on the unusable file in the sync
+     * that left g1, takes it up in the next sync, and it reaches every device.
      */
     @Test
     fun anUnusableFileInTheLeftGenerationStopsTheReceiveAndTheGenerationIsLeftAllTheSame() = runTest {
@@ -720,6 +730,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         b.db.insertFeed("fbLast", now = 3)
         b.syncOk()
         cloud.plantCorruptDelta(g1)
+        val after = cloud.plantDeltaAfterTheCorruptOne(g1, "fAfter")
         cloud.files.remove(pointerName)
 
         now += 60_000
@@ -731,14 +742,20 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud), "g1 is marked as lost")
         assertEquals(setOf("fa", "fb"), feedIds(a), "what earlier syncs merged from g1 is kept")
         assertFalse(a.db.hasFeed("fbLast"), "folded together with the unusable file, so not merged")
+        assertFalse(a.db.hasFeed("fAfter"), "not reached yet: the trailing receive stopped on the unusable file")
         assertFalse(offeredAReset(a))
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fAfter"), "the delta after the unusable file is received by a later trailing receive")
+        assertTrue(after in TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE)).getValue(g1))
 
         now += 60_000
         b.syncOk()
         assertEquals(g2, b.generation(), "b left g1 for the created pointer despite the unusable file")
         assertFalse(offeredAReset(b))
         a.syncOk()
-        val expected = setOf("fa", "fb", "fbLast")
+        val expected = setOf("fa", "fb", "fbLast", "fAfter")
         assertEquals(expected, feedIds(a))
         assertEquals(expected, feedIds(b))
     }
@@ -747,23 +764,30 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
      * Leaving g2 for the created pointer's g3, b's receive from g2 stops on an unusable delta: b leaves g2 all the same
      * — recorded as lost, marked, and g3 joined — with no reset offered. d's changes, which the stopped receive would
      * have merged together with that file, stay in g2's files (recoverable by hand for the grace period); everything b
-     * holds reaches g3 through its full send.
+     * holds reaches g3 through its full send. A valid delta whose name sorts after the unusable one is not recorded as
+     * seen, and b's trailing receive takes it up in the next sync.
      */
     @Test
     fun anUnusableFileStopsTheReceiveBeforeLeavingForACreatedPointerAndTheGenerationIsLeftAllTheSame() = runTest {
         val cloud = FakeCloudStorage()
         val r = resetMissedThenPointerCreated(cloud)
         cloud.plantCorruptDelta(r.g2)
+        cloud.plantDeltaAfterTheCorruptOne(r.g2, "fAfter")
 
         now += 60_000
         r.b.syncOk()
         assertEquals(r.g3, r.b.generation(), "b rejoined g3")
         assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud), "g2 is marked as lost: ${markersIn(cloud)}")
         assertFalse(r.b.db.hasFeed("fdLast"), "folded together with the unusable file, so not merged")
+        assertFalse(r.b.db.hasFeed("fAfter"), "not reached yet: the trailing receive stopped on the unusable file")
         assertFalse(offeredAReset(r.b))
 
+        now += 60_000
+        r.b.syncOk()
+        assertTrue(r.b.db.hasFeed("fAfter"), "the delta after the unusable file is received by a later trailing receive")
+
         r.a.syncOk()
-        val expected = setOf("fa", "fb")
+        val expected = setOf("fa", "fb", "fAfter")
         assertEquals(expected, feedIds(r.a))
         assertEquals(expected, feedIds(r.b))
         assertEquals(r.g3, generationOf(cloud), "the created pointer's generation stays current")

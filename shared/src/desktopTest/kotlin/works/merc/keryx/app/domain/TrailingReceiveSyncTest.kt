@@ -12,6 +12,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.data.cloud.GoogleDriveStorage
@@ -164,6 +165,47 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertTrue(a.db.hasFeed("fbLast"))
         assertTrue(g1 in trailing(a))
+    }
+
+    /**
+     * a, in g1, received recently, so its ordinary receive fetches no base it does not know. Device x's deltas 2 and 3
+     * are folded into x's base B — named in its `ks_covered`, since they are as young as B — and delta 3 is then deleted,
+     * still listed (a lagging listing). The pointer is removed and a leaves g1: its receive before leaving fetches B,
+     * which alone holds x's third change, even though no gap shows (delta 3 is listed). B, received, is recorded as seen;
+     * a carries the change into its new generation, where a device joining later finds it.
+     */
+    @Test
+    fun aBaseCoveringADeltaListedButGoneWhenLeavingIsReceived() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        val x = "0fffffff-ffff-4fff-bfff-ffffffffffff"
+        cloud.plantDelta(g1, x, 1, feedRow("fx1"))
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fx1"))
+        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_AT) != null, "a received recently, so its receive is not stale")
+
+        val d2 = cloud.plantDelta(g1, x, 2, feedRow("fx2"))
+        val d3 = cloud.plantDelta(g1, x, 3, feedRow("fx3"))
+        val base = cloud.plantBase(
+            g1, x, mapOf(x to 1L),
+            feedRow("fx1"), feedRow("fx2"), feedRow("fx3"),
+            "INSERT INTO ks_covered (name, created_at) VALUES ('${d2.fileName}', ${d2.createdAt}), ('${d3.fileName}', ${d3.createdAt})",
+        )
+        cloud.ghostListings = { 1_000L }
+        assertIs<Result.Ok<Unit>>(cloud.delete(d3.fileName))
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, generationOf(cloud), "replaced by a new generation")
+        assertTrue(a.db.hasFeed("fx2"))
+        assertTrue(a.db.hasFeed("fx3"), "the base holding the gone delta's change was received before leaving")
+        assertTrue(base.fileName in trailing(a).getValue(g1), "${trailing(a)}")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fx3"), "it reached the new generation: ${feedIds(c)}")
     }
 
     // ---- Capture ----

@@ -253,7 +253,7 @@ another generation or none, named another generation (such a generation may have
 "Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left
-after receiving from it, with the names of its files already received or found unusable there — kept until that generation's
+after receiving from it, with the names of its files already merged, covered, found gone, or found unusable (with the files fetched together with them) there — kept until that generation's
 files may be deleted and every file listed there has been seen, or until this device joins it; see "Receiving afterwards" under
 "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
