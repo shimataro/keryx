@@ -670,6 +670,38 @@ Drive には不可分な「なければ作成」もなく、一覧は結果整�
 Drive の内容更新に対するサーバー側の前提条件（`files.update` の `If-Match` など）。それがあれば、`upload` は OneDrive や
 Nextcloud のストレージと同じように `expectedRev` を書き込みそのものに渡せる。
 
+## OneDrive: 削除されたファイルへのリビジョンを確かめるアップロードの扱いが文書化されていない
+
+**区分**: `修正不可（外部要因）`
+
+**状態**: 未修正 — 外部（Microsoft Graph）のドキュメントの不足。RFC 9110 に従えば、OneDrive はファイルを作らない。
+412 が返れば競合として扱う。404 などほかのエラーが返れば、その同期はひとまず失敗し、次の同期がポインタを読み直して、
+ポインタが無いことを確かめる。どちらの場合もデータは失われない。Microsoft が RFC に反してファイルを作るなら、書かれる
+ポインタには `"created":true` が付かない——Dropbox で `strict_conflict` が塞ぐのと同じ穴である: その間に自分の世代を
+始めた端末が、その世代から受信しないまま離れうる（[sync-architecture.ja.md](sync-architecture.ja.md) の「二度と指さない」）。
+スタブがそのように書かれても、置かれるのはスタブなので害はない。
+
+### 症状
+
+観測されていない。リビジョンを確かめる書き込み——リセットや自己修復での同期のポインタ、差分同期以前の `keryx.db.gz` の
+スタブ——で、端末が読んでから書くまでの間にファイルが削除されると、OneDrive が返す応答はドキュメントでは決まらない。
+
+### 診断
+
+`CloudStorage.upload` は、リビジョンを確かめる書き込みがファイルを作らないことを約束している。`OneDriveStorage.upload` は
+期待する `eTag` を `PUT …:/content` の `If-Match` で送り、412 を競合として扱う。Graph の `driveitem-put-content` の
+リファレンスは `If-Match` に触れておらず、エラー表にあるのは「412: A precondition provided in the request (such as an
+if-match header) doesn't match the resource's current state」だけである。RFC 9110 §13.1.1 は、`If-Match` が偽の要求——
+リソースが無ければ偽になる——をサーバーが実行してはならないとするので、ファイルは作られないはずである。ただし、返るのが
+412 か 404 かは決まらない。ほかのプロバイダーは、文書化された、または確かめられる形でこの約束を守る: Dropbox は
+`strict_conflict`（Dropbox の `files.stone` の `CommitInfo`）、Nextcloud は 412 を返すこと（sabre/dav の
+`Server::checkPreconditions`）、Google Drive は更新の前にファイルを id で読み、ファイルを作らないことによる。
+
+### 本当の修正に必要なこと
+
+Microsoft がこの挙動をドキュメントに書くこと。見直すときは、Graph の `driveitem-put-content` のリファレンスと条件付き
+リクエストのドキュメントに、`If-Match` と、項目が無いときの応答が書かれていないかを確かめる。
+
 ## 差分同期は、差分の古さを書いた端末の時計で測る
 
 **区分**: `再設計で修正可能`

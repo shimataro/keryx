@@ -393,6 +393,13 @@ interface CloudStorage {
      * only ever replaces the file it expects, and never creates one. With a `null` [expectedRev] a
      * missing file is created.
      *
+     * Each provider keeps that promise its own way: Dropbox through `strict_conflict` on its `update`
+     * write mode ([DropboxStorage.upload]); Nextcloud's `If-Match`, which its WebDAV server (sabre/dav)
+     * answers with 412 when the file is gone; Google Drive by reading the file by id before updating it
+     * ([GoogleDriveStorage.upload]); OneDrive's `If-Match`, whose answer for a missing item Microsoft
+     * Graph does not document — see "OneDrive: a revision-checked upload to a removed file is
+     * undocumented" in `docs/known-issues.md`.
+     *
      * Streams the file rather than taking its bytes, for the same reason as [download].
      *
      * Returns the revision **this write produced**. The caller records it as the revision it has

@@ -1488,7 +1488,9 @@ Redirect reception method is chosen per provider (see the `.claude/rules/cloud-o
     `external-spec.md`.
   - **Revocation and concurrency.** Microsoft has no standard token-revocation endpoint, so
     `OneDriveAuthManager.revoke` is a no-op and disconnect just clears the stored tokens. Optimistic
-    concurrency uses the DriveItem `eTag` as the `rev`, sent back via `If-Match` (412 → conflict);
+    concurrency uses the DriveItem `eTag` as the `rev`, sent back via `If-Match` (412 → conflict); how
+    Graph answers an `If-Match` upload to an item that has been removed is undocumented — see "OneDrive: a
+    revision-checked upload to a removed file is undocumented" in [known-issues.md](known-issues.md);
     `create` uses `@microsoft.graph.conflictBehavior=fail` (409 → conflict).
 - **Google Drive (desktop only) — Loopback** (`LoopbackRedirectTransport`): Android does not use this flow at all — see "Google Drive on Android" below. Google's "Desktop app" client does not allow arbitrary custom schemes; only `http://127.0.0.1:<port>` loopback is accepted. A temporary HTTP server (`com.sun.net.httpserver`; `jdk.httpserver` module is bundled) is started to receive the redirect and stopped after reception. No OS scheme registration is required (`keryx://` registration remains for Dropbox / OneDrive). **Unlike Dropbox, the client secret (`GOOGLE_DRIVE_CLIENT_SECRET`) is also sent for both token exchange and refresh** — despite using PKCE, Google's "Desktop app" OAuth client is not treated as a full public client like iOS/Android, and Google's token endpoint rejects token exchange / refresh without `client_secret` with `invalid_request: client_secret is missing` (regardless of PKCE). Scope is `drive.appdata` only (app-specific hidden folder in the user's Drive). During development, set the OAuth consent screen to "Testing" and register test users.
 

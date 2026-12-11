@@ -1485,7 +1485,9 @@ Android の Dropbox / OneDrive を指す。残る 1 件は後述の「Android �
     必要になって、`external-spec.md` のプライバシー方針に反するため。
   - **失効と排他制御。** Microsoft には標準のトークン失効エンドポイントが無いため
     `OneDriveAuthManager.revoke` は no-op で、連携解除はローカルトークンの破棄のみ。楽観的排他は
-    DriveItem の `eTag` を `rev` として使い `If-Match` で送る（412→衝突）。`create` は
+    DriveItem の `eTag` を `rev` として使い `If-Match` で送る（412→衝突）。削除された項目への `If-Match` 付きの
+    アップロードに Graph が何を返すかは文書化されていない——[known-issues.ja.md](known-issues.ja.md) の「OneDrive:
+    削除されたファイルへのリビジョンを確かめるアップロードの扱いが文書化されていない」参照。`create` は
     `@microsoft.graph.conflictBehavior=fail`（409→衝突）。
 - **Google Drive（デスクトップのみ）— ループバック**（`LoopbackRedirectTransport`）: Android はこのフローを一切使わない — 後述の「Android での Google Drive」を参照。Google の「デスクトップアプリ」クライアントは
   任意のカスタムスキームを許可せず、`http://127.0.0.1:<ポート>` のループバックのみを受け付ける。一時 HTTP

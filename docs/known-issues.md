@@ -703,6 +703,39 @@ the content, so two files with one name are the same file.
 A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent).
 With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
 
+## OneDrive: a revision-checked upload to a removed file is undocumented
+
+**Triage**: `Not fixable (external)`
+
+**Status**: not fixed — external (Microsoft Graph) documentation gap. Under RFC 9110 OneDrive does not create the
+file. A 412 is taken as a conflict; a 404 or another error fails that sync for now, and the next sync reads the
+pointer again and finds it gone. Either way nothing is lost. Should Microsoft create the file against the RFC, the
+pointer written is one without `"created":true` — the hole `strict_conflict` closes on Dropbox: a device that started
+a generation of its own meanwhile can leave it without receiving from it ("Never pointed at again" in
+[sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is the stub.
+
+### Symptom
+
+None observed. A revision-checked write — the sync pointer on a reset or self-repair, the pre-delta `keryx.db.gz`
+stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
+documentation does not pin down.
+
+### Diagnosis
+
+`CloudStorage.upload` promises that a revision-checked write never creates the file. `OneDriveStorage.upload` sends
+the expected `eTag` as `If-Match` on `PUT …:/content` and takes a 412 as a conflict. Graph's `driveitem-put-content`
+reference does not mention `If-Match`; its error table has only "412: A precondition provided in the request (such
+as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
+request whose `If-Match` is false, as it is for a missing resource, so the file should not be created; whether the
+answer is 412 or 404 is not determined. The other providers keep the promise in a documented or verifiable way:
+Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nextcloud by answering 412 (sabre/dav's
+`Server::checkPreconditions`), and Google Drive by reading the file by id before updating it, never creating one.
+
+### What a real fix would need
+
+Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
+documentation of conditional requests for `If-Match` and how a missing item is answered.
+
 ## Delta sync measures a delta's age by the clock of the device that wrote it
 
 **Triage**: `Fixable with a redesign`
