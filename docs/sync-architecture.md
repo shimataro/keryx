@@ -943,7 +943,12 @@ again" in [known-issues.md](known-issues.md).
   none is found while no pointer is known to have named its own: the reset receives from it before joining its new
   generation (every transfer is allowed; a failed receive fails the reset, unusable cloud data excepted, as in "The
   receive" under "Never pointed at again"), records it as lost and marks it, and goes on receiving from it afterwards,
-  so the new base carries what only that generation held. Once the pointer is replaced, a pre-delta
+  so the new base carries what only that generation held. It receives from its own generation the same way, and goes
+  on receiving from it afterwards, when the pointer it replaces cannot be read: it cannot tell whether that pointer
+  named its generation, and its own pointer, carrying `"replaced":null`, has every other device receive from theirs, so
+  what a device that no longer syncs sent there reaches the new base whether or not another device of that generation
+  still syncs. That generation is then marked only by the reset's own marker, once its write is known to have won, and is
+  not recorded as lost before the write. Once the pointer is replaced, a pre-delta
   `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data"). A sync
   that finds the pointer naming a retired generation replaces it by the same steps, without the pre-delta part, after
   receiving from it and naming no replaced generation (`"replaced":null`) ("Self-repair" under "Stale Generations and

@@ -510,7 +510,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     change reaching a device joining later, and every device converging; a device in the generation the pointer names
     as replaced joining without receiving, with only the reset's marker, and so is one reading an earlier build's reset
     pointer with no `"replaced"`; a reset over an unreadable pointer writing `"replaced":null`, the other device
-    receiving from its own generation and marking it before rejoining; and a device that missed two resets receiving from
+    receiving from its own generation and marking it before rejoining; the resetting device itself receiving from its
+    own generation first when no other device there syncs any more — the change of a device that never synced again in
+    the reset's base and reaching a device joining later, the generation recorded for the trailing receive and marked
+    only by the reset's marker, not recorded as lost; and a device that missed two resets receiving from
     its generation past its missing bases and a deleted delta, marking it once more. A reset that finds no pointer
     (`PointerAbsentReplacementSyncTest`) creating one that names its own generation in `"replaced"`: a device in a
     generation the resetting device never saw — created by another device while no pointer was in place, joined by a

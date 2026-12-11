@@ -19,6 +19,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.insertFeed
 
 /**
@@ -244,6 +245,45 @@ internal class ReplacedPointerSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         assertEquals(setOf("fx", "fy", "fdLast"), feedIds(c), "d's change reached a device joining later")
         assertEquals(JsonNull, replacedField(cloud))
+    }
+
+    /**
+     * a and d share g1; d sends a last change and never syncs again, and no other device of g1 syncs after it. The
+     * pointer is then rewritten as unreadable, so a's reset cannot tell which generation it replaces: it receives d's
+     * last change from g1 before leaving it — as every other device does after a pointer whose `"replaced"` is `null` —
+     * records g1 for the trailing receive, and marks g1 only with its own marker once its write has won. d's change is
+     * in the reset's base and reaches a device joining later.
+     */
+    @Test
+    fun aResetOverAnUnreadablePointerReceivesFromItsOwnGenerationFirst() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val d = device("d", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        d.syncOk()
+        d.db.insertFeed("fdLast", now = 2)
+        d.syncOk()
+        val g1 = generationOf(cloud)
+        assertEquals(g1, a.generation())
+        assertFalse(a.db.hasFeed("fdLast"))
+        cloud.put(SYNC_POINTER_PATH, "not json".encodeToByteArray())
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertEquals(g2, a.generation())
+        assertEquals(JsonNull, replacedField(cloud))
+        assertTrue(a.db.hasFeed("fdLast"), "a received d's last change from g1 before leaving it")
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "g1 carries the reset's marker only")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 is not recorded as lost before the write")
+        val trailing = TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+        assertTrue(g1 in trailing, "a goes on receiving from g1: $trailing")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fa", "fdLast"), feedIds(c), "d's change reached a device joining later")
     }
 
     /**
