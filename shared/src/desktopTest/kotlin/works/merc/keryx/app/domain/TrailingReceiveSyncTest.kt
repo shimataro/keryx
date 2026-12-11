@@ -22,6 +22,7 @@ import works.merc.keryx.app.data.cloud.GoogleDriveStorage
 import works.merc.keryx.app.insertFeed
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -40,6 +41,12 @@ import kotlin.test.assertTrue
 internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
     private val pointerName = SYNC_POINTER_PATH.removePrefix("/")
+
+    /**
+     * Thrown from a hook to stand for the process stopping there. An [Error], so the sync's `catch (e: Exception)`
+     * handlers let it through to the test.
+     */
+    private class SimulatedStop : Error("simulated process stop")
 
     /** a and b share a generation, each with a feed of its own. Returns them and the generation. */
     private suspend fun TestScope.twoDevicesInOneGeneration(
@@ -455,6 +462,99 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(a.db.hasFeed("fbFirst"), "the first merged on its own")
         assertFalse(a.db.hasFeed("fbSecond"), "the second's own merge found it unusable")
         assertTrue(trailing(a).getValue(g1).containsAll(listOf(first, second)), "both recorded as seen: ${trailing(a)}")
+    }
+
+    /**
+     * Three valid deltas of b's in the left generation are folded and the fold's merge finds the data unusable (the fold
+     * file overwritten at [SyncHookPoint.BEFORE_TRAILING_MERGE]), so they are merged one by one; the process stops (a
+     * [SimulatedStop] thrown from the hook) right before the second one's own merge. What committed stays — the first is
+     * merged and recorded, the other two neither — and after a restart the next sync merges and records the rest, with no
+     * reset offered.
+     */
+    @Test
+    fun aStopDuringTheOneByOneMergeKeepsWhatCommittedAndTheNextSyncMergesTheRest() = runTest {
+        val cloud = FakeCloudStorage()
+        lateinit var second: String
+        var armed = false
+        var sawWholeFold = false
+        var stopped = false
+        lateinit var aRef: SyncDevice
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, aHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_TRAILING_MERGE && armed) {
+                if (name.isEmpty()) {
+                    sawWholeFold = true
+                    java.io.File(aRef.tempDir, "ks-trailing.db").writeBytes("not a database".encodeToByteArray())
+                } else if (name == second) {
+                    stopped = true
+                    throw SimulatedStop()
+                }
+            }
+        })
+        aRef = a
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val first = cloud.plantDelta(g1, device, seq + 1, feedRow("fbFirst")).fileName
+        second = cloud.plantDelta(g1, device, seq + 2, feedRow("fbSecond")).fileName
+        val third = cloud.plantDelta(g1, device, seq + 3, feedRow("fbThird")).fileName
+        armed = true
+        now += 60_000
+        assertFailsWith<SimulatedStop> { a.repo.sync() }
+        armed = false
+        assertTrue(sawWholeFold, "the fold of all three was merged first")
+        assertTrue(stopped, "the process stopped before the second file's own merge")
+        assertTrue(a.db.hasFeed("fbFirst"), "the first file's own merge committed")
+        val seen = trailing(a).getValue(g1)
+        assertTrue(first in seen, "the first file is recorded with its merge: $seen")
+        assertFalse(second in seen || third in seen, "nothing after the stop is recorded: $seen")
+        assertFalse(a.db.hasFeed("fbSecond") || a.db.hasFeed("fbThird"), "nothing after the stop is merged")
+
+        a.restart()
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbFirst") && a.db.hasFeed("fbSecond") && a.db.hasFeed("fbThird"), "${feedIds(a)}")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(first, second, third)), "${trailing(a)}")
+        assertFalse(offeredAReset(a))
+    }
+
+    /**
+     * A delta of b's in the left generation is downloaded and unpacked, and the process stops right then (a
+     * [SimulatedStop] thrown at [SyncHookPoint.AFTER_UNPACK]): nothing of it is merged or recorded. After a restart the
+     * next sync merges and records it.
+     */
+    @Test
+    fun aStopRightAfterUnpackingALeftGenerationsDeltaMergesItInTheNextSync() = runTest {
+        val cloud = FakeCloudStorage()
+        var target: String? = null
+        var stopped = false
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, aHook = { point, name ->
+            if (point == SyncHookPoint.AFTER_UNPACK && name == target) {
+                stopped = true
+                throw SimulatedStop()
+            }
+        })
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val only = cloud.plantNextDeltaOf(b, g1, feedRow("fbOnly"))
+        target = only
+        now += 60_000
+        assertFailsWith<SimulatedStop> { a.repo.sync() }
+        target = null
+        assertTrue(stopped, "the process stopped right after unpacking the delta")
+        assertFalse(a.db.hasFeed("fbOnly"), "not merged before the stop")
+        assertFalse(only in trailing(a).getValue(g1), "not recorded before the stop: ${trailing(a)}")
+
+        a.restart()
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbOnly"), "merged by the next sync")
+        assertTrue(only in trailing(a).getValue(g1), "${trailing(a)}")
+        assertFalse(offeredAReset(a))
     }
 
     /**
