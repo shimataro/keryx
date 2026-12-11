@@ -456,7 +456,11 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
      "Never pointed at again").
    - **Gone meanwhile.** A listed file whose download fails while `metadata` finds it absent (garbage-collected, the
-     listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it.
+     listing not caught up) counts as not listed: nothing is merged from it and the cursor stops below it. A delta
+     found gone this way can leave a gap the listing hid, so the gaps are looked for again without it, and if one is
+     left, every listed base this device does not know and has not fetched in this receive is fetched then, in the same
+     receive, as for a gap the listing shows: a garbage-collected delta can stay listed for a while, and its change may
+     then be in a base alone.
 2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
    validated one at a time; the deltas, at most `KS_DOWNLOAD_CONCURRENCY` (4) at once, since a delta is small and its
    round trips dominate the time. Once a file fails, no further download starts (those running finish) and the first

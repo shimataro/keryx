@@ -462,7 +462,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     create Drive carries out only after the lookup by that id (`DriveEmulator.delayCreate`, `landDelayedCreates`) settled
     by sending it again, the late request getting a 409 and no second pointer appearing; and a pointer created and then
     deleted, sent again, answered with a 409 and replaced.
-    The receive before leaving is exhaustive (`TrailingReceiveSyncTest`): a device that received recently, leaving its
+    A delta found gone that leaves a gap the listing hid (`SyncRepositoryTest`: deleted but still listed through
+    `ghostListings`, covered only by a base the device never looked at) has that base fetched in the same receive, the
+    change arriving in one sync. The receive before leaving is exhaustive (`TrailingReceiveSyncTest`): a device that received recently, leaving its
     generation while a delta that only a base it never looked at covers (named in the base's `ks_covered`) is gone but
     still listed (`ghostListings`), fetches that base before leaving, records it as seen, and the change reaches a
     device joining the new generation.

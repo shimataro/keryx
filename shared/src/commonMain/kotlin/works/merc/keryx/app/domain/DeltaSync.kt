@@ -1578,19 +1578,26 @@ internal class DeltaSync(
                 }
             }
 
-            var toFetch = deltasToFetch()
-            if (gaps(toFetch)) {
-                // A delta was garbage-collected: a base this device has not looked at may cover it.
-                val unknown = listing.bases.keys.filter { name -> name.fileName !in cache && fetchedBases.none { it.name == name.fileName } }
+            // A delta was garbage-collected: a base this device has not looked at may cover it. Each is fetched at
+            // most once per receive, and one found gone is not tried again.
+            suspend fun fetchUnknownBases(): Result<Received.Deferred?> {
+                val unknown = listing.bases.keys.filter { name ->
+                    name.fileName !in cache && name !in gone && fetchedBases.none { it.name == name.fileName }
+                }
                 for (name in unknown.sortedBy { it.fileName }) {
                     if (!mayFetchBase(name)) return Result.Ok(Received.Deferred)
                     val coverage = fetchAndFold(name).valueOrElse { return it } ?: continue
                     fetchedBases += coverage
                     cache[coverage.name] = coverage
                 }
+                return Result.Ok(null)
+            }
+
+            var toFetch = deltasToFetch()
+            if (gaps(toFetch)) {
+                fetchUnknownBases().valueOrElse { return it }?.let { return Result.Ok(it) }
                 toFetch = deltasToFetch()
             }
-            val gapsRemain = gaps(toFetch)
             val fetchedDeltas = mutableListOf<TransportFileName>()
             // Downloaded several at a time, folded one by one in name order.
             for ((name, coverage) in fetchDeltas(cloud, toFetch, listing, downloads).valueOrElse { return it }) {
@@ -1601,6 +1608,13 @@ internal class DeltaSync(
                 foldIn(name)
                 fetchedDeltas += name
             }
+            // A delta gone since the listing counts as not listed, so it can leave a gap the listing hid: looked for
+            // in the bases now, in this receive, rather than only once this device is away long enough to fetch every
+            // base — the gone delta may stay listed for a while, and its change may be in no other file.
+            if (toFetch.any { it in gone } && gaps(toFetch)) {
+                fetchUnknownBases().valueOrElse { return it }?.let { return Result.Ok(it) }
+            }
+            val gapsRemain = gaps(toFetch)
 
             if (accumulatorCreated) {
                 // A merged base's explicitly covered names are recorded too, listed or not (garbage-
