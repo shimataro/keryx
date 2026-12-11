@@ -76,6 +76,12 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   `lastSyncedAt()`). It runs inside the deferral lock while a deferral is recorded, and only decides whether
   `NotificationText.SyncDeferredLong` is posted. A failure is logged and skips the warning, and the next deferral
   checks again; propagating it would break recording the deferral and starting the waiter that resumes the sync.
+- The trailing receive's local work (`DeltaSync.receiveTrailingFrom`'s fetch and fold, through `trailingLocalStep`): a
+  local failure while downloading, validating or folding a file of a generation this device left — not a DB access, but
+  the same choice — is logged and taken as a transient failure, merging and recording nothing, and the next sync tries
+  again. The generation is no longer current, and throwing would stop the current generation's send in every sync for as
+  long as the local fault lasts. Its record reads and writes and its merge are not covered: they propagate, or come back
+  as the merge's `Result`, as before.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported

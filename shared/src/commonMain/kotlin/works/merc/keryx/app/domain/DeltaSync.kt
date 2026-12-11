@@ -654,9 +654,10 @@ internal class DeltaSync(
      *
      * - A base the network does not allow now ([bulkTransferAllowed]) stops the receive from this generation for this
      *   sync, having merged and recorded nothing; a later sync takes it up.
-     * - A transient failure (a download, a validation that could not decide, a merge failing) is logged and merges and
-     *   records nothing; the next sync tries again. A failure after the merge's commit (indexing) leaves the names
-     *   recorded, since they commit with the merge, and `sync_index_pending` retries the indexing.
+     * - A transient failure (a download, a validation that could not decide, a merge failing, or a local failure while
+     *   fetching or folding — [trailingLocalStep]) is logged and merges and records nothing; the next sync tries again.
+     *   A failure after the merge's commit (indexing) leaves the names recorded, since they commit with the merge, and
+     *   `sync_index_pending` retries the indexing.
      * - Unusable cloud data ([CloudDataIncompatibleException]) is not offered as a reset, which would replace the sound
      *   current generation. A file whose validation finds it unusable is recorded as seen and merged not at all — left in
      *   the generation's files, recoverable by hand until they are deleted — while the files this receive fetched before
@@ -692,7 +693,8 @@ internal class DeltaSync(
                     Log.info(TAG, "Sync: receiving from left generation $generation waits for a network that allows bulk transfers")
                     return
                 }
-                val coverage = when (val result = fetch(cloud, name, source, downloads)) {
+                val fetchedFile = trailingLocalStep(generation) { fetch(cloud, name, source, downloads) } ?: return
+                val coverage = when (val result = fetchedFile) {
                     is Result.Ok -> result.value
                     is Result.Err -> {
                         if (result.exception is CloudDataIncompatibleException && accumulatorCreated) {
@@ -716,11 +718,15 @@ internal class DeltaSync(
                 // Gone meanwhile: nothing to merge, and nothing to wait for.
                 if (coverage == null) continue
                 if (!accumulatorCreated) {
-                    TransportFiles.createEmpty(accumulator, TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis()))
+                    val meta = TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis())
+                    // Marked created only once it is: a failed creation may have found the path occupied by something
+                    // not ours, and the next creation deletes what it left first.
+                    trailingLocalStep(generation) { TransportFiles.createEmpty(accumulator, meta) } ?: return
                     accumulatorCreated = true
                 }
                 setPhase(SyncPhase.MERGING)
-                TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+                val path = checkNotNull(downloads.pathFor(name))
+                trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false) } ?: return
             }
             val record = trailingRecord().toMutableMap()
             record[generation] = seen + fetched
@@ -739,6 +745,23 @@ internal class DeltaSync(
             if (accumulatorCreated) deleteDb(accumulator)
         }
     }
+
+    /**
+     * Runs [step], a piece of [receiveTrailingFrom]'s local work for [generation] (a fetch, creating or folding into its
+     * fold file), and returns its value — or `null` when it threw: anything but cancellation is logged and taken as a
+     * transient failure, so the caller returns having merged and recorded nothing, and the next sync tries again. The
+     * generation is no longer the current one, and throwing would stop the current generation's send in every sync for as
+     * long as the local fault lasts ([receiveTrailing] never fails the sync; error-design.md's best-effort list).
+     */
+    private inline fun <T : Any> trailingLocalStep(generation: String, step: () -> T): T? =
+        try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.warn(TAG, "Sync: receiving from left generation $generation failed locally; the next sync tries again", e)
+            null
+        }
 
     /**
      * What a failed [receiveTrailingFrom] leaves: for unusable cloud data, [fetched] recorded as seen, merged not at all —

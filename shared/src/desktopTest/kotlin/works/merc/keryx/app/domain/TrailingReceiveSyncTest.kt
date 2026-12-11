@@ -385,6 +385,42 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertFalse(offeredAReset(a))
     }
 
+    /**
+     * A local failure in the trailing receive's own work — its fold file's path occupied by a non-empty directory, so
+     * creating the fold fails — does not fail the sync: the current generation's send goes on (b receives a's new
+     * change), and the unseen delta of the left generation stays unseen. Once the path is free, the next sync merges and
+     * records it.
+     */
+    @Test
+    fun aLocalFailureOfTheTrailingReceiveDoesNotStopTheCurrentSend() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        b.syncOk()
+        assertEquals(generationOf(cloud), b.generation(), "b followed a into the new generation")
+
+        val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+        val blocker = java.io.File(a.tempDir, "ks-trailing.db")
+        check(blocker.mkdir() && java.io.File(blocker, "occupied").createNewFile())
+        a.db.insertFeed("faNew", now = 5)
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not recorded as seen: ${trailing(a)}")
+        assertFalse(offeredAReset(a))
+        b.syncOk()
+        assertTrue(b.db.hasFeed("faNew"), "a's send went on")
+
+        check(blocker.deleteRecursively())
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"), "merged once the path is free")
+        assertTrue(late in trailing(a).getValue(g1))
+    }
+
     // ---- Deletion and the end of the record ----
 
     /**
