@@ -426,7 +426,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     the sync with nothing written to the cloud, the device still in its generation and nothing recorded, the next sync
     receiving and replacing; an unusable delta planted in it (not gzip) instead stopping the receive and the generation
     left all the same — marked, replaced, no cloud-data reset offered and automatic syncs not suspended — with what
-    earlier syncs merged from it kept and what the stopped receive fetched (another device's later change) not merged,
+    earlier syncs merged from it kept and what the stopped receive fetched (another device's later change) merged
+    instead by the trailing receive of the same sync, which fetched it before the unusable file,
     that device leaving for the created pointer the same way and bringing its change along, and a valid delta whose name
     sorts after the unusable one — never recorded as seen, since the stopped receive did not settle it — received by
     the leaving device's next trailing receive and reaching every device; the marker write tried before the join failing, and then the replacement's full send failing too (`queueCreate`
@@ -451,7 +452,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     created-pointer path, a failed receive (a download error queued from `downloadHook` on the left generation's first
     file) failing the sync with nothing written and nothing recorded, the next sync receiving and rejoining; an unusable
     delta in the left generation stopping the receive instead, the device marking it and rejoining with no reset offered,
-    the changes that receive would have merged left out and a valid delta sorting after the unusable one received by
+    the changes that receive would have merged arriving through the same sync's trailing receive, which fetched them
+    before the unusable file, and a valid delta sorting after the unusable one received by
     its next sync; an
     automatic sync on a metered network stopping before the receive with the cloud and the device untouched; and a stop
     after the left generation is recorded and before the join (a crash from `BEFORE_RETIRED_MARKER`) taken up by the
@@ -484,7 +486,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     change arriving in one sync. The receive before leaving is exhaustive (`TrailingReceiveSyncTest`): a device that received recently, leaving its
     generation while a delta that only a base it never looked at covers (named in the base's `ks_covered`) is gone but
     still listed (`ghostListings`), fetches that base before leaving, records it as seen, and the change reaches a
-    device joining the new generation.
+    device joining the new generation. A trailing receive that meets an unusable delta (not gzip, its device id sorting
+    last) after two valid ones merges the valid ones and records all three as seen, with no reset offered, the valid
+    changes reaching a device joining later; meeting it first, it records that one alone and leaves the valid delta
+    after it to the next sync.
     A reset's pointer naming the generation it replaced (`ReplacedPointerSyncTest`): a reset whose
     revision-checked write creates the pointer after it was removed meanwhile (`FakeCloudStorage.revisionCheckedUploadCreatesMissing`,
     what OneDrive does not document refusing) while another device found none, created a generation and a third device

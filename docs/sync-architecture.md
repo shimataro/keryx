@@ -333,7 +333,7 @@ named it any more, or because a pointer that did not replace it by a reset — a
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
-files already merged, covered, found gone, or found unusable (with the files fetched together with them) there — kept until its files may be deleted and every file listed there has
+files already merged, covered, found gone, or found unusable there (every file a trailing receive fetched, when its merge found the data unusable) — kept until its files may be deleted and every file listed there has
 been seen, or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
@@ -717,7 +717,7 @@ promise that nothing is deleted.
     fetches into one file and merges that once, in one transaction ("Receiving"), so nothing of the stopped receive is
     merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, and only
     what those syncs settled is recorded as seen. Every other file is left to the trailing receive ("Receiving
-    afterwards" below), which stops on the unusable file in turn: that file and the files fetched together with it are
+    afterwards" below), which merges the files it fetched before the unusable file and stops there: that file alone is
     left only in the generation's files, recoverable by hand until they are deleted 30 days after its marker, while the
     files after it are received by later syncs.
   - **Receiving afterwards.** The receive before leaving sees only what its listing shows: a delta that listing did not
@@ -734,8 +734,10 @@ promise that nothing is deleted.
     brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
     transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
     transfer ("Network Gate"), while deltas are still received on a restricted one; and unusable cloud data offers no
-    reset — every file that receive fetched, the unusable one included, is recorded as seen and merged not at all, and
-    the files it did not get to, and those listed later, are received by the next sync. While the generation is recorded, this device's
+    reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
+    are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync;
+    only when the merge itself finds the data unusable, which does not tell the file it came from, is every file that
+    receive fetched recorded as seen and merged not at all. While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
     be deleted ("When" below) and every file listed there has been seen; joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not

@@ -550,8 +550,9 @@ internal class DeltaSync(
      * names — a sound one — not the one being left, whose data a reset would have discarded anyway; so the receive
      * stops there and the generation is left all the same, with only what earlier receives settled ([settledWithoutReceive])
      * returned as seen. A receive is one fold merged at its end in one transaction ([receive]), so nothing of the
-     * stopped receive is merged; the trailing receive then takes up every other file of the generation, records the
-     * unusable one — and what it fetched with it — as seen ([receiveTrailingFrom]), and goes on with the rest.
+     * stopped receive is merged; the trailing receive then takes up every other file of the generation, merges what it
+     * fetched before the unusable one and records that one as seen, unmerged ([receiveTrailingFrom]), and goes on with
+     * the rest.
      *
      * With [tolerateFailure] (a self-repair, [repairRetiredGeneration]) any failure of the receive — its listing's
      * included — is taken as unusable data is: the generation is left all the same with what earlier receives settled
@@ -653,10 +654,12 @@ internal class DeltaSync(
      * - A transient failure (a download, a validation that could not decide, a merge failing) is logged and merges and
      *   records nothing; the next sync tries again. A failure after the merge's commit (indexing) leaves the names
      *   recorded, since they commit with the merge, and `sync_index_pending` retries the indexing.
-     * - Unusable cloud data ([CloudDataIncompatibleException], from a file's validation or from the merge) is not offered
-     *   as a reset, which would replace the sound current generation: every file this receive fetched, the unusable one
-     *   included, is recorded as seen and merged not at all — left in the generation's files, recoverable by hand until
-     *   they are deleted — and the files it did not get to, and those listed later, are received by the next sync.
+     * - Unusable cloud data ([CloudDataIncompatibleException]) is not offered as a reset, which would replace the sound
+     *   current generation. A file whose validation finds it unusable is recorded as seen and merged not at all — left in
+     *   the generation's files, recoverable by hand until they are deleted — while the files this receive fetched before
+     *   it are merged and recorded as usual; the files after it, and those listed later, are received by the next sync.
+     *   Only when the merge itself finds the data unusable, which does not tell the file it came from, is every file this
+     *   receive fetched recorded as seen and merged not at all.
      * - Cancellation merges nothing (the merge is one transaction).
      */
     private suspend fun receiveTrailingFrom(
@@ -687,7 +690,20 @@ internal class DeltaSync(
                 val coverage = when (val result = fetch(cloud, name, source, downloads)) {
                     is Result.Ok -> result.value
                     is Result.Err -> {
-                        settleTrailingFailure(generation, result.exception, fetched + name.fileName)
+                        if (result.exception is CloudDataIncompatibleException && accumulatorCreated) {
+                            // The files folded before this one are sound: merge them, recording them and this one
+                            // as seen; the files after it are left to the next sync.
+                            Log.warn(TAG, "Sync: left generation $generation holds an unusable file, ${name.fileName}; merging the files fetched before it and leaving it unmerged: ${result.exception.message}")
+                            val record = trailingRecord().toMutableMap()
+                            record[generation] = seen + fetched + name.fileName
+                            mergeTrailing(accumulator, record).valueOrElse {
+                                settleTrailingFailure(generation, it.exception, fetched + name.fileName)
+                                return
+                            }
+                            Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
+                        } else {
+                            settleTrailingFailure(generation, result.exception, fetched + name.fileName)
+                        }
                         return
                     }
                 }
@@ -720,16 +736,17 @@ internal class DeltaSync(
     }
 
     /**
-     * What a failed [receiveTrailingFrom] leaves: for unusable cloud data, [fetched] — every file of [generation] it
-     * fetched, the unusable one included — recorded as seen, merged not at all; for anything else, nothing (the next
-     * sync tries again).
+     * What a failed [receiveTrailingFrom] leaves: for unusable cloud data, [fetched] recorded as seen, merged not at all —
+     * the unusable file with only files found gone before it, or, when the merge failed, every file of [generation] it
+     * fetched, since the merge does not tell which one is unusable; for anything else, nothing (the next sync tries
+     * again).
      */
     private fun settleTrailingFailure(generation: String, failure: KeryxException, fetched: List<String>) {
         if (failure !is CloudDataIncompatibleException) {
             Log.warn(TAG, "Sync: receiving from left generation $generation failed; the next sync tries again: ${failure.message}")
             return
         }
-        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving the files of this receive unmerged: ${failure.message}")
+        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving ${fetched.size} file(s) of this receive unmerged: ${failure.message}")
         db.transaction {
             val record = trailingRecord().toMutableMap()
             val seen = record[generation]

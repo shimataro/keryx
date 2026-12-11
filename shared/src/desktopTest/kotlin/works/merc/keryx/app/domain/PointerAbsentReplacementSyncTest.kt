@@ -717,11 +717,11 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
      * a leaves g1 all the same — recorded as lost and marked, then replaced by a new generation — with no reset offered
      * and automatic syncs not suspended: a reset would replace the sound generation the pointer names, never the one
      * left. What a merged from g1 in earlier syncs (b's "fb") reaches the new generation; b's later change, which the
-     * stopped receive would have merged together with the unusable file, does not reach it through a, and stays in g1's
-     * files. b, leaving g1 for a's created pointer, stops on the same file and leaves too; its full send carries its own
-     * change, so every device converges. A valid delta whose name sorts after the unusable one was never settled by the
-     * stopped receive, so it is not recorded as seen: a's trailing receive, stopping on the unusable file in the sync
-     * that left g1, takes it up in the next sync, and it reaches every device.
+     * stopped receive would have merged together with the unusable file, is merged by a's trailing receive in the same
+     * sync, which merges what it fetched before the unusable file and stops there. b, leaving g1 for a's created
+     * pointer, stops on the same file and leaves too, so every device converges. A valid delta whose name sorts after
+     * the unusable one was never settled by the stopped receive, so it is not recorded as seen: a's trailing receive
+     * takes it up in the next sync, and it reaches every device.
      */
     @Test
     fun anUnusableFileInTheLeftGenerationStopsTheReceiveAndTheGenerationIsLeftAllTheSame() = runTest {
@@ -740,8 +740,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g2, a.generation())
         assertTrue(pointerCreated(cloud))
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud), "g1 is marked as lost")
-        assertEquals(setOf("fa", "fb"), feedIds(a), "what earlier syncs merged from g1 is kept")
-        assertFalse(a.db.hasFeed("fbLast"), "folded together with the unusable file, so not merged")
+        assertEquals(setOf("fa", "fb", "fbLast"), feedIds(a), "what earlier syncs merged from g1 is kept, and the trailing receive merged b's later change")
         assertFalse(a.db.hasFeed("fAfter"), "not reached yet: the trailing receive stopped on the unusable file")
         assertFalse(offeredAReset(a))
 
@@ -762,10 +761,10 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     /**
      * Leaving g2 for the created pointer's g3, b's receive from g2 stops on an unusable delta: b leaves g2 all the same
-     * — recorded as lost, marked, and g3 joined — with no reset offered. d's changes, which the stopped receive would
-     * have merged together with that file, stay in g2's files (recoverable by hand for the grace period); everything b
-     * holds reaches g3 through its full send. A valid delta whose name sorts after the unusable one is not recorded as
-     * seen, and b's trailing receive takes it up in the next sync.
+     * — recorded as lost, marked, and g3 joined — with no reset offered. d's changes ("fd", "fdLast"), which the stopped
+     * receive would have merged together with that file, are merged by b's trailing receive in the same sync, fetched
+     * before the unusable file, and reach g3 with b's send. A valid delta whose name sorts after the unusable one is not
+     * recorded as seen, and b's trailing receive takes it up in the next sync.
      */
     @Test
     fun anUnusableFileStopsTheReceiveBeforeLeavingForACreatedPointerAndTheGenerationIsLeftAllTheSame() = runTest {
@@ -778,7 +777,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         r.b.syncOk()
         assertEquals(r.g3, r.b.generation(), "b rejoined g3")
         assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud), "g2 is marked as lost: ${markersIn(cloud)}")
-        assertFalse(r.b.db.hasFeed("fdLast"), "folded together with the unusable file, so not merged")
+        assertTrue(r.b.db.hasFeed("fdLast"), "merged by the trailing receive, fetched before the unusable file")
         assertFalse(r.b.db.hasFeed("fAfter"), "not reached yet: the trailing receive stopped on the unusable file")
         assertFalse(offeredAReset(r.b))
 
@@ -787,7 +786,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertTrue(r.b.db.hasFeed("fAfter"), "the delta after the unusable file is received by a later trailing receive")
 
         r.a.syncOk()
-        val expected = setOf("fa", "fb", "fAfter")
+        val expected = setOf("fa", "fb", "fd", "fdLast", "fAfter")
         assertEquals(expected, feedIds(r.a))
         assertEquals(expected, feedIds(r.b))
         assertEquals(r.g3, generationOf(cloud), "the created pointer's generation stays current")

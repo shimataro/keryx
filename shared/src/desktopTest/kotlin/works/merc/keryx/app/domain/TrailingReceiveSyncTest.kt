@@ -269,9 +269,44 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * Unusable cloud data in the left generation: every file this trailing receive fetched — the valid delta before it
-     * included — is recorded as seen and merged not at all, the sync succeeds, and no reset is offered. A delta listed
-     * afterwards is still received.
+     * The left generation holds two valid deltas of b's and an unusable one whose name sorts last, and b never syncs
+     * again. The trailing receive merges the two valid ones and records all three as seen, the unusable one merged not
+     * at all; the sync succeeds, no reset is offered, and b's changes reach a device joining a's new generation.
+     */
+    @Test
+    fun anUnusableFileInTheLeftGenerationLeavesOnlyItselfUnmerged() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val first = cloud.plantDelta(g1, device, seq + 1, feedRow("fbFirst")).fileName
+        val second = cloud.plantDelta(g1, device, seq + 2, feedRow("fbSecond")).fileName
+        // Sorts after every other device's delta: fetched last.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab").fileName
+        cloud.put(corrupt, "not gzip".encodeToByteArray())
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertFalse(offeredAReset(a))
+        assertTrue(a.db.hasFeed("fbFirst"), "fetched before the unusable file, so merged")
+        assertTrue(a.db.hasFeed("fbSecond"), "fetched before the unusable file, so merged")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(first, second, corrupt)), "${trailing(a)}")
+
+        now += 60_000
+        a.syncOk()
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fa", "fb", "fbFirst", "fbSecond"), feedIds(c), "b's changes reached the new generation through a")
+    }
+
+    /**
+     * An unusable delta in the left generation whose name sorts first: the trailing receive records it alone as seen,
+     * merged not at all, and the sync succeeds with no reset offered. The valid delta after it, not recorded, is received
+     * by the next sync, and so is a delta listed afterwards.
      */
     @Test
     fun unusableDataInTheLeftGenerationIsRecordedAsSeenWithoutFailingTheSync() = runTest {
@@ -281,16 +316,22 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncOk()
 
-        val valid = cloud.plantNextDeltaOf(b, g1, feedRow("fbFoldedWithIt"))
-        // Sorts after every other device's delta: fetched last.
-        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab").fileName
+        // Sorts before every other device's delta: fetched first.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "00000000-0000-4000-8000-000000000000", 1, now, "0123456789ab").fileName
         cloud.put(corrupt, "not gzip".encodeToByteArray())
+        val valid = cloud.plantNextDeltaOf(b, g1, feedRow("fbAfterIt"))
         now += 60_000
         val result = a.repo.sync()
         assertIs<Result.Ok<Unit>>(result, "$result")
         assertFalse(offeredAReset(a))
-        assertFalse(a.db.hasFeed("fbFoldedWithIt"), "fetched together with the unusable file, so not merged")
-        assertTrue(trailing(a).getValue(g1).containsAll(listOf(valid, corrupt)), "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fbAfterIt"), "after the unusable file, so left to the next sync")
+        assertTrue(corrupt in trailing(a).getValue(g1), "${trailing(a)}")
+        assertFalse(valid in trailing(a).getValue(g1), "${trailing(a)}")
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbAfterIt"), "received by the next sync")
+        assertTrue(valid in trailing(a).getValue(g1))
 
         val later = TransportFileName(
             g1, TransportFileKind.DELTA, checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID)),
@@ -300,6 +341,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertTrue(a.db.hasFeed("fbLater"), "files listed afterwards are still received")
         assertTrue(later in trailing(a).getValue(g1))
+        assertFalse(offeredAReset(a))
     }
 
     // ---- Deletion and the end of the record ----
