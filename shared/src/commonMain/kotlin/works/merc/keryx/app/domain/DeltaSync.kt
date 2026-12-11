@@ -930,6 +930,12 @@ internal class DeltaSync(
      * on Google Drive a creation can appear to win next to a pointer still in place, which goes on naming the old
      * generation. A generation of this device's own that no pointer ever named is marked as lost before it is left
      * ([retireOwnGenerationIfNeverPointedAt]), as a sync leaving it would.
+     *
+     * A pointer found but unreadable names a generation the reset cannot tell ([replacedGeneration] is `null`). This
+     * device's own generation is then the one retired — the reset leaves it whatever the pointer named — but only
+     * through [replaceGeneration]'s record, marked once the write is known to have won: marked before the write, a
+     * write that then failed would leave the pointer naming a marked generation, possibly this very one, which every
+     * device's next sync would take for a retired generation to repair.
      */
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
@@ -946,10 +952,14 @@ internal class DeltaSync(
             is PointerLookup.Recreated -> lookup.rev to own
             PointerLookup.Absent, PointerLookup.Superseded -> null to null
         }
-        if (replaced == null || replaced != own) retireOwnGenerationIfNeverPointedAt(cloud)
+        // A pointer found but unreadable: the generation it named is unknown, but this device's own is left by the
+        // reset whatever it was, so that one is retired — marked only once the write wins, since a write that fails
+        // leaves the pointer naming what it named, which may be this very generation.
+        val unreadable = expectedRev != null && replaced == null
+        if (!unreadable && replaced != own) retireOwnGenerationIfNeverPointedAt(cloud)
         val written = if (expectedRev != null) {
             val named = replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
-            replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced, named = named)
+            replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named)
         } else {
             // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
             val retire = own?.takeIf { known != null }

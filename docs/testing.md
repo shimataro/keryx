@@ -355,7 +355,12 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     names another generation; a confirmed retirement surviving a second reset made before any sync, both markers placed
     by the next sync — also when the first reset's write landed but its response was lost (the pointer rewritten from
     `BEFORE_POINTER_REPLACE`, the upload failed), which the second reset, replacing that generation, confirms; a
-    disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking nothing;
+    disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking its own generation with its own marker once its write wins — whether or not
+    a pointer is known to have named it (a first device whose pointer creation lost its response,
+    `queueCreateLostResponse`, the pointer's download failing through `queueDownload`) — and that generation's files
+    going 30 days later; the same reset whose base upload then fails without a conflict (`queueCreate` from
+    `BEFORE_SEND_UPLOAD`) marking nothing and recording no lost generation, so the pointer's generation, which another
+    device joined, is not repaired by that device's next sync;
     a reset finding no pointer marking its generation only once the next sync reads the pointer naming the reset's, one
     whose creation only seemed to win (`queueCreateOf`, both lookups missing the pointer) marking nothing, and one whose
     generation no pointer ever named marking it as lost; a reset on Google Drive while `files.list` misses the pointer
