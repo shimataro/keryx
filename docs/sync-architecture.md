@@ -116,7 +116,7 @@ Names are flat: Google Drive, OneDrive and Nextcloud address files by basename o
 encoded in its name rather than in a folder.
 
 ```bash
-/keryx-sync.json                                     ← pointer: {"format":3,"generation":"<genId>"} (plus "created":true when created where none was, or "replaced":"<genId>"|null when written over another); updated with a revision check
+/keryx-sync.json                                     ← pointer: {"format":3,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it); updated with a revision check
 /ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz     ← base: every synced row folded together (immutable)
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
@@ -131,7 +131,8 @@ encoded in its name rather than in a folder.
   "Stale Generations and Archives").
 - The pointer's optional `"created":true` says it was created where no pointer was in place (step 1's no-pointer
   case: a generation's first device, or a device replacing its own generation — "Never pointed at again" under "Stale
-  Generations and Archives"), not written over another pointer by a reset or a self-repair, which never carry it. A
+  Generations and Archives"), not written by a reset (over another pointer, or where it found none) or a self-repair,
+  which never carry it. A
   device leaving a generation of its own for a pointer that carries it receives from that generation first, since no
   reset retired it (step 1). It stays until the next reset or self-repair rewrites the pointer. Only the JSON boolean
   `true` counts; a missing field or any other value reads as not created. The format stays 3: every build since delta
@@ -142,7 +143,10 @@ encoded in its name rather than in a folder.
   with a revision check (`"replaced":"<genId>"`), or is JSON `null` when that generation could not be told — the
   pointer it replaced could not be read — and always for a self-repair, which receives from the generation it replaces
   before leaving it, so every device in it does the same ("Self-repair" under "Stale Generations and Archives"). A
-  pointer created where none was in place (a reset's included) never carries it. A device leaving a generation of its own for a pointer whose `"replaced"` names that very
+  pointer a reset creates where it found none carries it too: the reset's own generation when a pointer is known to
+  have named it (`ks_pointer_rev`), else `null` — so a device in a generation the reset never saw (one another device
+  created while no pointer was in place) receives from its own before leaving it, as for an overwritten pointer. Only a
+  pointer a generation's first device creates (`"created":true`) never carries it. A device leaving a generation of its own for a pointer whose `"replaced"` names that very
   generation leaves it without a receive, as a reset discards the cloud data; for any other value it receives from its
   generation first, as for `"created":true` (step 1). This holds whatever the write did: a revision-checked write that
   created a pointer removed meanwhile (on a storage that does not refuse it), or overwrote another device's write
@@ -320,7 +324,8 @@ move from the same edges.
 `sync_state` keys: `last_synced_at`, `ks_device_id`, `ks_generation`, `ks_last_seq`, `ks_attempt` (the file being
 sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
 revision whose generation is `ks_generation`), `ks_pointer_pending` (the reservation a create-only pointer write was
-made under, and whether the pointer carried `"created":true`, as `<reservation>|1` or `<reservation>|0`, kept from before
+made under, whether the pointer carried `"created":true` and what it carried as `"replaced"`, as
+`<reservation>|<1 or 0>|<replaced>` — `<replaced>` being `-` for no such field, `null`, or a generation id —, kept from before
 the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
 time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's or a
@@ -372,8 +377,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    left. A 404 there does not mean the creation never landed — the request may still be on its way — so the creation
    is settled by sending it again under the same reservation ("Listing"), with no name lookup first: the pointer it
    writes names this device's generation (every join drops `ks_pointer_pending`, so a pending creation is always the
-   current generation's) and carries `"created":true` only when the creation did, which `ks_pointer_pending` records
-   with the reservation (a reset's creation does not). Created, the pointer's revision is recorded and the device
+   current generation's) and carries `"created":true` and `"replaced"` as the creation did, which `ks_pointer_pending`
+   records with the reservation (a reset's creation carries `"replaced"` and no `"created"`). Created, the pointer's revision is recorded and the device
    stays in its generation; the first request can no longer land, its reservation being used. If the reservation is
    in use (a create under it landed after all), the pointer is looked up through it again and read if found; if it is
    gone, it was created and removed since, so it is absent and the record is dropped. If the creation sent again loses
@@ -649,7 +654,8 @@ promise that nothing is deleted.
     what it named, possibly that very generation, and a marker on it would set off a self-repair nobody asked for. It finds the
     pointer as step 1 does — by name, then through `ks_pointer_rev` — so a name lookup that misses the pointer does not
     make it create a second one. A reset that finds no pointer either way creates one, and records `ks_generation`, when a
-    pointer is known to have named it (`ks_pointer_rev` is set), as the generation it replaced — but a creation's
+    pointer is known to have named it (`ks_pointer_rev` is set), as the generation it replaced — naming it in the
+    pointer's `"replaced"` too, which is `null` otherwise — but a creation's
     success is not taken as winning: on Google Drive it can land next to a pointer both lookups missed, which goes on
     naming the old generation, so only the next sync's step 1, reading the pointer naming `<new>`, settles it (see
     "Google Drive: an upload can overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md) for
@@ -924,8 +930,9 @@ again" in [known-issues.md](known-issues.md).
   replaces its generation by a new one ("Never pointed at again" there).
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check, the new pointer
-  naming the generation it replaces in `"replaced"` (`null` when the old pointer cannot be read; a pointer created where
-  none was carries no such field — "Cloud File Structure"). It looks the pointer up as step 1 does, so a name lookup
+  naming the generation it replaces in `"replaced"` (`null` when the old pointer cannot be read; a pointer it creates
+  where it found none names its own generation if a pointer is known to have named it, else `null` — "Cloud File
+  Structure"). It looks the pointer up as step 1 does, so a name lookup
   that lags finds it through `ks_pointer_rev` and the reset replaces it in place. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked
   retired (its own, when the old pointer cannot be read, once its write is known to have won), and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other

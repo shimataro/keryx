@@ -920,8 +920,11 @@ internal class DeltaSync(
      * not place is placed by a later sync — and an unusable pre-delta `keryx.db.gz` is archived and
      * replaced by the stub ([LegacyCloudFile.replaceOnReset]), so the legacy watch stops failing every
      * sync on it. A pointer replaced carries the generation it named in `"replaced"` — JSON `null` when that could not
-     * be told ([replacedGeneration]) — so only the devices in that generation leave it without a receive ([SyncPointer]);
-     * a pointer created where none was carries no such field.
+     * be told ([replacedGeneration]) — so only the devices in that generation leave it without a receive ([SyncPointer]).
+     * A pointer the reset creates where none was found carries `"replaced"` too: this device's generation when a pointer
+     * is known to have named it (`ks_pointer_rev`), else `null` — never `"created"`, and never nothing, since the
+     * devices of a generation this device never saw (one another device created while no pointer was in place) must
+     * receive from theirs before leaving it.
      *
      * The pointer is looked up as a sync's step 1 looks it up ([locatePointer]): when the name lookup misses it
      * (Google Drive's listing lag), it is still found through the revision this device knows, and replaced in place
@@ -984,7 +987,11 @@ internal class DeltaSync(
         } else {
             // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
             val retire = own?.takeIf { known != null }
-            replaceGeneration(cloud, expectedRev = null, retire = retire, named = SyncPointer.Replaced.Absent, leaving = leaving, confirmOnWin = false)
+            // The creation names what the reset replaces — this device's generation, when a pointer is known to have
+            // named it, else none — so a device in any other generation (one this device never saw) receives from it
+            // before leaving it.
+            val named = retire?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
+            replaceGeneration(cloud, expectedRev = null, retire = retire, named = named, leaving = leaving, confirmOnWin = false)
         }
         return when (written.valueOrElse { return it }) {
             Replaced.Won -> {
@@ -1018,8 +1025,8 @@ internal class DeltaSync(
      * generation this device leaves after receiving from it with the names that receive settled, for the trailing
      * receive in the join's transaction ([join]) — upload this device's full state as its base, then write the pointer
      * checked against [expectedRev] — the revision the caller read before the join, which clears `ks_pointer_rev` —
-     * creating it when [expectedRev] is `null`. A replacing write (an [expectedRev]) carries [named] as the pointer's
-     * `"replaced"` ([SyncPointer]); a creation carries no such field ([named] must then be [SyncPointer.Replaced.Absent]).
+     * creating it when [expectedRev] is `null`. The pointer carries [named] as its `"replaced"` ([SyncPointer]), a
+     * creation's included (a reset that found no pointer).
      *
      * [retire], the generation to be marked retired when there is one, is recorded first (`ks_retire_pending`) and —
      * with [confirmOnWin] — marked once the write wins ([StaleGenerationCollector]); without it the record stays
@@ -1038,7 +1045,6 @@ internal class DeltaSync(
         leaving: Pair<String, Set<String>>? = null,
         confirmOnWin: Boolean = true,
     ): Result<Replaced> {
-        require(expectedRev != null || named == SyncPointer.Replaced.Absent) { "A pointer creation names no replaced generation" }
         val generation = newId()
         join(generation, pointerRev = null, leaving = leaving)
         sendFull(cloud, generation, exceptPath = null, asBase = true).valueOrElse { return it }
@@ -1046,7 +1052,7 @@ internal class DeltaSync(
         if (retire != null) stale.recordRetirePending(old = retire, new = generation)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_REPLACE, SYNC_POINTER_PATH)
         val written = if (expectedRev == null) {
-            writePointer(cloud, generation, expectedRev = null, createOnly = true)
+            writePointer(cloud, generation, expectedRev = null, createOnly = true, replaced = named)
         } else {
             writePointer(cloud, generation, expectedRev = expectedRev, createOnly = false, replaced = named)
         }
@@ -1123,7 +1129,7 @@ internal class DeltaSync(
             PointerLookup.Superseded -> return Result.Ok(null)
             is PointerLookup.Recreated -> {
                 val own = checkNotNull(ownGeneration()) { "A pointer creation settled with no generation" }
-                return Result.Ok(Pointer.Present(own, lookup.rev, lookup.created))
+                return Result.Ok(Pointer.Present(own, lookup.rev, lookup.created, lookup.replaced))
             }
             is PointerLookup.Found -> lookup
         }
@@ -1141,9 +1147,9 @@ internal class DeltaSync(
 
         /**
          * This device's pending creation was sent again and created the pointer at [rev], naming this device's
-         * generation, with [created] as recorded with the reservation; `ks_pointer_rev` is recorded.
+         * generation, with [created] and [replaced] as recorded with the reservation; `ks_pointer_rev` is recorded.
          */
-        class Recreated(val rev: String, val created: Boolean) : PointerLookup
+        class Recreated(val rev: String, val created: Boolean, val replaced: SyncPointer.Replaced) : PointerLookup
 
         /** No pointer is in place. */
         data object Absent : PointerLookup
@@ -1191,7 +1197,7 @@ internal class DeltaSync(
      * Settles [pending], a pointer creation of this device's that its reservation does not find ([locatePointer]), by
      * sending it again under the same reservation ([CloudStorage.createReserved]) with no name check, so it reaches the
      * server. The pointer names this device's generation — every join drops `ks_pointer_pending`, so a pending creation
-     * is always one for the current generation — and carries `"created":true` only when the creation did.
+     * is always one for the current generation — and carries `"created":true` and `"replaced"` as the creation did.
      *
      * - Created: the pointer is in place; its revision is recorded ([recordPointerRev]) and the device stays in its
      *   generation. The first request can no longer land: its reservation is used.
@@ -1207,12 +1213,12 @@ internal class DeltaSync(
     private suspend fun resendPointerCreation(cloud: CloudStorage, pending: PendingCreation): Result<PointerLookup> {
         val own = checkNotNull(ownGeneration()) { "A pending pointer creation with no generation" }
         Log.warn(TAG, "Sync: a pending pointer creation is not found by its reservation; sending it again to settle it")
-        val sent = withPointerFile(own, pending.created) { path -> cloud.createReserved(SYNC_POINTER_PATH, path, pending.reserved) }
+        val sent = withPointerFile(own, pending.created, pending.replaced) { path -> cloud.createReserved(SYNC_POINTER_PATH, path, pending.reserved) }
         return when (sent) {
             is Result.Ok -> when (val outcome = sent.value) {
                 is ReservedCreate.Created -> {
                     recordPointerRev(outcome.meta.rev)
-                    Result.Ok(PointerLookup.Recreated(outcome.meta.rev, pending.created))
+                    Result.Ok(PointerLookup.Recreated(outcome.meta.rev, pending.created, pending.replaced))
                 }
                 ReservedCreate.ReservationUsed -> {
                     val landed = confirmPointer(cloud, pending.reserved).valueOrElse { return it }
@@ -1300,10 +1306,11 @@ internal class DeltaSync(
      * Writes the pointer for [generation]: created when [createOnly], else replaced checked against [expectedRev].
      * [created] marks a pointer created where none was in place ([createPointer]); a reset's or self-repair's
      * ([replaceGeneration]) never carries it, even when a reset's write creates the file (a self-repair always
-     * replaces a pointer it read, so it never creates one). [replaced] is what a replacing write
-     * ([replaceGeneration]) names as the generation it replaced ([SyncPointer]) — a reset's the one it read, a
-     * self-repair's none (`null`), since it receives from the generation it replaces and leaves it the way a device
-     * leaving its own does; a creation never carries it. A revision-checked write that creates the file anyway (a
+     * replaces a pointer it read, so it never creates one). [replaced] is what a reset's or self-repair's write
+     * ([replaceGeneration]) names as the generation it replaced ([SyncPointer]) — a reset's the one it read, or for a
+     * creation this device's generation when a pointer is known to have named it, a self-repair's none (`null`), since it
+     * receives from the generation it replaces and leaves it the way a device leaving its own does; a first device's
+     * creation ([createPointer]) never carries it. A revision-checked write that creates the file anyway (a
      * pointer removed meanwhile, on a storage that does not refuse it) or overwrites another device's write unnoticed
      * (Google Drive) therefore still names at most the generation its writer replaced, and a device in any other
      * generation receives from its own before leaving it.
@@ -1326,9 +1333,8 @@ internal class DeltaSync(
         created: Boolean = false,
         replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
     ): Result<String> {
-        require(!createOnly || replaced == SyncPointer.Replaced.Absent) { "A pointer creation names no replaced generation" }
         val written = withPointerFile(generation, created, replaced) { path ->
-            if (createOnly) createPointerFile(cloud, path, created) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
+            if (createOnly) createPointerFile(cloud, path, created, replaced) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
         }
         return when (written) {
             is Result.Ok -> Result.Ok(written.value.rev)
@@ -1354,37 +1360,60 @@ internal class DeltaSync(
 
     /**
      * [writePointer]'s creation of the pointer from the local file [source], under a reservation recorded in
-     * `ks_pointer_pending` — with [created], so that settling it ([resendPointerCreation]) writes the same pointer —
-     * when the storage makes one. A conflict clears the record; any other failure keeps it.
+     * `ks_pointer_pending` — with [created] and [replaced], so that settling it ([resendPointerCreation]) writes the same
+     * pointer — when the storage makes one. A conflict clears the record; any other failure keeps it.
      */
-    private suspend fun createPointerFile(cloud: CloudStorage, source: String, created: Boolean): Result<CloudFileMeta> {
+    private suspend fun createPointerFile(
+        cloud: CloudStorage,
+        source: String,
+        created: Boolean,
+        replaced: SyncPointer.Replaced,
+    ): Result<CloudFileMeta> {
         val reserved = cloud.reserveCreate(SYNC_POINTER_PATH).valueOrElse {
             Log.error(TAG, "Sync: reserving the pointer's creation failed: ${it.exception.message}")
             return it
         }
-        if (reserved != null) setState(SYNC_STATE_KS_POINTER_PENDING, PendingCreation(reserved, created).encode())
+        if (reserved != null) setState(SYNC_STATE_KS_POINTER_PENDING, PendingCreation(reserved, created, replaced).encode())
         val result = cloud.create(SYNC_POINTER_PATH, source, reserved)
         if (result is Result.Err && result.exception is SyncConflictException) deleteState(SYNC_STATE_KS_POINTER_PENDING)
         return result
     }
 
     /**
-     * A pointer creation whose outcome is unknown, as `ks_pointer_pending` holds it (`<reserved>|<1 or 0>`): the
-     * reservation it was made under, and whether the pointer carried `"created":true`.
+     * A pointer creation whose outcome is unknown, as `ks_pointer_pending` holds it (`<reserved>|<1 or 0>|<replaced>`):
+     * the reservation it was made under, whether the pointer carried `"created":true`, and what it carried as
+     * `"replaced"` — `-` for no such field, `null` for JSON `null`, else the generation id.
      */
-    private class PendingCreation(val reserved: String, val created: Boolean) {
-        fun encode(): String = "$reserved|${if (created) 1 else 0}"
+    private class PendingCreation(val reserved: String, val created: Boolean, val replaced: SyncPointer.Replaced) {
+        fun encode(): String {
+            val replacedToken = when (replaced) {
+                SyncPointer.Replaced.Absent -> NO_REPLACED
+                SyncPointer.Replaced.Unknown -> UNKNOWN_REPLACED
+                is SyncPointer.Replaced.Generation -> replaced.generation
+            }
+            return "$reserved|${if (created) 1 else 0}|$replacedToken"
+        }
 
         companion object {
+            private const val NO_REPLACED = "-"
+            private const val UNKNOWN_REPLACED = "null"
+
             fun decode(value: String): PendingCreation? {
-                val separator = value.lastIndexOf('|')
-                if (separator <= 0) return null
-                val created = when (value.substring(separator + 1)) {
+                val replacedAt = value.lastIndexOf('|')
+                if (replacedAt <= 0) return null
+                val createdAt = value.lastIndexOf('|', replacedAt - 1)
+                if (createdAt <= 0) return null
+                val created = when (value.substring(createdAt + 1, replacedAt)) {
                     "1" -> true
                     "0" -> false
                     else -> return null
                 }
-                return PendingCreation(value.substring(0, separator), created)
+                val replaced = when (val token = value.substring(replacedAt + 1)) {
+                    NO_REPLACED -> SyncPointer.Replaced.Absent
+                    UNKNOWN_REPLACED -> SyncPointer.Replaced.Unknown
+                    else -> SyncPointer.Replaced.Generation(token.takeIf(TransportFileName::isSyncId) ?: return null)
+                }
+                return PendingCreation(value.substring(0, createdAt), created, replaced)
             }
         }
     }

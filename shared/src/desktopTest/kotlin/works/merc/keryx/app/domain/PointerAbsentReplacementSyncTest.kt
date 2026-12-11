@@ -429,6 +429,10 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     private fun pointerCreated(cloud: FakeCloudStorage): Boolean =
         (SyncPointer.parse(checkNotNull(cloud.bytesOf(SYNC_POINTER_PATH)).decodeToString()) as Result.Ok).value.created
 
+    /** What [cloud]'s pointer says in `"replaced"`. */
+    private fun pointerReplaced(cloud: FakeCloudStorage): SyncPointer.Replaced =
+        (SyncPointer.parse(checkNotNull(cloud.bytesOf(SYNC_POINTER_PATH)).decodeToString()) as Result.Ok).value.replaced
+
     /**
      * a and d share g1, and p joins it with its full send deferred (the network turns metered during the join's base
      * download, under "Changes only"), so p has sent nothing there (`ks_last_seq = 0`). d sends a change and never
@@ -586,6 +590,80 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertFalse(a.db.hasFeed("fdLast"), "nothing was received from g1")
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "only the reset's marker")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+    }
+
+    /**
+     * The pointer is removed from g1, and b replaces g1 with gC, a generation it creates ("created":true); x joins gC,
+     * sends a change and never syncs again. The pointer is removed once more, and a — still in g1, which a pointer named —
+     * resets: finding no pointer, it creates one naming g1 as the generation it replaced, never gC, which it never saw.
+     * So b leaves gC for it after receiving x's change from gC, marking gC as lost, and the change reaches a device
+     * joining later.
+     */
+    @Test
+    fun aResetCreatingThePointerHasDevicesOfAGenerationItNeverSawReceiveFirst() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        b.syncOk()
+        val gC = generationOf(cloud)
+        assertNotEquals(g1, gC)
+        assertTrue(pointerCreated(cloud))
+        val x = device("x", cloud)
+        x.syncOk()
+        assertEquals(gC, x.generation())
+        x.db.insertFeed("fxOnly", now = 3)
+        x.syncOk()
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val gR = generationOf(cloud)
+        assertTrue(gR != g1 && gR != gC, "a new generation: $gR")
+        assertFalse(pointerCreated(cloud), "a reset's pointer is not a created one")
+        assertEquals(SyncPointer.Replaced.Generation(g1), pointerReplaced(cloud), "it names the generation a was in")
+
+        now += 60_000
+        b.syncOk()
+        assertEquals(gR, b.generation(), "b rejoined the reset's generation")
+        assertTrue(b.db.hasFeed("fxOnly"), "b received x's change from gC before leaving it")
+        assertTrue(StaleCloudFiles.markerName(gC) in markersIn(cloud), "gC is marked as lost: ${markersIn(cloud)}")
+
+        a.syncOk()
+        val e = device("e", cloud)
+        e.syncOk()
+        assertTrue(e.db.hasFeed("fxOnly"), "x's change reached a device joining later: ${feedIds(e)}")
+        assertEquals(feedIds(a), feedIds(e))
+    }
+
+    /**
+     * a and b share g1, into which d sends a change b never receives; the pointer is removed and a resets. Its pointer,
+     * created, names g1 as the generation it replaced, so b leaves g1 without receiving from it — the reset discards
+     * g1 — and marks nothing as lost; g1 gets only the reset's marker.
+     */
+    @Test
+    fun aResetCreatingThePointerStillHasItsOwnGenerationsDevicesLeaveWithoutReceiving() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        val d = device("d", cloud)
+        d.syncOk()
+        d.db.insertFeed("fdLast", now = 3)
+        d.syncOk()
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertEquals(SyncPointer.Replaced.Generation(g1), pointerReplaced(cloud))
+
+        now += 60_000
+        b.syncOk()
+        assertEquals(g2, b.generation())
+        assertFalse(b.db.hasFeed("fdLast"), "nothing was received from g1")
+        assertNull(b.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertFalse(g1 in TrailingReceiveRecord.decode(b.state(SYNC_STATE_KS_TRAILING_RECEIVE)))
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "only the reset's marker")
     }
 
     /**
@@ -842,7 +920,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g1 = a.generation()
         assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "no pointer was created")
         val reserved = cloud.reservations.last()
-        assertEquals("$reserved|1", a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is unknown")
+        assertEquals("$reserved|1|-", a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is unknown")
 
         now += 60_000
         val listedBefore = cloud.metadataListedCount
@@ -988,11 +1066,11 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     }
 
     /**
-     * A reset finding no pointer creates one without `"created"`, and that creation's outcome is unknown when the next
-     * sync checks its reservation (the request still in flight). Sent again, the pointer carries no `"created"` either,
-     * so another device in the replaced generation joins it without receiving from that generation, as from any
-     * reset's pointer. g1, which a pointer named before, is marked by a's sync that reads the reset's pointer, not by the
-     * reset itself.
+     * A reset finding no pointer creates one without `"created"` and with `"replaced"` naming g1, a's generation, which
+     * a pointer named before; that creation's outcome is unknown when the next sync checks its reservation (the request
+     * still in flight). Sent again from the record, the pointer carries no `"created"` either and the same `"replaced"`,
+     * so another device in g1 joins it without receiving from g1, as from any reset's pointer that replaced it. g1 is
+     * marked by a's sync that reads the reset's pointer, not by the reset itself.
      */
     @Test
     fun aResetsPendingPointerCreationIsSentAgainWithoutCreated() = runTest {
@@ -1004,12 +1082,13 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         now += 60_000
         assertIs<Result.Err>(a.repo.resetCloudData(), "the reset's pointer write reported a failure")
         val g2 = a.generation()
-        assertEquals("${cloud.reservations.last()}|0", a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals("${cloud.reservations.last()}|0|$g1", a.state(SYNC_STATE_KS_POINTER_PENDING))
 
         now += 60_000
         a.syncOk()
         assertEquals(g2, generationOf(cloud), "the reset's pointer is in place")
         assertFalse(pointerCreated(cloud), "sent again without \"created\"")
+        assertEquals(SyncPointer.Replaced.Generation(g1), pointerReplaced(cloud), "sent again naming g1 as replaced")
         assertEquals(g2, a.generation())
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
         assertTrue(StaleCloudFiles.markerName(g1, g2) in markersIn(cloud), "g1 is marked once the pointer names g2: ${markersIn(cloud)}")
@@ -1074,7 +1153,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g1, a.generation(), "a stays in g1")
         assertTrue(markersIn(cloud).isEmpty())
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
-        assertEquals("${cloud.reservations.last()}|1", a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
+        assertEquals("${cloud.reservations.last()}|1|-", a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
 
         now += 60_000
         a.syncOk()
@@ -1099,7 +1178,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertEquals(g2, a.generation(), "the creation landed")
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
-        assertEquals("${cloud.reservations.last()}|0", a.state(SYNC_STATE_KS_POINTER_PENDING), "a reset's pointer is not created")
+        assertEquals("${cloud.reservations.last()}|0|$g1", a.state(SYNC_STATE_KS_POINTER_PENDING), "a reset's pointer is not created, and names g1 as replaced")
         assertFalse(pointerCreated(cloud), "a reset's pointer")
 
         b.db.insertFeed("fbNew", now = 3)
@@ -1192,7 +1271,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g1 = generationOf(cloud)
         assertEquals(g1, a.generation(), "the creation landed")
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV), "no revision known")
-        assertEquals("${cloud.reservations.last()}|1", a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
+        assertEquals("${cloud.reservations.last()}|1|-", a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
         val b = device("b", cloud)
         b.db.insertFeed("fb", now = 2)
         b.syncOk()

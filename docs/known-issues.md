@@ -701,7 +701,10 @@ the content, so two files with one name are the same file.
     generation that pointer names, since it never learned it. This device's own generation is recorded to be marked
     only once a later sync reads the pointer naming the reset's generation, so a creation that only seemed to win marks
     nothing wrongly. The generation the hidden pointer names then stays in the cloud unmarked, and its files are never
-    deleted: storage, not data, is what this costs, and only on Drive. A real fix needs the lookup by name to be
+    deleted. Its data is not at stake: the created pointer names as replaced only the reset's own generation (or none,
+    `"replaced":null`), so a device in the hidden pointer's generation that reads it receives from its own generation
+    before leaving it, and one that reads the hidden pointer stays where it is. Storage, not data, is what this costs,
+    and only on Drive. A real fix needs the lookup by name to be
     consistent, or a create-if-absent on Drive.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so

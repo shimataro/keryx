@@ -477,7 +477,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     which then finds the reservation in use and reads the pointer through it; a pointer created and then removed from
     outside the app, sent again, in use, still absent, and replaced; a failed resend (`queueCreateReserved`) failing
     the sync with nothing written and the record kept, the next sync settling it; a reset's pending creation sent again
-    without `"created"`, another device joining without marking its own generation; a resend losing to another device's
+    without `"created"` and with the same `"replaced"` (recorded in `ks_pointer_pending` with the reservation), another
+    device joining without marking its own generation; a resend losing to another device's
     pointer the name lookup missed, the record dropped and the winner joined; checking the reservation failing
     (`queueMetadataListed`) failing the sync with nothing uploaded; a reset with no pointer whose creation lost its
     response, joined by another device, keeping its generation the same way; a creation that conflicts (the other
@@ -510,7 +511,12 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     as replaced joining without receiving, with only the reset's marker, and so is one reading an earlier build's reset
     pointer with no `"replaced"`; a reset over an unreadable pointer writing `"replaced":null`, the other device
     receiving from its own generation and marking it before rejoining; and a device that missed two resets receiving from
-    its generation past its missing bases and a deleted delta, marking it once more.
+    its generation past its missing bases and a deleted delta, marking it once more. A reset that finds no pointer
+    (`PointerAbsentReplacementSyncTest`) creating one that names its own generation in `"replaced"`: a device in a
+    generation the resetting device never saw — created by another device while no pointer was in place, joined by a
+    third that sent a change and stopped syncing — receiving that change before leaving and marking its generation, the
+    change reaching a device joining later; and a device in the reset's own generation leaving it without receiving,
+    with only the reset's marker.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
