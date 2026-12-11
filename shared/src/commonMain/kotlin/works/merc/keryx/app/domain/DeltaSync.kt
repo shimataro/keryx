@@ -124,6 +124,15 @@ internal sealed interface SyncOutcome {
     data object Completed : SyncOutcome
 
     /**
+     * The sync ran to its end — received, sent, compacted, collected, `last_synced_at` recorded — as [Completed], but a
+     * generation this device left holds a file of a newer transport schema ([cause]) that only an updated build can
+     * merge: the trailing receive left it unseen and went on with the rest ("Receiving afterwards" in
+     * `docs/sync-architecture.md`). The caller asks the user to update the app, as for a [SchemaVersionException] the
+     * sync failed with, without the sync having failed.
+     */
+    data class CompletedNeedingUpdate(val cause: SchemaVersionException) : SyncOutcome
+
+    /**
      * The sync stopped before a bulk transfer — a base download, a full send, the pre-delta
      * `keryx.db.gz`, or a join that leads to them — because its `bulkTransferAllowed` said no
      * ("Network Gate" in `docs/sync-architecture.md`). Nothing was left half done: a receive
@@ -496,6 +505,8 @@ internal class DeltaSync(
         }
         val downloads = Downloads(tempDir)
         var exceptPath: String? = null
+        // A left generation's file only a newer build can merge, which this sync completing still reports.
+        var needsUpdate: SchemaVersionException? = null
         try {
             exceptPath = receivedPath(receive(cloud, listing, joining, downloads, bulkTransferAllowed).valueOrElse { return it }) { return it }
             if (!joining && cloneDetectedInBases(listing)) {
@@ -507,7 +518,7 @@ internal class DeltaSync(
                 exceptPath = receivedPath(receive(cloud, listing, joining = true, downloads, bulkTransferAllowed).valueOrElse { return it }) { return it }
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
-            receiveTrailing(cloud, listing, bulkTransferAllowed)
+            needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             exceptPath?.let(::deleteDb)
@@ -522,7 +533,7 @@ internal class DeltaSync(
             pruneMergedFromCache(listing)
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
-        return Result.Ok(SyncOutcome.Completed)
+        return Result.Ok(needsUpdate?.let(SyncOutcome::CompletedNeedingUpdate) ?: SyncOutcome.Completed)
     }
 
     /**
@@ -561,8 +572,8 @@ internal class DeltaSync(
      * included — is taken as unusable data is: the generation is left all the same with what earlier receives settled
      * returned as seen (nothing, when the listing failed), and the trailing receive takes up the rest. A
      * [SchemaVersionException] (a file of a newer transport schema) is still returned: that file is not unusable but
-     * needs a newer build, which the sync failing with it asks the user for, and a repair going on would leave it to a
-     * trailing receive that could never merge it either.
+     * needs a newer build, which the sync failing with it asks the user for. (The trailing receive, by contrast, leaves
+     * such a file unseen until the app is updated and goes on with the rest, [receiveTrailingFrom].)
      */
     private suspend fun receiveBeforeLeaving(
         cloud: CloudStorage,
@@ -637,12 +648,21 @@ internal class DeltaSync(
      * out with this sync's send, as the pre-delta merge's changes do.
      *
      * It never fails the sync: the generation left is not the current one, and a problem there must not stop this one
-     * ([receiveTrailingFrom] says what happens instead).
+     * ([receiveTrailingFrom] says what happens instead). Returns the first [SchemaVersionException] a generation's
+     * receive met — a file left unseen until the app is updated — for the completed sync to report
+     * ([SyncOutcome.CompletedNeedingUpdate]), or `null`.
      */
-    private suspend fun receiveTrailing(cloud: CloudStorage, listing: Listing, bulkTransferAllowed: suspend () -> Boolean) {
+    private suspend fun receiveTrailing(
+        cloud: CloudStorage,
+        listing: Listing,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): SchemaVersionException? {
+        var first: SchemaVersionException? = null
         for ((generation, files) in listing.trailing.entries.sortedBy { it.key }) {
-            receiveTrailingFrom(cloud, generation, files, bulkTransferAllowed)
+            val newer = receiveTrailingFrom(cloud, generation, files, bulkTransferAllowed)
+            if (first == null) first = newer
         }
+        return first
     }
 
     /**
@@ -664,6 +684,11 @@ internal class DeltaSync(
      *   it are merged and recorded as usual; the files after it, and those listed later, are received by the next sync.
      *   Only when the merge itself finds the data unusable, which does not tell the file it came from, is every file this
      *   receive fetched recorded as seen and merged not at all.
+     * - A file of a newer transport schema ([SchemaVersionException]) is not unusable but needs an updated build: it is
+     *   skipped and not recorded, so it stays unseen — and the generation's record, with its files, stays — until the app
+     *   is updated, while the files after it are fetched, folded, merged and recorded as usual (a fold equals the files
+     *   it replaces, so merging them without it loses nothing). The first one is returned, for the sync to ask the user
+     *   to update the app without failing.
      * - Cancellation before the merge commits merges and records nothing (the merge is one transaction); once it has
      *   committed — during the post-commit id publication or indexing ([mergeAndRefresh]) — the merged rows and the names
      *   recorded with them stay, and `sync_index_pending` retries the indexing.
@@ -673,14 +698,16 @@ internal class DeltaSync(
         generation: String,
         files: TrailingFiles,
         bulkTransferAllowed: suspend () -> Boolean,
-    ) {
-        val seen = trailingRecord()[generation] ?: return
+    ): SchemaVersionException? {
+        val seen = trailingRecord()[generation] ?: return null
         val unseen = files.bases.keys.filter { it.fileName !in seen }.sortedBy { it.fileName } +
             files.deltas.keys.filter { it.fileName !in seen }.sortedBy { it.fileName }
         if (unseen.isEmpty()) {
             endTrailingIfDone(generation, files)
-            return
+            return null
         }
+        // The first file only a newer build can merge, left unseen.
+        var newer: SchemaVersionException? = null
         // Its own download paths and fold file: the ordinary receive's are still in use until the send.
         val source = Listing(deltas = files.deltas, bases = files.bases.toMutableMap(), doomed = emptyList(), currentRetired = false)
         val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
@@ -691,13 +718,19 @@ internal class DeltaSync(
             for (name in unseen) {
                 if (name.kind == TransportFileKind.BASE && !bulkTransferAllowed()) {
                     Log.info(TAG, "Sync: receiving from left generation $generation waits for a network that allows bulk transfers")
-                    return
+                    return newer
                 }
-                val fetchedFile = trailingLocalStep(generation) { fetch(cloud, name, source, downloads) } ?: return
+                val fetchedFile = trailingLocalStep(generation) { fetch(cloud, name, source, downloads) } ?: return newer
                 val coverage = when (val result = fetchedFile) {
                     is Result.Ok -> result.value
                     is Result.Err -> {
-                        if (result.exception is CloudDataIncompatibleException && accumulatorCreated) {
+                        val failure = result.exception
+                        if (failure is SchemaVersionException) {
+                            Log.warn(TAG, "Sync: left generation $generation holds ${name.fileName}, of a newer transport schema; leaving it unseen until the app is updated")
+                            if (newer == null) newer = failure
+                            continue
+                        }
+                        if (failure is CloudDataIncompatibleException && accumulatorCreated) {
                             // The files folded before this one are sound: merge them, recording them and this one
                             // as seen; the files after it are left to the next sync.
                             Log.warn(TAG, "Sync: left generation $generation holds an unusable file, ${name.fileName}; merging the files fetched before it and leaving it unmerged: ${result.exception.message}")
@@ -705,13 +738,13 @@ internal class DeltaSync(
                             record[generation] = seen + fetched + name.fileName
                             mergeTrailing(accumulator, record).valueOrElse {
                                 settleTrailingFailure(generation, it.exception, fetched + name.fileName)
-                                return
+                                return newer
                             }
                             Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
                         } else {
-                            settleTrailingFailure(generation, result.exception, fetched + name.fileName)
+                            settleTrailingFailure(generation, failure, fetched + name.fileName)
                         }
-                        return
+                        return newer
                     }
                 }
                 fetched += name.fileName
@@ -721,25 +754,27 @@ internal class DeltaSync(
                     val meta = TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis())
                     // Marked created only once it is: a failed creation may have found the path occupied by something
                     // not ours, and the next creation deletes what it left first.
-                    trailingLocalStep(generation) { TransportFiles.createEmpty(accumulator, meta) } ?: return
+                    trailingLocalStep(generation) { TransportFiles.createEmpty(accumulator, meta) } ?: return newer
                     accumulatorCreated = true
                 }
                 setPhase(SyncPhase.MERGING)
                 val path = checkNotNull(downloads.pathFor(name))
-                trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false) } ?: return
+                trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false) } ?: return newer
             }
             val record = trailingRecord().toMutableMap()
             record[generation] = seen + fetched
             if (accumulatorCreated) {
                 mergeTrailing(accumulator, record).valueOrElse {
                     settleTrailingFailure(generation, it.exception, fetched)
-                    return
+                    return newer
                 }
             } else {
                 saveTrailingRecord(record)
             }
             Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
-            endTrailingIfDone(generation, files)
+            // A file left unseen keeps the record, and with it the generation's files.
+            if (newer == null) endTrailingIfDone(generation, files)
+            return newer
         } finally {
             downloads.deleteAll()
             if (accumulatorCreated) deleteDb(accumulator)

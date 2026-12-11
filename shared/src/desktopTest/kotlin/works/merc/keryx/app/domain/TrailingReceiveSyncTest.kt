@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
@@ -14,6 +15,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
+import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.data.cloud.GoogleDriveStorage
 import works.merc.keryx.app.insertFeed
@@ -419,6 +422,57 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertTrue(a.db.hasFeed("fbLate"), "merged once the path is free")
         assertTrue(late in trailing(a).getValue(g1))
+    }
+
+    /**
+     * The left generation holds, in name order, a valid delta, a delta of a newer transport schema and another valid
+     * delta. The trailing receive leaves the newer one unseen and merges and records both valid ones; the sync runs to its
+     * end — a's own change is sent, `last_synced_at` is recorded — and reports [SchemaVersionException] so the user is
+     * asked to update the app, with no reset offered.
+     */
+    @Test
+    fun aNewerSchemaFileInTheLeftGenerationIsLeftUnseenWhileTheRestIsReceived() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        b.syncOk()
+        assertEquals(generationOf(cloud), b.generation(), "b followed a into the new generation")
+
+        val first = cloud.plantDelta(g1, "11111111-1111-4111-8111-111111111111", 1, feedRow("fFirst")).fileName
+        val (newerName, newerBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        cloud.put(newerName.fileName, newerBytes)
+        val last = cloud.plantDelta(g1, "99999999-9999-4999-8999-999999999999", 1, feedRow("fLast")).fileName
+        check(listOf(first, newerName.fileName, last).sorted() == listOf(first, newerName.fileName, last))
+        a.db.insertFeed("faNew", now = 5)
+        val syncedBefore = a.state(SYNC_STATE_LAST_SYNCED_AT)
+
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "$result")
+        assertIs<SchemaVersionException>(result.exception)
+        assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value)
+        assertFalse(offeredAReset(a))
+        assertNotEquals(syncedBefore, a.state(SYNC_STATE_LAST_SYNCED_AT), "the sync completed")
+        assertTrue(a.db.hasFeed("fFirst"), "the file before the newer one is merged")
+        assertTrue(a.db.hasFeed("fLast"), "the file after the newer one is merged")
+        val seen = trailing(a).getValue(g1)
+        assertTrue(first in seen && last in seen, "$seen")
+        assertFalse(newerName.fileName in seen, "the newer file stays unseen: $seen")
+        // b left g1 too, so its own trailing receive meets the newer file as well.
+        b.repo.sync()
+        assertTrue(b.db.hasFeed("faNew"), "a's own change was sent")
+        assertTrue(b.db.hasFeed("fFirst") && b.db.hasFeed("fLast"), "and what the trailing receive merged with it")
+
+        now += 60_000
+        val again = a.repo.sync()
+        assertIs<Result.Err>(again, "the next completed sync still asks for the update: $again")
+        assertIs<SchemaVersionException>(again.exception)
+        assertTrue(g1 in trailing(a), "the record stays while a file is unseen")
     }
 
     // ---- Deletion and the end of the record ----

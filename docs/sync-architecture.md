@@ -763,7 +763,11 @@ promise that nothing is deleted.
     reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
     are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync;
     only when the merge itself finds the data unusable, which does not tell the file it came from, is every file that
-    receive fetched recorded as seen and merged not at all. While the generation is recorded, this device's
+    receive fetched recorded as seen and merged not at all. A file of a newer transport schema (`SchemaVersionException`)
+    is not unusable but needs an updated build: it is left unseen — not recorded, so the generation's record and its
+    files stay — while the files after it are received as usual, and the sync completes all the same and asks the user
+    to update the app, as a sync failing with that exception does ("Schema Version"); the receive after the update
+    merges it. While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
     be deleted ("When" below) and every file listed there has been seen; joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
@@ -846,10 +850,10 @@ promise that nothing is deleted.
   a full send, so data only another device held comes back. A failure of that receive does not stop the repair:
   unusable data, a failed download, even a failed listing leave the generation all the same with what earlier receives
   settled recorded as seen, and receiving afterwards takes up the rest — a repair waiting on a generation whose files
-  may be partly gone or broken could otherwise never finish. A file of a newer transport schema is the exception
-  (`SchemaVersionException`): it is not broken but needs a newer build, which receiving afterwards could not merge
-  either, so the sync fails with it and asks the user to update the app ("Validating Cloud Files"), changing nothing
-  in the cloud; the repair runs once the app is updated. The pointer writes `"replaced":null`, so every device in
+  may be partly gone or broken could otherwise never finish. A file of a newer transport schema the repair's receive
+  meets is the exception (`SchemaVersionException`): it is not broken but needs a newer build, so the sync fails with
+  it and asks the user to update the app ("Validating Cloud Files"), changing nothing in the cloud; the repair runs
+  once the app is updated. The pointer writes `"replaced":null`, so every device in
   the replaced generation — or in one the repair's write overwrote unnoticed — receives from its own before leaving it
   too ("Leaving for a pointer that did not replace this generation" above). This also covers a sound generation marked
   only because the pointer looked absent twice within one sync (the name lookup and the revision lookup both missing
@@ -1521,7 +1525,9 @@ Two versions are in play:
   `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`.
 - **The transport schema** (`user_version` of each delta/base). A file older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
-  without advancing any cursor, so nothing is skipped once the app is updated.
+  without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
+  it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes
+  while asking the user to update the app ("Receiving afterwards" under "Never pointed at again").
 
 Adding a `.sqm` must update, together, the transport schema (DDL, expectations, migration), `MergeSchema`, and the
 column lists the capture triggers compare; a test fails when they disagree. Unknown columns are never ignored: an
