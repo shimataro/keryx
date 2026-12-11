@@ -1780,7 +1780,9 @@ Updating that device.
 
 **Status**: open. It needs a delta that reaches a generation no pointer names, or first shows in its listing, only
 once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
-never syncs again afterwards.
+never syncs again afterwards; or a file of a newer transport schema that reaches such a generation in time, while every
+device still receiving from it is an older build that cannot merge it and is updated only after a device that does not
+receive from it has deleted the generation's files.
 
 ### Symptom
 
@@ -1792,6 +1794,13 @@ deletion removes them. A delta that only reaches that generation afterwards (a d
 sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first
 shows only then — is deleted unmerged with the rest, or left in the generation's files without any device receiving
 it.
+
+A file that reaches the generation in time can be lost the same way when it is of a newer transport schema
+("Receiving afterwards"): a device whose build cannot merge it leaves it unseen until the app is updated, and its
+record keeps only its own deletion from removing the generation's files. If every device still receiving from the
+generation is such an older build, none merges the file, while a device without that record — one that never was in
+the generation, or whose receive from it has ended — deletes the generation's files once they may go; the older builds,
+updated after that, no longer find the file, and its changes are not carried over.
 
 ### Why it is not closed
 

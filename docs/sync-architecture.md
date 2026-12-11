@@ -772,7 +772,11 @@ promise that nothing is deleted.
     is not unusable but needs an updated build: it is left unseen — not recorded, so the generation's record and its
     files stay — while the files after it are received as usual, and the sync completes all the same and asks the user
     to update the app, as a sync failing with that exception does ("Schema Version"); the receive after the update
-    merges it. While the generation is recorded, this device's
+    merges it, if the update comes before the file is deleted: this device's record keeps only its own deletion from
+    removing the generation's files, not another device's (see "Delta sync: a delta reaching a left generation after its
+    grace period is not carried over" in
+    [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)).
+    While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
     be deleted ("When" below) and every file listed there has been seen; joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
