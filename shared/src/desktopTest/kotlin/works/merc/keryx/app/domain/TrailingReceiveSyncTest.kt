@@ -635,6 +635,45 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * Removing the trailing receive's temporary files fails — the journal path next to its first download is a non-empty
+     * directory, put there once the download is folded ([SyncHookPoint.BEFORE_TRAILING_MERGE]) — and the sync completes
+     * all the same: the delta is merged and recorded, a's own change is sent, and the fold file is still removed. Once the
+     * directory is gone, the next sync completes as usual.
+     */
+    @Test
+    fun aTemporaryFileTheTrailingReceiveCannotRemoveDoesNotFailTheSync() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        b.syncOk()
+        assertEquals(generationOf(cloud), b.generation(), "b followed a into the new generation")
+
+        val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+        val blocker = java.io.File(a.tempDir, "ks-trailing-in-0.db-journal")
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_TRAILING_MERGE) check(blocker.mkdir() && java.io.File(blocker, "occupied").createNewFile())
+        }
+        a.db.insertFeed("faNew", now = 5)
+        now += 60_000
+        val result = a.repo.sync()
+        a.repo.testHook = null
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertTrue(blocker.isDirectory, "the removal did fail")
+        assertTrue(a.db.hasFeed("fbLate"), "merged")
+        assertTrue(late in trailing(a).getValue(g1), "recorded as seen: ${trailing(a)}")
+        assertFalse(java.io.File(a.tempDir, "ks-trailing.db").exists(), "the fold file is removed all the same")
+        b.syncOk()
+        assertTrue(b.db.hasFeed("faNew"), "a's send went on")
+        assertTrue(b.db.hasFeed("fbLate"), "with what the trailing receive merged")
+
+        check(blocker.deleteRecursively())
+        now += 60_000
+        a.syncOk()
+    }
+
+    /**
      * The left generation holds, in name order, a valid delta, a delta of a newer transport schema and another valid
      * delta. The trailing receive leaves the newer one unseen and merges and records both valid ones; the sync runs to its
      * end — a's own change is sent, `last_synced_at` is recorded — and reports [SchemaVersionException] so the user is

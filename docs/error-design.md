@@ -82,7 +82,10 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   sync tries again. A failure partway through merging the files one by one (`mergeTrailingFetched`, after the merge of
   the whole fold found the data unusable) leaves the files already merged alone, and their record, committed. The
   generation is no longer current, and throwing would stop the current generation's send in every sync for as long as
-  the local fault lasts. Its record reads and writes are not covered: they propagate as before and fail the sync. Its
+  the local fault lasts. Removing its temporary files at the end (the downloads it unpacked and its fold file) is best
+  effort too: a file that cannot be removed is logged and left, and neither undoes what the receive merged and recorded
+  nor fails the sync — the next fold file's creation deletes what is at its path first, and the next unpack to a download
+  path overwrites it. Its record reads and writes are not covered: they propagate as before and fail the sync. Its
   merge does not go through `trailingLocalStep` either: a failure comes back as the merge's `Result` (`mergeAndRefresh`),
   which the trailing receive settles without failing the sync — unusable data records only a file shown unusable on its
   own as seen, unmerged (a fold of several files is merged again one file at a time), and anything else is logged as a

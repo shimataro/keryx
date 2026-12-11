@@ -335,6 +335,15 @@ internal class DeltaSync(
             for (path in paths.values) deleteDb(path)
             paths.clear()
         }
+
+        /**
+         * [deleteAll], but best effort: every file is tried on its own, and a failure is logged, never thrown, so the
+         * rest are still removed and the caller's own outcome stands ([deleteDbBestEffort]).
+         */
+        fun deleteAllBestEffort() {
+            for (path in paths.values) deleteDbBestEffort(path)
+            paths.clear()
+        }
     }
 
     // ---- Entry points ----
@@ -788,8 +797,11 @@ internal class DeltaSync(
             if (newer == null && !basesSkipped) endTrailingIfDone(generation, files)
             return newer
         } finally {
-            downloads.deleteAll()
-            if (accumulatorCreated) deleteDb(accumulator)
+            // Best effort: a temporary file left behind must not overturn what this receive merged and recorded, nor fail
+            // the sync ([receiveTrailing] never does). It is harmless — the next fold file's creation deletes what is at
+            // its path first, and the next download to a path overwrites it.
+            downloads.deleteAllBestEffort()
+            if (accumulatorCreated) deleteDbBestEffort(accumulator)
         }
     }
 
@@ -2883,6 +2895,17 @@ internal class DeltaSync(
         fun deleteDb(path: String) {
             FileIO.delete(path)
             FileIO.delete("$path-journal")
+        }
+
+        /** [deleteDb], each file tried on its own, and a failure logged rather than thrown. */
+        fun deleteDbBestEffort(path: String) {
+            for (file in listOf(path, "$path-journal")) {
+                try {
+                    FileIO.delete(file)
+                } catch (e: Exception) {
+                    Log.warn(TAG, "Sync: removing the temporary file $file failed: ${e.message}")
+                }
+            }
         }
     }
 }
