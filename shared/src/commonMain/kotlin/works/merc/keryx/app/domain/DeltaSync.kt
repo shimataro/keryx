@@ -596,8 +596,9 @@ internal class DeltaSync(
             }
         }
         // Only a listed file may be reused, as in the main flow.
-        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
-        pruneCache { it in listed || listing.trailing.values.any { trailing -> it in trailing.names } }
+        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
+            listing.trailing.values.flatMap { it.names }
+        pruneCache { it in listed }
         val downloads = Downloads(tempDir)
         try {
             val outcome = when (val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed, exhaustive = true)) {
