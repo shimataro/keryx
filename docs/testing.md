@@ -363,7 +363,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     device joined, is not repaired by that device's next sync; a reset over a pointer naming another generation (no
     fields) receiving from its own generation first — a change of a device there that never syncs again reaching a
     device joining later — marking it as lost and receiving from it afterwards until its files may go, which they then
-    do;
+    do; the same reset whose receive from its own generation fails (`queueDownload`, HTTP 503 from `downloadHook`)
+    failing with that error while it stays in its generation, the pointer untouched, nothing marked or recorded as lost
+    and nothing recorded for the trailing receive, the next reset going through with the change received;
     a reset finding no pointer marking its generation only once the next sync reads the pointer naming the reset's, one
     whose creation only seemed to win (`queueCreateOf`, both lookups missing the pointer) marking nothing, and one whose
     generation no pointer ever named marking it as lost; a reset on Google Drive while `files.list` misses the pointer
@@ -501,7 +503,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     device joining the new generation. A trailing receive that meets an unusable delta (not gzip, its device id sorting
     last) after two valid ones merges the valid ones and records all three as seen, with no reset offered, the valid
     changes reaching a device joining later; meeting it first, it records that one alone and leaves the valid delta
-    after it to the next sync.
+    after it to the next sync. When merging the files fetched before the unusable one fails as unusable too (forced by
+    overwriting the trailing receive's fold file from `downloadHook` while the unusable file downloads, since files
+    that passed validation merge cleanly), every file of that receive is recorded as seen, none merged, and the sync
+    succeeds.
     A reset's pointer naming the generation it replaced (`ReplacedPointerSyncTest`): a reset whose
     revision-checked write creates the pointer after it was removed meanwhile (`FakeCloudStorage.revisionCheckedUploadCreatesMissing`,
     what OneDrive does not document refusing) while another device found none, created a generation and a third device

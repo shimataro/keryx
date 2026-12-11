@@ -17,6 +17,7 @@ import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
@@ -930,6 +931,64 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertFalse(g1 in TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE)), "receiving from g1 ends once its files may go")
         a.syncOk()
         assertTrue(transportsOf(cloud, g1).isEmpty(), "g1's files go: ${cloud.names()}")
+    }
+
+    /**
+     * As in [aResetOverAPointerNamingAnotherGenerationReceivesFromItsOwnFirst], but the download of x's last delta into
+     * g1 fails (HTTP 503) during the receive before leaving. The reset fails with that error before anything else: a
+     * stays in g1, the pointer still names gPrime, nothing is marked or recorded as lost, and nothing is recorded for the
+     * trailing receive. The next reset receives x's change from g1 and goes through.
+     */
+    @Test
+    fun aResetWhoseReceiveFromItsOwnGenerationFailsChangesNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val x = device("x", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        x.db.insertFeed("fx", now = 2)
+        x.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        x.db.insertFeed("fxOnly", now = 3)
+        x.syncOk()
+        val xDevice = checkNotNull(x.state(SYNC_STATE_KS_DEVICE_ID))
+        val xLast = cloud.transportNames()
+            .filter { it.generation == g1 && it.device == xDevice && it.kind == TransportFileKind.DELTA }
+            .maxBy { it.number }.fileName
+        val gPrime = ids()
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(gPrime).encodeToByteArray())
+        val pointerRev = cloud.files.getValue(SYNC_POINTER_PATH.removePrefix("/")).rev
+
+        now += 60_000
+        var failed = false
+        cloud.downloadHook = { name ->
+            if (name == xLast && !failed) {
+                failed = true
+                cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+            }
+        }
+        val result = assertIs<Result.Err>(a.repo.resetCloudData())
+        cloud.downloadHook = null
+        assertTrue(failed, "x's last delta was downloaded before leaving g1")
+        assertIs<CloudStorageException>(result.exception, "the injected download failure")
+        assertEquals(g1, a.generation(), "a stays in g1")
+        assertEquals(gPrime, generationOf(cloud), "the pointer still names gPrime")
+        assertEquals(pointerRev, cloud.files.getValue(SYNC_POINTER_PATH.removePrefix("/")).rev, "the pointer is untouched")
+        assertTrue(markersIn(cloud).isEmpty(), "nothing is marked: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertNull(a.state(SYNC_STATE_KS_TRAILING_RECEIVE), "nothing is recorded for the trailing receive")
+        assertFalse(a.db.hasFeed("fxOnly"), "nothing of the failed receive is merged")
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != g1 && fresh != gPrime, "a new generation: $fresh")
+        assertTrue(a.db.hasFeed("fxOnly"), "x's change was received from g1 this time")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fa", "fx", "fxOnly"), feedIds(c), "x's change reached a device joining later")
     }
 
     /**

@@ -304,6 +304,47 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * The left generation holds a valid delta of b's and an unusable one whose name sorts last, as in
+     * [anUnusableFileInTheLeftGenerationLeavesOnlyItselfUnmerged], but merging what was fetched before the unusable file
+     * finds that unusable too — forced by overwriting the trailing receive's fold file while the unusable file downloads,
+     * since a fold of files that passed validation merges cleanly. The merge does not tell which file is unusable, so
+     * every file this receive fetched is recorded as seen and none is merged; the sync succeeds and no reset is offered.
+     */
+    @Test
+    fun aMergeFindingTheFilesFetchedBeforeAnUnusableOneUnusableRecordsThemAllUnmerged() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val valid = cloud.plantNextDeltaOf(b, g1, feedRow("fbValid"))
+        // Sorts after every other device's delta: fetched last.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab").fileName
+        cloud.put(corrupt, "not gzip".encodeToByteArray())
+        val fold = java.io.File(a.tempDir, "ks-trailing.db")
+        var foldOverwritten = false
+        cloud.downloadHook = { name ->
+            if (name == corrupt && fold.exists()) {
+                fold.writeBytes("not a database".encodeToByteArray())
+                foldOverwritten = true
+            }
+        }
+        now += 60_000
+        val result = a.repo.sync()
+        cloud.downloadHook = null
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertTrue(foldOverwritten, "the fold held the valid delta when the unusable file downloaded")
+        assertFalse(offeredAReset(a))
+        assertFalse(a.db.hasFeed("fbValid"), "nothing of this receive is merged")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(valid, corrupt)), "every fetched file is recorded as seen: ${trailing(a)}")
+
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fbValid"), "a file recorded as seen is not fetched again")
+    }
+
+    /**
      * An unusable delta in the left generation whose name sorts first: the trailing receive records it alone as seen,
      * merged not at all, and the sync succeeds with no reset offered. The valid delta after it, not recorded, is received
      * by the next sync, and so is a delta listed afterwards.
