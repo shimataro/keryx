@@ -1018,9 +1018,12 @@ class SyncSimulationTest {
          * — so a throw there cannot stand for the process stopping. [SyncHookPoint.BEFORE_TRAILING_MERGE], a seam for
          * forcing the trailing receive's merge to find unusable data, is left out too, so each seed still crashes at
          * the point it was chosen for (a run that never crashes proves nothing, and fails).
+         * [SyncHookPoint.BEFORE_STUB_CHECK], a seam for failing to read the downloaded pre-delta file locally, is left
+         * out so that adding it left every seed's chosen crash point unchanged.
          */
         val CRASH_POINTS = SyncHookPoint.entries.filter {
-            it != SyncHookPoint.AFTER_UNPACK && it != SyncHookPoint.BEFORE_TRAILING_MERGE
+            it != SyncHookPoint.AFTER_UNPACK && it != SyncHookPoint.BEFORE_TRAILING_MERGE &&
+                it != SyncHookPoint.BEFORE_STUB_CHECK
         }
     }
 }

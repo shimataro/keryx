@@ -123,6 +123,7 @@ internal class LegacyCloudFile(
                     return Result.Err(CloudStorageException("Unpacking the pre-delta file failed: ${e.message}"))
                 }
                 if (problem.isEmpty()) {
+                    testHook()?.invoke(SyncHookPoint.BEFORE_STUB_CHECK, CLOUD_DB_GZ_PATH)
                     val stub = try {
                         TransportFiles.isLegacyStub(plain)
                     } catch (e: CancellationException) {

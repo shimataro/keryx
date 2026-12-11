@@ -119,6 +119,12 @@ internal enum class SyncHookPoint {
     AFTER_UNPACK,
 
     /**
+     * The pre-delta file a sync downloaded (`keryx.db.gz`, by the migration or the legacy watch) is unpacked and its
+     * header is SQLite's; reading it to tell whether it is the stub is next.
+     */
+    BEFORE_STUB_CHECK,
+
+    /**
      * The trailing receive's fold file is built and its merge is next: the name is the one file merged alone (after the
      * merge of the whole fold found the data unusable), or empty for the whole fold.
      */

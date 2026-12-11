@@ -440,6 +440,49 @@ class LegacyMigrationTest {
         assertEquals("stub-1", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev)
     }
 
+    /**
+     * A joined device's legacy watch downloads a stub of a revision it has not recorded, and reading it to tell whether
+     * it is the stub fails locally — the unpacked file removed right before the check ([SyncHookPoint.BEFORE_STUB_CHECK]).
+     * The sync fails transiently rather than taking the stub for a full database, whose `user_version` would read as too
+     * new; nothing is recorded or written. The next sync recognizes the stub and records its revision.
+     */
+    @Test
+    fun theLegacyWatchFailsTransientlyWhenReadingTheDownloadedStubFailsLocally() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        val recorded = checkNotNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        val stub = PreDeltaFiles.stub()
+        cloud.put(CLOUD_DB_GZ_PATH, stub, rev = "stub-2")
+        val writesBefore = cloud.written.count { it == CLOUD_DB_GZ_NAME }
+        var removed = 0
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_STUB_CHECK && name == CLOUD_DB_GZ_PATH) {
+                a.tempDir.listFiles { f -> f.name.startsWith("ks-legacy-") && f.name.endsWith(".db") }.orEmpty().forEach {
+                    if (it.delete()) removed++
+                }
+            }
+        }
+
+        val result = a.repo.sync()
+        a.repo.testHook = null
+
+        assertTrue(removed > 0, "the unpacked file was removed")
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudStorageException>(result.exception, "not SchemaVersionException: ${result.exception}")
+        assertEquals(recorded, a.state(SYNC_STATE_KS_LEGACY_STUB_REV), "the downloaded revision is not recorded")
+        assertEquals("stub-2", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "keryx.db.gz is not replaced")
+        assertContentEquals(stub, cloud.bytesOf(CLOUD_DB_GZ_PATH))
+        assertEquals(writesBefore, cloud.written.count { it == CLOUD_DB_GZ_NAME }, "keryx.db.gz is not written")
+        assertEquals(1, PreDeltaFiles.backups(cloud).size, "nothing more is archived")
+
+        a.syncOk()
+
+        assertEquals("stub-2", a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals("stub-2", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev)
+        assertEquals(1, PreDeltaFiles.backups(cloud).size)
+    }
+
     // ---- Unusable pre-delta files ----
 
     private suspend fun TestScope.assertRejectedBeforeAnyChange(bytes: ByteArray, expected: kotlin.reflect.KClass<out Exception>) {
