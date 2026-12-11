@@ -807,8 +807,11 @@ internal class DeltaSync(
             return newer
         } finally {
             // Best effort: a temporary file left behind must not overturn what this receive merged and recorded, nor fail
-            // the sync ([receiveTrailing] never does). It is harmless — the next fold file's creation deletes what is at
-            // its path first, and the next download to a path overwrites it.
+            // the sync ([receiveTrailing] never does). It is harmless: the next fold file's creation deletes what is at its
+            // path first. The next unpack to a download path overwrites the file but not a `-journal` left beside it; such a
+            // journal never reaches the new file, since every download is first opened read-only (validation), which
+            // SQLite refuses rather than rolling a hot journal back, so the file fails as undetermined, and that failure
+            // deletes the file and its journal (`downloadAndValidate`).
             downloads.deleteAllBestEffort()
             if (accumulatorCreated) deleteDbBestEffort(accumulator)
         }
