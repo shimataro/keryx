@@ -660,7 +660,9 @@ internal class DeltaSync(
      *   it are merged and recorded as usual; the files after it, and those listed later, are received by the next sync.
      *   Only when the merge itself finds the data unusable, which does not tell the file it came from, is every file this
      *   receive fetched recorded as seen and merged not at all.
-     * - Cancellation merges nothing (the merge is one transaction).
+     * - Cancellation before the merge commits merges and records nothing (the merge is one transaction); once it has
+     *   committed — during the post-commit id publication or indexing ([mergeAndRefresh]) — the merged rows and the names
+     *   recorded with them stay, and `sync_index_pending` retries the indexing.
      */
     private suspend fun receiveTrailingFrom(
         cloud: CloudStorage,
