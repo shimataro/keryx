@@ -684,7 +684,9 @@ internal class DeltaSync(
      *   recorded (a fold equals the files it replaces, so merging them without the bases loses nothing); the generation's
      *   record stays until its bases are seen.
      * - A transient failure (a download, a validation that could not decide, a merge failing, or a local failure while
-     *   fetching or folding — [trailingLocalStep]) is logged and merges and records nothing; the next sync tries again.
+     *   fetching or folding — [trailingLocalStep]) is logged and merges and records nothing from there on; the next sync
+     *   tries again. One partway through merging the files one by one ([mergeTrailingFetched]) leaves the files already
+     *   merged alone, and their names recorded with them, committed.
      *   A failure after the merge's commit (indexing) leaves the names recorded, since they commit with the merge, and
      *   `sync_index_pending` retries the indexing.
      * - Unusable cloud data ([CloudDataIncompatibleException]) is not offered as a reset, which would replace the sound
@@ -794,7 +796,8 @@ internal class DeltaSync(
     /**
      * Runs [step], a piece of [receiveTrailingFrom]'s local work for [generation] (a fetch, creating or folding into its
      * fold file), and returns its value — or `null` when it threw: anything but cancellation is logged and taken as a
-     * transient failure, so the caller returns having merged and recorded nothing, and the next sync tries again. The
+     * transient failure, so the caller returns merging and recording nothing more — what [mergeTrailingFetched] already
+     * merged one file at a time stays committed, with its names recorded — and the next sync tries again. The
      * generation is no longer the current one, and throwing would stop the current generation's send in every sync for as
      * long as the local fault lasts ([receiveTrailing] never fails the sync; error-design.md's best-effort list).
      */
