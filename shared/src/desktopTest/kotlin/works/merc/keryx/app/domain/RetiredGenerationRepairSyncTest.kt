@@ -820,10 +820,12 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         val g1 = generationOf(cloud)
         val x = ids()
-        cloud.plantBase(g1, x, mapOf(x to 1L), feedRow("fx"))
+        val base = cloud.plantBase(g1, x, mapOf(x to 1L), feedRow("fx")).fileName
         cloud.plantMarker(g1)
         var listings = 0
         cloud.listHook = { if (++listings == 2) net.set(METERED) }
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { name -> downloaded += name }
 
         now += 60_000
         val namesBefore = cloud.names()
@@ -837,6 +839,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(namesBefore, cloud.names())
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertFalse(a.db.hasFeed("fx"))
+        assertFalse(base in downloaded, "the metered attempt never requested the base: $downloaded")
 
         cloud.listHook = null
         net.set(NetworkCondition.UNRESTRICTED)
@@ -845,6 +848,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh, "repaired once the network allows it")
         assertTrue(a.db.hasFeed("fx"), "the base was received before the repair")
+        assertTrue(base in downloaded, "the unrestricted retry downloaded the base: $downloaded")
         assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 }
