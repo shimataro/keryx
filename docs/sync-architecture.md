@@ -426,7 +426,10 @@ Everything below runs under `SyncRepository`'s `mutex`.
    - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
-     wrote a full database there, which is absorbed ("Migration").
+     wrote a full database there, which is absorbed ("Migration"). A local failure to read the downloaded file —
+     unpacking it or reading its SQLite header, or SQLite failing to open or read it for a reason other than finding it
+     corrupt while telling whether it is the stub — is a transient failure, retried by the next sync, so the stub's
+     `user_version` is never read as too new (`SchemaVersionException`).
 2. **List** the folder (`CloudStorage.list("")`, every page) — every provider lists the whole folder whatever the
    prefix, so this costs no more than listing `ks-<gen>-*` — and take the current generation's `ks-<gen>-*` files from
    it; the files it shows that may be deleted are kept for step 6. A file carrying this device's own `<dev>` that it did not
@@ -2129,12 +2132,16 @@ receives from its own generation before rejoining. Every other device sees the n
 sync and rejoins with its own full send, so data that only another device held comes back.
 
 Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
-use (corrupt, a full database failing validation, one that cannot be read) stops failing every sync:
+use (corrupt, a full database failing validation, one whose content cannot be read) stops failing every sync:
 
 1. Absent → nothing to do. Its revision equals `ks_legacy_stub_rev` → nothing to do.
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
    failure — the file is never replaced without having been archived.
-3. The stub → record its revision as `ks_legacy_stub_rev`; done.
+3. The stub → record its revision as `ks_legacy_stub_rev`; done. Telling whether it is the stub reads the downloaded
+   file. A local failure to read it — unpacking it or reading its SQLite header, or SQLite failing to open or read it
+   for a reason other than finding it corrupt — fails the reset as a transient failure, archiving and replacing
+   nothing: taken as "not the stub", the stub itself would be archived and replaced. A file that is not valid gzip,
+   whose header is not SQLite's, or whose content SQLite reports corrupt is not the stub, and goes on to step 4.
 4. Anything else → upload its raw, still-compressed bytes as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new
    id (`create`; any failure, a conflict included, fails the reset), then replace `keryx.db.gz` by the stub **with a revision
    check against the revision just downloaded**. Success → record the stub's revision. A mismatch (the file changed
