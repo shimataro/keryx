@@ -478,7 +478,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     outside the app, sent again, in use, still absent, and replaced; a failed resend (`queueCreateReserved`) failing
     the sync with nothing written and the record kept, the next sync settling it; a reset's pending creation sent again
     without `"created"` and with the same `"replaced"` (recorded in `ks_pointer_pending` with the reservation), another
-    device joining without marking its own generation; a resend losing to another device's
+    device joining without marking its own generation; a reset by a device never in a generation, with no pointer,
+    recording its `"replaced":null` as `null` and sending it again so; a record that cannot be read (the earlier
+    two-field form, a `created` field other than `0`/`1`, a `replaced` field that is no generation id, no separator)
+    dropped with nothing sent again under it, the sync creating the pointer as a first device; a resend losing to another device's
     pointer the name lookup missed, the record dropped and the winner joined; checking the reservation failing
     (`queueMetadataListed`) failing the sync with nothing uploaded; a reset with no pointer whose creation lost its
     response, joined by another device, keeping its generation the same way; a creation that conflicts (the other

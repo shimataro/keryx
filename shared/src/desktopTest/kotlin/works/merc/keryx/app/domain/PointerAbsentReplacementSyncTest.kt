@@ -1100,6 +1100,59 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     }
 
     /**
+     * A device that has never been in a generation resets with no pointer in place: no pointer is known to have named a
+     * generation of its own, so the pointer it creates carries `"replaced":null`. The creation's outcome is unknown (the
+     * request still in flight), and the record keeps the JSON `null` as `null` (`<reserved>|0|null`); sent again from
+     * the record, the pointer carries `"replaced":null` and no `"created"` once more, and a stays in the reset's
+     * generation.
+     */
+    @Test
+    fun aResetsPendingPointerCreationNamingNoReplacedGenerationKeepsNullWhenSentAgain() = runTest {
+        val cloud = FakeCloudStorage().apply { reservesCreates = true }
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        cloud.queueCreateDelayed(pointerName)
+
+        assertIs<Result.Err>(a.repo.resetCloudData(), "the reset's pointer write reported a failure")
+        val g = assertNotNull(a.generation())
+        assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "the server has not carried it out yet")
+        assertEquals("${cloud.reservations.last()}|0|null", a.state(SYNC_STATE_KS_POINTER_PENDING))
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(1, cloud.createReservedCount, "sent again from the record")
+        assertEquals(g, generationOf(cloud), "the reset's pointer is in place")
+        assertEquals(SyncPointer.Replaced.Unknown, pointerReplaced(cloud), "sent again with \"replaced\":null")
+        assertFalse(pointerCreated(cloud), "sent again without \"created\"")
+        assertEquals(g, a.generation())
+        assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals(emptyList(), cloud.landDelayedCreates(), "the late request finds its reservation in use")
+    }
+
+    /**
+     * A `ks_pointer_pending` record that cannot be read — an earlier build's two-field form, a `created` field other than
+     * `0` or `1`, a `replaced` field that is neither `-`, `null` nor a generation id, no separator at all — is dropped
+     * when the sync that finds no pointer reads it: nothing is sent again under it, the sync goes on as a first device's
+     * and creates the pointer, and the record is gone.
+     */
+    @Test
+    fun anUnreadablePendingPointerCreationRecordIsDropped() = runTest {
+        for ((i, record) in listOf("res-x|1", "res-x|2|-", "res-x|1|not-a-sync-id", "nobars").withIndex()) {
+            val cloud = FakeCloudStorage().apply { reservesCreates = true }
+            val a = device("a$i", cloud)
+            a.db.insertFeed("fa", now = 1)
+            a.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_PENDING, record)
+
+            val result = a.repo.sync()
+            assertIs<Result.Ok<Unit>>(result, "$record: $result")
+            assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING), "$record is dropped")
+            assertEquals(0, cloud.createReservedCount, "$record: nothing is sent again under it")
+            assertEquals(a.generation(), generationOf(cloud), "$record: the pointer is created for a's generation")
+            assertTrue(pointerCreated(cloud), "$record: created as a first device's")
+        }
+    }
+
+    /**
      * While a's creation is pending (the request in flight), b, a new device, creates the pointer for a generation of
      * its own; the name lookup then misses it once. a sends its creation again, which loses to b's pointer: the record
      * is dropped, nothing can land under the reservation any more, and a's next attempt reads b's pointer and joins it —
