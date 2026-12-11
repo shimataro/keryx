@@ -1157,8 +1157,8 @@ before every bulk transfer, before any local state is changed for it, and once i
 - sending while `full_pending` is set — before the full send.
 
 Receiving from a generation this device left ("Receiving afterwards" under "Never pointed at again") follows the same
-rule without stopping the sync: before a base of that generation it stops receiving from it for this sync, having
-merged and recorded nothing of it, and the sync goes on; its deltas are received on any network.
+rule without stopping the sync: its bases wait for such a network, left unseen (and the generation's record kept) until
+then, while its deltas are received — merged and recorded — on any network, and the sync goes on.
 
 There is no partial sync — sending deltas past a skipped base: clone detection relies on the bases, and a send under
 a stale generation or a clone's identity would go to the wrong place. A receive merged before the stop stays merged

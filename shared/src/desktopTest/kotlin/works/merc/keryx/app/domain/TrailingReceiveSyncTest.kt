@@ -674,6 +674,41 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(base in trailing(a).getValue(g1))
     }
 
+    /**
+     * On a metered network ("changes only"), with an unseen base and an unseen delta of the left generation listed
+     * together — past the generation's grace period — the delta is merged and recorded while the base is neither
+     * downloaded nor recorded, and the record stays. An unrestricted sync then merges the base and ends the record.
+     */
+    @Test
+    fun aMeteredNetworkReceivesTheDeltasListedWithAnUnseenBase() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net(mode = MeteredSyncMode.DELTAS_ONLY)
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, net = net)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val base = cloud.plantBase(g1, bDevice, mapOf(bDevice to 10L), feedRow("fbBase")).fileName
+        val delta = cloud.plantNextDeltaOf(b, g1, feedRow("fbDelta"))
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { name -> downloaded += name }
+        net.set(METERED)
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertTrue(a.db.hasFeed("fbDelta"), "the delta is received on a metered network")
+        assertTrue(delta in trailing(a).getValue(g1), "${trailing(a)}")
+        assertFalse(base in downloaded, "the base is not downloaded: $downloaded")
+        assertFalse(a.db.hasFeed("fbBase"))
+        assertFalse(base in trailing(a).getValue(g1), "the base stays unseen, and the record with it: ${trailing(a)}")
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertTrue(a.db.hasFeed("fbBase"), "the base is merged on an unrestricted network")
+        assertNull(trailing(a)[g1], "the record ends once every listed file is seen and the files may go")
+    }
+
     // ---- Joining and disconnecting ----
 
     /** A device joining a generation its record names stops receiving from it that way: the ordinary receive takes over. */

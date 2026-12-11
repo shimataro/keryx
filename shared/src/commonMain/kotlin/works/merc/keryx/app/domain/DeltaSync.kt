@@ -679,8 +679,10 @@ internal class DeltaSync(
      * be deleted ([TrailingFiles.mayGo]): every file the listing showed has then been seen, and the generation's files go
      * from the next sync on (until then this device's own deletions skip them, [StaleCloudFiles.deletable]'s `keep`).
      *
-     * - A base the network does not allow now ([bulkTransferAllowed]) stops the receive from this generation for this
-     *   sync, having merged and recorded nothing; a later sync takes it up.
+     * - A base the network does not allow now ([bulkTransferAllowed]) is skipped with every unseen base after it, left
+     *   unseen for a later sync on a network that allows it, while the unseen deltas are still fetched, merged and
+     *   recorded (a fold equals the files it replaces, so merging them without the bases loses nothing); the generation's
+     *   record stays until its bases are seen.
      * - A transient failure (a download, a validation that could not decide, a merge failing, or a local failure while
      *   fetching or folding — [trailingLocalStep]) is logged and merges and records nothing; the next sync tries again.
      *   A failure after the merge's commit (indexing) leaves the names recorded, since they commit with the merge, and
@@ -715,6 +717,8 @@ internal class DeltaSync(
         }
         // The first file only a newer build can merge, left unseen.
         var newer: SchemaVersionException? = null
+        // Whether the network refused a base, so this and the remaining bases are left unseen.
+        var basesSkipped = false
         // Its own download paths and fold file: the ordinary receive's are still in use until the send.
         val source = Listing(deltas = files.deltas, bases = files.bases.toMutableMap(), doomed = emptyList(), currentRetired = false)
         val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
@@ -725,9 +729,12 @@ internal class DeltaSync(
         val folded = mutableMapOf<String, TransportFileName>()
         try {
             for (name in unseen) {
-                if (name.kind == TransportFileKind.BASE && !bulkTransferAllowed()) {
-                    Log.info(TAG, "Sync: receiving from left generation $generation waits for a network that allows bulk transfers")
-                    return newer
+                if (name.kind == TransportFileKind.BASE && (basesSkipped || !bulkTransferAllowed())) {
+                    if (!basesSkipped) {
+                        Log.info(TAG, "Sync: the bases of left generation $generation wait for a network that allows bulk transfers; receiving its deltas")
+                    }
+                    basesSkipped = true
+                    continue
                 }
                 val fetchedFile = trailingLocalStep(generation) { fetch(cloud, name, source, downloads) } ?: return newer
                 val coverage = when (val result = fetchedFile) {
@@ -776,7 +783,7 @@ internal class DeltaSync(
             }
             Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
             // A file left unseen keeps the record, and with it the generation's files.
-            if (newer == null) endTrailingIfDone(generation, files)
+            if (newer == null && !basesSkipped) endTrailingIfDone(generation, files)
             return newer
         } finally {
             downloads.deleteAll()
