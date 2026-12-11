@@ -861,7 +861,9 @@ internal class DeltaSync(
      * generation being replaced when it is known, is also recorded first (`ks_retire_pending`) and marked once the write
      * wins ([StaleGenerationCollector]). Losing the write forgets that record and marks the new generation as lost
      * ([StaleGenerationCollector.markLostGeneration]). Any other failure is returned as is; a recorded retirement
-     * is then settled by the next sync's step 1.
+     * is then settled by the next sync's step 1. A conflict is taken as lost without looking the pointer up, even though
+     * a storage can answer one having written nothing: that is safe, since the sync that follows reads the pointer again
+     * and, finding none, creates one as a first device does, from this device's state.
      */
     private suspend fun replaceGeneration(cloud: CloudStorage, expectedRev: String?, replaced: String?): Result<Replaced> {
         val generation = newId()
@@ -1108,7 +1110,9 @@ internal class DeltaSync(
 
     /**
      * Creates the pointer for [generation] where none is in place (step 1's `Pointer.Absent`), carrying
-     * `"created":true` ([SyncPointer]); a conflict means another device created one first.
+     * `"created":true` ([SyncPointer]); a conflict means another device created one first. It is taken so without
+     * looking the pointer up, even though a storage can answer a conflict having written nothing: that is safe, since the
+     * next sync reads the pointer again and, finding none, creates one then.
      */
     private suspend fun createPointer(cloud: CloudStorage, generation: String): Result<Unit> {
         setPhase(SyncPhase.UPLOADING)
@@ -2083,13 +2087,33 @@ internal class DeltaSync(
         return Result.Ok(name)
     }
 
+    /**
+     * Steps 3–4 of "Sending": uploads [pending] under [attempt]'s name and commits what it covered. A failure leaves
+     * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
+     * sends the same file again (step 0).
+     *
+     * A conflict from `create` is taken to mean the file is already there (the same name is the same content) only once
+     * `metadata` finds it: a storage can answer a conflict when it wrote nothing (a lock, a throttled or refused write),
+     * and committing then would drop changes that never reached the cloud. A lookup that lags behind the write and
+     * answers "absent" only postpones the send to the next sync.
+     */
     private suspend fun uploadAndCommit(cloud: CloudStorage, attempt: SendAttempt, pending: String): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
         when (val created = cloud.create(cloudPathOf(name), pending)) {
             is Result.Ok -> Unit
-            // The same name means the same content: the file is already there.
-            is Result.Err -> if (created.exception !is SyncConflictException) {
+            is Result.Err -> if (created.exception is SyncConflictException) {
+                when (val found = cloud.metadata(cloudPathOf(name))) {
+                    is Result.Err -> {
+                        Log.error(TAG, "Sync: upload of $name conflicted and looking it up failed: ${found.exception.message}")
+                        return found
+                    }
+                    is Result.Ok -> if (found.value == null) {
+                        Log.error(TAG, "Sync: upload of $name conflicted, but no file of that name is there")
+                        return Result.Err(CloudStorageException("The upload of $name conflicted, but no file of that name is there"))
+                    }
+                }
+            } else {
                 Log.error(TAG, "Sync: upload of $name failed: ${created.exception.message}")
                 return created
             }
@@ -2233,6 +2257,11 @@ internal class DeltaSync(
             testHook?.invoke(SyncHookPoint.BEFORE_BASE_UPLOAD, name.fileName)
             when (val created = cloud.create(cloudPathOf(name.fileName), gz)) {
                 is Result.Ok -> Unit
+                // Taken as "already there" (the same name is the same content) without a lookup, unlike a send's
+                // conflict ([uploadAndCommit]): a storage may answer a conflict having written nothing, but no change
+                // is dropped on the base's account without confirming it. The only deletion it allows is garbage
+                // collection's, and [collectGarbage] looks the covering base up (`metadata`) before deleting anything
+                // it dominates or covers; a base that is not there is retried by a later fold.
                 is Result.Err -> if (created.exception !is SyncConflictException) return created
             }
             Log.info(TAG, "Folded ${inputDeltas.size} deltas into base $name")

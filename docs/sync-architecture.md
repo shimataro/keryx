@@ -96,7 +96,10 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   Drive: an upload can overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md)). Where a
   guarantee still rests on a capability outside the baseline, that is a defect, recorded in
   [known-issues.md](known-issues.md) with what a real fix would need — today the pre-delta `keryx.db.gz` stub on
-  Google Drive (the same entry).
+  Google Drive (the same entry). Nor is a `create`'s "already exists" answer taken on its own word: a storage can give
+  it having written nothing (a lock, a refused write), so whatever counts a file as there on such an answer confirms it
+  with a lookup by name first ("Sending", step 3; a retirement marker in "Stale Generations and Archives"), or, like a
+  fold's base, deletes nothing on its account before such a lookup ("Bases and Garbage Collection").
 - **The transport files are SQLite** (gzip-compressed), in a dedicated *transport schema* — the synced tables and
   columns only, with no UNIQUE or foreign-key constraints, plus a few metadata tables. The merge attaches them with
   `ATTACH DATABASE`, as before.
@@ -551,7 +554,10 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    rows at all — a full send whose every row the cloud already holds — is not uploaded: the outbox entries it covered
    are deleted and `full_pending` cleared at once.
 3. **Upload** with `create(name)`. An "already exists" answer means the same file is there (same name, same
-   content), which counts as success.
+   content), which counts as success — but only once `metadata` finds a file of that name: a storage can answer a
+   conflict having written nothing (a lock, a throttled or refused write), and committing then would drop changes that
+   never reached the cloud. If the lookup finds nothing, or fails, the sync fails with the send still recorded, and the
+   next sync sends the file again (step 0); a lookup lagging behind the write only postpones the send that way.
 4. **Commit**, in one transaction: `DELETE FROM sync_outbox WHERE seq ≤ S`, `ks_last_seq = n`, add the name to
    `sync_applied`, clear `full_pending` if this was the full send, clear `ks_attempt`. Then delete the saved file.
 
@@ -586,7 +592,7 @@ not imply it, so without its name the base would cover a delta it folded by neit
 been folded, a duplicate would have had to be created before that cutoff and stay invisible to every listing for the
 whole grace period — see "Delta sync measures a delta's age by the clock of the device that wrote it" in
 [known-issues.md](known-issues.md). The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
-extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; if any input fails validation, no base is built.
+extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account, and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
 
 **Garbage collection** keeps "no change is ever unreachable" true:
 
