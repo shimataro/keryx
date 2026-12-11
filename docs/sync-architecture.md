@@ -785,9 +785,10 @@ promise that nothing is deleted.
     replaced, a device that missed two or more of them while offline (its generation g0, the pointer
     naming g2 and replacing g1) receives from g0 before leaving it and marks g0 once more, which postpones g0's deletion
     by as much (it goes 30 days after its newest marker); files of g0 already gone do not hold the receive up ("The
-    receive" above). After a reset that could not read the pointer it replaced (`"replaced":null`), every device
-    receives from its own generation before moving, and one whose data there is unusable stops that receive and leaves
-    all the same; so too after every self-repair. Each such device also tries the replaced generation's fixed-form marker
+    receive" above). After a reset whose pointer carries `"replaced":null` — one that could not read the pointer it
+    replaced (the resetting device, too, receives from its own generation first), or one that found no pointer while
+    no pointer was known to have named its own generation —, every device receives from its own generation before
+    moving, and one whose data there is unusable stops that receive and leaves all the same; so too after every self-repair. Each such device also tries the replaced generation's fixed-form marker
     (`ks-<gen>-retired.json`), which only the first to leave places, so the generation's files may stay until 30 days
     after that first device left it rather than after the repair.
   - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it marks the
