@@ -360,7 +360,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     `queueCreateLostResponse`, the pointer's download failing through `queueDownload`) — and that generation's files
     going 30 days later; the same reset whose base upload then fails without a conflict (`queueCreate` from
     `BEFORE_SEND_UPLOAD`) marking nothing and recording no lost generation, so the pointer's generation, which another
-    device joined, is not repaired by that device's next sync;
+    device joined, is not repaired by that device's next sync; a reset over a pointer naming another generation (no
+    fields) receiving from its own generation first — a change of a device there that never syncs again reaching a
+    device joining later — marking it as lost and receiving from it afterwards until its files may go, which they then
+    do;
     a reset finding no pointer marking its generation only once the next sync reads the pointer naming the reset's, one
     whose creation only seemed to win (`queueCreateOf`, both lookups missing the pointer) marking nothing, and one whose
     generation no pointer ever named marking it as lost; a reset on Google Drive while `files.list` misses the pointer

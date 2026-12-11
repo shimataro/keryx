@@ -251,7 +251,8 @@ pointer naming `<new>`; a reset over a pointer it could not read records its own
 have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
 or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
 generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true`, or a `"replaced"` naming
-another generation or none, named another generation (such a generation may have been named by a pointer, and this device need not have created it — see
+another generation or none, named another generation, or because a reset replaced a pointer naming another generation or found
+none while no pointer was known to have named it (such a generation may have been named by a pointer, and this device need not have created it — see
 "Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left

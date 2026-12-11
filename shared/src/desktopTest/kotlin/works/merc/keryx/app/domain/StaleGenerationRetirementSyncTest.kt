@@ -22,6 +22,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -76,7 +77,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
      * A retired generation made current again with its marker left in place (here the pointer is rewritten in the
      * fake cloud, as an earlier build or a hand edit could) and then replaced by a later reset stays for 30 days
      * from that later reset — its own marker dates it, not the first reset's. The reset comes before a syncs: a
-     * sync would itself replace the retired generation (see [RetiredGenerationRepairSyncTest]).
+     * sync would itself replace the retired generation (see [RetiredGenerationRepairSyncTest]). The pointer names g1,
+     * not a's g2, so the reset also leaves g2 the way a sync would — received from and marked as lost.
      */
     @Test
     fun aGenerationRetiredAgainByALaterResetStaysThirtyDaysFromThatReset() = runTest {
@@ -99,7 +101,10 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g3 = generationOf(cloud)
         val secondReset = now
-        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g1, g3)), markersIn(cloud))
+        assertEquals(
+            setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g1, g3), StaleCloudFiles.markerName(g2)),
+            markersIn(cloud),
+        )
         val g1Files = transportsOf(cloud, g1)
         assertTrue(g1Files.isNotEmpty())
 
@@ -195,11 +200,16 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     fun aSyncBetweenAResetsPointerWriteAndItsMarkerKeepsAGenerationMadeCurrentAgain() = runTest {
         val cloud = FakeCloudStorage()
         var syncBetween: (suspend () -> Unit)? = null
-        val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) syncBetween?.also { syncBetween = null }?.invoke()
+        // The reset's marker for g1, not the lost marker of a's own generation, which the reset places before its write.
+        var replacedMarkerPrefix: String? = null
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && replacedMarkerPrefix?.let(name::startsWith) == true) {
+                syncBetween?.also { syncBetween = null }?.invoke()
+            }
         })
         val b = device("b", cloud)
         val (g1, g1Files) = generationMadeCurrentAgainPastItsMarkersGrace(cloud, a)
+        replacedMarkerPrefix = "ks-$g1-"
 
         var syncedBetween = false
         syncBetween = {
@@ -877,6 +887,49 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         d.syncOk()
         assertEquals(setOf("fd", "fb"), feedIds(d))
         assertEquals(setOf("fd", "fb"), feedIds(b))
+    }
+
+    /**
+     * a and x share g1, and the pointer is then rewritten to name gPrime, a generation neither of them is in (no fields,
+     * as an earlier build's reset writes it). x sends a change into g1 and never syncs again; a resets. The reset
+     * replaces gPrime, not g1, so a first receives x's change from g1, records g1 as lost and marks it, and goes on
+     * receiving from g1 afterwards: x's change is in the reset's base and reaches a device joining later. Thirty days
+     * on, a's receiving from g1 ends.
+     */
+    @Test
+    fun aResetOverAPointerNamingAnotherGenerationReceivesFromItsOwnFirst() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val x = device("x", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        x.db.insertFeed("fx", now = 2)
+        x.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        x.db.insertFeed("fxOnly", now = 3)
+        x.syncOk()
+        val gPrime = ids()
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(gPrime).encodeToByteArray())
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != g1 && fresh != gPrime, "a new generation: $fresh")
+        assertTrue(a.db.hasFeed("fxOnly"), "x's change was received from g1 before leaving it")
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+        val trailing = TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+        assertTrue(g1 in trailing, "a goes on receiving from g1: $trailing")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fa", "fx", "fxOnly"), feedIds(c), "x's change reached the new generation")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncOk()
+        assertFalse(g1 in TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE)), "receiving from g1 ends once its files may go")
+        a.syncOk()
+        assertTrue(transportsOf(cloud, g1).isEmpty(), "g1's files go: ${cloud.names()}")
     }
 
     /**

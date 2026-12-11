@@ -860,7 +860,8 @@ internal class DeltaSync(
         SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == generation || lastSeq() >= 1
 
     /**
-     * Before this device leaves its own generation for the one the pointer names, or for a reset's: marks it as lost
+     * Before this device leaves its own generation for the one the pointer names (a reset's pointer that replaced it):
+     * marks it as lost
      * ([StaleGenerationCollector.markLostGeneration]) when no pointer ever named it and it holds files this device
      * sent ([sentInto]) — a first device stopped after its base and before creating the pointer, or whose creation
      * then lost, and a reset whose pointer write failed without a conflict. "Never named" is `ks_pointer_rev` being
@@ -928,8 +929,16 @@ internal class DeltaSync(
      * this device's own generation, when a pointer is known to have named it, is then recorded to be retired but marked
      * only once a later sync reads the pointer naming the reset's generation ([StaleGenerationCollector.recoverRetirePending]):
      * on Google Drive a creation can appear to win next to a pointer still in place, which goes on naming the old
-     * generation. A generation of this device's own that no pointer ever named is marked as lost before it is left
-     * ([retireOwnGenerationIfNeverPointedAt]), as a sync leaving it would.
+     * generation.
+     *
+     * The reset discards the cloud data of the generation it replaces — the one the pointer names — not that of a
+     * generation of this device's own that the pointer does not name (it names another generation, or none is found
+     * while no pointer is known to have named this device's): devices in that generation may hold changes no other
+     * device has, and they do not see this reset replace it. So this device leaves it as a sync leaves its own for such
+     * a pointer ([syncAttempt]): it first receives what the other devices sent into it ([receiveBeforeLeaving], every
+     * transfer allowed; a failure fails the reset, unusable cloud data excepted), then records it as lost and marks it
+     * ([StaleGenerationCollector.markLostGeneration]), and the join records it for the trailing receive with what that
+     * receive settled ([receiveTrailing]), so the new generation's base carries it.
      *
      * A pointer found but unreadable names a generation the reset cannot tell ([replacedGeneration] is `null`). This
      * device's own generation is then the one retired — the reset leaves it whatever the pointer named — but only
@@ -952,18 +961,30 @@ internal class DeltaSync(
             is PointerLookup.Recreated -> lookup.rev to own
             PointerLookup.Absent, PointerLookup.Superseded -> null to null
         }
-        // A pointer found but unreadable: the generation it named is unknown, but this device's own is left by the
-        // reset whatever it was, so that one is retired — marked only once the write wins, since a write that fails
-        // leaves the pointer naming what it named, which may be this very generation.
-        val unreadable = expectedRev != null && replaced == null
-        if (!unreadable && replaced != own) retireOwnGenerationIfNeverPointedAt(cloud)
+        // This device's own generation is not the one the reset replaces when the pointer names another generation, or
+        // when none is found and no pointer is known to have named it: no reset retires it, so it is left the way a sync
+        // leaves it for such a pointer — received from (every transfer is allowed here), recorded as lost and marked —
+        // and the join records it for receiving afterwards. When the pointer names it, or once named it, the reset
+        // discards it; and when the pointer cannot be read, the reset discards whatever it named.
+        var leaving: Pair<String, Set<String>>? = null
+        if (own != null && ((replaced != null && replaced != own) || (expectedRev == null && known == null))) {
+            Log.warn(TAG, "Reset: the pointer does not name this device's generation $own; leaving it after receiving from it")
+            val settled = checkNotNull(receiveBeforeLeaving(cloud, bulkTransferAllowed = { true }).valueOrElse { return it }) {
+                "A receive that may make every transfer deferred one"
+            }
+            stale.markLostGeneration(cloud, own)
+            leaving = own to settled
+        }
         val written = if (expectedRev != null) {
             val named = replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
-            replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named)
+            // A pointer found but unreadable: the generation it named is unknown, but this device's own is left by the
+            // reset whatever it was, so that one is retired — marked only once the write wins, since a write that fails
+            // leaves the pointer naming what it named, which may be this very generation.
+            replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named, leaving = leaving)
         } else {
             // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
             val retire = own?.takeIf { known != null }
-            replaceGeneration(cloud, expectedRev = null, retire = retire, named = SyncPointer.Replaced.Absent, confirmOnWin = false)
+            replaceGeneration(cloud, expectedRev = null, retire = retire, named = SyncPointer.Replaced.Absent, leaving = leaving, confirmOnWin = false)
         }
         return when (written.valueOrElse { return it }) {
             Replaced.Won -> {
