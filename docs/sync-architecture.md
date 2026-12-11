@@ -743,7 +743,9 @@ promise that nothing is deleted.
     what those syncs settled is recorded as seen. Every other file is left to the trailing receive ("Receiving
     afterwards" below), which merges the files it fetched before the unusable file and stops there: that file alone is
     left only in the generation's files, recoverable by hand until they are deleted 30 days after its marker, while the
-    files after it are received by later syncs.
+    files after it are received by later syncs — unless merging the files fetched before it finds the data unusable
+    too, in which case every file that receive fetched is recorded as seen and merged not at all ("Receiving
+    afterwards").
   - **Receiving afterwards.** The receive before leaving sees only what its listing shows: a delta that listing did not
     show yet (Google Drive's `files.list` can lag behind an upload, "Listing"), or one uploaded after it, would
     otherwise be left only in the generation's files, even though the device that sent it may never sync again. So the

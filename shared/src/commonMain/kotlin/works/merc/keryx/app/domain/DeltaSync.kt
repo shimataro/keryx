@@ -551,8 +551,8 @@ internal class DeltaSync(
      * stops there and the generation is left all the same, with only what earlier receives settled ([settledWithoutReceive])
      * returned as seen. A receive is one fold merged at its end in one transaction ([receive]), so nothing of the
      * stopped receive is merged; the trailing receive then takes up every other file of the generation, merges what it
-     * fetched before the unusable one and records that one as seen, unmerged ([receiveTrailingFrom]), and goes on with
-     * the rest.
+     * fetched before the unusable one and records that one as seen, unmerged ([receiveTrailingFrom]) — unless that merge
+     * finds the data unusable too, when every file it fetched is recorded as seen, unmerged — and goes on with the rest.
      *
      * With [tolerateFailure] (a self-repair, [repairRetiredGeneration]) any failure of the receive — its listing's
      * included — is taken as unusable data is: the generation is left all the same with what earlier receives settled
