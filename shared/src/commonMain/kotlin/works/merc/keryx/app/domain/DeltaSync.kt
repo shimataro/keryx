@@ -2119,7 +2119,9 @@ internal class DeltaSync(
      * The download itself (still gzipped) is kept in [syncCacheDir] under the file's name until it
      * is merged, and a later call — the next sync's, after this one failed or was cancelled — unpacks
      * and validates that copy instead of downloading it again. Every check is run again on it: the
-     * name carries the content's hash, so a damaged copy fails and is downloaded afresh. A download
+     * name carries the content's hash, so a damaged copy fails and is downloaded afresh. A file of a
+     * newer transport schema fails no check of its own, so its copy stays until an updated build merges
+     * it ([validCached]). A download
      * lands in `<name>.part` and is moved under its name only once complete, so an interrupted one is
      * never mistaken for a whole file.
      */
@@ -2144,9 +2146,12 @@ internal class DeltaSync(
 
     /**
      * The cached download of [name], unpacked into [plain] and validated, or `null` (the copy removed)
-     * when there is none or it fails any check.
+     * when there is none or it fails any check. A copy of a newer transport schema
+     * ([TransportValidation.TooNew]) passed every check this build can make of the file itself, so it
+     * is kept and reported as such ([SchemaVersionException]) instead of being downloaded again: once
+     * the app is updated, the same copy is checked again and merged.
      */
-    private suspend fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched.Valid? {
+    private suspend fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched? {
         val cached = cachedPath(name)
         if (!FileIO.exists(cached)) return null
         setPhase(SyncPhase.MERGING)
@@ -2155,6 +2160,7 @@ internal class DeltaSync(
             if (problem.isEmpty()) {
                 when (val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))) {
                     TransportValidation.Valid -> return Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
+                    is TransportValidation.TooNew -> return tooNew(verdict)
                     else -> verdict.toString()
                 }
             } else {
@@ -2191,6 +2197,10 @@ internal class DeltaSync(
         val digest = ContentDigest.sha256File(plain) ?: throw IllegalStateException("Could not read the unpacked file")
         return if (digest.lowercase().startsWith(name.hash12)) "" else "hash mismatch"
     }
+
+    /** A file of a newer transport schema ([verdict]): one only an updated build can merge. */
+    private fun tooNew(verdict: TransportValidation.TooNew): Fetched.Failed =
+        Fetched.Failed(Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)))
 
     private suspend fun downloadAndValidateUnchecked(
         cloud: CloudStorage,
@@ -2238,7 +2248,9 @@ internal class DeltaSync(
             }
             if (problem.isEmpty()) {
                 val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))
-                if (verdict != TransportValidation.Valid) evictCached(name)
+                // A file of a newer transport schema is the cloud's own file, its header and hash checked: it stays
+                // cached until an updated build merges it, rather than being downloaded again by every sync until then.
+                if (verdict is TransportValidation.Corrupt || verdict is TransportValidation.Undetermined) evictCached(name)
                 return when (verdict) {
                     TransportValidation.Valid -> Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.Corrupt -> {
@@ -2249,9 +2261,7 @@ internal class DeltaSync(
                         Log.warn(TAG, "Cloud file $name could not be validated: ${verdict.reason}")
                         Fetched.Failed(Result.Err(CloudStorageException("Cloud file could not be validated")))
                     }
-                    is TransportValidation.TooNew -> Fetched.Failed(
-                        Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)),
-                    )
+                    is TransportValidation.TooNew -> tooNew(verdict)
                 }
             }
             deleteDb(plain)

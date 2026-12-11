@@ -498,7 +498,9 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    end of every attempt, of what this device has merged (`sync_applied`, the deltas a fold downloaded included), of a
    base whose coverage it records (`ks_bases`) once it no longer lacks anything that base covers — one downloaded only
    to learn what it covers — and of a base the attempt's garbage collection deleted; on a disconnect, entirely; and of
-   a copy that fails a check. A recorded base that a later receive still needs (it covers a delta this device has not
+   a copy that fails a check. A file of a newer transport schema ("Schema Version") fails no check of its own — this
+   build only cannot merge it — so its copy is not removed: it stays, like any other file not yet merged, until a build
+   that can merge it does so after the app is updated, and is not downloaded again by every sync until then. A recorded base that a later receive still needs (it covers a delta this device has not
    merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
    it, which costs only a download), not the temp directory, which is `/tmp` on Linux and readable by other local

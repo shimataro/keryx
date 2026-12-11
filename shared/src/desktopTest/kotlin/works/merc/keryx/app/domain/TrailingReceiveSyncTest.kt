@@ -685,6 +685,37 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(g1 in trailing(a), "the record stays while a file is unseen")
     }
 
+    /**
+     * A delta of a newer transport schema in the left generation is downloaded once: its copy stays cached while it is
+     * left unseen, and the next sync's trailing receive asks for the update again from that copy.
+     */
+    @Test
+    fun aNewerSchemaFileInTheLeftGenerationIsDownloadedOnceAcrossSyncs() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val (newerName, newerBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        cloud.put(newerName.fileName, newerBytes)
+        var downloads = 0
+        cloud.downloadHook = { name -> if (name == newerName.fileName) downloads++ }
+
+        repeat(2) { round ->
+            now += 60_000
+            val result = a.repo.sync()
+            assertIs<Result.Err>(result, "sync ${round + 1}: $result")
+            assertIs<SchemaVersionException>(result.exception, "sync ${round + 1}")
+            assertFalse(newerName.fileName in trailing(a).getValue(g1), "left unseen")
+        }
+
+        assertEquals(1, downloads, "the second sync reused the cached copy")
+    }
+
     // ---- Deletion and the end of the record ----
 
     /**

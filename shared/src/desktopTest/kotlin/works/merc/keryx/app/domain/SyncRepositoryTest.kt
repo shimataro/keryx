@@ -473,6 +473,28 @@ class SyncRepositoryTest {
         assertFalse(a.repo.autoSyncSuspended.value)
     }
 
+    /**
+     * A delta of a newer transport schema passed every check of the file itself, so its download stays cached: the next
+     * sync asks for the update again from that copy, without downloading it again.
+     */
+    @Test
+    fun aDeltaOfANewerTransportVersionIsDownloadedOnceAcrossSyncs() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, gen) = seeded(cloud)
+        val (newer, newerBytes) = SyncFiles.transportFile(TransportMeta(gen, TransportFileKind.DELTA, ids(), 1, now), "PRAGMA user_version = ${TransportSchema.VERSION + 1}")
+        cloud.put(newer.fileName, newerBytes)
+        var downloads = 0
+        cloud.downloadHook = { name -> if (name == newer.fileName) downloads++ }
+
+        repeat(2) { round ->
+            val result = a.repo.sync()
+            assertIs<Result.Err>(result, "sync ${round + 1}: $result")
+            assertIs<SchemaVersionException>(result.exception, "sync ${round + 1}")
+        }
+
+        assertEquals(1, downloads, "the second sync reused the cached copy")
+    }
+
     @Test
     fun aTransientDownloadFailureIsRetriedByTheNextSync() = runTest {
         val cloud = FakeCloudStorage()
