@@ -310,11 +310,12 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * The left generation holds a valid delta of b's and an unusable one whose name sorts last, as in
      * [anUnusableFileInTheLeftGenerationLeavesOnlyItselfUnmerged], but merging what was fetched before the unusable file
      * finds that unusable too — forced by overwriting the trailing receive's fold file while the unusable file downloads,
-     * since a fold of files that passed validation merges cleanly. The merge does not tell which file is unusable, so
-     * every file this receive fetched is recorded as seen and none is merged; the sync succeeds and no reset is offered.
+     * since a fold of files that passed validation merges cleanly. The fold holds that one valid file alone, so the
+     * failure names it: it is recorded as seen, merged not at all, with the unusable one; the sync succeeds and no reset
+     * is offered.
      */
     @Test
-    fun aMergeFindingTheFilesFetchedBeforeAnUnusableOneUnusableRecordsThemAllUnmerged() = runTest {
+    fun aMergeOfOneFoldedFileFoundUnusableRecordsItUnmerged() = runTest {
         val cloud = FakeCloudStorage()
         val (a, b, g1) = twoDevicesInOneGeneration(cloud)
         cloud.files.remove(pointerName)
@@ -340,11 +341,91 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(foldOverwritten, "the fold held the valid delta when the unusable file downloaded")
         assertFalse(offeredAReset(a))
         assertFalse(a.db.hasFeed("fbValid"), "nothing of this receive is merged")
-        assertTrue(trailing(a).getValue(g1).containsAll(listOf(valid, corrupt)), "every fetched file is recorded as seen: ${trailing(a)}")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(valid, corrupt)), "both are recorded as seen: ${trailing(a)}")
 
         now += 60_000
         a.syncOk()
         assertFalse(a.db.hasFeed("fbValid"), "a file recorded as seen is not fetched again")
+    }
+
+    /**
+     * As [aMergeOfOneFoldedFileFoundUnusableRecordsItUnmerged], but with two valid deltas of b's folded before the
+     * unusable one: the merge of the fold does not tell which file is unusable, so each is merged alone — both merge and
+     * are recorded — and only the unusable file is recorded unmerged; no reset is offered.
+     */
+    @Test
+    fun aMergeFindingTheFilesFetchedBeforeAnUnusableOneUnusableMergesThemOneByOne() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val first = cloud.plantDelta(g1, device, seq + 1, feedRow("fbFirst")).fileName
+        val second = cloud.plantDelta(g1, device, seq + 2, feedRow("fbSecond")).fileName
+        // Sorts after every other device's delta: fetched last.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab").fileName
+        cloud.put(corrupt, "not gzip".encodeToByteArray())
+        val fold = java.io.File(a.tempDir, "ks-trailing.db")
+        var foldOverwritten = false
+        cloud.downloadHook = { name ->
+            if (name == corrupt && fold.exists() && !foldOverwritten) {
+                fold.writeBytes("not a database".encodeToByteArray())
+                foldOverwritten = true
+            }
+        }
+        now += 60_000
+        val result = a.repo.sync()
+        cloud.downloadHook = null
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertTrue(foldOverwritten, "the fold held both valid deltas when the unusable file downloaded")
+        assertFalse(offeredAReset(a))
+        assertTrue(a.db.hasFeed("fbFirst") && a.db.hasFeed("fbSecond"), "each valid delta merged on its own")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(first, second, corrupt)), "${trailing(a)}")
+    }
+
+    /**
+     * Two valid deltas of b's in the left generation are folded and the fold's merge finds the data unusable (the fold
+     * file overwritten at [SyncHookPoint.BEFORE_TRAILING_MERGE]); merged alone, the second one's merge finds it unusable
+     * too (its own fold file overwritten the same way). Only that one is recorded unmerged: the first is merged and
+     * recorded, and no reset is offered.
+     */
+    @Test
+    fun onlyAFileWhoseOwnMergeFindsItUnusableIsLeftUnmerged() = runTest {
+        val cloud = FakeCloudStorage()
+        lateinit var second: String
+        var armed = false
+        val merges = mutableListOf<String>()
+        lateinit var aRef: SyncDevice
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, aHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_TRAILING_MERGE && armed) {
+                merges += name
+                if (name.isEmpty() || name == second) {
+                    java.io.File(aRef.tempDir, "ks-trailing.db").writeBytes("not a database".encodeToByteArray())
+                }
+            }
+        })
+        aRef = a
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val first = cloud.plantDelta(g1, device, seq + 1, feedRow("fbFirst")).fileName
+        second = cloud.plantDelta(g1, device, seq + 2, feedRow("fbSecond")).fileName
+        armed = true
+        now += 60_000
+        val result = a.repo.sync()
+        armed = false
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertEquals(listOf("", first, second), merges, "the fold, then each file alone in fetch order")
+        assertFalse(offeredAReset(a))
+        assertTrue(a.db.hasFeed("fbFirst"), "the first merged on its own")
+        assertFalse(a.db.hasFeed("fbSecond"), "the second's own merge found it unusable")
+        assertTrue(trailing(a).getValue(g1).containsAll(listOf(first, second)), "both recorded as seen: ${trailing(a)}")
     }
 
     /**

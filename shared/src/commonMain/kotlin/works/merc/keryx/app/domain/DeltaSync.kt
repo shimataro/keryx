@@ -114,6 +114,12 @@ internal enum class SyncHookPoint {
 
     /** The named downloaded file (a delta or base) was unpacked; checking its header and hash is next. */
     AFTER_UNPACK,
+
+    /**
+     * The trailing receive's fold file is built and its merge is next: the name is the one file merged alone (after the
+     * merge of the whole fold found the data unusable), or empty for the whole fold.
+     */
+    BEFORE_TRAILING_MERGE,
 }
 
 /**
@@ -565,8 +571,8 @@ internal class DeltaSync(
      * stops there and the generation is left all the same, with only what earlier receives settled ([settledWithoutReceive])
      * returned as seen. A receive is one fold merged at its end in one transaction ([receive]), so nothing of the
      * stopped receive is merged; the trailing receive then takes up every other file of the generation, merges what it
-     * fetched before the unusable one and records that one as seen, unmerged ([receiveTrailingFrom]) — unless that merge
-     * finds the data unusable too, when every file it fetched is recorded as seen, unmerged — and goes on with the rest.
+     * fetched before the unusable one — one by one, should their merge together find the data unusable too — and records
+     * that one as seen, unmerged ([receiveTrailingFrom]), and goes on with the rest.
      *
      * With [tolerateFailure] (a self-repair, [repairRetiredGeneration]) any failure of the receive — its listing's
      * included — is taken as unusable data is: the generation is left all the same with what earlier receives settled
@@ -682,8 +688,8 @@ internal class DeltaSync(
      *   current generation. A file whose validation finds it unusable is recorded as seen and merged not at all — left in
      *   the generation's files, recoverable by hand until they are deleted — while the files this receive fetched before
      *   it are merged and recorded as usual; the files after it, and those listed later, are received by the next sync.
-     *   Only when the merge itself finds the data unusable, which does not tell the file it came from, is every file this
-     *   receive fetched recorded as seen and merged not at all.
+     *   When the merge itself finds the data unusable, which does not tell the file it came from, the files it folded are
+     *   merged one by one ([mergeTrailingFetched]), so only a file shown unusable on its own is recorded unmerged.
      * - A file of a newer transport schema ([SchemaVersionException]) is not unusable but needs an updated build: it is
      *   skipped and not recorded, so it stays unseen — and the generation's record, with its files, stays — until the app
      *   is updated, while the files after it are fetched, folded, merged and recorded as usual (a fold equals the files
@@ -714,6 +720,8 @@ internal class DeltaSync(
         val accumulator = FileIO.join(tempDir, "ks-trailing.db")
         var accumulatorCreated = false
         val fetched = mutableListOf<String>()
+        // The files of [fetched] folded into [accumulator] (not found gone), by name.
+        val folded = mutableMapOf<String, TransportFileName>()
         try {
             for (name in unseen) {
                 if (name.kind == TransportFileKind.BASE && !bulkTransferAllowed()) {
@@ -731,16 +739,12 @@ internal class DeltaSync(
                             continue
                         }
                         if (failure is CloudDataIncompatibleException && accumulatorCreated) {
-                            // The files folded before this one are sound: merge them, recording them and this one
-                            // as seen; the files after it are left to the next sync.
+                            // The files folded before this one passed validation: merge them, recording them and then
+                            // this one as seen; the files after it are left to the next sync.
                             Log.warn(TAG, "Sync: left generation $generation holds an unusable file, ${name.fileName}; merging the files fetched before it and leaving it unmerged: ${result.exception.message}")
-                            val record = trailingRecord().toMutableMap()
-                            record[generation] = seen + fetched + name.fileName
-                            mergeTrailing(accumulator, record).valueOrElse {
-                                settleTrailingFailure(generation, it.exception, fetched + name.fileName)
-                                return newer
+                            if (mergeTrailingFetched(generation, accumulator, fetched, folded, downloads, unusable = name.fileName)) {
+                                Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
                             }
-                            Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
                         } else {
                             settleTrailingFailure(generation, failure, fetched + name.fileName)
                         }
@@ -760,15 +764,13 @@ internal class DeltaSync(
                 setPhase(SyncPhase.MERGING)
                 val path = checkNotNull(downloads.pathFor(name))
                 trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false) } ?: return newer
+                folded[name.fileName] = name
             }
-            val record = trailingRecord().toMutableMap()
-            record[generation] = seen + fetched
             if (accumulatorCreated) {
-                mergeTrailing(accumulator, record).valueOrElse {
-                    settleTrailingFailure(generation, it.exception, fetched)
-                    return newer
-                }
+                if (!mergeTrailingFetched(generation, accumulator, fetched, folded, downloads, unusable = null)) return newer
             } else {
+                val record = trailingRecord().toMutableMap()
+                record[generation] = seen + fetched
                 saveTrailingRecord(record)
             }
             Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
@@ -799,10 +801,77 @@ internal class DeltaSync(
         }
 
     /**
-     * What a failed [receiveTrailingFrom] leaves: for unusable cloud data, [fetched] recorded as seen, merged not at all —
-     * the unusable file with only files found gone before it, or, when the merge failed, every file of [generation] it
-     * fetched, since the merge does not tell which one is unusable; for anything else, nothing (the next sync tries
-     * again).
+     * The trailing receive's merge of what it fetched from [generation] ([fetched], in fetch order — the files [folded]
+     * into [accumulator] and those found gone), recording those names — and then [unusable], a file whose validation
+     * found it unusable, unmerged — as seen. Returns whether every name was recorded.
+     *
+     * Should the merge of the whole fold find the data unusable while it holds more than one file — which does not tell
+     * the file it came from — nothing is recorded for it: instead each folded file is merged alone, in fetch order, from
+     * its downloaded copy ([downloads]) in a fresh fold file, recording its name and those found gone before it. A file
+     * whose own merge finds the data unusable is recorded as seen, merged not at all, and the next one goes on; a transient
+     * failure stops there, leaving what was merged so far recorded and the rest to the next sync. A fold equals the files
+     * it replaces, so merging them one by one loses nothing, and only a file shown unusable on its own is left unmerged.
+     * With one folded file the failure names it, so it is recorded unmerged at once ([settleTrailingFailure]).
+     */
+    private suspend fun mergeTrailingFetched(
+        generation: String,
+        accumulator: String,
+        fetched: List<String>,
+        folded: Map<String, TransportFileName>,
+        downloads: Downloads,
+        unusable: String?,
+    ): Boolean {
+        val all = fetched + listOfNotNull(unusable)
+        testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, "")
+        val whole = mergeTrailing(accumulator, trailingRecordWith(generation, all))
+        val failure = (whole as? Result.Err)?.exception ?: return true
+        if (failure !is CloudDataIncompatibleException || folded.size <= 1) {
+            settleTrailingFailure(generation, failure, all)
+            return false
+        }
+        Log.warn(TAG, "Sync: the fold of ${folded.size} file(s) from left generation $generation holds unusable data; merging them one by one: ${failure.message}")
+        // Names found gone since the last file settled, recorded with the next one.
+        val pending = mutableListOf<String>()
+        for (fileName in fetched) {
+            val name = folded[fileName]
+            if (name == null) {
+                pending += fileName
+                continue
+            }
+            val meta = TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis())
+            val path = checkNotNull(downloads.pathFor(name))
+            trailingLocalStep(generation) {
+                TransportFiles.createEmpty(accumulator, meta)
+                TransportFiles.fold(accumulator, path, name, extendVector = false)
+            } ?: return false
+            testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, fileName)
+            when (val alone = mergeTrailing(accumulator, trailingRecordWith(generation, pending + fileName))) {
+                is Result.Ok -> Unit
+                is Result.Err -> {
+                    settleTrailingFailure(generation, alone.exception, pending + fileName)
+                    if (alone.exception !is CloudDataIncompatibleException) return false
+                }
+            }
+            pending.clear()
+        }
+        val rest = pending + listOfNotNull(unusable)
+        if (rest.isNotEmpty()) {
+            db.transaction { saveTrailingRecord(trailingRecordWith(generation, rest)) }
+        }
+        return true
+    }
+
+    /** The trailing-receive record with [names] added to [generation]'s seen names (kept as is when it is not recorded). */
+    private fun trailingRecordWith(generation: String, names: Collection<String>): Map<String, Set<String>> {
+        val record = trailingRecord().toMutableMap()
+        record[generation]?.let { record[generation] = it + names }
+        return record
+    }
+
+    /**
+     * What a failed trailing merge or fetch leaves: for unusable cloud data, [fetched] recorded as seen, merged not at
+     * all — a file found unusable with only files found gone before it, or the one file a merge was of; for anything
+     * else, nothing (the next sync tries again).
      */
     private fun settleTrailingFailure(generation: String, failure: KeryxException, fetched: List<String>) {
         if (failure !is CloudDataIncompatibleException) {

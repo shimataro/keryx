@@ -1015,8 +1015,12 @@ class SyncSimulationTest {
         /**
          * The hook points a crash is simulated at. [SyncHookPoint.AFTER_UNPACK] is left out: it sits inside the check
          * that takes anything thrown there for a local failure to read the unpacked file back — what it exists to inject
-         * — so a throw there cannot stand for the process stopping.
+         * — so a throw there cannot stand for the process stopping. [SyncHookPoint.BEFORE_TRAILING_MERGE], a seam for
+         * forcing the trailing receive's merge to find unusable data, is left out too, so each seed still crashes at
+         * the point it was chosen for (a run that never crashes proves nothing, and fails).
          */
-        val CRASH_POINTS = SyncHookPoint.entries.filter { it != SyncHookPoint.AFTER_UNPACK }
+        val CRASH_POINTS = SyncHookPoint.entries.filter {
+            it != SyncHookPoint.AFTER_UNPACK && it != SyncHookPoint.BEFORE_TRAILING_MERGE
+        }
     }
 }

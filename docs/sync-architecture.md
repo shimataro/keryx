@@ -350,7 +350,7 @@ named it any more, or because a pointer that did not replace it by a reset — a
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
-files already merged, covered, found gone, or found unusable there (every file a trailing receive fetched, when its merge found the data unusable) — kept until its files may be deleted and every file listed there has
+files already merged, covered, found gone, or found unusable there (a file shown unusable on its own) — kept until its files may be deleted and every file listed there has
 been seen, or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
@@ -743,8 +743,8 @@ promise that nothing is deleted.
     what those syncs settled is recorded as seen. Every other file is left to the trailing receive ("Receiving
     afterwards" below), which merges the files it fetched before the unusable file and stops there: that file alone is
     left only in the generation's files, recoverable by hand until they are deleted 30 days after its marker, while the
-    files after it are received by later syncs — unless merging the files fetched before it finds the data unusable
-    too, in which case every file that receive fetched is recorded as seen and merged not at all ("Receiving
+    files after it are received by later syncs. Should merging the files fetched before it find the data unusable
+    too, they are merged one by one, so only a file shown unusable on its own is left unmerged ("Receiving
     afterwards").
   - **Receiving afterwards.** The receive before leaving sees only what its listing shows: a delta that listing did not
     show yet (Google Drive's `files.list` can lag behind an upload, "Listing"), or one uploaded after it, would
@@ -762,8 +762,11 @@ promise that nothing is deleted.
     transfer ("Network Gate"), while deltas are still received on a restricted one; and unusable cloud data offers no
     reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
     are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync;
-    only when the merge itself finds the data unusable, which does not tell the file it came from, is every file that
-    receive fetched recorded as seen and merged not at all. A file of a newer transport schema (`SchemaVersionException`)
+    when the merge itself finds the data unusable, which does not tell the file it came from, nothing is recorded for it
+    yet: each file it folded is merged alone, in fetch order, recording its name — a file whose own merge finds the
+    data unusable is recorded as seen and merged not at all, and the next goes on, while a transient failure stops there
+    with what was merged so far recorded — so only a file shown unusable on its own is left unmerged (a fold equals the
+    files it replaces, so merging them one by one loses nothing). A file of a newer transport schema (`SchemaVersionException`)
     is not unusable but needs an updated build: it is left unseen — not recorded, so the generation's record and its
     files stay — while the files after it are received as usual, and the sync completes all the same and asks the user
     to update the app, as a sync failing with that exception does ("Schema Version"); the receive after the update
