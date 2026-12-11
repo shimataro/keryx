@@ -83,6 +83,10 @@ it covers is a destructive-action decision, not a refactor.
   transactions, strong consistency, reserved ids / idempotency keys and undocumented behavior may narrow a window or
   save requests, never be the sole ground of a guarantee; a remaining dependence is a defect recorded in
   `docs/known-issues.md`.
+- **When a trade-off is unavoidable, no data lost comes first.** Decide in this order: no data is lost; every device
+  ends with the same data (later if need be, never not at all — a sync left unable ever to move on is no answer);
+  then storage, transfers, speed, how soon things converge or go, and simplicity. A superseding rule, a logical
+  deletion or a confirmed reset is not a loss. When in doubt, take the choice that cannot lose anything.
 
 See "Design Philosophy" and "Conditions every merge rule must meet" in `docs/sync-architecture.md`.
 
