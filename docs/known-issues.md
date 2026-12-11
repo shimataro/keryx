@@ -631,8 +631,8 @@ the later write then replaces the earlier one without either device seeing a con
 
 ### Diagnosis
 
-Every other provider makes the revision check part of the write itself (Dropbox's `rev`, the `If-Match`
-of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
+Every other provider makes the revision check part of the write itself (Dropbox's `rev`, sent with
+`strict_conflict` so that a file deleted since is not written either; the `If-Match` of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
 precondition: neither `files.update` nor its media upload documents an ETag / `If-Match` check or a
 `412` response in the Drive API v3 reference. `GoogleDriveStorage.upload` therefore reads the current
 `version` and compares it before writing, which leaves a window between the read and the write. When its

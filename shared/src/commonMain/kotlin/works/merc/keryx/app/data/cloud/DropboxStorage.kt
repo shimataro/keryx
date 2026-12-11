@@ -85,8 +85,21 @@ class DropboxStorage(
      *
      * @param path The Dropbox path for the file.
      * @param sourcePath The path to the file to upload.
+     * A revision-checked write (non-null [expectedRev]) is sent with `strict_conflict: true`. Without it,
+     * Dropbox's `update` write mode writes the file when the path no longer refers to anything ("If the
+     * target path doesn't refer to anything, the file is always written; no conflict." — `WriteMode` in
+     * Dropbox's `files.stone`), so a file removed between the caller's read and this write would be
+     * created again, against [CloudStorage.upload]'s contract. `CommitInfo.strict_conflict` makes such a
+     * write a conflict even if the existing file has been deleted.
+     *
+     * It also makes a write of contents identical to the existing file's a conflict. That never applies
+     * here: every revision-checked caller writes contents that differ from what is there —
+     * `DeltaSync.writePointer` writes a freshly minted generation, and `LegacyCloudFile` writes the stub
+     * only over a file that is not already the stub.
+     *
      * @param expectedRev The revision that must currently exist for the update to succeed, or `null` to overwrite.
-     * @return A successful result, a conflict result when the expected revision is stale, or a mapped failure.
+     * @return A successful result, a conflict result when the expected revision is stale or the file is gone,
+     * or a mapped failure.
      */
     override suspend fun upload(
         path: String,
@@ -98,8 +111,8 @@ class DropboxStorage(
         } else {
             buildJsonObject { put(".tag", "overwrite") }
         }
-        val response = postUpload(token, path, mode, sourcePath)
-        // A rev-guarded update that loses the race returns 409 (conflict).
+        val response = postUpload(token, path, mode, sourcePath, strictConflict = expectedRev != null)
+        // A rev-guarded update that loses the race, or finds the file gone, returns 409 (conflict).
         response.metaOrConflictOr(conflictStatus = 409)
     }
 
@@ -124,13 +137,23 @@ class DropboxStorage(
      * `autorename` is always false, so a create-only or rev-guarded write that loses answers 409
      * instead of silently writing a renamed copy.
      *
+     * @param strictConflict Whether to send `strict_conflict: true`, so an `update` write to a path
+     * that no longer refers to anything is a conflict instead of creating the file (see [upload]).
+     * Left out of the request otherwise, which is Dropbox's default (`false`).
      * @return The raw upload response.
      */
-    private suspend fun postUpload(token: String, path: String, mode: JsonObject, sourcePath: String): HttpResponse {
+    private suspend fun postUpload(
+        token: String,
+        path: String,
+        mode: JsonObject,
+        sourcePath: String,
+        strictConflict: Boolean = false,
+    ): HttpResponse {
         val arg = buildJsonObject {
             put("path", path)
             put("mode", mode)
             put("autorename", false)
+            if (strictConflict) put("strict_conflict", true)
         }.toString()
         return client.post("$contentBase/2/files/upload") {
             bearerAuth(token)

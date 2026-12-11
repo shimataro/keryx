@@ -605,8 +605,8 @@ Google Drive で 2 台の端末が同じファイルを同時に置き換える�
 
 ### 診断
 
-他のプロバイダーはリビジョンチェックを書き込みそのものの一部にしている（Dropbox の `rev`、OneDrive と Nextcloud の
-`If-Match`）ので、古いリビジョンに基づく書き込みはサーバーが拒否する。Drive にはこの前提条件がない。`files.update`
+他のプロバイダーはリビジョンチェックを書き込みそのものの一部にしている（Dropbox の `rev`。`strict_conflict` を付けて
+送るので、その後削除されたファイルにも書き込まない。OneDrive と Nextcloud の `If-Match`）ので、古いリビジョンに基づく書き込みはサーバーが拒否する。Drive にはこの前提条件がない。`files.update`
 にもそのメディアアップロードにも、Drive API v3 リファレンスに ETag / `If-Match` のチェックや `412` 応答の記載がない。
 そのため `GoogleDriveStorage.upload` は現在の `version` を読んでから比較して書き込み、読み取りと書き込みの間に窓が残る。
 名前による検索がファイルを見つけないとき——`files.list` は書き込みに遅れることがある——は、期待するリビジョンが指す

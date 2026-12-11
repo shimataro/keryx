@@ -16,11 +16,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CLOUD_DB_PATH
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
 import kotlinx.io.IOException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -126,6 +132,43 @@ class DropboxStorageTest {
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)))
         assertIs<Result.Ok<CloudFileMeta>>(r)
         assertEquals("r9", r.value.rev)
+    }
+
+    /** Runs [write] against a storage that answers success, and returns the `Dropbox-API-Arg` JSON it sent. */
+    private suspend fun uploadArgOf(write: suspend DropboxStorage.() -> Result<CloudFileMeta>): JsonObject {
+        var arg: String? = null
+        val s = storage { request ->
+            arg = request.headers["Dropbox-API-Arg"]
+            respond("""{"rev":"r9"}""", HttpStatusCode.OK)
+        }
+        assertIs<Result.Ok<CloudFileMeta>>(s.write())
+        return Json.parseToJsonElement(checkNotNull(arg)).jsonObject
+    }
+
+    @Test
+    fun aRevisionCheckedUploadIsAStrictConflictSoAMissingFileIsNotCreated() = runTest {
+        val arg = uploadArgOf { upload(SYNC_POINTER_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "r1") }
+        assertEquals("update", arg["mode"]?.jsonObject?.get(".tag")?.jsonPrimitive?.content)
+        assertEquals("r1", arg["mode"]?.jsonObject?.get("update")?.jsonPrimitive?.content)
+        assertEquals(
+            true,
+            arg["strict_conflict"]?.jsonPrimitive?.booleanOrNull,
+            "without strict_conflict Dropbox writes an update to a path that no longer refers to anything",
+        )
+    }
+
+    @Test
+    fun anOverwriteUploadIsNotAStrictConflict() = runTest {
+        val arg = uploadArgOf { upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1))) }
+        assertEquals("overwrite", arg["mode"]?.jsonObject?.get(".tag")?.jsonPrimitive?.content)
+        assertNull(arg["strict_conflict"])
+    }
+
+    @Test
+    fun aCreateIsNotAStrictConflict() = runTest {
+        val arg = uploadArgOf { create("/ks-file.db.gz", uploadSourceOf(byteArrayOf(1))) }
+        assertEquals("add", arg["mode"]?.jsonObject?.get(".tag")?.jsonPrimitive?.content)
+        assertNull(arg["strict_conflict"])
     }
 
     @Test

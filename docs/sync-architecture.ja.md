@@ -122,6 +122,7 @@
 
 競合が起こりうるのは、置き換えられることのある 2 つのファイル——ポインタと `keryx.db.gz` のスタブ——だけで、
 どちらもプロバイダーのリビジョンチェック付きで書く（Dropbox: `rev`、サーバー側の本物の compare-and-set。
+`strict_conflict` を付けて送るので、ファイルが削除された後の書き込みは、新しいファイルにならずに拒否される。
 Google Drive: `<id>:<version>` をクライアント側で比較するため原子的でない——[known-issues.ja.md](known-issues.ja.md) の
 「Google Drive: アップロードが他端末のアップロードを気付かれずに上書きすることがある」参照。OneDrive: `eTag` を
 `If-Match` で送信。Nextcloud: `ETag` を `If-Match` で送信し、412/423 → 競合）。lock ファイルは使わない。

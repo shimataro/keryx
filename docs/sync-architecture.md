@@ -128,7 +128,8 @@ encoded in its name rather than in a folder.
   are ever embedded in SQL.
 
 Conflicts can arise only on the two files that are ever replaced — the pointer and the `keryx.db.gz` stub — and
-both are written with the provider's revision check (Dropbox: `rev`, a real server-side compare-and-set; Google
+both are written with the provider's revision check (Dropbox: `rev`, a real server-side compare-and-set, sent with
+`strict_conflict` so a write is refused, not turned into a new file, once the file has been deleted; Google
 Drive: `<id>:<version>`, compared client-side, so not atomic — see "Google Drive: an upload can overwrite another
 device's upload unnoticed" in [known-issues.md](known-issues.md); OneDrive: `eTag` via `If-Match`; Nextcloud:
 `ETag` via `If-Match`, 412/423 → conflict). No lock file is used. On Nextcloud these files live in the `/Keryx/`
