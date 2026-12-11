@@ -18,6 +18,8 @@ paths:
   - "**/NextcloudStorage.kt"    # WebDAV: ETag/If-Match, 412/423, create via temp PUT + MOVE
   - "**/CloudSession.kt"        # current provider + access-token refresh
   - "**/CloudFileTransfer.kt"   # file-streamed transfers (never buffer a file in memory)
+  - "**/StaleGenerationCollector.kt" # retirement markers + deleting stale files
+  - "**/StaleCloudFiles.kt"     # which stale files may go (server-side age)
   - "**/Gzip*.kt"               # every transport file and keryx.db.gz is gzip-compressed
 ---
 
@@ -75,6 +77,12 @@ it covers is a destructive-action decision, not a refactor.
 - **Every device ends identical.** After the same files are merged — including the deltas that carry the identity
   edges merges discovered — and no device holds a local change it has not yet sent, all devices hold and show the same synced data (names and numbering included); device-local data never
   leaks into it.
+- **Only what every cloud storage offers.** A guarantee rests only on the baseline every provider has (create,
+  overwrite, read, delete by path; listing; a per-file revision; server-side modification time), assuming listings and
+  name lookups can lag and one path can hold two files. Atomic compare-and-set, exclusive create, locks, cross-file
+  transactions, strong consistency, reserved ids / idempotency keys and undocumented behavior may narrow a window or
+  save requests, never be the sole ground of a guarantee; a remaining dependence is a defect recorded in
+  `docs/known-issues.md`.
 
 See "Design Philosophy" and "Conditions every merge rule must meet" in `docs/sync-architecture.md`.
 

@@ -77,6 +77,26 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
 - **No change is ever unreachable.** Every change is, at every moment, in at least one delta file or base in the
   cloud. Files are deleted only under the garbage-collection rules that keep this true (see "Bases and Garbage
   Collection").
+- **Only what every cloud storage offers.** The guarantees above — no data is lost, every device ends with the same
+  data, no change is unreachable — rest only on what any cloud storage can be assumed to offer: creating, overwriting,
+  reading and deleting a file by its path, listing a folder, a per-file revision identifier that changes whenever the
+  content does, and the file's server-side modification time. A storage whose modification time cannot be read only
+  keeps old generations and archives instead of deleting them (see "Stale Generations and Archives"); no guarantee
+  is weakened. The baseline's weaknesses are assumed too: a listing or a lookup by name can lag behind a write, and
+  one path can end up holding two files. Atomic compare-and-set (overwrite only while the revision matches), exclusive
+  create (fail when the name exists), locks, transactions across files, strong consistency, reserved ids or
+  idempotency keys, and undocumented behavior are not part of the baseline, even where a provider offers them. A
+  provider-specific capability may be used to narrow a race's window, to save transfers or requests, or to notice a
+  problem sooner, but never as the sole ground of a guarantee: the guarantee must hold without it, and when it
+  behaves other than expected. The pointer's revision-checked write (Dropbox's `rev` with `strict_conflict`, the
+  `If-Match` of OneDrive and Nextcloud) and Google Drive's reserved id for the pointer's creation
+  (`files.generateIds`) are such double guards: a pointer write that created a pointer removed meanwhile, or overwrote
+  another device's unnoticed, still names in `"replaced"` only the generation its writer saw ("Cloud File
+  Structure"), and a creation the reservation cannot settle goes as one without it did, which loses nothing ("Google
+  Drive: an upload can overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md)). Where a
+  guarantee still rests on a capability outside the baseline, that is a defect, recorded in
+  [known-issues.md](known-issues.md) with what a real fix would need — today the pre-delta `keryx.db.gz` stub on
+  Google Drive (the same entry).
 - **The transport files are SQLite** (gzip-compressed), in a dedicated *transport schema* — the synced tables and
   columns only, with no UNIQUE or foreign-key constraints, plus a few metadata tables. The merge attaches them with
   `ATTACH DATABASE`, as before.

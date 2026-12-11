@@ -693,6 +693,9 @@ the content, so two files with one name are the same file.
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
   replacement land in the same window, that one write of the older build is lost. This lasts only as long as
   builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
+  This case is an exception to sync resting only on what every cloud storage offers ("Only what every cloud storage
+  offers" under "Design Philosophy" in [sync-architecture.md](sync-architecture.md)): keeping that write needs the
+  compare-and-set Drive lacks.
 
 ### Ruled out
 
