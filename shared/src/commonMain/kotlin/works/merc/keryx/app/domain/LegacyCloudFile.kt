@@ -14,7 +14,6 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.core.hasSqliteHeader
-import works.merc.keryx.app.core.looksLikeSqliteFile
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -124,7 +123,17 @@ internal class LegacyCloudFile(
                     return Result.Err(CloudStorageException("Unpacking the pre-delta file failed: ${e.message}"))
                 }
                 if (problem.isEmpty()) {
-                    if (TransportFiles.isLegacyStub(plain)) {
+                    val stub = try {
+                        TransportFiles.isLegacyStub(plain)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Reading the unpacked file failed locally (not its content, which would be `false`): transient,
+                        // as the unpacking is. Taken as "not the stub", the stub's user_version would read as too new.
+                        Log.error(TAG, "Sync: reading the pre-delta file failed locally: ${e.message}")
+                        return Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))
+                    }
+                    if (stub) {
                         db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                         return Result.Ok(Found.Stub)
                     }
@@ -343,18 +352,21 @@ internal class LegacyCloudFile(
 
     /**
      * Whether the downloaded [gz] holds the stub, decompressing it to [plain] (deleted again). A file
-     * that is not valid gzip ([GzipFormatException]) is "not the stub" — a corrupt file, which the
-     * reset archives and replaces. Any other failure to decompress or read it is local, not the
+     * that is not valid gzip ([GzipFormatException]), whose header is not SQLite's, or whose content
+     * SQLite reports corrupt ([TransportFiles.isLegacyStub]) is "not the stub" — a corrupt file, which
+     * the reset archives and replaces. Any other failure to decompress or read it is local, not the
      * file's fault, and is a transient [CloudStorageException]: the reset fails before archiving or
      * replacing anything, and is tried again.
      */
-    private fun isStubFile(gz: String, plain: String): Result<Boolean> = try {
+    private suspend fun isStubFile(gz: String, plain: String): Result<Boolean> = try {
         try {
             Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
         } catch (e: GzipFormatException) {
             return Result.Ok(false)
         }
-        Result.Ok(looksLikeSqliteFile(plain) && TransportFiles.isLegacyStub(plain))
+        testHook()?.invoke(SyncHookPoint.AFTER_UNPACK, CLOUD_DB_GZ_PATH)
+        // A header that is not SQLite's, or content SQLite reports corrupt, is "not the stub"; failing to read [plain] throws.
+        Result.Ok(hasSqliteHeader(plain) && TransportFiles.isLegacyStub(plain))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

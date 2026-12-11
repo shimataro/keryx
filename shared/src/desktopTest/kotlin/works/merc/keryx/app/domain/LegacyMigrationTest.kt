@@ -575,6 +575,46 @@ class LegacyMigrationTest {
         assertEquals(1, PreDeltaFiles.backups(cloud).size, "nothing more is archived")
     }
 
+    /**
+     * A device that has never seen the stub resets, and reading the stub it downloaded fails locally — the unpacked file
+     * removed right after the unpack ([SyncHookPoint.AFTER_UNPACK]) — so it cannot tell whether it is the stub: the reset
+     * fails transiently, archiving and replacing nothing, rather than taking the stub for a file to archive. The next
+     * reset records the stub and leaves it in place.
+     */
+    @Test
+    fun aResetThatCannotReadTheDownloadedStubFailsTransientlyWithoutReplacingIt() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        val stubRev = cloud.files.getValue(CLOUD_DB_GZ_NAME).rev
+        now += 60_000
+        val b = device("b", cloud)
+        var removed = 0
+        b.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.AFTER_UNPACK && name == CLOUD_DB_GZ_PATH) {
+                b.tempDir.listFiles { f -> f.name.startsWith("ks-legacy-") && f.name.endsWith(".db") }.orEmpty().forEach {
+                    if (it.delete()) removed++
+                }
+            }
+        }
+
+        val result = b.repo.resetCloudData()
+        b.repo.testHook = null
+
+        assertTrue(removed > 0, "the unpacked file was removed")
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudStorageException>(result.exception)
+        assertEquals(stubRev, cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the stub is not replaced")
+        assertEquals(1, PreDeltaFiles.backups(cloud).size, "nothing more is archived")
+        assertNull(b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+
+        b.resetOk()
+
+        assertEquals(stubRev, cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the stub is left in place")
+        assertEquals(stubRev, b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals(1, PreDeltaFiles.backups(cloud).size)
+    }
+
     @Test
     fun aResetWithNoPreDeltaFileWritesNone() = slowTest {
         val cloud = FakeCloudStorage()

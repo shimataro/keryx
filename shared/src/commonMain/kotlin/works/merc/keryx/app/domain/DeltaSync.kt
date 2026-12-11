@@ -112,7 +112,10 @@ internal enum class SyncHookPoint {
     /** The stub is in place; recording its revision is next. */
     AFTER_STUB_UPLOAD,
 
-    /** The named downloaded file (a delta or base) was unpacked; checking its header and hash is next. */
+    /**
+     * The named downloaded file was unpacked: a delta or base, whose header and hash are checked next — or the pre-delta
+     * file a reset reads (`keryx.db.gz`), checked for the stub next.
+     */
     AFTER_UNPACK,
 
     /**
