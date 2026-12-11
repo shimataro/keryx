@@ -836,7 +836,7 @@ internal class DeltaSync(
         SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name?.generation == generation || lastSeq() >= 1
 
     /**
-     * Before this device leaves its own generation for the one the pointer names: marks it as lost
+     * Before this device leaves its own generation for the one the pointer names, or for a reset's: marks it as lost
      * ([StaleGenerationCollector.markLostGeneration]) when no pointer ever named it and it holds files this device
      * sent ([sentInto]) — a first device stopped after its base and before creating the pointer, or whose creation
      * then lost, and a reset whose pointer write failed without a conflict. "Never named" is `ks_pointer_rev` being
@@ -882,13 +882,41 @@ internal class DeltaSync(
      * sync on it. A pointer replaced carries the generation it named in `"replaced"` — JSON `null` when that could not
      * be told ([replacedGeneration]) — so only the devices in that generation leave it without a receive ([SyncPointer]);
      * a pointer created where none was carries no such field.
+     *
+     * The pointer is looked up as a sync's step 1 looks it up ([locatePointer]): when the name lookup misses it
+     * (Google Drive's listing lag), it is still found through the revision this device knows, and replaced in place
+     * rather than a second pointer being created next to it. Should it not be found that way either, it is created;
+     * this device's own generation, when a pointer is known to have named it, is then recorded to be retired but marked
+     * only once a later sync reads the pointer naming the reset's generation ([StaleGenerationCollector.recoverRetirePending]):
+     * on Google Drive a creation can appear to win next to a pointer still in place, which goes on naming the old
+     * generation. A generation of this device's own that no pointer ever named is marked as lost before it is left
+     * ([retireOwnGenerationIfNeverPointedAt]), as a sync leaving it would.
      */
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
-        val current = cloud.metadata(SYNC_POINTER_PATH).valueOrElse { return it }
-        val replaced = current?.let { replacedGeneration(cloud, it.rev) }
-        val named = if (current == null) SyncPointer.Replaced.Absent else replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
-        return when (replaceGeneration(cloud, expectedRev = current?.rev, retire = replaced, named = named).valueOrElse { return it }) {
+        val known = state(SYNC_STATE_KS_POINTER_REV)
+        val own = ownGeneration()
+        val lookup = when (val located = locatePointer(cloud, known).valueOrElse { return it }) {
+            // This device's pending creation lost to a pointer the name lookup missed: look it up by name once more.
+            PointerLookup.Superseded -> cloud.metadata(SYNC_POINTER_PATH).valueOrElse { return it }
+                ?.let { PointerLookup.Found(it.rev, listed = null) } ?: PointerLookup.Absent
+            else -> located
+        }
+        val (expectedRev, replaced) = when (lookup) {
+            is PointerLookup.Found -> lookup.rev to replacedGeneration(cloud, lookup.rev, lookup.listed)
+            is PointerLookup.Recreated -> lookup.rev to own
+            PointerLookup.Absent, PointerLookup.Superseded -> null to null
+        }
+        if (replaced == null || replaced != own) retireOwnGenerationIfNeverPointedAt(cloud)
+        val written = if (expectedRev != null) {
+            val named = replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
+            replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced, named = named)
+        } else {
+            // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
+            val retire = own?.takeIf { known != null }
+            replaceGeneration(cloud, expectedRev = null, retire = retire, named = SyncPointer.Replaced.Absent, confirmOnWin = false)
+        }
+        return when (written.valueOrElse { return it }) {
             Replaced.Won -> {
                 legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
@@ -1164,16 +1192,17 @@ internal class DeltaSync(
 
     /**
      * The generation the pointer at revision [rev] names, which a reset is about to replace: this
-     * device's own when [rev] is the one it last read or wrote, otherwise read from the pointer itself.
+     * device's own when [rev] is the one it last read or wrote, otherwise read from the pointer itself — through
+     * [listed] when only the lookup by revision found it ([locatePointer]), by name otherwise.
      * `null` when it cannot be told — the pointer unreadable (a broken pointer is what a reset repairs),
      * or changed since [rev] (the reset's revision-checked write then fails anyway) — and the reset
      * then retires nothing: the old generation only stays in the cloud, and the pointer it writes carries
      * `"replaced":null`, so every device receives from its own generation before leaving it ([SyncPointer]).
      */
-    private suspend fun replacedGeneration(cloud: CloudStorage, rev: String): String? {
+    private suspend fun replacedGeneration(cloud: CloudStorage, rev: String, listed: CloudFileEntry?): String? {
         val own = ownGeneration()
         if (own != null && rev == state(SYNC_STATE_KS_POINTER_REV)) return own
-        return when (val downloaded = downloadPointer(cloud)) {
+        return when (val downloaded = downloadPointer(cloud, listed)) {
             is Result.Ok -> downloaded.value.takeIf { it.rev == rev }?.generation
             is Result.Err -> {
                 Log.warn(TAG, "Reset: the replaced pointer cannot be read, so its generation stays unmarked: ${downloaded.exception.message}")

@@ -356,6 +356,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     by the next sync — also when the first reset's write landed but its response was lost (the pointer rewritten from
     `BEFORE_POINTER_REPLACE`, the upload failed), which the second reset, replacing that generation, confirms; a
     disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking nothing;
+    a reset finding no pointer marking its generation only once the next sync reads the pointer naming the reset's, one
+    whose creation only seemed to win (`queueCreateOf`, both lookups missing the pointer) marking nothing, and one whose
+    generation no pointer ever named marking it as lost; a reset on Google Drive while `files.list` misses the pointer
+    (`GoogleDriveRevisionCheckedWriteSyncTest`, `DriveEmulator`) replacing it in place and marking the replaced generation;
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
     joining the winner's (receiving from it first, since the winner's `"replaced"` names another generation, so its
     files go one sync after the grace period), and a first device losing the pointer's creation marking its generation, each going after
@@ -476,7 +480,7 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     generation while a delta that only a base it never looked at covers (named in the base's `ks_covered`) is gone but
     still listed (`ghostListings`), fetches that base before leaving, records it as seen, and the change reaches a
     device joining the new generation.
-    A reset's or self-repair's pointer naming the generation it replaced (`ReplacedPointerSyncTest`): a reset whose
+    A reset's pointer naming the generation it replaced (`ReplacedPointerSyncTest`): a reset whose
     revision-checked write creates the pointer after it was removed meanwhile (`FakeCloudStorage.revisionCheckedUploadCreatesMissing`,
     what OneDrive does not document refusing) while another device found none, created a generation and a third device
     joined it and sent a change — all forced from the resetting device's `BEFORE_POINTER_REPLACE` — the device in that

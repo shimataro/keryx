@@ -642,7 +642,15 @@ promise that nothing is deleted.
   below). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
     pointer's revision is `ks_pointer_rev`, else the downloaded pointer's, whose revision must be the one the write is
-    checked against; an unreadable pointer — which the reset repairs — leaves it unknown and unmarked). Before the
+    checked against; an unreadable pointer — which the reset repairs — leaves it unknown and unmarked). It finds the
+    pointer as step 1 does — by name, then through `ks_pointer_rev` — so a name lookup that misses the pointer does not
+    make it create a second one. A reset that finds no pointer either way creates one, and records `ks_generation`, when a
+    pointer is known to have named it (`ks_pointer_rev` is set), as the generation it replaced — but a creation's
+    success is not taken as winning: on Google Drive it can land next to a pointer both lookups missed, which goes on
+    naming the old generation, so only the next sync's step 1, reading the pointer naming `<new>`, settles it (see
+    "Google Drive: an upload can overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md) for
+    a hidden pointer naming another generation). One whose generation no pointer ever named marks that generation as lost
+    before leaving it, as below. Before the
     pointer write it records `ks_retire_pending = <old>|<new>`; once the write is known to have won, the pair moves to
     `ks_retire_confirmed` (in one transaction), the marker `ks-<old>-<new>-retired.json` is tried, and the pair leaves
     `ks_retire_confirmed` once it is placed. A confirmed pair is retried by every sync's step 1 with no winner to check,
@@ -784,7 +792,8 @@ promise that nothing is deleted.
     may not make a bulk transfer stops before either — and before the receive — ("Network Gate") and changes nothing
     in the cloud or in the device's generation.
   - **Listing lag.** Since an absent pointer now replaces a generation, absence is confirmed through the pointer's
-    known revision first (step 1), so Google Drive's name lookup missing the pointer does not set off a replacement.
+    known revision first (step 1), so Google Drive's name lookup missing the pointer does not set off a replacement; a
+    reset looks it up the same way, so it replaces the pointer in place rather than creating a second one.
     So is a pointer this device created whose response was lost, through the reservation it was created under
     (`ks_pointer_pending`, step 1); and a creation that reservation does not find yet is sent again under it rather than
     taken as absent, so a request that lands late never makes a generation this device has left current again. A
@@ -899,7 +908,8 @@ again" in [known-issues.md](known-issues.md).
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check, the new pointer
   naming the generation it replaces in `"replaced"` (`null` when the old pointer cannot be read; a pointer created where
-  none was carries no such field — "Cloud File Structure"). A revision mismatch (another device reset
+  none was carries no such field — "Cloud File Structure"). It looks the pointer up as step 1 does, so a name lookup
+  that lags finds it through `ks_pointer_rev` and the reset replaces it in place. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked
   retired, and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other
   device sees the new generation and rejoins, sending its own full state — so data only another device held comes

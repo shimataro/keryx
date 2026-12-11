@@ -22,7 +22,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.insertFeed
 
 /**
- * A reset's or self-repair's pointer names the generation it replaced in `"replaced"` (step 1 of "Sync Flow" and
+ * A reset's pointer names the generation it replaced in `"replaced"` (a self-repair's names none) (step 1 of "Sync Flow" and
  * "Cloud File Structure" in `docs/sync-architecture.md`): a device whose own generation is that one leaves it without a
  * receive, as a reset discards the cloud data; a device in any other generation — one the writer never saw, because its
  * revision-checked write created a pointer removed meanwhile or overwrote another device's write unnoticed — or after a

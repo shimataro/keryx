@@ -1216,4 +1216,87 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
     }
+
+    /**
+     * The pointer is gone (removed from outside the app) when a resets: the reset creates it, and the generation a
+     * pointer named, g1, is recorded to be retired but not marked yet — a creation can seem to win next to a pointer a
+     * lookup missed. a's next sync reads the pointer naming the reset's generation and marks g1 then.
+     */
+    @Test
+    fun aResetFindingNoPointerMarksItsGenerationOnceThePointerNamesTheReset() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertEquals(g2, a.generation())
+        assertTrue(markersIn(cloud).isEmpty(), "nothing marked on the creation's success: ${markersIn(cloud)}")
+        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "g1 is marked once the pointer names g2")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+    }
+
+    /**
+     * Both lookups miss the pointer during a's reset, whose creation then seems to win (Google Drive creating a second
+     * pointer next to the one in place) while the pointer goes on naming g1. Nothing is marked: a's next sync reads the
+     * pointer naming g1, drops the pending retirement and goes back to g1, whose files stay unmarked.
+     */
+    @Test
+    fun aResetWhoseCreateOnlySeemedToWinMarksNothingWhileThePointerNamesTheOldGeneration() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.queueMetadata(Result.Ok(null))
+        cloud.queueMetadataListed(Result.Ok(null))
+        cloud.queueCreateOf(SYNC_POINTER_PATH, Result.Ok(CloudFileMeta("seemingly-created")))
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertEquals(g1, generationOf(cloud), "the pointer still names g1")
+        assertNotEquals(g1, a.generation())
+        assertTrue(markersIn(cloud).none { it.startsWith("ks-$g1-") }, "g1 is not marked: ${markersIn(cloud)}")
+
+        now += 60_000
+        a.syncOk()
+        assertEquals(g1, a.generation(), "a went back to the pointer's generation")
+        assertTrue(markersIn(cloud).none { it.startsWith("ks-$g1-") }, "g1 is still not marked: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+        assertEquals(setOf("fa"), feedIds(a))
+    }
+
+    /**
+     * a, a first device, stops after its base and before creating the pointer, so no pointer ever named g1; it then
+     * resets. The reset marks g1 as lost before leaving it, as a sync leaving it would, so its files can go.
+     */
+    @Test
+    fun aResetMarksItsOwnNeverPointedAtGeneration() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        cloud.queueCreateOf(SYNC_POINTER_PATH, Result.Err(CloudStorageException("simulated failure")))
+        assertIs<Result.Err>(a.repo.sync())
+        val g1 = checkNotNull(a.generation())
+        assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertTrue(transportsOf(cloud, g1).isNotEmpty(), "a sent its base into g1")
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertEquals(g2, a.generation())
+        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+    }
 }

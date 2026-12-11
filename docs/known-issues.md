@@ -688,6 +688,15 @@ the content, so two files with one name are the same file.
     pointed at again" in [sync-architecture.md](sync-architecture.md)) — the earlier builds' behavior, repaired as
     above if that generation is retired; were it to answer another error, the device's syncs would fail until it
     disconnects and connects again. A real fix needs Drive to document the answer.
+  - A reset looks the pointer up as a sync does — by name, then through the revision this device knows — so the
+    listing's lag alone does not make it create a second pointer. Should both lookups miss it, though (the device knows
+    no revision of the pointer in place: another device's reset replaced it, which this device has not seen yet), the
+    reset creates a second pointer next to it, and only that pointer is retired by nothing: the reset marks no
+    generation that pointer names, since it never learned it. This device's own generation is recorded to be marked
+    only once a later sync reads the pointer naming the reset's generation, so a creation that only seemed to win marks
+    nothing wrongly. The generation the hidden pointer names then stays in the cloud unmarked, and its files are never
+    deleted: storage, not data, is what this costs, and only on Drive. A real fix needs the lookup by name to be
+    consistent, or a create-if-absent on Drive.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
