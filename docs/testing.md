@@ -375,12 +375,20 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
-    generation whose base only the listing lag hides; two devices repairing at once (one's whole sync forced inside the
+    generation whose base only the listing lag hides; the repair receiving from the retired generation first — a change
+    of a device that never syncs again reaching the new generation, the pointer carrying `"replaced":null`, the repair's
+    own marker placed with no pending record left, and the generation recorded for receiving afterwards; a sound
+    generation marked only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
+    lookups, another device's change forced inside the first leaving's `BEFORE_RETIRED_MARKER`), its change kept by the
+    repair's receive; a repair over unusable data, or whose receive's download fails, replacing the generation all the
+    same with no reset offered, what it did not receive arriving through receiving afterwards; a receive stopped before
+    a base download when the network turns metered after the repair's own gate (`FakeCloudStorage.listHook`), with
+    nothing written and the pointer and the device's generation unchanged; two devices repairing at once (one's whole sync forced inside the
     other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
     record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); two repairs at
     once on Google Drive whose pointer writes both pass (the later one overwriting the earlier unnoticed,
     `FakeCloudStorage.skipNextRevisionCheck`; the earlier repair, a join of its generation and a change sent there forced
-    from the same hook), the later pointer naming the retired generation as replaced, so the earlier repair's device
+    from the same hook), the later pointer naming no replaced generation, so the earlier repair's device
     receives the change from its generation and marks it before moving, and a device joining later gets the change
     though its sender never synced again; a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
@@ -388,7 +396,7 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
     `ks_retire_lost` while the pointer names it — so repaired rather than rejoined — and forgotten by the sync after; the replaced generation kept until
     exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
-    marker removed); and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
+    marker removed), the sync in which they may go ending the device's receiving from them and the next deleting them; and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
     pending record and repairing again; at most 50 deletions per sync, the next sync going on after the last name tried, so names
     whose delete keeps failing at the start of the order do not keep the rest from being deleted; nothing deleted from a listing that reports no server-side age at all (neither the
     markers' nor the archives'). Guards and costs carried

@@ -245,7 +245,8 @@ outcome is known, so a creation whose response was lost is still found, or else 
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
-write is known to have won), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
+write is known to have won; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
+`ks_retire_lost`), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
 or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
 generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true`, or a `"replaced"` naming

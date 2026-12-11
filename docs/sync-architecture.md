@@ -137,10 +137,11 @@ encoded in its name rather than in a folder.
   sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a pointer as before (see "Cloud sync:
   an earlier build rejoins a created pointer's generation without receiving from its own" in
   [known-issues.md](known-issues.md)).
-- The pointer's optional `"replaced"` names the generation a reset or a self-repair replaced when it wrote the pointer
-  over another one with a revision check (`"replaced":"<genId>"`), or is JSON `null` when that generation could not be
-  told — the pointer it replaced could not be read. A pointer created where none was in place (a reset's included)
-  never carries it. A device leaving a generation of its own for a pointer whose `"replaced"` names that very
+- The pointer's optional `"replaced"` names the generation a reset replaced when it wrote the pointer over another one
+  with a revision check (`"replaced":"<genId>"`), or is JSON `null` when that generation could not be told — the
+  pointer it replaced could not be read — and always for a self-repair, which receives from the generation it replaces
+  before leaving it, so every device in it does the same ("Self-repair" under "Stale Generations and Archives"). A
+  pointer created where none was in place (a reset's included) never carries it. A device leaving a generation of its own for a pointer whose `"replaced"` names that very
   generation leaves it without a receive, as a reset discards the cloud data; for any other value it receives from its
   generation first, as for `"created":true` (step 1). This holds whatever the write did: a revision-checked write that
   created a pointer removed meanwhile (on a storage that does not refuse it), or overwrote another device's write
@@ -398,7 +399,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
      no pointer and created one. When this device has a generation and the pointer carries `"created":true`, or a
      `"replaced"` that names another generation or is `null`, no reset retired this device's generation, so before the
      rejoin this device receives from it, records it in `ks_retire_lost` and tries its marker, as with no pointer
-     ("Never pointed at again"); with a reset's or self-repair's pointer whose `"replaced"` names this device's
+     ("Never pointed at again"); with a reset's pointer whose `"replaced"` names this device's
      generation — or an earlier build's, which carries neither field — it only marks a generation no pointer is known to
      have named ("Retirement marker" there), receiving nothing.
    - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
@@ -417,8 +418,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
    apply both.
    If the listing shows a retirement marker of the generation the pointer names, or that generation is one this device
-   created and recorded as lost (`ks_retire_lost`), the sync replaces it as a reset does and ends there, before the
-   receive ("Self-repair" under "Stale Generations and Archives").
+   created and recorded as lost (`ks_retire_lost`), the sync receives what that generation's files hold, replaces it as
+   a reset does and ends there, before the ordinary receive ("Self-repair" under "Stale Generations and Archives").
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again").
 4. **Send** (see "Sending").
@@ -737,10 +738,11 @@ promise that nothing is deleted.
     the reset's generation, which a device that has since stopped syncing may have sent into. So a device in step 1's
     rejoin whose pointer carries `"created":true` leaves its own generation the same way — the receive above, then the
     record and the marker, then the join — and that change reaches the new generation through its full send. A reset's
-    or self-repair's pointer carries no such field but names the generation it replaced in `"replaced"` ("Cloud File
-    Structure"): a reset discards the cloud data, so a device in that generation leaves it without a receive. A device
-    in any other generation leaves its own the same way as for a created pointer, and so does every device when
-    `"replaced"` is `null`: the reset's or self-repair's revision-checked write may have created a pointer that was
+    pointer carries no such field but names the generation it replaced in `"replaced"` ("Cloud File Structure"): a
+    reset discards the cloud data, so a device in that generation leaves it without a receive. A device in any other
+    generation leaves its own the same way as for a created pointer, and so does every device when `"replaced"` is
+    `null` — always the case after a self-repair, which keeps the data of the generation it replaces ("Self-repair"
+    below): the reset's or self-repair's revision-checked write may have created a pointer that was
     removed while it ran, after another device had found none and created a generation of its own (a storage that
     does not refuse such a write — OneDrive does not document doing so), or overwritten another device's reset unnoticed
     (Google Drive's check is not atomic), and the devices in that other generation may hold changes no other device
@@ -756,22 +758,24 @@ promise that nothing is deleted.
     replacing device, and by every device leaving its own generation for the created pointer — and what reaches it
     later, until its files may go, through receiving afterwards. Since the receive before leaving is exhaustive, a
     device leaving may download one base it would otherwise have skipped. An interrupted first
-    device uploads its base once more instead of resuming. Since a reset's or self-repair's pointer names only the
-    generation it replaced, a device that missed two or more of them while offline (its generation g0, the pointer
+    device uploads its base once more instead of resuming. Since a reset's pointer names only the generation it
+    replaced, a device that missed two or more of them while offline (its generation g0, the pointer
     naming g2 and replacing g1) receives from g0 before leaving it and marks g0 once more, which postpones g0's deletion
     by as much (it goes 30 days after its newest marker); files of g0 already gone do not hold the receive up ("The
     receive" above). After a reset that could not read the pointer it replaced (`"replaced":null`), every device
     receives from its own generation before moving, and one whose data there is unusable stops that receive and leaves
-    all the same.
+    all the same; so too after every self-repair. Each such device also tries the replaced generation's fixed-form marker
+    (`ks-<gen>-retired.json`), which only the first to leave places, so the generation's files may stay until 30 days
+    after that first device left it rather than after the repair.
   - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it marks the
     generation it created as lost, and its next attempt joins the winner's; both have already recorded and marked the
     generation they left, under the one name. The winner's pointer carries `"created":true`, so the loser's next attempt
     receives from the generation it had just created before joining — only its own base is there, so this costs at
     most one base download and changes no data. (It is not skipped for being in `ks_retire_lost`: a generation whose
     pointer write landed with its response lost is recorded there too, and may hold other devices' changes.) A reset or
-    self-repair that loses its pointer write to another's goes the same way: the winner's `"replaced"` names the
-    generation both replaced, not the one the loser just created, so the loser's next sync receives from that one (only
-    its own base) and marks it again before joining, and goes on receiving from it until its files may go, which delays
+    self-repair that loses its pointer write to another's goes the same way: the winner's `"replaced"` names at most the
+    generation both replaced (a self-repair's names none), not the one the loser just created, so the loser's next sync
+    receives from that one (only its own base) and marks it again before joining, and goes on receiving from it until its files may go, which delays
     their deletion by one sync ("Receiving afterwards"). A
     replacement stopped after its base and before its pointer is replaced
     again by the next sync, which marks the generation it created in turn; the first generation stays recorded until
@@ -791,15 +795,24 @@ promise that nothing is deleted.
 - **Self-repair.** A pointer can still name a generation that must not be current: through Google Drive's duplicate
   pointer, or a device running an earlier build re-creating a removed pointer for its own retired generation. Its files may already be gone, and a receive waits for a base until a listing shows it, so the
   devices would wait for ever. So when step 2's listing shows a marker of either form for the generation the pointer
-  names, or that generation is in this device's `ks_retire_lost`, the sync replaces it exactly as a reset does ("Joining,
-  Reset, Disconnect"): it joins a new generation, uploads its full state as the base, records `ks_retire_pending`,
-  replaces the pointer checked against the revision this sync read (`ks_pointer_rev`), and marks the replaced
-  generation `ks-<gen>-<new>-retired.json`. The sync ends there — no receive, send, fold or deletion — and every other
-  device, an earlier build's included, sees the new generation and rejoins it with a full send, so data only another
-  device held comes back. Nothing is received from the replaced generation first (with its base gone, a receive could
-  never finish); what only its files hold stays there for 30 days, as after a reset. The pointer names the replaced
-  generation in `"replaced"`, as a reset's does, so a device in it leaves it without a receive while a device in any
-  other generation receives from its own first ("Leaving for a pointer that did not replace this generation" above).
+  names, or that generation is in this device's `ks_retire_lost`, the sync replaces it as a reset does ("Joining,
+  Reset, Disconnect"), but leaves it as a device with no pointer leaves its own ("Never pointed at again" above). It
+  first receives what the generation's files hold — an exhaustive receive that never waits for what is gone, so a change
+  only a device that has since stopped syncing sent there reaches the new base — then joins a new generation, recording
+  the replaced one for receiving afterwards with what that receive settled, uploads its full state as the base, records
+  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (`ks_pointer_rev`), and marks
+  the replaced generation `ks-<gen>-<new>-retired.json`. It does not record that generation in `ks_retire_lost`: its
+  own marker, dated by the repair, is the one it places. The sync ends there — no receive from the new generation, send,
+  fold or deletion — and every other device, an earlier build's included, sees the new generation and rejoins it with
+  a full send, so data only another device held comes back. A failure of that receive does not stop the repair:
+  unusable data, a failed download, even a failed listing leave the generation all the same with what earlier receives
+  settled recorded as seen, and receiving afterwards takes up the rest — a repair waiting on a generation whose files
+  may be partly gone or broken could otherwise never finish. The pointer writes `"replaced":null`, so every device in
+  the replaced generation — or in one the repair's write overwrote unnoticed — receives from its own before leaving it
+  too ("Leaving for a pointer that did not replace this generation" above). This also covers a sound generation marked
+  only because the pointer looked absent twice within one sync (the name lookup and the revision lookup both missing
+  it): that sync left the generation, marked it as lost and, finding the pointer at last, repairs it, and the receive
+  carries over a change another device sent there meanwhile.
   - **No false start.** A marker is positive evidence, and a marker is never deleted, so a listing that lags only
     delays the repair to a later sync; a base missing from the listing is never taken as a sign of retirement, since
     Drive's and OneDrive's lag cannot be told from it. A generation's files go only once it has a marker, so a
@@ -811,7 +824,8 @@ promise that nothing is deleted.
     whose `"replaced"` does not name the earlier one's generation, so a device in that generation receives from it and
     marks it before joining, as with two resets.
   - **Network.** The repair is a full send, so an automatic sync that may not make a bulk transfer stops before it
-    ("Network Gate") and changes nothing in the cloud; a manual sync always repairs.
+    ("Network Gate") and changes nothing in the cloud; and its receive stops, changing nothing, before a base download
+    the network does not allow (the network can change between the two checks). A manual sync always repairs.
   - **30 days.** The repair writes the pointer, so the replaced generation — and every other generation the pointer no
     longer names — is kept for 30 days from that write even if the repair's marker never arrives ("The cloud storage's
     clock" below).
@@ -892,8 +906,9 @@ again" in [known-issues.md](known-issues.md).
   back, as it did when other devices merged the re-created file before. A device in the replaced generation rejoins
   without receiving from it; one in any other generation receives from its own first (step 1). Once the pointer is replaced, a pre-delta
   `keryx.db.gz` that is not the stub is archived and replaced by it (see "Resetting (Archiving) Cloud Data"). A sync
-  that finds the pointer naming a retired generation replaces it by the same steps, without the pre-delta part
-  ("Self-repair" under "Stale Generations and Archives"). A sync that finds no pointer while it has a generation of its
+  that finds the pointer naming a retired generation replaces it by the same steps, without the pre-delta part, after
+  receiving from it and naming no replaced generation (`"replaced":null`) ("Self-repair" under "Stale Generations and
+  Archives"). A sync that finds no pointer while it has a generation of its
   own instead marks that generation and creates a new one as the first device does ("Never pointed at again" there),
   and its sync then goes on — the pre-delta file's archive and stub included.
 - **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is

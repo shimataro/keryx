@@ -26,8 +26,9 @@ import works.merc.keryx.app.core.SchemaVersionException
  * [SYNC_POINTER_FORMAT] unchanged: every build since delta sync (v0.30.0) ignores fields it does not know, so an
  * earlier build reads such a pointer as it always did.
  *
- * An optional `"replaced"` names the generation a reset or a self-repair replaced when it wrote this pointer over
- * another one — or is JSON `null` when that generation could not be told (the pointer it replaced was unreadable). A
+ * An optional `"replaced"` names the generation a reset replaced when it wrote this pointer over another one — or is
+ * JSON `null` when that generation could not be told (the pointer it replaced was unreadable), and always for a
+ * self-repair, which receives from the generation it replaces before leaving it, so every device does the same. A
  * device leaving a generation of its own for such a pointer receives from it first unless `"replaced"` names that very
  * generation: a revision-checked write that created a pointer removed meanwhile, or (Google Drive) overwrote another
  * device's write, replaced a generation its writer never saw, and the devices in it must not leave it unreceived. It

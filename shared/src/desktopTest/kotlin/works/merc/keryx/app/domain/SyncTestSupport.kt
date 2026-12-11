@@ -348,7 +348,11 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(Unit)
     }
 
+    /** Runs at the start of every [list] call. */
+    var listHook: (suspend () -> Unit)? = null
+
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> {
+        listHook?.invoke()
         listCount++
         listings++
         listQueue.removeFirstOrNull()?.let { return it }

@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -19,7 +19,10 @@ import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.insertFeed
 
 /**
@@ -181,9 +184,9 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * Two devices repair the same retired generation at once and, on Google Drive, both revision-checked pointer writes
      * pass: b's whole sync — its repair making g3 — runs inside a's [SyncHookPoint.BEFORE_POINTER_REPLACE], z joins g3
-     * and sends a change, then a's write overwrites b's pointer unnoticed (g2). Both pointers name g1 as replaced, so b
-     * — which believes its repair won — receives z's change from g3, marks g3 and moves to g2; a device joining later
-     * gets the change although z never synced since.
+     * and sends a change, then a's write overwrites b's pointer unnoticed (g2). A repair's pointer names no replaced
+     * generation (`"replaced":null`), so b — which believes its repair won — receives z's change from g3, marks g3 and
+     * moves to g2; a device joining later gets the change although z never synced since.
      */
     @Test
     fun concurrentRepairsBothWrittenHaveTheOverwrittenGenerationReceivedFromAndMarked() = runTest {
@@ -241,7 +244,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(expected, feedIds(a))
         assertEquals(g2, generationOf(cloud), "no further replacement")
         val pointer = Json.parseToJsonElement(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()).jsonObject
-        assertEquals(JsonPrimitive(g1), pointer["replaced"], "the later pointer names g1 as replaced")
+        assertEquals(JsonNull, pointer["replaced"], "a repair's pointer names no replaced generation")
     }
 
     /** The pointer re-created naming the retired generation once more, after a repair, is repaired again. */
@@ -412,7 +415,8 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * The replaced generation's files stay 30 days from the repair's pointer write, even when its only listed marker
      * is the earlier reset's, long past the grace period — the repair's own marker is removed here, as one that never
-     * arrived.
+     * arrived. The repair left g1 after receiving from it, so a goes on receiving from it until its files may go: the
+     * sync in which they may ends that, and the one after deletes them.
      */
     @Test
     fun theReplacedGenerationStaysThirtyDaysFromTheRepairsPointerWrite() = runTest {
@@ -443,6 +447,8 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(staleDeletes.none { it in g1Files })
 
         now = repairedAt + KS_STALE_GENERATION_GRACE_MS
+        a.syncOk()
+        assertTrue(cloud.names().containsAll(g1Files), "a's receiving from g1 ends in this sync, which keeps them: ${cloud.names()}")
         a.syncOk()
         assertTrue(cloud.names().none { it in g1Files }, "gone 30 days from the repair: ${cloud.names()}")
         assertTrue(cloud.names().containsAll(g2Files), "the unmarked generation stays")
@@ -485,5 +491,237 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
         assertFalse(StaleCloudFiles.markerName(g1, firstTry) in markersIn(cloud), "the failed try retired nothing")
         assertTrue(a.db.hasFeed("fa"))
+    }
+
+    // ---- Receiving from the retired generation first ----
+
+    /** [d]'s trailing-receive record. */
+    private fun trailing(d: SyncDevice): Map<String, Set<String>> = TrailingReceiveRecord.decode(d.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+
+    /** Whether [d] was offered the cloud-data reset, or had its automatic syncs suspended. */
+    private fun offeredAReset(d: SyncDevice): Boolean =
+        d.repo.autoSyncSuspended.value || d.notificationCenter.items.value.any { it.action == AppNotificationAction.ResetCloudData }
+
+    /** The `"replaced"` field of [cloud]'s pointer. */
+    private fun pointerReplaced(cloud: FakeCloudStorage) =
+        Json.parseToJsonElement(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()).jsonObject["replaced"]
+
+    /**
+     * z sends a change into g1 and never syncs again; g1 is then marked retired. a's repair receives z's change from
+     * g1 before replacing it, writes a pointer naming no replaced generation, marks g1 with its own marker, keeps no
+     * pending retirement, and goes on receiving from g1 afterwards; a device joining the new generation gets z's change.
+     */
+    @Test
+    fun aRepairReceivesFromTheRetiredGenerationFirst() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val z = device("z", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        z.db.insertFeed("fz", now = 2)
+        z.syncOk()
+        a.syncOk()
+        z.db.insertFeed("fzLast", now = 3)
+        z.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.plantMarker(g1)
+
+        now += 60_000
+        a.syncOk()
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "repaired")
+        assertEquals(fresh, a.generation())
+        assertTrue(a.db.hasFeed("fzLast"), "z's last change was received from g1 before the repair")
+        assertEquals(JsonNull, pointerReplaced(cloud), "a repair's pointer names no replaced generation")
+        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud), "g1 is marked by the repair: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertTrue(g1 in trailing(a), "a goes on receiving from g1: ${trailing(a)}")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(fresh, c.generation())
+        assertEquals(setOf("fa", "fz", "fzLast"), feedIds(c), "z's change reached the new generation")
+    }
+
+    /**
+     * The name lookup misses the pointer twice in one sync of a (its revision lookup too): a takes the pointer as absent,
+     * receives from g1, marks it as lost and creates g2 — whose pointer creation conflicts with the pointer still there —
+     * then, absent once more, leaves g2 for g3 the same way; its last attempt reads the pointer, naming g1, joins it and
+     * repairs it, since g1 is now marked. c sends a change into g1 right after a's first receive from it (inside a's
+     * [SyncHookPoint.BEFORE_RETIRED_MARKER] for g1) and never syncs again. The repair receives from g1 first, so the
+     * change is in a and reaches a device joining later.
+     */
+    @Test
+    fun twoSpuriousPointerAbsencesInOneSyncLoseNoChange() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var g1 = ""
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && name == StaleCloudFiles.markerName(g1)) inside?.let { inside = null; it() }
+        })
+        val c = device("c", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        c.db.insertFeed("fc", now = 2)
+        c.syncOk()
+        a.syncOk()
+        g1 = generationOf(cloud)
+
+        var spurious = 2
+        var cSyncing = false
+        cloud.metadataHook = { path ->
+            if (path == SYNC_POINTER_PATH && spurious > 0 && !cSyncing) {
+                spurious--
+                cloud.queueMetadata(Result.Ok(null))
+                if (a.state(SYNC_STATE_KS_POINTER_REV) != null) cloud.queueMetadataListed(Result.Ok(null))
+            }
+        }
+        inside = {
+            cSyncing = true
+            c.db.insertFeed("fcLate", now = 3)
+            c.syncOk()
+            cSyncing = false
+        }
+
+        now += 60_000
+        a.syncOk()
+        assertNull(inside, "c sent its change inside a's leaving of g1")
+        assertEquals(0, spurious, "the pointer looked absent twice")
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "g1 was repaired")
+        assertEquals(fresh, a.generation())
+        assertTrue(a.db.hasFeed("fcLate"), "the repair received c's change from g1")
+
+        cloud.metadataHook = null
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(setOf("fa", "fc", "fcLate"), feedIds(d), "c's change reached a device joining later")
+    }
+
+    /**
+     * g1 holds an unusable delta when it is repaired: the repair's receive stops on it, and g1 is replaced all the same,
+     * with no reset offered. b's later change, fetched together with the unusable file, is not merged; a valid delta
+     * whose name sorts after the unusable one is received by a's trailing receive in a later sync.
+     */
+    @Test
+    fun aRepairOverUnusableDataReplacesAllTheSame() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val unusableDevice = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        cloud.put(TransportFileName(g1, TransportFileKind.DELTA, unusableDevice, 1, now, "0123456789ab").fileName, "not gzip".encodeToByteArray())
+        cloud.plantDelta(g1, unusableDevice, 2, feedRow("fAfter"))
+        cloud.plantMarker(g1)
+
+        now += 60_000
+        a.syncOk()
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "repaired despite the unusable file")
+        assertEquals(fresh, a.generation())
+        assertFalse(offeredAReset(a))
+        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
+
+        now += 60_000
+        a.syncOk()
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fAfter"), "the delta after the unusable file is received later")
+        assertFalse(offeredAReset(a))
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fAfter"), "${feedIds(c)}")
+    }
+
+    /**
+     * The repair's receive from g1 fails on a download (a queued 503): the repair goes on all the same, and the delta it
+     * could not download — z's last change, z never syncing again — is received from g1 by a's next sync and reaches
+     * a device joining later.
+     */
+    @Test
+    fun aRepairWhoseReceiveFailsStillRepairsAndReceivesTheRestLater() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val z = device("z", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        z.db.insertFeed("fz", now = 2)
+        z.syncOk()
+        a.syncOk()
+        z.db.insertFeed("fzLast", now = 3)
+        z.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.plantMarker(g1)
+        var failed = false
+        cloud.downloadHook = { name ->
+            if (!failed && name.startsWith("ks-$g1-d-")) {
+                failed = true
+                cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+            }
+        }
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(failed, "the receive's download failed")
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "repaired all the same")
+        assertEquals(fresh, a.generation())
+        assertFalse(a.db.hasFeed("fzLast"))
+        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
+
+        cloud.downloadHook = null
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fzLast"), "received from g1 by the next sync")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fa", "fz", "fzLast"), feedIds(c))
+    }
+
+    /**
+     * The network turns metered ("changes only") between the repair's own gate and its receive's base download (at
+     * the receive's listing): the automatic sync stops before the download, having written nothing and left the
+     * pointer and a's generation as they were. Once unrestricted, the repair receives the base and replaces g1.
+     */
+    @Test
+    fun aRepairStopsBeforeTheBaseDownloadOnAMeteredNetwork() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net()
+        val a = device("a", cloud, automaticSyncScopeFlow = net.flow)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val x = ids()
+        cloud.plantBase(g1, x, mapOf(x to 1L), feedRow("fx"))
+        cloud.plantMarker(g1)
+        var listings = 0
+        cloud.listHook = { if (++listings == 2) net.set(METERED) }
+
+        now += 60_000
+        val namesBefore = cloud.names()
+        val writtenBefore = cloud.written.size
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertEquals(2, listings, "the repair listed g1 for its receive")
+        assertTrue(a.repo.syncDeferredForNetwork.value, "deferred")
+        assertEquals(g1, generationOf(cloud), "the pointer is untouched")
+        assertEquals(g1, a.generation())
+        assertEquals(writtenBefore, cloud.written.size, "nothing written: ${cloud.written.drop(writtenBefore)}")
+        assertEquals(namesBefore, cloud.names())
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertFalse(a.db.hasFeed("fx"))
+
+        cloud.listHook = null
+        net.set(NetworkCondition.UNRESTRICTED)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "repaired once the network allows it")
+        assertTrue(a.db.hasFeed("fx"), "the base was received before the repair")
+        assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 }
