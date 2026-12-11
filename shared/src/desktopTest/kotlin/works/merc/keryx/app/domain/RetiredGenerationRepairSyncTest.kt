@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.NetworkCondition
@@ -674,6 +675,50 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertTrue(trailing(a).isEmpty(), "${trailing(a)}")
         assertFalse(offeredAReset(a))
+    }
+
+    /**
+     * g1 holds a corrupt base and a delta of a newer transport schema when it is marked. The repair's receive, bases
+     * first, stops on the corrupt base without reaching the newer delta, and replaces g1 all the same. The next sync's
+     * trailing receive records the corrupt base as seen, merged not at all; the one after meets the newer delta, leaves it
+     * unseen and asks for an update — [SchemaVersionException], no reset offered.
+     */
+    @Test
+    fun aNewerFileARepairDidNotReachAsksForAnUpdateLaterWithoutAReset() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val corruptBase = TransportFileName(g1, TransportFileKind.BASE, "00000000-0000-4000-8000-000000000000", 1, now, "0123456789ab").fileName
+        cloud.put(corruptBase, "not gzip".encodeToByteArray())
+        val (newer, newerBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, ids(), 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        cloud.put(newer.fileName, newerBytes)
+        cloud.plantMarker(g1)
+
+        now += 60_000
+        a.syncOk()
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "repaired despite the corrupt base")
+        assertFalse(offeredAReset(a))
+        assertFalse(newer.fileName in trailing(a).getValue(g1), "${trailing(a)}")
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(corruptBase in trailing(a).getValue(g1), "the corrupt base is recorded as seen: ${trailing(a)}")
+        assertFalse(offeredAReset(a))
+
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "$result")
+        assertIs<SchemaVersionException>(result.exception)
+        assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value)
+        assertFalse(offeredAReset(a))
+        assertFalse(newer.fileName in trailing(a).getValue(g1), "the newer delta stays unseen: ${trailing(a)}")
+        assertEquals(fresh, generationOf(cloud))
     }
 
     /**

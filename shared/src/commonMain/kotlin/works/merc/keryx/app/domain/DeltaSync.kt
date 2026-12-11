@@ -942,7 +942,12 @@ internal class DeltaSync(
      * for the trailing receive with what that receive settled ([receiveTrailing]). A receive that stops before a base
      * download the network does not allow defers the repair; any failure of the receive (unusable data, a transient
      * failure) does not stop it, since a repair that waited on a generation whose files may be partly broken could
-     * never finish: what the receive did not settle is left to the trailing receive. The pointer written names no
+     * never finish: what the receive did not settle is left to the trailing receive. A file of a newer transport schema
+     * the receive meets fails the sync instead ([receiveBeforeLeaving]); one it did not reach — stopped earlier by
+     * unusable data — is left to the trailing receive too, which leaves it unseen and has a later sync ask the user to
+     * update the app, without offering a reset ([receiveTrailingFrom], [SyncOutcome.CompletedNeedingUpdate]). No file is
+     * scanned ahead of the replacement for it, which would download every listed file before every repair. The pointer
+     * written names no
      * replaced generation (`"replaced":null`, [SyncPointer]), so every device in [generation] — or in a generation the
      * repair's revision-checked write may have overwritten unnoticed — receives from its own before leaving it too.
      * [generation] is still the one marked retired, by the repair's own marker once the write is known to have won
