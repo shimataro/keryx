@@ -767,6 +767,46 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * The network turns metered ("changes only") during the repair's receive — after its listing, with only a delta to
+     * receive, which a metered network allows. The automatic sync stops before the replacement's full send: the pointer
+     * and a's generation are left as they were and no base is uploaded, while the delta the receive merged stays. Once
+     * unrestricted, the repair runs.
+     */
+    @Test
+    fun aRepairStopsBeforeItsReplacementWhenTheNetworkTurnsMeteredDuringItsReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net()
+        val a = device("a", cloud, automaticSyncScopeFlow = net.flow)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.plantDelta(g1, ids(), 1, feedRow("fx"))
+        cloud.plantMarker(g1)
+        var listings = 0
+        cloud.listHook = { if (++listings == 2) net.set(METERED) }
+
+        now += 60_000
+        val writtenBefore = cloud.written.size
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        assertEquals(2, listings, "the repair listed g1 for its receive")
+        assertTrue(a.repo.syncDeferredForNetwork.value, "deferred")
+        assertEquals(g1, generationOf(cloud), "the pointer is untouched")
+        assertEquals(g1, a.generation())
+        assertEquals(writtenBefore, cloud.written.size, "nothing written, no base uploaded: ${cloud.written.drop(writtenBefore)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertTrue(a.db.hasFeed("fx"), "the delta the receive merged stays")
+
+        cloud.listHook = null
+        net.set(NetworkCondition.UNRESTRICTED)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "repaired once the network allows it")
+        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
+        assertFalse(a.repo.syncDeferredForNetwork.value)
+    }
+
+    /**
      * The network turns metered ("changes only") between the repair's own gate and its receive's base download (at
      * the receive's listing): the automatic sync stops before the download, having written nothing and left the
      * pointer and a's generation as they were. Once unrestricted, the repair receives the base and replaces g1.

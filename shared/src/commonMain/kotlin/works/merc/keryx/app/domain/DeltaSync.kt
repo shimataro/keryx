@@ -939,8 +939,10 @@ internal class DeltaSync(
      * Unlike a reset, it leaves [generation] as a device with no pointer leaves its own ([receiveBeforeLeaving]): it
      * first receives what [generation]'s files hold — without waiting for what is gone — so a change only a device
      * that has since stopped syncing sent there reaches the new generation's base, and the join records [generation]
-     * for the trailing receive with what that receive settled ([receiveTrailing]). A receive that stops before a base
-     * download the network does not allow defers the repair; any failure of the receive (unusable data, a transient
+     * for the trailing receive with what that receive settled ([receiveTrailing]). The network is asked before the repair
+     * and again before its replacement ([bulkTransferAllowed]); a receive that stops before a base download the network
+     * does not allow, or a network that no longer allows the replacement's full send once the receive is done, defers
+     * the repair, the receive's merge staying (it is idempotent); any failure of the receive (unusable data, a transient
      * failure) does not stop it, since a repair that waited on a generation whose files may be partly broken could
      * never finish: what the receive did not settle is left to the trailing receive. A file of a newer transport schema
      * the receive meets fails the sync instead ([receiveBeforeLeaving]); one it did not reach — stopped earlier by
@@ -971,6 +973,10 @@ internal class DeltaSync(
         val expectedRev = checkNotNull(state(SYNC_STATE_KS_POINTER_REV)) { "No pointer revision for the current generation" }
         val settled = receiveBeforeLeaving(cloud, bulkTransferAllowed, tolerateFailure = true).valueOrElse { return it }
             ?: return deferred("downloading a base")
+        // Asked again before the replacement's full send, as the `Pointer.Absent` path does: the network may have changed
+        // during the receive. What the receive merged stays (merging is idempotent), and the repair resumes on a network
+        // that allows it.
+        if (!bulkTransferAllowed()) return deferred("replacing a retired generation")
         val replaced = replaceGeneration(
             cloud,
             expectedRev = expectedRev,

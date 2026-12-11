@@ -1148,7 +1148,9 @@ before every bulk transfer, before any local state is changed for it, and once i
 - the recorded send to resume (step 0) is a full send — before its upload;
 - the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and before its archive is uploaded;
 - a clone detected in the listing or in the bases — before rejoining;
-- the listing shows that the pointer names a retired generation — before replacing it ("Self-repair");
+- the listing shows that the pointer names a retired generation — before replacing it ("Self-repair"), and again once
+  its receive is done, before the replacement's full send: what that receive merged stays (merging is idempotent), and
+  the repair resumes on a network that allows it;
 - receiving — before each base download (`firstBases`, including every unknown base when away too long, and the
   unknown bases fetched for a gap), discarding what was folded so far: the merge runs only at the end, so nothing of
   that receive is merged or recorded;
