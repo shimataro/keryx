@@ -82,8 +82,11 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   sync tries again. A failure partway through merging the files one by one (`mergeTrailingFetched`, after the merge of
   the whole fold found the data unusable) leaves the files already merged alone, and their record, committed. The
   generation is no longer current, and throwing would stop the current generation's send in every sync for as long as
-  the local fault lasts. Its record reads and writes and its merge are not covered: they propagate, or come back
-  as the merge's `Result`, as before.
+  the local fault lasts. Its record reads and writes are not covered: they propagate as before and fail the sync. Its
+  merge does not go through `trailingLocalStep` either: a failure comes back as the merge's `Result` (`mergeAndRefresh`),
+  which the trailing receive settles without failing the sync — unusable data records only a file shown unusable on its
+  own as seen, unmerged (a fold of several files is merged again one file at a time), and anything else is logged as a
+  transient failure for the next sync to try again.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported
