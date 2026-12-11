@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import io.ktor.http.HttpStatusCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -182,9 +183,15 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
 
         val reserved = assertNotNull(a.state(SYNC_STATE_KS_POINTER_PENDING)).substringBefore(':')
         val requestsBefore = drive.requests.size
+        val attemptsBefore = drive.createAttempts.size
 
         now += 60_000
         a.syncOk()
+        assertEquals(
+            DriveEmulator.CreateAttempt(pointerName, reserved, HttpStatusCode.Conflict),
+            drive.createAttempts.drop(attemptsBefore).first(),
+            "the creation sent again carries the pointer's name and its reserved id, and gets the 409",
+        )
         val g2 = generationOf(drive)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())

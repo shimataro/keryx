@@ -77,6 +77,17 @@ internal class DriveEmulator {
     /** Every request served, in order. */
     val requests = mutableListOf<HttpRequestData>()
 
+    /** A create the server decided on: the name it creates, the id it asked for (`null`: none), and the answer. */
+    data class CreateAttempt(val name: String, val requestedId: String?, val status: HttpStatusCode)
+
+    /**
+     * Every create the server decided on, in order: a `409 Conflict` (its id is in [usedIds]), a `400` (its id was never
+     * generated) and a `200 OK` (stored — recorded also when [dropResponseOf] then loses the response, since the server
+     * carried it out). Not recorded: a request rejected as malformed before its name is read, a [dropCreateBeforeServer]
+     * create (the server never saw it) and a [delayCreate] create (decided only at [landDelayedCreates]).
+     */
+    val createAttempts = mutableListOf<CreateAttempt>()
+
     private var nextId = 1
     private val hiddenListings = mutableMapOf<String, Int>()
 
@@ -244,11 +255,18 @@ internal class DriveEmulator {
         }
         val id = when {
             requestedId == null -> newId()
-            requestedId in usedIds -> return error(HttpStatusCode.Conflict, "conflict", "A file already exists with the provided ID.")
-            requestedId !in generatedIds -> return error(HttpStatusCode.BadRequest, "badRequest", "The provided file ID is not usable.")
+            requestedId in usedIds -> {
+                createAttempts += CreateAttempt(name, requestedId, HttpStatusCode.Conflict)
+                return error(HttpStatusCode.Conflict, "conflict", "A file already exists with the provided ID.")
+            }
+            requestedId !in generatedIds -> {
+                createAttempts += CreateAttempt(name, requestedId, HttpStatusCode.BadRequest)
+                return error(HttpStatusCode.BadRequest, "badRequest", "The provided file ID is not usable.")
+            }
             else -> requestedId
         }
         val file = store(id, name, media)
+        createAttempts += CreateAttempt(name, requestedId, HttpStatusCode.OK)
         return done(DriveRequest(Kind.CREATE, name)) { okJson(metadataOf(file)) }
     }
 
