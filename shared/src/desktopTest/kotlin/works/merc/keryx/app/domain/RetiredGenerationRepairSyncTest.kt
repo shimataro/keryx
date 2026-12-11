@@ -9,6 +9,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
@@ -173,6 +176,72 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(winner, generationOf(cloud), "no ping-pong")
         assertEquals(setOf("fa", "fb"), feedIds(a))
         assertEquals(setOf("fa", "fb"), feedIds(b))
+    }
+
+    /**
+     * Two devices repair the same retired generation at once and, on Google Drive, both revision-checked pointer writes
+     * pass: b's whole sync — its repair making g3 — runs inside a's [SyncHookPoint.BEFORE_POINTER_REPLACE], z joins g3
+     * and sends a change, then a's write overwrites b's pointer unnoticed (g2). Both pointers name g1 as replaced, so b
+     * — which believes its repair won — receives z's change from g3, marks g3 and moves to g2; a device joining later
+     * gets the change although z never synced since.
+     */
+    @Test
+    fun concurrentRepairsBothWrittenHaveTheOverwrittenGenerationReceivedFromAndMarked() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) inside?.let { inside = null; it() }
+        })
+        val b = device("b", cloud)
+        val z = device("z", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.plantMarker(g1)
+
+        var g3: String? = null
+        inside = {
+            now += 60_000
+            b.syncOk()
+            g3 = generationOf(cloud)
+            assertEquals(g3, b.generation(), "b repaired g1")
+            z.db.insertFeed("fz", now = 3)
+            z.syncOk()
+            assertEquals(g3, z.generation(), "z joined b's generation")
+            z.db.insertFeed("fzLast", now = 4)
+            z.syncOk()
+            cloud.skipNextRevisionCheck = true
+        }
+        now += 60_000
+        a.syncOk()
+        assertNull(inside, "b repaired inside a's repair")
+        val g2 = generationOf(cloud)
+        val gb = checkNotNull(g3)
+        assertTrue(g2 != g1 && g2 != gb && gb != g1, "a's write overwrote b's pointer: g1=$g1 g2=$g2 g3=$gb")
+        assertEquals(g2, a.generation())
+        assertEquals(gb, b.generation(), "b still believes its repair won")
+        assertFalse(b.db.hasFeed("fzLast"), "b has not synced since z's change")
+
+        now += 60_000
+        b.syncOk()
+        assertEquals(g2, b.generation(), "b moved to a's generation")
+        assertTrue(b.db.hasFeed("fzLast"), "b received z's last change from g3 before leaving it")
+        assertTrue(b.db.hasFeed("fz"))
+        assertTrue(StaleCloudFiles.markerName(gb) in markersIn(cloud), "g3 is marked as lost: ${markersIn(cloud)}")
+
+        a.syncOk()
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g2, c.generation())
+        val expected = setOf("fa", "fb", "fz", "fzLast")
+        assertEquals(expected, feedIds(c), "z's change reached a device joining later")
+        assertEquals(expected, feedIds(a))
+        assertEquals(g2, generationOf(cloud), "no further replacement")
+        val pointer = Json.parseToJsonElement(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()).jsonObject
+        assertEquals(JsonPrimitive(g1), pointer["replaced"], "the later pointer names g1 as replaced")
     }
 
     /** The pointer re-created naming the retired generation once more, after a repair, is repaired again. */

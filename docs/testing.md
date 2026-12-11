@@ -377,7 +377,12 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
     generation whose base only the listing lag hides; two devices repairing at once (one's whole sync forced inside the
     other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
-    record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
+    record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); two repairs at
+    once on Google Drive whose pointer writes both pass (the later one overwriting the earlier unnoticed,
+    `FakeCloudStorage.skipNextRevisionCheck`; the earlier repair, a join of its generation and a change sent there forced
+    from the same hook), the later pointer naming the retired generation as replaced, so the earlier repair's device
+    receives the change from its generation and marks it before moving, and a device joining later gets the change
+    though its sender never synced again; a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
     generation known to be retired only from `ks_retire_lost` repaired; a lost
     generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
