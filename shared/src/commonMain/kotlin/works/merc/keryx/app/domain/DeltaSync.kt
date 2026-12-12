@@ -1897,8 +1897,9 @@ internal class DeltaSync(
         var succeeded = false
 
         // A listed file that is gone by the time it is downloaded (garbage-collected, and the listing
-        // not caught up yet) counts as not listed: the cursor stops below it, and the next sync looks
-        // again — exactly like a file the listing does not show yet.
+        // not caught up yet) counts as not listed: the cursor stops below it unless a base this receive
+        // fetches covers it (its vector or [BaseCoverage.coversSeq]), and the next sync looks again —
+        // exactly like a file the listing does not show yet.
         val gone = mutableSetOf<TransportFileName>()
         // What this device knew of the listed bases before this receive, for [Received.Done.settled].
         val knownBefore = cache.values.toList()
