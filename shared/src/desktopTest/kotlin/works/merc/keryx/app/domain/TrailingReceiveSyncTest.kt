@@ -1,6 +1,8 @@
 package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
@@ -1910,6 +1912,66 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
         drive.dropResponseOf = { false }
         drive.failMediaOf = { false }
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "A, found absent, is dropped once B is found: ${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+    }
+
+    /**
+     * On Google Drive, a left g1 holds an ordinary delta as copy A. Right after a's listing names A, A is deleted and copy
+     * B of the same name and content created: the download by A's id gets a 404 and falls back by name to B, and the
+     * request for B's contents cancels the sync and answers 500, so the transient retry's wait unwinds with the
+     * cancellation after the fallback found B. B is recorded all the same. The next sync — B hidden from listings and name
+     * lookups, g1's files past their grace period by the server's clock — keeps the record and g1's files while B is found
+     * by its id; once B is shown again, it is merged.
+     */
+    @Test
+    fun theCopyACancelledFallbackDownloadFoundKeepsTheDeltaUnseen() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", late, 1, bytes)
+            }
+            false
+        }
+        lateinit var sync: Job
+        drive.failMediaOf = { id ->
+            // B's contents are asked for: the sync is cancelled, and the 500 sends the download into its retry's wait.
+            if (id == "idcopyB002") sync.cancel()
+            id == "idcopyB002"
+        }
+        now += 60_000
+        sync = launch { a.repo.sync() }
+        sync.join()
+        assertTrue(sync.isCancelled, "the sync was cancelled")
+        assertFalse(a.db.hasFeed("fLate"))
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertTrue("idcopyB002:1" in knownOf(a, g1, late).orEmpty(), "B, which the fallback found before the cancellation, is recorded: ${trailingFull(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.failMediaOf = { false }
+        drive.hideIdFromListings("idcopyB002", 1_000)
         val g1Files = g1FilesOf(drive, g1)
         // Every file is long past its grace period by the server's clock.
         drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"

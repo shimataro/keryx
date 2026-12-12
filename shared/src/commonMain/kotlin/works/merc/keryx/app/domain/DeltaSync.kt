@@ -2578,10 +2578,12 @@ internal class DeltaSync(
 
     /**
      * [downloadAndValidate]'s download and checks. A copy a listed file's download resolved by name — another of the same
-     * name a fallback found (`CloudStorage.downloadListed`'s `onFound`) — is passed to [onCopiesFound] right after the
-     * download returns, successful or not, and before anything else (the lookup of a failed one, the cache move of a
-     * complete one), so a caller recording it (the trailing receive) keeps it whatever follows; and a failed download is
-     * asked after it too, so a copy found and then not transferred is never taken for a file gone while it is still there.
+     * name a fallback found (`CloudStorage.downloadListed`'s `onFound`) — is passed to [onCopiesFound] once per download,
+     * when it returns, successful or not, or unwinds — cancellation included (the original throwable still propagates, a
+     * failure of [onCopiesFound] then added to it as suppressed) — and before anything else (the lookup of a failed one,
+     * the cache move of a complete one), so a caller recording it (the trailing receive, whose recording does not
+     * suspend and so runs under cancellation too) keeps it whatever follows; and a failed download is asked after it too,
+     * so a copy found and then not transferred is never taken for a file gone while it is still there.
      * [onCopiesFound] is called on this coroutine; [fetchDeltas]'s concurrent downloads pass one that only collects the
      * revisions, which [fetchDeltas] hands on once every download has ended.
      */
@@ -2603,10 +2605,23 @@ internal class DeltaSync(
             val entry = listing.deltas[name] ?: listing.bases[name]
             // The copies the download resolved by name (Google Drive's fallback), which may be another than the entry's.
             val found = mutableSetOf<String>()
-            val downloaded = if (entry != null) {
-                cloud.downloadListed(entry, part, onFound = { found += it })
-            } else {
-                cloud.download(cloudPathOf(name.fileName), part)
+            val downloaded = try {
+                if (entry != null) {
+                    cloud.downloadListed(entry, part, onFound = { found += it })
+                } else {
+                    cloud.download(cloudPathOf(name.fileName), part)
+                }
+            } catch (e: Throwable) {
+                // Unwinding (a cancellation after the fallback found a copy, say): the copy found is still reported, and
+                // what unwinds stays the throwable propagated.
+                if (found.isNotEmpty()) {
+                    try {
+                        onCopiesFound(found.toSet())
+                    } catch (reportFailure: Throwable) {
+                        e.addSuppressed(reportFailure)
+                    }
+                }
+                throw e
             }
             if (found.isNotEmpty()) onCopiesFound(found.toSet())
             if (downloaded is Result.Err) {

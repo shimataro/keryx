@@ -488,7 +488,8 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    - **Gone meanwhile.** A listed file whose download fails while every copy of it this device knows of — every listing
      entry of the name, the copy its fallback by name reached even if its transfer then failed (Google Drive, "Listing"),
      and for a file of a generation this device left every revision recorded for it, such a copy included — recorded as
-     soon as the download returns ("Receiving afterwards" under "Never pointed at again") — is absent (`metadataListed`)
+     soon as the download returns, or is cancelled after the fallback found it ("Receiving afterwards" under "Never
+     pointed at again") — is absent (`metadataListed`)
      and its
      name (`metadata`) finds nothing either (garbage-collected, the listing not caught up) counts as not listed (a lookup
      that fails is a failed download, which the next sync tries again): nothing is merged from it, and the cursor stops below it unless a base this receive fetches
@@ -526,7 +527,8 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    not show, right after that listing, and it is downloaded again once a listing shows it again. For a file of a
    generation this device left, that loses nothing — nor does a sync stopping between caching such a copy and recording
    the file as awaiting an update: the trailing record already holds the revision the copy was downloaded as (the listed
-   copy's from the receive's start, a copy a fallback by name reached from the moment the download returned), so the
+   copy's from the receive's start, a copy a fallback by name reached from the moment the download returned, or was
+   cancelled after the fallback found it), so the
    record and the generation's files stay while that copy is found ("Receiving afterwards"). A recorded base that a later receive still needs (it covers a delta this device has not
    merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
