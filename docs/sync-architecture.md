@@ -353,8 +353,9 @@ named it any more, or because a pointer that did not replace it by a reset — a
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
-files already merged, covered, found gone, or found unusable there (a file shown unusable on its own) — kept until its files may be deleted and every file listed there has
-been seen, or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
+files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
+its files of a newer transport schema awaiting an update — kept until its files may be deleted, every file listed there has
+been seen and every file awaiting an update is gone (not listed, and not found by name), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -778,8 +779,8 @@ promise that nothing is deleted.
     data unusable is recorded as seen and merged not at all, and the next goes on, while a transient failure stops there
     with what was merged so far recorded — so only a file shown unusable on its own is left unmerged (a fold equals the
     files it replaces, so merging them one by one loses nothing). A file of a newer transport schema (`SchemaVersionException`)
-    is not unusable but needs an updated build: it is left unseen — not recorded, so the generation's record and its
-    files stay — while the files after it are received as usual, and the sync completes all the same and asks the user
+    is not unusable but needs an updated build: it is left unseen — not recorded as seen but, at once, as awaiting an
+    update, so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
     to update the app, as a sync failing with that exception does ("Schema Version"); the receive after the update
     merges it, if the update comes before the file is deleted: this device's record keeps only its own deletion from
     removing the generation's files, not another device's (see "Delta sync: a delta reaching a left generation after its
@@ -787,7 +788,9 @@ promise that nothing is deleted.
     [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)).
     While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
-    be deleted ("When" below) and every file listed there has been seen; joining that generation also ends it, and a
+    be deleted ("When" below), every file listed there has been seen, and every file awaiting an update is gone — absent
+    from the listing and not found by name either (`metadata`); a lookup that fails keeps the record, for the next sync
+    to look again. Joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
     carried over — see "Delta sync: a delta reaching a left generation after its grace period is not carried over" in
     [known-issues.md](known-issues.md).
