@@ -15,9 +15,11 @@ paths:
   - "**/DropboxStorage.kt"      # per-provider rev semantics (rev / version / eTag)
   - "**/GoogleDriveStorage.kt"
   - "**/OneDriveStorage.kt"
-  - "**/NextcloudStorage.kt"    # WebDAV: ETag/If-Match, 412/423, create via temp PUT + MOVE
+  - "**/NextcloudStorage.kt"    # WebDAV: ETag/If-Match, 412, create via temp PUT + MOVE
   - "**/CloudSession.kt"        # current provider + access-token refresh
   - "**/CloudFileTransfer.kt"   # file-streamed transfers (never buffer a file in memory)
+  - "**/StaleGenerationCollector.kt" # retirement markers + deleting stale files
+  - "**/StaleCloudFiles.kt"     # which stale files may go (server-side age)
   - "**/Gzip*.kt"               # every transport file and keryx.db.gz is gzip-compressed
 ---
 
@@ -42,9 +44,13 @@ migration and the legacy watch in `LegacyCloudFile`).
 Every local change to a synced row is recorded in `sync_outbox` by a trigger. A receive's merge
 transaction therefore starts with `INSERT INTO sync_merging` and ends with `DELETE FROM sync_merging`
 (`DeltaSync.mergeFolded`), so the rows it writes are not re-sent as this device's own changes; the
-`sync_applied` / `sync_cursor` updates commit in the same transaction. The pre-delta merge
-deliberately runs **without** it (capture on), so rows an older build wrote reach every device as a
-delta. Do not drop the marker, move it outside the merge transaction, or add it to the pre-delta path.
+`sync_applied` / `sync_cursor` updates commit in the same transaction. The pre-delta merge and the
+trailing receive (`DeltaSync.mergeTrailing`, which merges files of a generation this device left after
+receiving from it, tracked by `ks_trailing_receive`) deliberately run **without** it (capture on), so
+rows an older build wrote, or that only a left generation still holds, reach every device as a delta.
+The trailing merge also leaves out `OutboxPruneSql` and the `sync_applied` / `sync_cursor` updates,
+which belong to the current generation. Do not drop the marker, move it outside the merge transaction,
+or add it to either capture-on path.
 
 ## Merge-failure classification lives in DatabaseMerger, not the sync flow
 
@@ -71,6 +77,16 @@ it covers is a destructive-action decision, not a refactor.
 - **Every device ends identical.** After the same files are merged — including the deltas that carry the identity
   edges merges discovered — and no device holds a local change it has not yet sent, all devices hold and show the same synced data (names and numbering included); device-local data never
   leaks into it.
+- **Only what every cloud storage offers.** A guarantee rests only on the baseline every provider has (create,
+  overwrite, read, delete by path; listing; a per-file revision; server-side modification time), assuming listings and
+  name lookups can lag and one path can hold two files. Atomic compare-and-set, exclusive create, locks, cross-file
+  transactions, strong consistency, reserved ids / idempotency keys and undocumented behavior may narrow a window or
+  save requests, never be the sole ground of a guarantee; a remaining dependence is a defect recorded in
+  `docs/known-issues.md`.
+- **When a trade-off is unavoidable, no data lost comes first.** Decide in this order: no data is lost; every device
+  ends with the same data (later if need be, never not at all — a sync left unable ever to move on is no answer);
+  then storage, transfers, speed, how soon things converge or go, and simplicity. A superseding rule, a logical
+  deletion or a confirmed reset is not a loss. When in doubt, take the choice that cannot lose anything.
 
 See "Design Philosophy" and "Conditions every merge rule must meet" in `docs/sync-architecture.md`.
 

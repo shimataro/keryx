@@ -104,6 +104,9 @@ object StaleCloudFiles {
      * [pointerRev], the age measured is that of the pointer still in place when the files go. A `null`
      * [pointerRev], a pointer missing from the listing, another revision, or an age not known keeps every
      * generation. Archives do not depend on the pointer.
+     *
+     * The generations in [keep] — those this device still receives from ([works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE])
+     * — keep their transport files whatever their age: this device does not delete a file it has yet to receive.
      */
     fun deletable(
         entries: List<CloudFileEntry>,
@@ -111,28 +114,14 @@ object StaleCloudFiles {
         pointerRev: String?,
         limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
         after: String? = null,
+        keep: Set<String> = emptySet(),
     ): List<String> {
         if (hasDuplicatePointer(entries)) return emptyList()
-        val generationsMayGo = pointerSettled(entries, pointerRev)
-        // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
-        // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
-        // the generation waits for a listing that shows every age.
-        val markerAges = mutableMapOf<String, Long?>()
-        for (entry in entries) {
-            val generation = markerGeneration(entry.name) ?: continue
-            val age = entry.serverAgeMillis
-            markerAges[generation] = if (generation in markerAges) {
-                val known = markerAges[generation]
-                if (known == null || age == null) null else minOf(known, age)
-            } else {
-                age
-            }
-        }
-        val retired = markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
+        val retired = generationsMayGo(entries, currentGeneration, pointerRev) - keep
         fun goes(entry: CloudFileEntry): Boolean {
             val transport = TransportFileName.parse(entry.name)
             return if (transport != null) {
-                generationsMayGo && transport.generation in retired
+                transport.generation in retired
             } else {
                 cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
             }
@@ -148,8 +137,39 @@ object StaleCloudFiles {
         return (doomed.drop(start) + doomed.take(start)).take(limit)
     }
 
+    /**
+     * Whether [deletable] may delete [generation]'s transport files by [entries] (a listing of the whole folder), with
+     * [currentGeneration] named by the pointer whose revision this sync holds, [pointerRev]: the generation has a
+     * retirement marker and is not [currentGeneration], its newest marker and the pointer at [pointerRev] are both
+     * [KS_STALE_GENERATION_GRACE_MS] old by the server's clock, and the listing shows one pointer revision. Judged by
+     * the cloud storage's clock alone, so no device's clock moves it. A generation whose marker is not listed (yet) may
+     * not go.
+     */
+    fun generationMayGo(entries: List<CloudFileEntry>, generation: String, currentGeneration: String, pointerRev: String?): Boolean =
+        generation in generationsMayGo(entries, currentGeneration, pointerRev)
+
+    /** The generations [generationMayGo] holds for, by [entries]. */
+    private fun generationsMayGo(entries: List<CloudFileEntry>, currentGeneration: String, pointerRev: String?): Set<String> {
+        if (hasDuplicatePointer(entries) || !pointerSettled(entries, pointerRev)) return emptySet()
+        // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
+        // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
+        // the generation waits for a listing that shows every age.
+        val markerAges = mutableMapOf<String, Long?>()
+        for (entry in entries) {
+            val generation = markerGeneration(entry.name) ?: continue
+            val age = entry.serverAgeMillis
+            markerAges[generation] = if (generation in markerAges) {
+                val known = markerAges[generation]
+                if (known == null || age == null) null else minOf(known, age)
+            } else {
+                age
+            }
+        }
+        return markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
+    }
+
     /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */
-    private fun hasDuplicatePointer(entries: List<CloudFileEntry>): Boolean =
+    fun hasDuplicatePointer(entries: List<CloudFileEntry>): Boolean =
         entries.filter { it.name == POINTER_NAME }.mapTo(mutableSetOf()) { it.rev }.size > 1
 
     /**

@@ -266,6 +266,12 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - `WindowGeometryTest` (dialog window geometry: owner-centering and the screen-bounds clamp, the auto-fit arithmetic `fitWindowSize`/`sizeMatches`, and `nextDialogFit`'s drift-correction state machine — including the regression case where a size applied behind Compose's back *after* the fit had settled must still be corrected, plus the per-target attempt cap that keeps a window manager that refuses the geometry from spinning the guard forever, and the `presentable` flag that keeps a dialog invisible until its fit has landed — including its release once that cap is spent, so a window manager refusing the geometry can never leave a dialog invisible)
 - the merge/fold algebra (`SyncAlgebraTest`, over `TransportFixtures`' hand-built transport files): `MergeSql` and `ReduceSql` idempotent, commutative over every order of three files, associative over folds of folds, and merging a fold equal to merging its inputs; each field group following its own winner, ties decided by value; the article body group ranked by `body_updated_at` so a newer body wins whatever reads or stars the other side made, and a light row never erasing a body; the star and the deletion as two independent groups — a deletion, a later star and a still later unstar on three devices converging in every merge and fold order, and a star kept beside a newer deletion. `SyncMergerTest` covers the local writes against a merge: same-millisecond stamps, a star made after a merged deletion keeping that deletion and showing the article, an unstar of a deleted row stamping an undelete, a cleanup after a merged undelete winning the deletion group, and `body_updated_at` moving only when a body column changes (never on a read, star or deletion). `FeedIdentityMergeTest` covers a star on one row and a cleanup of the other surviving a feed identity merge (sync and local), and `ArticleVisibilityQueriesTest` that every list, unread count, `aliveFlagsIn` / `idsByFeeds` and mark-all-read query shows a starred deleted article — with a guard that fails on an `articles.sq` filter on `deleted_at IS NULL` alone outside its allow-list (`FtsSearchTest` covers search). `SchemaV3MigrationTest` covers `2.sqm` initializing `body_updated_at` from `updated_at`; `SyncCaptureTriggerTest` that a `body_updated_at` change is recorded as heavy
 - cloud-data corruption/incompatibility recovery (`SyncRepositoryTest.kt`/`SyncMergerTest.kt`: constraint-violating cloud data — a NOT-NULL-violating NULL only the cloud DB's own laxer schema allowed — classified as `CloudDataIncompatibleException` alongside corrupt-file and foreign-schema cases, `SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` guarding the inverse, and `SyncRepositoryTest.aFailureAfterTheMergeCommittedIsNeverBlamedOnTheCloud` guarding that a post-commit `FtsManager.indexMissing()` failure — which shares the same ambiguous SQLite error code as a broken cloud schema — is never misclassified as the cloud's fault; `core/SqliteFileTest.kt` for the downloaded-bytes SQLite-header rejection symmetric with the upload-side check)
+- `GoogleDriveStorage.metadataListed` (`GoogleDriveStorageTest.kt`): read by the id in the rev with no name lookup (the current version returned), `null` for a 404, a trashed file or one renamed, the name lookup for a rev without an id, and any other failure mapped
+- `CloudStorage.reserveCreate` and a create under its reservation (`GoogleDriveReservedCreateTest.kt`, against `DriveEmulator` — a stateful emulation of the Drive API v3 endpoints `GoogleDriveStorage` uses, served through `MockEngine`, whose KDoc cites the Google documentation each endpoint follows): `files.generateIds` called with `count=1`, `space=appDataFolder`, `type=files` and its id returned as the rev `<id>:0`; the create's metadata carrying that `"id"` (and none without a reservation) and the file created under it; `metadataListed` of the reservation `null` (404) before the create and the file after it; a create whose response was lost (the emulator carrying it out, then dropping the connection) found and read through its reservation while `files.list` still misses it; `createReserved` creating the file under the
+reservation with no name lookup first, answering "in use" (Drive's 409) once a create under it landed or its file was
+deleted (the emulator's documented assumption), losing to a lower-id file of the name (its own file deleted, a conflict),
+and failing as a storage error otherwise; the emulator carrying out a delayed create later unless its id is in use by
+then; the emulator refusing `generateIds` outside the app-data space; and Dropbox, OneDrive and Nextcloud reserving nothing, with no request
 - `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the archive name the pre-delta migration uses (the UTC-formatted stamp and the
   archive's id, two archives of one second named apart, an id that is not a lowercase UUID refused), and
   for telling an archive name's form (`cloudBackupForm`: `CURRENT` for the `keryx-archive-<stamp>-<id>` names this
@@ -276,7 +282,7 @@ Project-wide, this is on top of the three Android instrumented suites above:
   retirement marker of either form, the pointer, the stub and an archive of either form; false for a user's
   `ks-notes.txt` or `keryx-notes.txt`, a bare `ks-`, and a marker or transport name whose ids are not UUIDs)
 - the file-streamed cloud transfers (`CloudFileTransferTest.kt`: a response body written to its destination verbatim across several read chunks, a shorter payload replacing rather than appending to an existing destination file, and `FileUploadContent` streaming a file — optionally wrapped in the prefix/suffix that make Drive's `multipart/related` envelope possible — while reporting the right `contentLength`; `ContentDigestTest.kt` for the chunked SHA-256 the upload skip is keyed on, including a change in the final chunk still registering and a missing file yielding no digest rather than a false match; `SqliteFileTest.kt` for the path-based header check deciding from the first 16 bytes of a file far larger than any buffer)
-- the Nextcloud provider (`data/cloud/nextcloud/`): `NextcloudUrlTest` (address normalization, table-driven: scheme added, browser URLs cut back to the base, `http://` and other schemes as HTTPS-required, credentials/query/fragment/bad hosts rejected); `NextcloudServerProbeTest` (`status.php` with `installed: true`, a 3xx not followed and counted as not-Nextcloud, no response as unreachable); `NextcloudStorageTest` (every `CloudStorage` method over `MockEngine`: Basic auth and User-Agent on each request, `If-Match` passed through verbatim, 412/423 as conflicts, `create`'s `MKCOL` → temporary `PUT` → `MOVE Overwrite: F` and the temporary file's removal on a 412 or a failed upload, `rename`'s 412 as a storage error, a missing ETag, 401 as auth, cancellation, non-app-password or non-HTTPS credentials refused without a request, `PROPFIND` parsed whatever the namespace prefix, a member the account cannot read failing the listing only when it is a file Keryx writes — a user's `ks-notes.txt` does not, a real transport file does); `CloudStorageResponseTest` (`headerRevOrConflictOr`); `NextcloudLoginFlowTest` (404 → 200 polling, about one poll per second, the 20-minute timeout in virtual time — its `MockEngine` runs on the test scheduler, so a request in flight cannot let virtual time skip to the timeout — `LoginPageLauncher.close()` on success, failure and cancellation, non-HTTPS endpoint/page/granted server refused, the user id read from OCS and an unfinished app password revoked); `NextcloudServerControllerTest`; and the registration in `CloudSessionTest` (the Static revoke calls `DELETE core/apppassword`, `serverUrlOf`), `CloudSyncControllerTest`/`SetupControllerTest` (the `CloudConnectRequest` reaching the flow, `reconnectServerUrl`), `CloudStorageAvailabilityTest` (Nextcloud last and offered without any key), `TokenBackupExclusionTest`, `CloudProviderRowTest`/`NextcloudServerDialogContentTest`, `StringCatalogParityTest` (`InfoPlist.xcstrings`) and `KeryxSdkTest` (`openLoginPage`/`closeLoginPage`, `newNextcloudServerController`)
+- the Nextcloud provider (`data/cloud/nextcloud/`): `NextcloudUrlTest` (address normalization, table-driven: scheme added, browser URLs cut back to the base, `http://` and other schemes as HTTPS-required, credentials/query/fragment/bad hosts rejected); `NextcloudServerProbeTest` (`status.php` with `installed: true`, a 3xx not followed and counted as not-Nextcloud, no response as unreachable); `NextcloudStorageTest` (every `CloudStorage` method over `MockEngine`: Basic auth and User-Agent on each request, `If-Match` passed through verbatim, 412 as a conflict and 423 (a lock, nothing written) as a storage error at every write step, `create`'s `MKCOL` → temporary `PUT` → `MOVE Overwrite: F` and the temporary file's removal on a 412 or a failed upload, `rename`'s 412 as a storage error, a missing ETag, 401 as auth, cancellation, non-app-password or non-HTTPS credentials refused without a request, `PROPFIND` parsed whatever the namespace prefix, a member the account cannot read failing the listing only when it is a file Keryx writes — a user's `ks-notes.txt` does not, a real transport file does); `CloudStorageResponseTest` (`headerRevOrConflictOr`); `NextcloudLoginFlowTest` (404 → 200 polling, about one poll per second, the 20-minute timeout in virtual time — its `MockEngine` runs on the test scheduler, so a request in flight cannot let virtual time skip to the timeout — `LoginPageLauncher.close()` on success, failure and cancellation, non-HTTPS endpoint/page/granted server refused, the user id read from OCS and an unfinished app password revoked); `NextcloudServerControllerTest`; and the registration in `CloudSessionTest` (the Static revoke calls `DELETE core/apppassword`, `serverUrlOf`), `CloudSyncControllerTest`/`SetupControllerTest` (the `CloudConnectRequest` reaching the flow, `reconnectServerUrl`), `CloudStorageAvailabilityTest` (Nextcloud last and offered without any key), `TokenBackupExclusionTest`, `CloudProviderRowTest`/`NextcloudServerDialogContentTest`, `StringCatalogParityTest` (`InfoPlist.xcstrings`) and `KeryxSdkTest` (`openLoginPage`/`closeLoginPage`, `newNextcloudServerController`)
 - the delta sync (`SyncRepositoryTest.kt`, against `SyncTestSupport.kt`'s `FakeCloudStorage` — a listing that lags,
   repeats names and keeps showing deleted files, a 404 for a missing file, create-only and revision-checked writes —
   and `SyncDevice`, one file database and repository per device; see "Sync Flow" in
@@ -339,40 +345,77 @@ Project-wide, this is on top of the three Android instrumented suites above:
     from `BEFORE_RETIRED_MARKER` and the resetting device not syncing again), with another device keeping the
     generation until exactly 30 days after the reset's pointer write and deleting it then, and when another device
     syncs between the reset's pointer write and its marker (forced inside `BEFORE_RETIRED_MARKER`), with the only
-    listed marker past 30 days in both; a device whose own generation is retired — by a reset's marker, whose
-    name it cannot know — starting a fresh one when the pointer is gone, not pointing at it again (and, as the control,
-    pointing at it without the marker); a marker the reset failed to place (failed
+    listed marker past 30 days in both; a device whose own generation another device's reset retired replacing it —
+    not pointing at it again — when the pointer is gone, marking it as lost, with the other device rejoining and its
+    change made after the reset reaching the first, also with the reset's marker removed too (the pointer
+    and the marker both deleted from outside the app, so nothing in the cloud says the generation is retired); a marker the reset failed to place (failed
     from `BEFORE_RETIRED_MARKER`, a crash there followed by `restart()`, or a local I/O failure writing its temporary
     file — which neither fails the reset nor skips replacing the pre-delta file) kept in `ks_retire_confirmed` and placed
     by the next sync; a reset whose pointer write failed without a conflict dropped without a marker once the pointer
     names another generation; a confirmed retirement surviving a second reset made before any sync, both markers placed
     by the next sync — also when the first reset's write landed but its response was lost (the pointer rewritten from
     `BEFORE_POINTER_REPLACE`, the upload failed), which the second reset, replacing that generation, confirms; a
-    disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking nothing;
+    disconnect dropping `ks_retire_confirmed`, and a malformed one dropped; a reset over an unreadable pointer marking its own generation with its own marker once its write wins — whether or not
+    a pointer is known to have named it (a first device whose pointer creation lost its response,
+    `queueCreateLostResponse`, the pointer's download failing through `queueDownload`) — and that generation's files
+    going 30 days later; the same reset whose base upload then fails without a conflict (`queueCreate` from
+    `BEFORE_SEND_UPLOAD`) marking nothing and recording no lost generation, so the pointer's generation, which another
+    device joined, is not repaired by that device's next sync; a reset over a pointer naming another generation (no
+    fields) receiving from its own generation first — a change of a device there that never syncs again reaching a
+    device joining later — marking it as lost and receiving from it afterwards until its files may go, which they then
+    do; the same reset whose receive from its own generation fails (`queueDownload`, HTTP 503 from `downloadHook`)
+    failing with that error while it stays in its generation, the pointer untouched, nothing marked or recorded as lost
+    and nothing recorded for the trailing receive, the next reset going through with the change received;
+    a reset finding no pointer marking its generation only once the next sync reads the pointer naming the reset's, one
+    whose creation only seemed to win (`queueCreateOf`, both lookups missing the pointer) marking nothing, and one whose
+    generation no pointer ever named marking it as lost; a reset on Google Drive while `files.list` misses the pointer
+    (`GoogleDriveRevisionCheckedWriteSyncTest`, `DriveEmulator`) replacing it in place and marking the replaced generation;
+    a duplicate pointer with a larger id deleted by a sync whose listing shows both, stale deletion going on in the next
+    (the same test, `DriveEmulator.listingDate` giving every listed file an age; `GoogleDriveDeleteDuplicatesTest` for
+    the storage keeping the lowest id);
     a reset losing its pointer write to another device's reset (forced inside it) marking its own generation and
-    joining the winner's, and a first device losing the pointer's creation marking its generation, each going after
+    joining the winner's (receiving from it first, since the winner's `"replaced"` names another generation, so its
+    files go one sync after the grace period), and a first device losing the pointer's creation marking its generation, each going after
     30 days; on both of those paths a failed marker write (injected with `queueCreate`) leaving the generation in
     `ks_retire_lost` until a later sync places it — so does a conflict on the marker's `create` with no marker there,
     on both a reset's and a lost generation's marker, while a conflict over a marker already there counts as placed —, the first device not pointing at its lost generation while it is
     recorded even with the pointer gone — also once its marker is placed but not listed yet (`listingDelay`), and while a
     pointer create would pass (Drive's duplicate pointer, also in `StaleCloudFilesGuardsSyncTest`'s two-pointer case),
-    starting a fresh generation instead, the record kept until the sync after the device left it —; a first device
+    starting a fresh generation instead (its marker tried again under the same name, so no second marker), the record
+    kept until the sync after the device left it, and the fresh generation left as lost in turn for the other device's
+    created pointer —; a first device
     stopped after its base (a crash from `AFTER_SEND_COMMIT`) or in the middle of it (from `AFTER_SEND_UPLOAD`) and
-    finding another device's pointer marking its generation as it joins that one, while one that sent nothing is not
-    marked and a generation a pointer named (replaced by another device's reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
+    finding another device's pointer marking its generation as it joins that one, while one that sent nothing is
+    marked as lost all the same when that pointer was created where none was (a harmless marker of a generation
+    without files), also when it is a reset's whose `"replaced"` names another generation, and a generation a pointer named (replaced by another device's
+    reset) gets no fixed-form marker; a disconnect dropping the record, and a malformed record dropped; a pointer
     naming a retired generation replaced by the next sync (`RetiredGenerationRepairSyncTest`): the reported case — the
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
-    generation whose base only the listing lag hides; two devices repairing at once (one's whole sync forced inside the
+    generation whose base only the listing lag hides; the repair receiving from the retired generation first — a change
+    of a device that never syncs again reaching the new generation, the pointer carrying `"replaced":null`, the repair's
+    own marker placed with no pending record left, and the generation recorded for receiving afterwards; a sound
+    generation marked only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
+    lookups, another device's change forced inside the first leaving's `BEFORE_RETIRED_MARKER`), its change kept by the
+    repair's receive; a repair over unusable data, or whose receive's download fails, replacing the generation all the
+    same with no reset offered, what it did not receive arriving through receiving afterwards; a repair over a delta of
+    a newer transport schema failing the sync with `SchemaVersionException` instead, nothing written and the device
+    still in the generation; a receive stopped before
+    a base download when the network turns metered after the repair's own gate (`FakeCloudStorage.listHook`), with
+    nothing written and the pointer and the device's generation unchanged; two devices repairing at once (one's whole sync forced inside the
     other's `BEFORE_POINTER_REPLACE`) settling on one winner, the loser marking its own generation and keeping no pending
-    record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
+    record (its lost generation stays in `ks_retire_lost` until its next sync, in the winner's generation); two repairs at
+    once on Google Drive whose pointer writes both pass (the later one overwriting the earlier unnoticed,
+    `FakeCloudStorage.skipNextRevisionCheck`; the earlier repair, a join of its generation and a change sent there forced
+    from the same hook), the later pointer naming no replaced generation, so the earlier repair's device
+    receives the change from its generation and marks it before moving, and a device joining later gets the change
+    though its sender never synced again; a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
-    marker placed after the check and before the pointer's creation (forced from `BEFORE_POINTER_CREATE`) repaired in the
-    same sync; a generation known to be retired only from `ks_retire_lost` repaired; a lost
+    generation known to be retired only from `ks_retire_lost` repaired; a lost
     generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
     `ks_retire_lost` while the pointer names it — so repaired rather than rejoined — and forgotten by the sync after; the replaced generation kept until
     exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
-    marker removed); and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
+    marker removed), the sync in which they may go ending the device's receiving from them and the next deleting them; and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
     pending record and repairing again; at most 50 deletions per sync, the next sync going on after the last name tried, so names
     whose delete keeps failing at the start of the order do not keep the rest from being deleted; nothing deleted from a listing that reports no server-side age at all (neither the
     markers' nor the archives'). Guards and costs carried
@@ -382,7 +425,109 @@ Project-wide, this is on top of the three Android instrumented suites above:
     there is nothing to delete, one pointer read more when there is; a device left in a generation since deleted
     rejoining with its unsent change and losing nothing; a device that did not reset deleting too, and two devices
     deleting the same files (one forced inside the other's deletion) both succeeding; a deleted file still listed
-    deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync.
+    deleted again; and a sync cancelled at its second deletion leaving the rest for the next sync. With no pointer, a
+    device that has a generation of its own replacing it rather than pointing at it
+    (`PointerAbsentReplacementSyncTest`): a pointer removed from a sound generation — the generation replaced and marked
+    as lost, the other device rejoining with a change it had not sent, everything converging, quiet afterwards; a change
+    only the left generation holds (its device sending a delta and never syncing again) received before the
+    replacement, so it is in the replacing device and — after the left generation's files are deleted 30 days later —
+    reaches a device joining the new generation; a left generation with every base and a delta before the last one
+    gone still received from past the gap and replaced; a receive from it that fails (a queued download error) failing
+    the sync with nothing written to the cloud, the device still in its generation and nothing recorded, the next sync
+    receiving and replacing; an unusable delta planted in it (not gzip) instead stopping the receive and the generation
+    left all the same — marked, replaced, no cloud-data reset offered and automatic syncs not suspended — with what
+    earlier syncs merged from it kept and what the stopped receive fetched (another device's later change) merged
+    instead by the trailing receive of the same sync, which fetched it before the unusable file,
+    that device leaving for the created pointer the same way and bringing its change along, and a valid delta whose name
+    sorts after the unusable one — never recorded as seen, since the stopped receive did not settle it — received by
+    the leaving device's next trailing receive and reaching every device; the marker write tried before the join failing, and then the replacement's full send failing too (`queueCreate`
+    from `BEFORE_SEND_UPLOAD`). The left generation then stays in `ks_retire_lost`, and the next sync places its marker and
+    creates a new generation. A first device
+    stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
+    marking the interrupted one, which a second device joins; two devices replacing at once (one's whole sync forced
+    inside the other's `BEFORE_POINTER_CREATE`) settling on one winner, both marking the generation they left under the
+    one name, the loser's own new generation marked as lost and no pending record left; an automatic sync on a metered network stopping before the replacement with the cloud and the
+    device's generation untouched, replacing once unrestricted; and a pointer the name lookup misses once (a queued
+    `metadata` answer, Google Drive's lag) read through its known revision (`metadataListed`) — no replacement, the sync
+    receiving as usual — or, rewritten meanwhile by another device's reset, read and joined; and that check failing
+    (`queueMetadataListed`) failing the sync with nothing uploaded and the generation unchanged. A device that has sent
+    nothing into its generation (its full send deferred by the network turning metered during the join's base
+    download) still receiving another device's last change from it before replacing it, marking it and creating a
+    pointer that carries `"created":true`, the change reaching a device joining later. Leaving for a created pointer: a
+    device that missed a reset while offline finds the pointer and the reset's marker removed and replaces its old
+    generation; a device in the reset's generation, into which a third device sent a change and stopped, receives that
+    change before rejoining, marks the reset's generation as lost, and every device — one joining later included —
+    ends with it, also after the reset's generation's files are deleted 30 days later. A reset's pointer, which carries
+    no `"created"`, joined without receiving from the replaced generation and with only the reset's marker. On the
+    created-pointer path, a failed receive (a download error queued from `downloadHook` on the left generation's first
+    file) failing the sync with nothing written and nothing recorded, the next sync receiving and rejoining; an unusable
+    delta in the left generation stopping the receive instead, the device marking it and rejoining with no reset offered,
+    the changes that receive would have merged arriving through the same sync's trailing receive, which fetched them
+    before the unusable file, and a valid delta sorting after the unusable one received by
+    its next sync; an
+    automatic sync on a metered network stopping before the receive with the cloud and the device untouched; and a stop
+    after the left generation is recorded and before the join (a crash from `BEFORE_RETIRED_MARKER`) taken up by the
+    next sync, which receives again and rejoins. A pointer creation whose outcome is unknown (`ks_pointer_pending`,
+    with `FakeCloudStorage.reservesCreates` reserving as Google Drive does): a first device's creation that lands with
+    its response lost (`queueCreateLostResponse`), joined by a second device that sends into it, then missed once by
+    the name lookup — found through the reservation, the first device staying in its generation with no marker and
+    receiving the change, the second going on there; a creation that never reached the cloud (`queueCreateOf`) not
+    found through the reservation (404) and sent again under it (`createReserved`), the pointer created for the device's
+    generation, which it keeps; a creation the server carries out only after that check (`queueCreateDelayed`, landed by
+    `landDelayedCreates`) settled the same way, the late request then creating nothing, a second device joining and
+    nothing replaced later; the late request landing just before the creation is sent again (`createReservedHook`),
+    which then finds the reservation in use and reads the pointer through it; a pointer created and then removed from
+    outside the app, sent again, in use, still absent, and replaced; a failed resend (`queueCreateReserved`) failing
+    the sync with nothing written and the record kept, the next sync settling it; a reset's pending creation sent again
+    without `"created"` and with the same `"replaced"` (recorded in `ks_pointer_pending` with the reservation), another
+    device joining without marking its own generation; a reset by a device never in a generation, with no pointer,
+    recording its `"replaced":null` as `null` and sending it again so; a record that cannot be read (the earlier
+    two-field form, a `created` field other than `0`/`1`, a `replaced` field that is no generation id, no separator)
+    dropped with nothing sent again under it, the sync creating the pointer as a first device; a resend losing to another device's
+    pointer the name lookup missed, the record dropped and the winner joined; checking the reservation failing
+    (`queueMetadataListed`) failing the sync with nothing uploaded; a reset with no pointer whose creation lost its
+    response, joined by another device, keeping its generation the same way; a creation that conflicts (the other
+    device's whole sync forced inside `BEFORE_POINTER_CREATE`) dropping the reservation before the retry; and a failed
+    reservation (`queueReserve`) failing the sync before any pointer creation. The same two cases end to end on Google
+    Drive (`GoogleDrivePointerCreationSyncTest`: two devices through the real `GoogleDriveStorage` against
+    `DriveEmulator`, its `files.list` hiding the pointer once): the lost response found by the reserved id, the device
+    staying in the generation with no marker; a create dropped before Drive saw it sent again under that id and kept; a
+    create Drive carries out only after the lookup by that id (`DriveEmulator.delayCreate`, `landDelayedCreates`) settled
+    by sending it again, the late request getting a 409 and no second pointer appearing; and a pointer created and then
+    deleted, sent again, answered with a 409 and replaced.
+    A delta found gone that leaves a gap the listing hid (`SyncRepositoryTest`: deleted but still listed through
+    `ghostListings`, covered only by a base the device never looked at) has that base fetched in the same receive, the
+    change arriving in one sync. The receive before leaving is exhaustive (`TrailingReceiveSyncTest`): a device that received recently, leaving its
+    generation while a delta that only a base it never looked at covers (named in the base's `ks_covered`) is gone but
+    still listed (`ghostListings`), fetches that base before leaving, records it as seen, and the change reaches a
+    device joining the new generation. A trailing receive that meets an unusable delta (not gzip, its device id sorting
+    last) after two valid ones merges the valid ones and records all three as seen, with no reset offered, the valid
+    changes reaching a device joining later; meeting it first, it records that one alone and leaves the valid delta
+    after it to the next sync. When merging the files fetched before the unusable one fails as unusable too (forced by
+    overwriting the trailing receive's fold file from `downloadHook` while the unusable file downloads, since files
+    that passed validation merge cleanly), every file of that receive is recorded as seen, none merged, and the sync
+    succeeds.
+    A reset's pointer naming the generation it replaced (`ReplacedPointerSyncTest`): a reset whose
+    revision-checked write creates the pointer after it was removed meanwhile (`FakeCloudStorage.revisionCheckedUploadCreatesMissing`,
+    what OneDrive does not document refusing) while another device found none, created a generation and a third device
+    joined it and sent a change — all forced from the resetting device's `BEFORE_POINTER_REPLACE` — the device in that
+    generation receiving the change before leaving it and marking it, a device joining later getting it though its
+    sender never synced again; two resets at once, the later write overwriting the earlier one unnoticed
+    (`FakeCloudStorage.skipNextRevisionCheck`, Google Drive's non-atomic check; the earlier reset, a join and a change
+    forced from the same hook), the devices in the overwritten reset's generation receiving from it and marking it, the
+    change reaching a device joining later, and every device converging; a device in the generation the pointer names
+    as replaced joining without receiving, with only the reset's marker, and so is one reading an earlier build's reset
+    pointer with no `"replaced"`; a reset over an unreadable pointer writing `"replaced":null`, the other device
+    receiving from its own generation and marking it before rejoining; the resetting device itself receiving from its
+    own generation first when no other device there syncs any more — the change of a device that never synced again in
+    the reset's base and reaching a device joining later, the generation recorded for the trailing receive and marked
+    only by the reset's marker, not recorded as lost; and a device that missed two resets receiving from
+    its generation past its missing bases and a deleted delta, marking it once more. A reset that finds no pointer
+    (`PointerAbsentReplacementSyncTest`) creating one that names its own generation in `"replaced"`: a device in a
+    generation the resetting device never saw — created by another device while no pointer was in place, joined by a
+    third that sent a change and stopped syncing — receiving that change before leaving and marking its generation, the
+    change reaching a device joining later; and a device in the reset's own generation leaving it without receiving,
+    with only the reset's marker.
   - Reset (a new generation every device rejoins, the old one left as the archive; losing to another device's reset
     joins that generation; recovering from unusable data resumes automatic sync) and disconnect (recording off, the
     connection's bookkeeping and saved send gone, `ks_search_pending` kept, not undone by a sync in flight — succeeding
@@ -399,7 +544,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
   device, and not archived); the stub replacement losing every revision check (a transient failure after
   `SYNC_MAX_RETRY` attempts, finished by the next sync); a crash at each step — after the merge, around the base's
   upload and commit, after the pointer, before the archive, before and after the stub — converging on the next sync
-  in one generation with a quiet sync after it; the legacy watch absorbing a full database written over the stub
+  with a quiet sync after it, every generation besides the pointer's marked (a crash after the base reached the cloud
+  and before the pointer leaves that generation replaced); a migration stopped after its base commit and before the
+  pointer replacing its generation and still archiving and stubbing the pre-delta file; the legacy watch absorbing a full database written over the stub
   (Google Drive's case), putting the stub back and the rows reaching the other device; a stub with no pointer treated
   as a first device's cloud; a corrupt, wrongly typed or dangling pre-delta file as `CloudDataIncompatibleException` (a
   corrupt one downloaded twice), and one of a newer `user_version` — including 1000 with tables in it — as
@@ -428,7 +575,9 @@ Project-wide, this is on top of the three Android instrumented suites above:
 - the pure rules (`TransportCoverageTest`, commonTest): what a base covers by vector or by name (a clone's duplicate
   not implied), when a covered delta is old enough to collect, domination as a strict order that a vector alone cannot
   satisfy for listed clone copies, the base cache, the pointer's parsing (`SchemaVersionException` for a newer format,
-  `CloudDataIncompatibleException` for anything unusable), the recorded send's encoding, and
+  `CloudDataIncompatibleException` for anything unusable; `"created"` round-tripping, read as true only for the JSON
+  boolean `true` and as false when missing, unknown fields ignored; `"replaced"` round-tripping as a generation id or
+  `null`, left out when absent, and read as unknown for `null`, a number or a malformed id), the recorded send's encoding, and
   `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
   creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.
 - deferred reading-state syncs (`SyncRepositoryTest.kt`): `scheduleDeferredSync` waits the long window while `scheduleSync` uses the short one and returns to it after expiring, a structural change shortening a pending deferred window into one sync, `flushPendingSync` syncing only when changes are pending and waiting out a sync in flight, and waiting (up to its bound) for local writes still queued (`PendingLocalWrites`, counted by `SettingsRepositoryTest` / `SerialWriteQueueTest` through success, failure and a dropped write, and `HomeViewModelTest` for read/star writes), `flushOnLeavingForeground` skipping the app's own launch mark (`ExternalAppLaunchTest`), and the unsynced-changes flag surviving an error result, an exception and a cancellation and being re-armed by a change made mid-sync; `SyncSchedulerTest` for the default `scheduleDeferredSync` delegation; `ArticleRepositoryTest` for read/star writes that change nothing stamping and scheduling nothing; `RefreshCycleRunnerTest` for the startup cycle's post-refresh `scheduleSync`

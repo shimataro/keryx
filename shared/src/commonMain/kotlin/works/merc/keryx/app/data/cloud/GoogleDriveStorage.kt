@@ -11,6 +11,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
@@ -57,7 +58,12 @@ private const val PROVIDER_NAME = "Google Drive"
  *
  * Drive has no native compare-and-set for content updates, so an [upload] with a
  * non-null `expectedRev` re-reads the current `rev` and fails with
- * [SyncConflictException] if it changed since the caller's [download]. An overwrite
+ * [SyncConflictException] if it changed since the caller's [download]. That read is the name
+ * query, which `files.list`'s listing lag can leave without a file written moments ago; when it
+ * finds nothing, the file the expected `rev` names is read by its id instead (`files.get`, which
+ * the lag does not affect), and the write goes to that file only if it still carries the name and
+ * the expected `rev`. A revision-checked upload never creates a file: one that is gone is a
+ * conflict, as it is for every provider. An overwrite
  * landing between that check and the write is not detected; the overwritten device
  * merges its changes into the cloud file again on its next sync, and those that survive the
  * ordinary merge rules return to the cloud. The overwrite itself loses them from the cloud
@@ -128,6 +134,37 @@ class GoogleDriveStorage(
         return if (missing) download("/${entry.name}", destPath) else result
     }
 
+    /**
+     * The current revision of the file [entry] names, read from the file itself by the id its `rev` carries
+     * (`files.get`) rather than through [metadata]'s name lookup, which `files.list`'s listing lag can leave
+     * without the file for a while after a write. `null` when that file is gone (404), trashed, or no longer
+     * carries [entry]'s name. Falls back to [metadata] when the rev holds no id (one this storage did not report).
+     */
+    override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
+        val file = DriveFile.fromRev(entry.rev) ?: return metadata("/${entry.name}")
+        return withToken(retryTransient = true) { token ->
+            getFileById(token, file.id, entry.name).map { found -> found?.let { CloudFileMeta(it.rev) } }
+        }
+    }
+
+    /**
+     * The file [id] read by its id (`files.get`), which — unlike [findFile]'s name query — `files.list`'s listing lag
+     * does not affect. `null` when that file is gone (404), trashed, or no longer carries [name].
+     */
+    private suspend fun getFileById(token: String, id: String, name: String): Result<DriveFile?> {
+        val response = client.get("$apiBase/files/$id") {
+            bearerAuth(token)
+            url { parameters.append("fields", "id,name,version,trashed") }
+        }
+        if (response.status.value == 404) return Result.Ok(null)
+        if (!response.status.isSuccess()) return mapError(response)
+        val obj = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+            ?: return Result.Err(CloudStorageException("Malformed file metadata response"))
+        if (obj["trashed"]?.jsonPrimitive?.content == "true") return Result.Ok(null)
+        if (obj["name"]?.jsonPrimitive?.content != name) return Result.Ok(null)
+        return parseDriveFile(obj)
+    }
+
     /** Requests the contents of the file [id]. */
     private suspend fun getMedia(token: String, id: String): HttpResponse =
         client.get("$apiBase/files/$id") {
@@ -151,6 +188,15 @@ class GoogleDriveStorage(
     ): Result<CloudFileMeta> = withToken { token ->
         val name = cloudFileName(path)
         val existing = findFile(token, name).valueOrElse { return@withToken it }
+            ?: expectedRev?.let { expected ->
+                // The name query can miss a file a recent write created or listed (files.list lags behind writes).
+                // A revision-checked write never creates the file: it reads the file the expected rev names by its
+                // id, and a file gone, trashed or renamed is a conflict, as a missing file is for every provider.
+                val byId = DriveFile.fromRev(expected)?.let { file ->
+                    getFileById(token, file.id, name).valueOrElse { return@withToken it }
+                }
+                byId ?: return@withToken Result.Err(SyncConflictException())
+            }
         if (existing == null) {
             createFile(token, name, sourcePath).map { CloudFileMeta(it.rev) }
         } else {
@@ -166,11 +212,23 @@ class GoogleDriveStorage(
     /**
      * Creates a new file without overwriting an existing file.
      *
+     * With [reserved] (a [reserveCreate] result), the file is created under the id it reserved, so [metadataListed]
+     * of that id answers whether this create reached Drive even if its response was lost.
+     *
      * @param path The sync path identifying the file.
      * @param sourcePath The path to the file to upload.
+     * @param reserved The rev [reserveCreate] returned, whose id the file is created under; `null` lets Drive pick one.
      * @return `Ok` when the file is created successfully, or an error if the file already exists or creation fails.
      */
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> = withToken { token ->
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
+        val reservedId = reserved?.let {
+            DriveFile.fromRev(it)?.id ?: return Result.Err(CloudStorageException("Not a reserved Google Drive file id: $it"))
+        }
+        return createAs(path, sourcePath, reservedId)
+    }
+
+    /** [create], under the file id [reservedId] when given. */
+    private suspend fun createAs(path: String, sourcePath: String, reservedId: String?): Result<CloudFileMeta> = withToken { token ->
         val name = cloudFileName(path)
         // Drive has no atomic create-if-absent, so check first and fail with a conflict when the
         // file already exists rather than overwriting it. Two creates racing past this check each
@@ -180,10 +238,65 @@ class GoogleDriveStorage(
         if (existing != null) {
             Result.Err(SyncConflictException())
         } else {
-            when (val created = createFile(token, name, sourcePath)) {
+            when (val created = createFile(token, name, sourcePath, reservedId)) {
                 is Result.Err -> created
                 is Result.Ok -> resolveCreateRace(token, name, created.value)
             }
+        }
+    }
+
+    /**
+     * Reserves a file id for a later [create] through `files.generateIds` (`count=1`, `space=appDataFolder`,
+     * `type=files`), returned as a rev of that id ([DriveFile.rev], version `0`) — the form [metadataListed] reads, so
+     * a caller holding it can ask the file by its id: 404 (absent) until a create under it lands. A read: it creates
+     * nothing, so it is retried like one.
+     *
+     * @param path Unused: an id generated for the app-data space serves any name.
+     * @return The reservation, or a mapped storage error.
+     */
+    override suspend fun reserveCreate(path: String): Result<String?> = withToken(retryTransient = true) { token ->
+        val response = client.get("$apiBase/files/generateIds") {
+            bearerAuth(token)
+            url {
+                parameters.append("count", "1")
+                parameters.append("space", APP_DATA_FOLDER)
+                parameters.append("type", "files")
+            }
+        }
+        if (!response.status.isSuccess()) return@withToken mapError(response)
+        val id = (json.parseToJsonElement(response.bodyAsText()) as? JsonObject)
+            ?.get("ids")?.let { it as? JsonArray }?.firstOrNull()?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotEmpty() }
+            ?: return@withToken Result.Err(CloudStorageException("Missing ids in files.generateIds response"))
+        Result.Ok(DriveFile(id, RESERVED_VERSION).rev)
+    }
+
+    /**
+     * [CloudStorage.createReserved]: the create sent again under the id [reserved] carries, with no name lookup first, so
+     * Drive itself answers whether the id was used — "Use a pre-generated ID to upload files" in
+     * https://developers.google.com/workspace/drive/api/guides/manage-uploads: uploads with pre-generated ids can be
+     * retried safely after an indeterminate error or timeout, and once the create succeeded a retry gets `409 Conflict`
+     * and no duplicate is created. `files.create` documents no other 409, so a 409 here is
+     * [ReservedCreate.ReservationUsed]. Whether an id whose file was since deleted also gets a 409 is not documented; it
+     * is taken to (see "Google Drive: an upload can overwrite another device's upload unnoticed" in
+     * docs/known-issues.md). A create that went through is reconciled with any file of the same name created meanwhile
+     * ([resolveCreateRace]): losing fails with [SyncConflictException] after a best-effort delete of this one. The
+     * listing that decides may not show this request's file yet, so the file kept may have the lower id; should the
+     * delete fail, [findFile]'s lowest-id rule may later pick this one — a duplicate of the name, handled as any Google
+     * Drive duplicate is ([deleteDuplicates], the sync's duplicate-pointer handling and its self-repair). Taking this
+     * request's own file into the minimum would not help: this device would then delete the file another device, seeing
+     * only its own, believes won.
+     */
+    override suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> {
+        val reservedId = DriveFile.fromRev(reserved)?.id
+            ?: return Result.Err(CloudStorageException("Not a reserved Google Drive file id: $reserved"))
+        return withToken { token ->
+            val name = cloudFileName(path)
+            val response = postCreate(token, name, sourcePath, reservedId)
+            if (response.status == HttpStatusCode.Conflict) return@withToken Result.Ok(ReservedCreate.ReservationUsed)
+            if (!response.status.isSuccess()) return@withToken mapError(response)
+            val created = parseDriveFile(response.bodyAsText()).valueOrElse { return@withToken it }
+            resolveCreateRace(token, name, created).map { ReservedCreate.Created(it) }
         }
     }
 
@@ -218,8 +331,11 @@ class GoogleDriveStorage(
                 // Lost the race — delete the file we just created so it does not linger as an orphan
                 // (the winner may have listed before ours became visible and so never sees it to clean
                 // up). Best-effort: a failed cleanup must not mask the conflict signal, and a
-                // double-delete with the winner is safe (404 == Ok). The sync flow will then download
-                // the winner's file and retry.
+                // double-delete with the winner is safe (404 == Ok). This listing may not show ours yet,
+                // so ours may have the lower id: a failed cleanup then leaves a duplicate findFile's
+                // lowest-id rule may later pick, handled as any duplicate is (deleteDuplicates, the sync's
+                // duplicate-pointer handling and self-repair). The sync flow will then download the
+                // winner's file and retry.
                 deleteById(token, created.id)
                 return Result.Err(SyncConflictException())
             }
@@ -250,6 +366,16 @@ class GoogleDriveStorage(
     override suspend fun delete(path: String): Result<Unit> = withToken { token ->
         val files = listFilesByName(token, cloudFileName(path)).valueOrElse { return@withToken it }
         deleteAll(token, files)
+    }
+
+    /**
+     * Keeps the file [findFile] picks for [path] — the lowest id, which every device reads — and deletes the other files
+     * of that name.
+     */
+    override suspend fun deleteDuplicates(path: String): Result<Unit> = withToken { token ->
+        val files = listFilesByName(token, cloudFileName(path)).valueOrElse { return@withToken it }
+        val keep = files.minByOrNull { it.id } ?: return@withToken Result.Ok(Unit)
+        deleteAll(token, files, keepId = keep.id)
     }
 
     /**
@@ -406,10 +532,23 @@ class GoogleDriveStorage(
     private suspend fun findFile(token: String, name: String): Result<DriveFile?> =
         listFilesByName(token, name).map { files -> files.minByOrNull { it.id } }
 
-    /** Creates the file in appDataFolder via a multipart/related upload (metadata + media). Returns the created file's id and version. */
-    private suspend fun createFile(token: String, name: String, sourcePath: String): Result<DriveFile> {
+    /**
+     * Creates the file in appDataFolder via a multipart/related upload (metadata + media), under the pre-generated id
+     * [reservedId] when given. Returns the created file's id and version.
+     */
+    private suspend fun createFile(token: String, name: String, sourcePath: String, reservedId: String? = null): Result<DriveFile> {
+        val response = postCreate(token, name, sourcePath, reservedId)
+        if (!response.status.isSuccess()) {
+            return mapError(response)
+        }
+        return parseDriveFile(response.bodyAsText())
+    }
+
+    /** [createFile]'s request — the multipart `files.create` — answered as it came. */
+    private suspend fun postCreate(token: String, name: String, sourcePath: String, reservedId: String?): HttpResponse {
         val boundary = "keryx-${Random.nextLong().toULong()}"
         val metadata = buildJsonObject {
+            reservedId?.let { put("id", it) }
             put("name", name)
             putJsonArray("parents") { add(APP_DATA_FOLDER) }
         }.toString()
@@ -422,7 +561,7 @@ class GoogleDriveStorage(
         }.encodeToByteArray()
         val closing = "\r\n--$boundary--\r\n".encodeToByteArray()
 
-        val response = client.post("$uploadBase/files") {
+        return client.post("$uploadBase/files") {
             bearerAuth(token)
             url {
                 parameters.append("uploadType", "multipart")
@@ -439,10 +578,6 @@ class GoogleDriveStorage(
                 )
             )
         }
-        if (!response.status.isSuccess()) {
-            return mapError(response)
-        }
-        return parseDriveFile(response.bodyAsText())
     }
 
     /** Overwrites the file's content with a simple media upload. Returns the resulting rev. */
@@ -543,6 +678,9 @@ class GoogleDriveStorage(
 
     private companion object {
         const val APP_DATA_FOLDER = "appDataFolder"
+
+        /** The version [reserveCreate]'s rev carries: no file exists under the id yet, so it has none of its own. */
+        const val RESERVED_VERSION = "0"
 
         /** The `error.errors[].reason` values Drive answers a rate limit with (on a 403 or a 429). */
         val RATE_LIMIT_REASONS = setOf("userRateLimitExceeded", "rateLimitExceeded")

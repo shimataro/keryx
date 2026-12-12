@@ -76,6 +76,24 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   `lastSyncedAt()`). It runs inside the deferral lock while a deferral is recorded, and only decides whether
   `NotificationText.SyncDeferredLong` is posted. A failure is logged and skips the warning, and the next deferral
   checks again; propagating it would break recording the deferral and starting the waiter that resumes the sync.
+- The trailing receive's local work (`DeltaSync.receiveTrailingFrom`'s fetch and fold, through `trailingLocalStep`): a
+  local failure while downloading, validating or folding a file of a generation this device left — not a DB access, but
+  the same choice — is logged and taken as a transient failure, merging and recording nothing from there on, and the next
+  sync tries again. A failure partway through merging the files one by one (`mergeTrailingFetched`, after the merge of
+  the whole fold found the data unusable) leaves the files already merged alone, and their record, committed. The
+  generation is no longer current, and throwing would stop the current generation's send in every sync for as long as
+  the local fault lasts. Removing its temporary files at the end (the downloads it unpacked and its fold file) is best
+  effort too: a file that cannot be removed is logged and left, and neither undoes what the receive merged and recorded
+  nor fails the sync — the next fold file's creation deletes what is at its path first, and the next unpack to a download
+  path overwrites the file. A `-journal` left beside it is not overwritten, but never reaches the new file: a download
+  is first opened read-only, which SQLite refuses rather than rolling the journal back, so that file fails transiently
+  and the failure tries to delete it and its journal (`deleteDb` deletes the file, then the journal, and throws on the
+  first it cannot remove); should that deletion fail as well, the next attempt at the same file fails transiently the
+  same way and tries again — the journal still never reaches the new file. Its record reads and writes are not covered: they propagate as before and fail the sync. Its
+  merge does not go through `trailingLocalStep` either: a failure comes back as the merge's `Result` (`mergeAndRefresh`),
+  which the trailing receive settles without failing the sync — unusable data records only a file shown unusable on its
+  own as seen, unmerged (a fold of several files is merged again one file at a time), and anything else is logged as a
+  transient failure for the next sync to try again.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported
@@ -154,7 +172,8 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
 
 - **DataSource layer**: Converts Ktor / SQLite exceptions into `KeryxException` subclasses. Never leaks raw exceptions upward.
   - `FeedFetcher`: Distinguishes 304 / 301·308 (permanent redirect, URL update) / 302·303·307 (temporary) / 410 / 404 / 4xx / timeout (retried a fixed number of times). If the response is an HTML page, `FeedDiscovery` looks for candidates and returns `FeedDiscoveryException`. Maximum 5 redirect loop guard.
-  - `DropboxStorage`: 401/403 → `CloudAuthException`, 409 (upload) → `SyncConflictException`, 409 `path/not_found` (get_metadata) → does not exist.
+  - `DropboxStorage`: 401/403 → `CloudAuthException`, 409 `path/conflict` (upload) → `SyncConflictException`, 409 `path/not_found` (get_metadata) → does not exist. Dropbox answers every upload error with 409, so only the `path/conflict` tag (a file is at the path, or a revision-checked `strict_conflict` write finds another revision or none) is a conflict; `path/insufficient_space` is `CloudStorageFullException` (below), and every other 409 (`path/too_many_write_operations`, `path/disallowed_name`, `payload_too_large`, …) wrote nothing and is a plain `CloudStorageException`.
+  - `NextcloudStorage`: 412 (a stale `If-Match`, or a `MOVE` onto an occupied destination with `Overwrite: F`) → `SyncConflictException`. A 423 (Locked: another write holds a lock on the file or `/Keryx`) wrote nothing and is a plain `CloudStorageException`, so the sync fails and the next one tries again; as a write, it is not retried within the operation.
   - **Rate limits, every provider** (`data/cloud/CloudStorage.kt`): a 429, or a 503 that names a `Retry-After`
     (how OneDrive and Nextcloud throttle), and Google Drive's 403 whose `error.errors[].reason` is
     `userRateLimitExceeded` / `rateLimitExceeded` — which would otherwise read as an authentication failure and tell
@@ -168,7 +187,7 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     next step.
   - **Transient read failures, every provider**: a dropped connection or timeout (an `IOException` — Ktor's and the
     Apple engine's request errors alike), a 408, 500, 502, 504, or a 503 without `Retry-After`. `withCloudCredential`
-    runs a **read** (`download`, `downloadListed`, `metadata`, `list`, `authenticate`) again after 1 s, then 2 s (plus up to
+    runs a **read** (`download`, `downloadListed`, `metadata`, `metadataListed`, `list`, `authenticate`, and Google Drive's `reserveCreate`, which creates nothing) again after 1 s, then 2 s (plus up to
     0.5 s of jitter), at most `CLOUD_TRANSIENT_MAX_RETRIES` (2) times, and only while the time spent on its failed
     attempts and the waits after them stays within `CLOUD_TRANSIENT_RETRY_BUDGET_MS` (10 s, the connect timeout).
     Retrying pays off only for a failure that comes quickly, so an attempt that ran into the 10 s connect or 60 s request
@@ -182,10 +201,10 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
   - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
     message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
     as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
-    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, but a full account must
-    never become a `SyncConflictException`: a send takes a conflict on `create` to mean the same file is already
-    there, and would commit — and drop from the outbox — changes that never reached the cloud. It is not retried
-    within the operation, since waiting frees no space.
+    (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, told apart by its error
+    tag (`path/conflict`): a full account must never become a `SyncConflictException`, which would tell a pointer
+    write it lost to another device and make a send look its file up for nothing. It is not retried within the
+    operation, since waiting frees no space.
   - `DatabaseMerger.merge` classifies a merge failure from SQLite's **error code** (`SQLiteException.resultCode`,
     not message text). It becomes `CloudDataIncompatibleException` only once the cloud is confirmed as the cause — a
     corrupt downloaded file, a constraint violation from the cloud rows (the local DB ruled out) or from migrating the

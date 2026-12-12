@@ -16,14 +16,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CLOUD_DB_PATH
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
 import kotlinx.io.IOException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 
@@ -113,11 +120,65 @@ class DropboxStorageTest {
     }
 
     @Test
-    fun uploadConflictMapsToSyncConflict() = runTest {
-        val s = storage { respondError(HttpStatusCode.Conflict) }
+    fun aRevisionCheckedUploadThatLosesItsGuardIsAConflict() = runTest {
+        // strict_conflict: another revision is there, or none at all — both are WriteError.conflict.
+        val s = storage {
+            respond(
+                """{"error_summary":"path/conflict/file/..","error":{".tag":"path","reason":{".tag":"conflict","conflict":{".tag":"file"}}}}""",
+                HttpStatusCode.Conflict,
+            )
+        }
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "r1")
         assertIs<Result.Err>(r)
         assertIs<SyncConflictException>(r.exception)
+    }
+
+    @Test
+    fun aConflictKnownOnlyFromTheErrorSummaryIsStillAConflict() = runTest {
+        val s = storage { respond("""{"error_summary":"path/conflict/file/.."}""", HttpStatusCode.Conflict) }
+        val r = s.create("/ks-file.db.gz", uploadSourceOf(byteArrayOf(1)))
+        assertIs<Result.Err>(r)
+        assertIs<SyncConflictException>(r.exception)
+    }
+
+    /**
+     * Upload errors that wrote nothing answer the same 409 as a lost write guard. Taken as a conflict, a send's
+     * `create` would count a file as there that never reached the cloud; they are plain storage errors.
+     */
+    @Test
+    fun anUploadErrorOtherThanAConflictIsAStorageErrorNotAConflict() = runTest {
+        val bodies = listOf(
+            """{"error_summary":"path/too_many_write_operations/..","error":{".tag":"path","reason":{".tag":"too_many_write_operations"}}}""",
+            """{"error_summary":"path/disallowed_name/..","error":{".tag":"path","reason":{".tag":"disallowed_name"}}}""",
+            """{"error_summary":"path/no_write_permission/..","error":{".tag":"path","reason":{".tag":"no_write_permission"}}}""",
+            """{"error_summary":"payload_too_large/..","error":{".tag":"payload_too_large"}}""",
+            "",
+        )
+        for (body in bodies) {
+            val s = storage { respond(body, HttpStatusCode.Conflict) }
+            val results = listOf(
+                s.create("/ks-file.db.gz", uploadSourceOf(byteArrayOf(1))),
+                s.upload(SYNC_POINTER_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "r1"),
+            )
+            for (r in results) {
+                assertIs<Result.Err>(r, body)
+                assertIs<CloudStorageException>(r.exception, body)
+                assertFalse(r.exception is CloudStorageFullException, body)
+            }
+        }
+    }
+
+    @Test
+    fun aRevisionCheckedUploadIntoAFullAccountIsAFullStorage() = runTest {
+        val s = storage {
+            respond(
+                """{"error_summary":"path/insufficient_space/..","error":{".tag":"path","reason":{".tag":"insufficient_space"}}}""",
+                HttpStatusCode.Conflict,
+            )
+        }
+        val r = s.upload(SYNC_POINTER_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "r1")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageFullException>(r.exception)
     }
 
     @Test
@@ -126,6 +187,43 @@ class DropboxStorageTest {
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)))
         assertIs<Result.Ok<CloudFileMeta>>(r)
         assertEquals("r9", r.value.rev)
+    }
+
+    /** Runs [write] against a storage that answers success, and returns the `Dropbox-API-Arg` JSON it sent. */
+    private suspend fun uploadArgOf(write: suspend DropboxStorage.() -> Result<CloudFileMeta>): JsonObject {
+        var arg: String? = null
+        val s = storage { request ->
+            arg = request.headers["Dropbox-API-Arg"]
+            respond("""{"rev":"r9"}""", HttpStatusCode.OK)
+        }
+        assertIs<Result.Ok<CloudFileMeta>>(s.write())
+        return Json.parseToJsonElement(checkNotNull(arg)).jsonObject
+    }
+
+    @Test
+    fun aRevisionCheckedUploadIsAStrictConflictSoAMissingFileIsNotCreated() = runTest {
+        val arg = uploadArgOf { upload(SYNC_POINTER_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "r1") }
+        assertEquals("update", arg["mode"]?.jsonObject?.get(".tag")?.jsonPrimitive?.content)
+        assertEquals("r1", arg["mode"]?.jsonObject?.get("update")?.jsonPrimitive?.content)
+        assertEquals(
+            true,
+            arg["strict_conflict"]?.jsonPrimitive?.booleanOrNull,
+            "without strict_conflict Dropbox writes an update to a path that no longer refers to anything",
+        )
+    }
+
+    @Test
+    fun anOverwriteUploadIsNotAStrictConflict() = runTest {
+        val arg = uploadArgOf { upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1))) }
+        assertEquals("overwrite", arg["mode"]?.jsonObject?.get(".tag")?.jsonPrimitive?.content)
+        assertNull(arg["strict_conflict"])
+    }
+
+    @Test
+    fun aCreateIsNotAStrictConflict() = runTest {
+        val arg = uploadArgOf { create("/ks-file.db.gz", uploadSourceOf(byteArrayOf(1))) }
+        assertEquals("add", arg["mode"]?.jsonObject?.get(".tag")?.jsonPrimitive?.content)
+        assertNull(arg["strict_conflict"])
     }
 
     @Test

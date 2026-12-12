@@ -9,8 +9,11 @@ import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudBackupForm
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_MAX_RETRY
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LEGACY_STUB_REV
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.cloudBackupForm
@@ -152,7 +155,7 @@ class LegacyMigrationTest {
         val b = device("b", cloud)
         b.syncOk()
         assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"))
-        assertEquals(generationOf(cloud), b.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION))
+        assertEquals(generationOf(cloud), b.state(SYNC_STATE_KS_GENERATION))
         assertMigrated(cloud, original, a, b)
         assertEquals(1, PreDeltaFiles.backups(cloud).size, "only the migrating device archives")
     }
@@ -202,8 +205,8 @@ class LegacyMigrationTest {
         a.repo.testHook = null
 
         val generation = generationOf(cloud)
-        assertEquals(generation, b.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION))
-        assertEquals(generation, a.state(works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION), "a rejoined b's generation")
+        assertEquals(generation, b.state(SYNC_STATE_KS_GENERATION))
+        assertEquals(generation, a.state(SYNC_STATE_KS_GENERATION), "a rejoined b's generation")
         assertMigrated(cloud, original, a, b)
         assertEquals(1, PreDeltaFiles.backups(cloud).size)
         b.syncOk()
@@ -290,7 +293,7 @@ class LegacyMigrationTest {
         a.repo.testHook = null
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         // The next sync finishes the job.
         a.syncOk()
@@ -307,7 +310,7 @@ class LegacyMigrationTest {
         val result = a.repo.sync()
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertContentEquals(original, cloud.bytesOf(CLOUD_DB_GZ_PATH), "the pre-delta file is left as it was")
         assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertNotNull(a.repo.lastSyncError.value, "the failure is reported like any other sync failure")
@@ -355,8 +358,49 @@ class LegacyMigrationTest {
             val b = device("b-$point", cloud)
             b.syncOk()
             assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"), "$point: a second device sees everything")
-            assertEquals(1, cloud.transportNames().map { it.generation }.distinct().size, "$point: one generation")
+            // A first device stopped after sending into its generation and before creating the pointer replaces that
+            // generation in its next sync (it never points at a generation that already has files): the one it left
+            // carries a marker, so it goes after the grace period.
+            val current = generationOf(cloud)
+            val marked = cloud.names().mapNotNull(StaleCloudFiles::markerGeneration).toSet()
+            val left = cloud.transportNames().map { it.generation }.toSet() - current
+            assertTrue(marked.containsAll(left), "$point: every generation besides the current one is retired: $left, $marked")
         }
+    }
+
+    /**
+     * A first device migrating the pre-delta file stops after its base reached the cloud and before it created the
+     * pointer. Its next sync replaces that generation by a new one (it never points at a generation that already has
+     * files with no pointer in place) — and the migration's archive and stub still follow, as for a first device.
+     */
+    @Test
+    fun aMigrationStoppedBeforeThePointerReplacesItsGenerationAndStillArchivesTheFile() = slowTest {
+        val (cloud, original) = legacyCloud()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        var crashed = false
+        a.repo.testHook = { p, _ ->
+            if (p == SyncHookPoint.AFTER_SEND_COMMIT && !crashed) {
+                crashed = true
+                throw SimulatedCrash()
+            }
+        }
+        assertFailsWith<SimulatedCrash> { a.repo.sync() }
+        val own = checkNotNull(a.state(SYNC_STATE_KS_GENERATION))
+        assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "stopped before the pointer")
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "and before the stub")
+        a.restart()
+
+        a.syncOk()
+
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != own, "a new generation")
+        assertTrue(StaleCloudFiles.markerName(own) in cloud.names(), "the interrupted one is marked: ${cloud.names()}")
+        assertTrue(a.db.hasFeed("lf1") && a.db.hasFeed("fa"))
+        assertMigrated(cloud, original, a)
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"), "a second device sees everything")
     }
 
     // ---- The legacy watch ----
@@ -394,6 +438,49 @@ class LegacyMigrationTest {
         assertNotNull(cloud.bytesOf(SYNC_POINTER_PATH))
         assertTrue(PreDeltaFiles.backups(cloud).isEmpty())
         assertEquals("stub-1", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev)
+    }
+
+    /**
+     * A joined device's legacy watch downloads a stub of a revision it has not recorded, and reading it to tell whether
+     * it is the stub fails locally — the unpacked file removed right before the check ([SyncHookPoint.BEFORE_STUB_CHECK]).
+     * The sync fails transiently rather than taking the stub for a full database, whose `user_version` would read as too
+     * new; nothing is recorded or written. The next sync recognizes the stub and records its revision.
+     */
+    @Test
+    fun theLegacyWatchFailsTransientlyWhenReadingTheDownloadedStubFailsLocally() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        val recorded = checkNotNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        val stub = PreDeltaFiles.stub()
+        cloud.put(CLOUD_DB_GZ_PATH, stub, rev = "stub-2")
+        val writesBefore = cloud.written.count { it == CLOUD_DB_GZ_NAME }
+        var removed = 0
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_STUB_CHECK && name == CLOUD_DB_GZ_PATH) {
+                a.tempDir.listFiles { f -> f.name.startsWith("ks-legacy-") && f.name.endsWith(".db") }.orEmpty().forEach {
+                    if (it.delete()) removed++
+                }
+            }
+        }
+
+        val result = a.repo.sync()
+        a.repo.testHook = null
+
+        assertTrue(removed > 0, "the unpacked file was removed")
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudStorageException>(result.exception, "not SchemaVersionException: ${result.exception}")
+        assertEquals(recorded, a.state(SYNC_STATE_KS_LEGACY_STUB_REV), "the downloaded revision is not recorded")
+        assertEquals("stub-2", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "keryx.db.gz is not replaced")
+        assertContentEquals(stub, cloud.bytesOf(CLOUD_DB_GZ_PATH))
+        assertEquals(writesBefore, cloud.written.count { it == CLOUD_DB_GZ_NAME }, "keryx.db.gz is not written")
+        assertEquals(1, PreDeltaFiles.backups(cloud).size, "nothing more is archived")
+
+        a.syncOk()
+
+        assertEquals("stub-2", a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals("stub-2", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev)
+        assertEquals(1, PreDeltaFiles.backups(cloud).size)
     }
 
     // ---- Unusable pre-delta files ----
@@ -531,6 +618,46 @@ class LegacyMigrationTest {
         assertEquals(1, PreDeltaFiles.backups(cloud).size, "nothing more is archived")
     }
 
+    /**
+     * A device that has never seen the stub resets, and reading the stub it downloaded fails locally — the unpacked file
+     * removed right after the unpack ([SyncHookPoint.AFTER_UNPACK]) — so it cannot tell whether it is the stub: the reset
+     * fails transiently, archiving and replacing nothing, rather than taking the stub for a file to archive. The next
+     * reset records the stub and leaves it in place.
+     */
+    @Test
+    fun aResetThatCannotReadTheDownloadedStubFailsTransientlyWithoutReplacingIt() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        val stubRev = cloud.files.getValue(CLOUD_DB_GZ_NAME).rev
+        now += 60_000
+        val b = device("b", cloud)
+        var removed = 0
+        b.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.AFTER_UNPACK && name == CLOUD_DB_GZ_PATH) {
+                b.tempDir.listFiles { f -> f.name.startsWith("ks-legacy-") && f.name.endsWith(".db") }.orEmpty().forEach {
+                    if (it.delete()) removed++
+                }
+            }
+        }
+
+        val result = b.repo.resetCloudData()
+        b.repo.testHook = null
+
+        assertTrue(removed > 0, "the unpacked file was removed")
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudStorageException>(result.exception)
+        assertEquals(stubRev, cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the stub is not replaced")
+        assertEquals(1, PreDeltaFiles.backups(cloud).size, "nothing more is archived")
+        assertNull(b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+
+        b.resetOk()
+
+        assertEquals(stubRev, cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the stub is left in place")
+        assertEquals(stubRev, b.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertEquals(1, PreDeltaFiles.backups(cloud).size)
+    }
+
     @Test
     fun aResetWithNoPreDeltaFileWritesNone() = slowTest {
         val cloud = FakeCloudStorage()
@@ -608,8 +735,8 @@ class LegacyMigrationTest {
         a.repo.testHook = null
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
-        assertEquals(works.merc.keryx.app.core.SYNC_MAX_RETRY, round)
+        assertIs<CloudStorageException>(result.exception)
+        assertEquals(SYNC_MAX_RETRY, round)
         assertContentEquals(byteArrayOf(9, (round - 1).toByte()), cloud.bytesOf(CLOUD_DB_GZ_PATH), "the last write is not replaced")
         assertEquals(stubRevBefore, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         val last = cloud.bytesOf(CLOUD_DB_GZ_PATH)!!
@@ -626,13 +753,13 @@ class LegacyMigrationTest {
         val corrupt = byteArrayOf(1, 2, 3)
         val (cloud, a, _) = migratedThenOverwritten(corrupt)
         cloud.downloadHook = { name ->
-            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(works.merc.keryx.app.core.CloudStorageException("HTTP 503")))
+            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
         }
 
         val result = a.repo.resetCloudData()
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertContentEquals(corrupt, cloud.bytesOf(CLOUD_DB_GZ_PATH), "never replaced unarchived")
         assertEquals(1, PreDeltaFiles.backups(cloud).size)
         cloud.downloadHook = null
@@ -651,7 +778,7 @@ class LegacyMigrationTest {
         val result = a.repo.resetCloudData()
 
         assertIs<Result.Err>(result)
-        assertIs<works.merc.keryx.app.core.CloudStorageException>(result.exception)
+        assertIs<CloudStorageException>(result.exception)
         assertContentEquals(corrupt, cloud.bytesOf(CLOUD_DB_GZ_PATH), "the pre-delta file is left as it was")
         assertNotNull(a.repo.lastSyncError.value, "the failure is reported like any other reset failure")
         assertFalse(a.stubGz.exists(), "the failed attempt cleaned up after itself")

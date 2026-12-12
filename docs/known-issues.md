@@ -31,7 +31,7 @@ Status says what it can lose instead.
 | `Not fixable (external)` | Caused by an OS, framework or external API: the real fix is upstream, and nothing on this side is planned to close it — a way around the component, where one exists, has been judged not worth its cost |
 | `Re-check on each update` | Its workaround or mitigation is still needed only as long as the OS or library defect is there; re-check on each update |
 | `Expires over time` | Goes away by itself — once older builds stop syncing, or when a planned release removes the mechanism |
-| `Accepted as spec` | Can be treated as specified behavior |
+| `Accepted as spec` | Can be treated as specified behavior. Never on an entry that can lose data: where keeping data costs something else, keeping it wins ("When guarantees and costs pull apart, no data lost comes first" in [sync-architecture.md](sync-architecture.md)) |
 | `Non-shipping build only` | Affects only a build that is not released, or CI; no user sees it |
 
 ## macOS: clicking a notification banner does not restore a tray-hidden window
@@ -631,11 +631,13 @@ the later write then replaces the earlier one without either device seeing a con
 
 ### Diagnosis
 
-Every other provider makes the revision check part of the write itself (Dropbox's `rev`, the `If-Match`
-of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
+Every other provider makes the revision check part of the write itself (Dropbox's `rev`, sent with
+`strict_conflict` so that a file deleted since is not written either; the `If-Match` of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
 precondition: neither `files.update` nor its media upload documents an ETag / `If-Match` check or a
 `412` response in the Drive API v3 reference. `GoogleDriveStorage.upload` therefore reads the current
-`version` and compares it before writing, which leaves a window between the read and the write. To
+`version` and compares it before writing, which leaves a window between the read and the write. When its
+name query finds no file — `files.list` can lag behind a write — it reads the file the expected revision names
+by its id instead, and never creates one, so the lag cannot turn a revision-checked write into a second file. To
 re-check whether this still holds, look in the official `files.update` reference (and its media upload)
 for an ETag / `If-Match` precondition or a documented `412`.
 
@@ -647,22 +649,71 @@ the content, so two files with one name are the same file.
 
 - **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
   losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
-  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+  with its full state, so nothing is lost. Another device may already have joined the losing reset's generation and
+  sent into it: the winning pointer names in `"replaced"` the generation its writer replaced, not the overwritten one,
+  so every device in the overwritten reset's generation receives from it before leaving and marks it ("Cloud File
+  Structure" in [sync-architecture.md](sync-architecture.md)), and a change sent there reaches the winning generation
+  even when the device that sent it never syncs again. Two first devices creating the pointer at once resolve the same way.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
     It keeps the lost generation recorded (`ks_retire_lost`) until it has left it and the pointer it read does not name
     it, so that pointer names a fresh generation, never the retired one, whether or not the marker is listed yet. No
-    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file, so the
-    retired generation's files stay while a listing shows both pointers; a listing that shows only one lets the usual 30-day rule apply, which is
-    harmless here, since neither pointer names the retired generation. A device reading either pointer syncs into a
+    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file and ends no
+    receiving from a left generation, so the retired generation's files stay while a listing shows both pointers; a
+    listing that shows only one lets the usual 30-day rule apply, which is harmless here, since neither pointer names the
+    retired generation. A duplicate left in place would hold those up for good, so a sync whose listing shows two
+    pointers deletes, at its end and best-effort, every pointer file but the one with the lowest id — the one every
+    device's lookup by name reads ("What" under "Stale Generations and Archives" in
+    [sync-architecture.md](sync-architecture.md)); one the name lookup does not show yet is left alone, and the next sync
+    that lists one pointer deletes as usual. Nothing rests on that deletion: it only lets the deletion of stale files and
+    the end of receiving from a left generation go on. A device reading either pointer syncs into a
     generation that is not retired. Should a pointer still name a retired generation (an earlier build), a device of
     this build that lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").
+  - A pointer creation is made under a reserved file id (`ks_pointer_pending`, step 1 of "Sync Flow" in
+    [sync-architecture.md](sync-architecture.md)), so one that landed with its response lost is still found by that id
+    while the listing misses it. Two creations at nearly the same time defeat that: the race resolution keeps the file
+    with the lower id and deletes the other, so a device whose create's outcome it never learned (the response lost, or
+    the check after the create failing) and whose file was the one deleted finds a 404 by its id, gets "in use" when it
+    sends the creation again under that id, finds a 404 again and, while the listing still misses the winner's pointer,
+    takes the pointer as absent — as it did before the reservation, and the case above follows. The reservation does
+    not make this worse. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
+    pending: the device reads and joins that pointer, and the join drops the record without sending the creation again.
+    Should the original request still land after that, it makes a second pointer naming the generation the device left
+    — which no pointer was known to name, so it marked it when leaving (step 1 of "Sync Flow") — and this is the case
+    above: a device reading that pointer replaces the generation ("Self-repair"). A reserved creation that loses the race
+    deletes its own file only best-effort: should that delete fail too, a duplicate pointer with the larger id remains.
+    It names the generation this device goes on to leave (marking it as it leaves), so it is the same duplicate pointer
+    "Self-repair" handles.
+  - A creation whose reserved id does not find it (404) is settled by sending it again under the same id, which Drive
+    documents as safe and answers with `409 Conflict` once a create under the id has succeeded ("Use a pre-generated ID
+    to upload files" in the Drive API's upload guide). The documentation does not say what a create under the id of a
+    file that has since been deleted gets; Keryx takes it to be the same 409 (the file is then really absent, and the
+    device replaces its generation). Were Drive to create the file again instead, a pointer created by this device and
+    then removed from outside the app would be re-created for its generation rather than that generation replaced ("Never
+    pointed at again" in [sync-architecture.md](sync-architecture.md)) — the earlier builds' behavior, repaired as
+    above if that generation is retired; were it to answer another error, the device's syncs would fail until it
+    disconnects and connects again. A real fix needs Drive to document the answer.
+  - A reset looks the pointer up as a sync does — by name, then through the revision this device knows — so the
+    listing's lag alone does not make it create a second pointer. Should both lookups miss it, though (the device knows
+    no revision of the pointer in place: another device's reset replaced it, which this device has not seen yet), the
+    reset creates a second pointer next to it, and only that pointer is retired by nothing: the reset marks no
+    generation that pointer names, since it never learned it. This device's own generation is recorded to be marked
+    only once a later sync reads the pointer naming the reset's generation, so a creation that only seemed to win marks
+    nothing wrongly. The generation the hidden pointer names then stays in the cloud unmarked, and its files are never
+    deleted. Its data is not at stake: the created pointer names as replaced only the reset's own generation (or none,
+    `"replaced":null`), so a device in the hidden pointer's generation that reads it receives from its own generation
+    before leaving it, and one that reads the hidden pointer stays where it is. Storage, not data, is what this costs,
+    and only on Drive. A real fix needs the lookup by name to be
+    consistent, or a create-if-absent on Drive.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
   replacement land in the same window, that one write of the older build is lost. This lasts only as long as
   builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
+  This case is an exception to sync resting only on what every cloud storage offers ("Only what every cloud storage
+  offers" under "Design Philosophy" in [sync-architecture.md](sync-architecture.md)): keeping that write needs the
+  compare-and-set Drive lacks.
 
 ### Ruled out
 
@@ -676,6 +727,40 @@ the content, so two files with one name are the same file.
 
 A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent).
 With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
+
+## OneDrive: a revision-checked upload to a removed file is undocumented
+
+**Triage**: `Not fixable (external)`
+
+**Status**: not fixed — external (Microsoft Graph) documentation gap. Under RFC 9110 OneDrive does not create the
+file. A 412 is taken as a conflict; a 404 or another error fails that sync for now, and the next sync reads the
+pointer again and finds it gone. Either way nothing is lost. Should Microsoft create the file against the RFC, nothing
+is lost either: the pointer written names in `"replaced"` the generation its writer replaced, so a device that started a
+generation of its own meanwhile receives from it before leaving it ("Cloud File Structure" and "Never pointed at again"
+in [sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is
+the stub. The entry stays because the behavior is still undocumented.
+
+### Symptom
+
+None observed. A revision-checked write — the sync pointer on a reset or self-repair, the pre-delta `keryx.db.gz`
+stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
+documentation does not pin down.
+
+### Diagnosis
+
+`CloudStorage.upload` promises that a revision-checked write never creates the file. `OneDriveStorage.upload` sends
+the expected `eTag` as `If-Match` on `PUT …:/content` and takes a 412 as a conflict. Graph's `driveitem-put-content`
+reference does not mention `If-Match`; its error table has only "412: A precondition provided in the request (such
+as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
+request whose `If-Match` is false, as it is for a missing resource, so the file should not be created; whether the
+answer is 412 or 404 is not determined. The other providers keep the promise in a documented or verifiable way:
+Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nextcloud by answering 412 (sabre/dav's
+`Server::checkPreconditions`), and Google Drive by reading the file by id before updating it, never creating one.
+
+### What a real fix would need
+
+Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
+documentation of conditional requests for `If-Match` and how a missing item is answered.
 
 ## Delta sync measures a delta's age by the clock of the device that wrote it
 
@@ -1619,60 +1704,124 @@ iOS version, remove the workaround and delete this entry.
 
 ## Cloud sync: a retired generation can be made current again
 
-**Triage**: `Must fix before release`, `Fixable with a redesign`, `Expires over time`
+**Triage**: `Expires over time`
 
-**Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
-generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
-[sync-architecture.md](sync-architecture.md)). Two cases remain:
-
-- (a) a device still running a build older than the markers re-creates a deleted pointer and no device of this build
-  has since made a sync that may transfer in bulk; this closes once every device syncing to the folder is updated, and
-  such a build cannot be changed after the fact;
-- (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
-  and no build repairs it.
-
-(a) is the `Expires over time` part; (b) is what `Must fix before release` and `Fixable with a redesign` cover.
+**Status**: mostly closed — with the pointer gone, a sync of this build never points at a generation that already has
+files but leaves it, marked, for a new one ("Never pointed at again" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
+that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
+build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may
+transfer in bulk. This closes once every device syncing to the folder is updated; such a build cannot be changed after
+the fact.
 
 ### Symptom
 
-If the pointer is deleted from outside the app, a device whose own generation was retired can recreate the pointer for
-it (the "no pointer, own generation already sent into" branch of "Sync Flow"):
-
-- (a) A build older than the retirement markers does not look for them, so such a device does this whenever the
-  pointer is gone.
-- (b) A device of this build checks for the marker first, but a device retired by another device's reset still holds
-  the pointer's revision, so it never recorded the generation as lost (`ks_retire_lost`); with the marker deleted too,
-  nothing tells it the generation was retired, and it makes the generation current again.
+If the pointer is deleted from outside the app, a device running a build older than the retirement markers whose own
+generation was retired can recreate the pointer for it (that build's "no pointer, own generation already sent into"
+branch): it does not look for markers, so it does this whenever the pointer is gone.
 
 A sync deletes a marked generation's files once the marker and the pointer it read are 30 days old, so that
 generation's base may be gone: devices that join it wait for a base that never appears, and data only that device held
 does not reach them (it believes it has sent it).
 
-In case (a), the next sync of a device running this build that may make a bulk transfer (an automatic sync on a
-metered network waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md))
-lists the generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the
-earlier build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts
-until a device running this build makes such a sync after the pointer was re-created — for example while every device
-syncing to the folder runs an earlier build, or while those of this build sync only automatically on a metered
-network. In case (b) no marker is left to list, so nothing repairs it.
+The next sync of a device running this build that may make a bulk transfer (an automatic sync on a metered network
+waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) lists the
+generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the earlier
+build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts until a
+device running this build makes such a sync after the pointer was re-created — for example while every device syncing
+to the folder runs an earlier build, or while those of this build sync only automatically on a metered network.
 
 ### Why it is not closed
 
-- (a) The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair
-  needs a device of this build to make a sync that may transfer in bulk and to see the marker.
-- (b) With both the marker and the pointer gone, nothing left in the cloud says the generation was retired, and a base
-  missing from a listing cannot be told from listing lag (below).
+The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair needs a
+device of this build to make a sync that may transfer in bulk and to see the marker.
 
-Either case needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses
-data only once the generation's files are gone, which also needs the device to have stayed on the old generation for
-30 days.
+It needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses data only
+once the generation's files are gone, which also needs the device to have stayed on the old generation for 30 days.
 
 ### What a real fix would need
 
-- (a) Updating that device.
-- (b) A repair that recognizes a generation whose bases are all gone, told apart from garbage collection — which deletes
-  a base, the first one included, once another dominates it — and from listing lag: for example the pointer names a
-  base that garbage collection keeps while the pointer names it (a fold that dominates it rewrites the pointer), and a
-  device reads that base by name rather than from a listing, replacing the generation only when it is gone. That is a
-  change to the pointer format: with today's pointer, a base missing from a listing cannot be told apart from Google
-  Drive's and OneDrive's listing lag.
+Updating that device.
+
+## Cloud sync: an earlier build rejoins a created pointer's generation without receiving from its own
+
+**Triage**: `Expires over time`
+
+**Status**: open only for devices running a build older than the pointer's `"created"` field (for a reset's or
+self-repair's pointer, its `"replaced"` field); it closes once every
+device syncing to the folder is updated, and such a build cannot be changed after the fact.
+
+### Symptom
+
+When the pointer is removed from outside the app, a device of this build that finds no pointer replaces the generation
+it is in and creates a pointer carrying `"created":true` ("Cloud File Structure" and "Never pointed at again" under
+"Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). A device of this build in another
+generation — one a reset made, which the replacing device missed while offline — receives from its own generation
+before rejoining the new one, so a change only a device that has since stopped syncing sent there reaches the new
+generation. A device running an earlier build ignores the field (as it ignores every unknown field) and rejoins without
+receiving; it ignores a reset's or self-repair's `"replaced"` the same way, so it also rejoins without receiving when
+that names a generation other than its own. If it is the only device left in that generation, such a change stays only in that generation's files, which
+are deleted 30 days after the generation is marked.
+
+### Why it is not closed
+
+The earlier build's behavior cannot be changed, and keeping it from reading the pointer at all (a new pointer format)
+would stop it syncing altogether. It needs a pointer removed from outside the app, a reset the replacing device missed,
+and a device that stopped syncing after sending into the reset's generation that no device of this build received
+from.
+
+### What a real fix would need
+
+Updating that device.
+
+## Delta sync: a delta reaching a left generation after its grace period is not carried over
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. It needs a delta that reaches a generation no pointer names, or first shows in its listing, only
+once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
+never syncs again afterwards; or a file of a newer transport schema that reaches such a generation in time, while every
+device still receiving from it is an older build that cannot merge it and is updated only after a device that does not
+receive from it has deleted the generation's files; or such a file whose every copy the device awaiting an update for
+it recorded is deleted on Google Drive, while no listing or lookup by name of that device shows the copy that remains
+until the generation's files may go.
+
+### Symptom
+
+A device that leaves its generation ("Never pointed at again" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)) goes on receiving from it in later syncs ("Receiving afterwards"), so a
+delta its leaving listing did not show, or one uploaded later, still reaches the current generation through its outbox.
+That receive ends in a sync in which the generation's files may be deleted, and from then on any device's stale-file
+deletion removes them. A delta that only reaches that generation afterwards (a device offline the whole time, which
+sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first
+shows only then — is deleted unmerged with the rest, or left in the generation's files without any device receiving
+it.
+
+A file that reaches the generation in time can be lost the same way when it is of a newer transport schema
+("Receiving afterwards"): a device whose build cannot merge it leaves it unseen until the app is updated, and its
+record keeps only its own deletion from removing the generation's files. If every device still receiving from the
+generation is such an older build, none merges the file, while a device without that record — one that never was in
+the generation, or whose receive from it has ended — deletes the generation's files once they may go; the older builds,
+updated after that, no longer find the file, and its changes are not carried over.
+
+The record of such a file can also end while the file is still there. Whether it is still there rests on the copies of
+it the device has learned of — every listing entry of its name, the copy it downloaded, a copy a lookup by name finds —
+and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
+create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
+or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as
+gone, the record ends, and the remaining copy is deleted with the rest of the generation's files — the case above of a
+file a listing first shows only then.
+
+### Why it is not closed
+
+Keeping the receive going for longer only moves the boundary: a device's deletion cannot know whether a device that
+has not synced for 30 days will still send, and no device keeps a left generation's files from another device's
+deletion. Nor can a device learn of a copy that neither its listing nor a lookup by name shows, and Google Drive offers
+no other way to find it. Closing it needs the devices to agree when a left generation's files may go.
+
+### What a real fix would need
+
+Coordinating stale-generation deletion across devices — for example each device recording in the cloud which left
+generations it has finished receiving from, and a generation's files going only once every device that was in it has
+recorded so (with a rule for devices that never sync again) — or a device that finds its generation gone rejoining
+with its unsent changes through a full send rather than sending into it.

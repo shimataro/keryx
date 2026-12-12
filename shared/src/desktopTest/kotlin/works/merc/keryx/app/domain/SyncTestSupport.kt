@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
+import works.merc.keryx.app.data.cloud.ReservedCreate
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.createSchemaV2
@@ -47,9 +48,16 @@ import kotlin.uuid.Uuid
  * file, a create-only write that refuses an existing name, and a revision-checked replace. One-shot
  * queued results let a test force any failure. The server's own clock ([serverClock]) stamps every
  * write, and a listing reports each file's age by it ([CloudFileEntry.serverAgeMillis]).
+ *
+ * With [reservesCreates] it also reserves a create's identity as Google Drive does (a pre-generated file id,
+ * [reserveCreate]): a create under a reservation stores the file with that id, and [metadataListed] of an entry whose rev
+ * is a reservation answers from the file with that id — `null` until one exists — never from the name. A reservation a
+ * file was created under stays in use once that file is gone ([usedReservations]): a create under it gets a 409, and
+ * [createReserved] answers [ReservedCreate.ReservationUsed]. [queueCreateDelayed] holds a create back, as a server still
+ * holding a request the client gave up on, until [landDelayedCreates].
  */
 internal class FakeCloudStorage : CloudStorage {
-    class StoredFile(val bytes: ByteArray, val rev: String, val visibleFromListing: Long, val modifiedAt: Long = 0L)
+    class StoredFile(val bytes: ByteArray, val rev: String, val visibleFromListing: Long, val modifiedAt: Long = 0L, val id: String? = null)
 
     /**
      * The server's clock (Unix millis), independent of any device's: it stamps every write, and a
@@ -110,7 +118,76 @@ internal class FakeCloudStorage : CloudStorage {
     fun queueDelete(r: Result<Unit>) = deleteQueue.addLast(r)
 
     fun clearQueues() {
-        metadataQueue.clear(); downloadQueue.clear(); createQueue.clear(); uploadQueue.clear(); listQueue.clear(); deleteQueue.clear()
+        metadataQueue.clear(); metadataListedQueue.clear(); downloadQueue.clear(); createQueue.clear(); uploadQueue.clear(); listQueue.clear(); deleteQueue.clear()
+        createLostResponseQueue.clear(); createNamedQueue.clear(); reserveQueue.clear(); createReservedQueue.clear()
+    }
+
+    /** When true, [reserveCreate] reserves an id, as Google Drive's `files.generateIds` does; otherwise it returns `null`. */
+    var reservesCreates = false
+
+    /** Every reservation [reserveCreate] handed out, in order. */
+    val reservations = mutableListOf<String>()
+    private var reservationCounter = 0
+
+    /** Every reservation a file was created under, including the files deleted since. */
+    val usedReservations = mutableSetOf<String>()
+
+    private val reserveQueue = ArrayDeque<Result<String?>>()
+    private val createReservedQueue = ArrayDeque<Result<ReservedCreate>>()
+    private val delayedCreateNames = mutableSetOf<String>()
+    private val delayedCreates = mutableListOf<() -> String?>()
+
+    var createReservedCount = 0
+
+    /** Runs at the start of every [createReserved] call, before anything else. */
+    var createReservedHook: (suspend () -> Unit)? = null
+
+    /** A one-shot result for the next [createReserved], answered before anything is stored. */
+    fun queueCreateReserved(r: Result<ReservedCreate>) = createReservedQueue.addLast(r)
+
+    /**
+     * The next [create] of [name] fails as if its response were lost, without being carried out: the server holds it
+     * until [landDelayedCreates] — under its reservation, unless that is in use by then (a 409, nothing created).
+     */
+    fun queueCreateDelayed(name: String) {
+        delayedCreateNames += base(name)
+    }
+
+    /** Carries out every create [queueCreateDelayed] held back, in order; returns the names created. */
+    fun landDelayedCreates(): List<String> {
+        val pending = delayedCreates.toList()
+        delayedCreates.clear()
+        return pending.mapNotNull { it() }
+    }
+    private val createLostResponseQueue = mutableMapOf<String, ArrayDeque<Result<CloudFileMeta>>>()
+    private val createNamedQueue = mutableMapOf<String, ArrayDeque<Result<CloudFileMeta>>>()
+
+    /**
+     * A one-shot result for the next [reserveCreate] (a failed reservation, say). A queued reservation (`Ok` with an id)
+     * is registered like one [reserveCreate] makes, so a create or lookup under it behaves the same.
+     */
+    fun queueReserve(r: Result<String?>) = reserveQueue.addLast(r)
+
+    /**
+     * The next [create] of [name] is carried out as usual but answers [r] instead of its own result: the server created
+     * the file and the response was lost (a dropped connection, a cancellation).
+     */
+    fun queueCreateLostResponse(name: String, r: Result<CloudFileMeta>) =
+        createLostResponseQueue.getOrPut(base(name)) { ArrayDeque() }.addLast(r)
+
+    /** A one-shot result for the next [create] of [name], answered before anything is stored ([queueCreate] for one name). */
+    fun queueCreateOf(name: String, r: Result<CloudFileMeta>) =
+        createNamedQueue.getOrPut(base(name)) { ArrayDeque() }.addLast(r)
+
+    override suspend fun reserveCreate(path: String): Result<String?> {
+        reserveQueue.removeFirstOrNull()?.let { queued ->
+            if (queued is Result.Ok) queued.value?.let { reservations += it }
+            return queued
+        }
+        if (!reservesCreates) return Result.Ok(null)
+        val id = "reserved-${++reservationCounter}"
+        reservations += id
+        return Result.Ok(id)
     }
 
     private fun base(path: String) = path.substringAfterLast('/')
@@ -136,6 +213,31 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(files[base(path)]?.let { CloudFileMeta(it.rev) })
     }
 
+    var metadataListedCount = 0
+
+    private val metadataListedQueue = ArrayDeque<Result<CloudFileMeta?>>()
+
+    /** A one-shot result for the next [metadataListed] (a failed lookup by id, say). */
+    fun queueMetadataListed(r: Result<CloudFileMeta?>) = metadataListedQueue.addLast(r)
+
+    /** Runs at the start of every [metadataListed] call, with the entry (it may [queueMetadataListed] that call's answer). */
+    var metadataListedHook: (suspend (CloudFileEntry) -> Unit)? = null
+
+    /**
+     * The file itself, as a provider addressing it by what the entry's rev carries answers (Google Drive by id): never
+     * from [queueMetadata]'s queue, which stands for the name lookup's listing lag, and never hooked by [metadataHook];
+     * [queueMetadataListed] (or [metadataListedHook]) forces its own answers.
+     */
+    override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
+        metadataListedCount++
+        metadataListedHook?.invoke(entry)
+        metadataListedQueue.removeFirstOrNull()?.let { return it }
+        if (entry.rev in reservations) {
+            return Result.Ok(files[entry.name]?.takeIf { it.id == entry.rev }?.let { CloudFileMeta(it.rev) })
+        }
+        return Result.Ok(files[entry.name]?.let { CloudFileMeta(it.rev) })
+    }
+
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> {
         downloadCount++
         downloadGate?.await()
@@ -147,31 +249,90 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(CloudFileMeta(f.rev))
     }
 
-    private fun store(path: String, data: ByteArray): CloudFileMeta {
+    private fun store(path: String, data: ByteArray, id: String? = files[base(path)]?.id): CloudFileMeta {
         val rev = "r${++revCounter}"
         // list() counts itself before filtering, so the next listing is number listings + 1.
-        files[base(path)] = StoredFile(data, rev, listings + listingDelay() + 1, serverClock())
+        files[base(path)] = StoredFile(data, rev, listings + listingDelay() + 1, serverClock(), id)
+        if (id != null && id in reservations) usedReservations += id
         ghosts.remove(base(path))
         uploadedBytes += data.size
         written += base(path)
         return CloudFileMeta(rev)
     }
 
+    /**
+     * When true, a revision-checked [upload] to a name with no file creates it instead of conflicting — what OneDrive
+     * might do, since it does not document refusing it ("OneDrive: a revision-checked upload to a removed file is
+     * undocumented" in `docs/known-issues.md`).
+     */
+    var revisionCheckedUploadCreatesMissing = false
+
+    /**
+     * When true, the next revision-checked [upload] writes without checking, then this goes back to false: Google
+     * Drive's check passed before another device's write landed, so this write overwrites it unnoticed ("Google Drive:
+     * an upload can overwrite another device's upload unnoticed" in `docs/known-issues.md`).
+     */
+    var skipNextRevisionCheck = false
+
     override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> {
         val data = File(sourcePath).readBytes()
         uploadCount++
         uploadQueue.removeFirstOrNull()?.let { return it }
         val current = files[base(path)]
+        if (expectedRev != null && skipNextRevisionCheck) {
+            skipNextRevisionCheck = false
+            return Result.Ok(store(path, data))
+        }
+        if (expectedRev != null && current == null && revisionCheckedUploadCreatesMissing) return Result.Ok(store(path, data))
         if (expectedRev != null && current?.rev != expectedRev) return Result.Err(SyncConflictException())
         return Result.Ok(store(path, data))
     }
 
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> {
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
         val data = File(sourcePath).readBytes()
         createCount++
         createQueue.removeFirstOrNull()?.let { return it }
+        createNamedQueue[base(path)]?.removeFirstOrNull()?.let { return it }
+        if (reserved != null) {
+            require(reserved in reservations) { "Not a reservation of this storage: $reserved" }
+            if (reserved in usedReservations) return Result.Err(CloudStorageException("HTTP 409: reservation already in use"))
+        }
         if (files.containsKey(base(path))) return Result.Err(SyncConflictException())
-        return Result.Ok(store(path, data))
+        if (delayedCreateNames.remove(base(path))) {
+            delayedCreates += {
+                if (reserved != null && reserved in usedReservations) {
+                    null
+                } else {
+                    check(!files.containsKey(base(path))) { "A delayed create landing on an existing name is not modelled: $path" }
+                    store(path, data, id = reserved)
+                    base(path)
+                }
+            }
+            return Result.Err(CloudStorageException("simulated lost response (the server still holds the create)"))
+        }
+        val stored = store(path, data, id = reserved)
+        createLostResponseQueue[base(path)]?.removeFirstOrNull()?.let { return it }
+        return Result.Ok(stored)
+    }
+
+    /**
+     * The create sent again under [reserved], with no name check: [ReservedCreate.ReservationUsed] when a file was ever
+     * created under it; a [SyncConflictException] when a file of the name is in place under another identity — the race
+     * resolution keeping that one, as Google Drive keeps the lower id, so this request's file is created and deleted
+     * again, its reservation used; otherwise the file is created under it.
+     */
+    override suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> {
+        val data = File(sourcePath).readBytes()
+        createReservedCount++
+        createReservedHook?.invoke()
+        createReservedQueue.removeFirstOrNull()?.let { return it }
+        require(reserved in reservations) { "Not a reservation of this storage: $reserved" }
+        if (reserved in usedReservations) return Result.Ok(ReservedCreate.ReservationUsed)
+        if (files.containsKey(base(path))) {
+            usedReservations += reserved
+            return Result.Err(SyncConflictException())
+        }
+        return Result.Ok(ReservedCreate.Created(store(path, data, id = reserved)))
     }
 
     override suspend fun delete(path: String): Result<Unit> {
@@ -191,7 +352,11 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(Unit)
     }
 
+    /** Runs at the start of every [list] call. */
+    var listHook: (suspend () -> Unit)? = null
+
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> {
+        listHook?.invoke()
         listCount++
         listings++
         listQueue.removeFirstOrNull()?.let { return it }
@@ -421,7 +586,7 @@ internal fun KeryxDatabase.hasFeed(id: String) = feedsQueries.getById(id).execut
 
 /** The generation [cloud]'s pointer names. */
 internal fun generationOf(cloud: FakeCloudStorage): String =
-    (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
+    (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value.generation
 
 /** SQL that inserts a minimal feed row, for planting rows in a transport file. */
 internal fun feedRow(id: String) =

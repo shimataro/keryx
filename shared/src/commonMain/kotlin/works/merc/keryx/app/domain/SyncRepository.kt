@@ -432,7 +432,10 @@ class SyncRepository(
      * ([AutoSyncScope.NO_BULK_TRANSFER]), returning [Result.Ok] and deferring the rest the same way;
      * [SyncTrigger.MANUAL] (the default) always runs in full, so a person who explicitly asked for a
      * sync always gets a real attempt.
-     * @return The synchronization result.
+     * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
+     * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
+     * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
+     * name, or its lookup fails — until it is merged or gone, or the app is updated.
      */
     suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
@@ -477,13 +480,18 @@ class SyncRepository(
                 var completed = false
                 try {
                     val outcome = syncLocked(bulkTransferAllowed)
-                    completed = outcome is Result.Ok && outcome.value == SyncOutcome.Completed
+                    val completedValue = (outcome as? Result.Ok)?.value
+                    completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer did reach the cloud: as far as errors go it
                     // succeeded (the reason shown clears, a suspension lifts). It may not have sent
                     // everything, though, so the pending flag is restored as on a failure.
                     val result = outcome.map { }
                     updateAutoSyncGate(result)
-                    emitErrorNotification(result)
+                    // A completed sync that met a left generation's file only a newer build can merge is
+                    // reported — and returned — as that sync failing with it would be: the user is asked to
+                    // update the app (no reset), while everything else counts as the completion it was.
+                    val reported = if (completedValue is SyncOutcome.CompletedNeedingUpdate) Result.Err(completedValue.cause) else result
+                    emitErrorNotification(reported)
                     // Not cancellable: once the sync has completed, a cancellation arriving here
                     // must not skip the withdrawal (the lock wait would throw) and leave a warning
                     // up that "no sync for a day" no longer justifies. Only short lock waits.
@@ -493,7 +501,7 @@ class SyncRepository(
                         // last_synced_at), so "no sync for a day" no longer holds.
                         if (completed) deferralMutex.withLock { withdrawDeferralWarning() }
                     }
-                    result
+                    reported
                 } finally {
                     if (!completed && hadUnsyncedChanges) unsyncedChanges.value = true
                     _syncPhase.value = SyncPhase.IDLE

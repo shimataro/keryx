@@ -147,8 +147,8 @@ class TransportCoverageTest {
 
     @Test
     fun thePointerRoundTripsAndRejectsWhatItCannotUse() {
-        assertEquals(Result.Ok(gen), SyncPointer.parse(SyncPointer.encode(gen)))
-        assertEquals(Result.Ok(gen), SyncPointer.parse("""{"format":3,"generation":"$gen","extra":1}"""))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(SyncPointer.encode(gen)))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse("""{"format":3,"generation":"$gen","extra":1}"""))
         for (bad in listOf("", "[]", """{"generation":"$gen"}""", """{"format":"3","generation":"$gen"}""", """{"format":2,"generation":"$gen"}""",
             """{"format":3}""", """{"format":3,"generation":"NOT-A-UUID"}""", """{"format":3,"generation":3}""")) {
             val result = SyncPointer.parse(bad)
@@ -158,6 +158,56 @@ class TransportCoverageTest {
         val newer = SyncPointer.parse("""{"format":4}""")
         assertIs<Result.Err>(newer)
         assertIs<SchemaVersionException>(newer.exception)
+    }
+
+    /**
+     * `"created":true` — a pointer created where none was in place — round-trips; a pointer without it (an earlier
+     * build's, a reset's) and any value other than the JSON boolean `true` read as not created, and unknown fields
+     * are still ignored. A pointer not created is written without the field, as before it existed.
+     */
+    @Test
+    fun thePointerCarriesCreatedOnlyAsTheBooleanTrue() {
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = true)), SyncPointer.parse(SyncPointer.encode(gen, created = true)))
+        assertTrue(""""created":true""" in SyncPointer.encode(gen, created = true))
+        assertFalse("created" in SyncPointer.encode(gen))
+        assertEquals(
+            Result.Ok(SyncPointer.Parsed(gen, created = true)),
+            SyncPointer.parse("""{"format":3,"generation":"$gen","created":true,"extra":"x"}"""),
+        )
+        for (notCreated in listOf("false", "\"true\"", "1", "null", "{}", "[true]")) {
+            val text = """{"format":3,"generation":"$gen","created":$notCreated}"""
+            assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(text), text)
+        }
+    }
+
+    /**
+     * `"replaced"` — the generation a reset's or self-repair's write replaced — round-trips as a generation id or JSON
+     * `null`, and is left out when absent (an earlier build's pointer, or one created where none was). Read back, a
+     * missing field is [SyncPointer.Replaced.Absent], a generation id [SyncPointer.Replaced.Generation], and `null`,
+     * a number or a malformed id [SyncPointer.Replaced.Unknown].
+     */
+    @Test
+    fun thePointerCarriesTheGenerationItReplaced() {
+        val other = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        val named = SyncPointer.Replaced.Generation(other)
+        assertTrue(""""replaced":"$other"""" in SyncPointer.encode(gen, replaced = named))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = named)), SyncPointer.parse(SyncPointer.encode(gen, replaced = named)))
+        assertTrue(""""replaced":null""" in SyncPointer.encode(gen, replaced = SyncPointer.Replaced.Unknown))
+        assertEquals(
+            Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Unknown)),
+            SyncPointer.parse(SyncPointer.encode(gen, replaced = SyncPointer.Replaced.Unknown)),
+        )
+        assertFalse("replaced" in SyncPointer.encode(gen))
+        assertFalse("replaced" in SyncPointer.encode(gen, created = true))
+
+        fun read(field: String?) = SyncPointer.parse(
+            if (field == null) """{"format":3,"generation":"$gen"}""" else """{"format":3,"generation":"$gen","replaced":$field}""",
+        )
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = named)), read("\"$other\""))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Absent)), read(null))
+        for (unknown in listOf("null", "3", "\"NOT-A-UUID\"", "true", "{}")) {
+            assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Unknown)), read(unknown), unknown)
+        }
     }
 
     @Test

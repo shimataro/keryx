@@ -383,8 +383,11 @@ object TransportFiles {
 
     /**
      * Whether the file at [path] is the pre-delta stub: `user_version` [LEGACY_STUB_USER_VERSION] and no
-     * tables (a platform's own `android_metadata` aside). Read-only. `false` when the file cannot be
-     * read as a database — the caller's validation then classifies it.
+     * tables (a platform's own `android_metadata` aside). Read-only. `false` when SQLite reports the
+     * file corrupt or not a database ([SqliteFailureCategory.CORRUPT]) — the caller's validation then
+     * classifies it. Any other failure — the file cannot be opened or read (a missing file, I/O) — is
+     * local, not the file's content, and is thrown: folded into `false`, it would take the stub for a
+     * database to archive or validate.
      */
     fun isLegacyStub(path: String): Boolean = try {
         TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
@@ -393,8 +396,8 @@ object TransportFiles {
                     "SELECT COUNT(*) FROM sqlite_master WHERE name <> 'android_metadata'",
                 ).firstOrNull()?.firstOrNull()?.toLongOrNull() == 0L
         }
-    } catch (_: Exception) {
-        false
+    } catch (e: Exception) {
+        if (TransportConnections.failureCategory(e) == SqliteFailureCategory.CORRUPT) false else throw e
     }
 
     /**

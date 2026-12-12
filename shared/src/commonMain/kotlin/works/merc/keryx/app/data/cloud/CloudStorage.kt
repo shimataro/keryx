@@ -41,6 +41,18 @@ import kotlin.time.TimeSource
  */
 class CloudFileMeta(val rev: String)
 
+/** What [CloudStorage.createReserved] did. */
+sealed interface ReservedCreate {
+    /** The file is created under the reservation; [meta] is the revision this write produced. */
+    class Created(val meta: CloudFileMeta) : ReservedCreate
+
+    /**
+     * The reservation is in use already: a create under it reached the server before — perhaps the very create whose
+     * outcome the caller is settling — whether or not that file still exists. Nothing was created.
+     */
+    data object ReservationUsed : ReservedCreate
+}
+
 /**
  * One file in the app's sync folder, as [CloudStorage.list] reports it.
  *
@@ -377,7 +389,16 @@ interface CloudStorage {
     /**
      * Uploads the local file [sourcePath] to [path]. When [expectedRev] is non-null, the write
      * fails with [works.merc.keryx.app.core.SyncConflictException] if the remote rev differs
-     * (another device wrote first).
+     * (another device wrote first) — or if the file is not there at all: a revision-checked write
+     * only ever replaces the file it expects, and never creates one. With a `null` [expectedRev] a
+     * missing file is created.
+     *
+     * Each provider keeps that promise its own way: Dropbox through `strict_conflict` on its `update`
+     * write mode ([DropboxStorage.upload]); Nextcloud's `If-Match`, which its WebDAV server (sabre/dav)
+     * answers with 412 when the file is gone; Google Drive by reading the file by id before updating it
+     * ([GoogleDriveStorage.upload]); OneDrive's `If-Match`, whose answer for a missing item Microsoft
+     * Graph does not document — see "OneDrive: a revision-checked upload to a removed file is
+     * undocumented" in `docs/known-issues.md`.
      *
      * Streams the file rather than taking its bytes, for the same reason as [download].
      *
@@ -396,14 +417,59 @@ interface CloudStorage {
      * wrong "does not exist" reading can never destroy another device's data.
      *
      * Returns the created file's revision, for the same reason as [upload].
+     *
+     * [reserved], when given, is what [reserveCreate] returned for [path]: the file is created under the identity it
+     * reserved, so [metadataListed] of an entry carrying [reserved] as its `rev` finds the file — or answers `null`
+     * while this create has not been carried out — even before its name lookup shows it. `null` does not prove it never
+     * will be (the request may still be on its way); [createReserved] settles that. Providers whose [reserveCreate]
+     * returns `null` never receive one.
      */
-    suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta>
+    suspend fun create(path: String, sourcePath: String, reserved: String? = null): Result<CloudFileMeta>
+
+    /**
+     * Reserves, ahead of a [create] of [path], the identity the created file will have, so a caller that records it can
+     * later tell whether that create reached the server even if its response was lost: [metadataListed] of an entry
+     * named like [path] whose `rev` is the returned value answers from the file created under it, `null` while no such
+     * file exists. Returns `null` — the default — when [metadata] by name is already consistent (Dropbox, OneDrive,
+     * Nextcloud: a request by path), so no reservation is needed; Google Drive, whose name lookup can miss a file for a
+     * while after its creation, reserves a file id (`files.generateIds`).
+     */
+    suspend fun reserveCreate(path: String): Result<String?> = Result.Ok(null)
+
+    /**
+     * Creates [path] from the local file [sourcePath] under [reserved], a [reserveCreate] result whose earlier [create]
+     * has an unknown outcome — sent again to settle it, the way a provider that reserves an identity lets a create be
+     * retried safely. Unlike [create], it does not look for an existing file of the name first: the request must reach
+     * the server so that the server, not a name lookup, says whether the reservation was used.
+     *
+     * Answers [ReservedCreate.Created] when this request created the file, or [ReservedCreate.ReservationUsed] when a
+     * create under [reserved] reached the server before (nothing is created then). A file of the same name created
+     * concurrently under another identity is reconciled as concurrent creates are: losing that fails with
+     * [works.merc.keryx.app.core.SyncConflictException], after a best-effort delete of this request's file. The listing
+     * that decides may not show this request's file yet, so the file kept may have the lower identity; should the delete
+     * fail, a lookup by name may later pick this request's file — a duplicate of the name, handled as any duplicate is
+     * ([deleteDuplicates], the sync's duplicate-pointer handling and its self-repair). Any other failure is a storage
+     * error, after which the outcome is still unknown.
+     *
+     * Only a provider whose [reserveCreate] returns a reservation is ever asked; the default refuses.
+     */
+    suspend fun createReserved(path: String, sourcePath: String, reserved: String): Result<ReservedCreate> =
+        Result.Err(CloudStorageException("This storage makes no reservations to create under"))
 
     /**
      * Deletes [path]. Idempotent: succeeds with [Result.Ok] when the file is already absent.
      * Used to reset (discard) the cloud sync data so a fresh copy can be uploaded.
      */
     suspend fun delete(path: String): Result<Unit>
+
+    /**
+     * Deletes every file under the name of [path] except the one a lookup by name picks, on a storage that can hold
+     * more than one file under one name (Google Drive, which keeps the lowest id); the default does nothing, since no
+     * other storage can. A file the storage's own lookup does not show yet is left alone, so the one every device
+     * reads is never deleted for a duplicate. It only restores what a duplicate holds up (the deletion of stale files);
+     * no guarantee rests on it.
+     */
+    suspend fun deleteDuplicates(path: String): Result<Unit> = Result.Ok(Unit)
 
     /**
      * Renames (moves) [from] to [to] within the provider's app folder.
@@ -457,4 +523,17 @@ interface CloudStorage {
      */
     suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> =
         download("/${entry.name}", destPath)
+
+    /**
+     * [metadata] of the file [entry] names, for an [entry] whose `rev` this storage reported before (a listing, or
+     * an earlier write): its current revision, or `null` when it no longer exists.
+     *
+     * Unlike [metadata], whose answer a provider may derive from an eventually consistent name lookup (Google
+     * Drive's `files.list`, where a file can be missing for a while after a write), a provider that can address the
+     * file through what [entry]'s `rev` carries answers from the file itself — Google Drive by the id in the rev —
+     * so `null` means the file is really gone rather than not listed yet. The default is [metadata] by name, which
+     * is already consistent for Dropbox, OneDrive and Nextcloud (a request by path).
+     */
+    suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> =
+        metadata("/${entry.name}")
 }

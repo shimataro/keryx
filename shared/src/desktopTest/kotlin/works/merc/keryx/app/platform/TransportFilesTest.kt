@@ -25,7 +25,9 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -386,6 +388,32 @@ class TransportFilesTest {
 
         val garbage = File.createTempFile("garbage-", ".db").apply { deleteOnExit(); writeBytes(ByteArray(8192) { 0x5A }) }
         assertIs<TransportValidation.Corrupt>(validate(garbage))
+    }
+
+    // ---- The pre-delta stub ----
+
+    @Test
+    fun theStubIsRecognizedAndAnOrdinaryDatabaseIsNot() {
+        val stub = File.createTempFile("stub-", ".db").apply { deleteOnExit() }
+        TransportFiles.createLegacyStub(stub.absolutePath)
+        assertTrue(TransportFiles.isLegacyStub(stub.absolutePath))
+        assertFalse(TransportFiles.isLegacyStub(validFile().absolutePath))
+    }
+
+    @Test
+    fun aFileWithSqlitesHeaderButCorruptContentIsNotTheStub() {
+        val corrupt = File.createTempFile("corrupt-", ".db").apply {
+            deleteOnExit()
+            writeBytes("SQLite format 3\u0000".encodeToByteArray() + ByteArray(8192) { 0x5A })
+        }
+        assertFalse(TransportFiles.isLegacyStub(corrupt.absolutePath))
+    }
+
+    @Test
+    fun aFileThatCannotBeOpenedIsALocalFailureNotANonStub() {
+        val missing = File.createTempFile("missing-", ".db").apply { delete() }
+        assertFails { TransportFiles.isLegacyStub(missing.absolutePath) }
+        assertTrue(!missing.exists(), "the check must not create the file")
     }
 
     @Test
