@@ -209,8 +209,9 @@ name with a `files.list` query, which its listing lag can leave without a file f
 the file by the id the `rev` carries (`files.get`): gone (404), trashed or renamed is absent, and a `rev` that holds no
 id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking the pointer as absent. A listed
 sync file whose download failed is taken as gone only once every copy this device knows of (every listing entry of the
-name, and every revision recorded for a file awaiting an update) is absent and its name finds nothing either ("Gone
-meanwhile" under "Receiving"); a lookup that fails is never a file gone: Drive may list two copies of one name, and the
+name, and, for a file of a generation this device left, every revision recorded for it — every copy an earlier listing
+showed, or a lookup found, "Receiving afterwards") is absent and its name finds nothing either ("Gone meanwhile" under
+"Receiving"); a lookup that fails is never a file gone: Drive may list two copies of one name, and the
 listed copy's id being gone leaves the other, which a download falls back to by name and a lagging listing or name
 lookup can miss.
 
@@ -356,8 +357,8 @@ it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
-its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of — kept until its files may be deleted, every file listed there has
-been seen and every file awaiting an update is gone (not listed, every recorded revision absent, and not found by name; one recorded without a revision is never taken as gone), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
+its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of, and, for every other file of it a listing showed and this device has not seen, the revisions of every copy of it learned of — kept until its files may be deleted, every file listed there has
+been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -484,7 +485,8 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
      "Never pointed at again").
    - **Gone meanwhile.** A listed file whose download fails while every copy of it this device knows of — every listing
-     entry of the name, and every revision recorded for a file awaiting an update — is absent (`metadataListed`) and its
+     entry of the name, and for a file of a generation this device left every revision recorded for it ("Receiving
+     afterwards" under "Never pointed at again") — is absent (`metadataListed`) and its
      name (`metadata`) finds nothing either (garbage-collected, the listing not caught up) counts as not listed (a lookup
      that fails is a failed download, which the next sync tries again): nothing is merged from it, and the cursor stops below it unless a base this receive fetches
      covers it (the cursor's advance takes a fetched base's vector and the names it covers into account). A delta
@@ -771,11 +773,16 @@ promise that nothing is deleted.
     otherwise be left only in the generation's files, even though the device that sent it may never sync again. So the
     join records the generation left, with the names of the files that receive settled — merged then or before, covered
     by a base merged or known, or found gone — in `ks_trailing_receive` (in the join's transaction); a file it listed and
-    did not settle (one after an unusable file, say) is not recorded, so it is received like one it never listed. Every
+    did not settle (one after an unusable file, say) is not recorded as seen, so it is received like one it never listed —
+    only the revisions of every listing entry of its name are recorded with it, as below. Every
     later sync — the one that left included, after its own receive and before its send — lists
     that generation's files too and receives those not recorded yet: bases first, then deltas, folded into one file
     and merged in one transaction **with capture on** (no `sync_merging`, as the pre-delta merge), which records their
-    names in the same transaction. It updates no `sync_applied` or `sync_cursor` and prunes no outbox entries, so what
+    names in the same transaction. Before downloading anything, it records the revisions of every listing entry of every
+    file it has not seen (in one transaction), so a copy a listing once showed is still asked after when later listings
+    and name lookups miss it: a failed download counts as a file gone only once every copy recorded for it, not only this
+    listing's, is absent and its name finds nothing ("Gone meanwhile"), and a revision whose lookup finds nothing is
+    dropped once another copy is found. It updates no `sync_applied` or `sync_cursor` and prunes no outbox entries, so what
     it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
     brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
     transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
@@ -809,10 +816,14 @@ promise that nothing is deleted.
     [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)).
     While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
-    be deleted ("When" below), every file listed there has been seen, and every file awaiting an update is gone — absent
-    from the listing, every recorded revision absent (`metadataListed`), and not found by name (`metadata`), the rule a
-    listed file's failed download uses ("Gone meanwhile"); a lookup that fails, or a file recorded without a revision,
-    keeps the record, for the next sync to look again. Joining that generation also ends it, and a
+    be deleted ("When" below), every file listed there has been seen, and every file awaiting an update, and every file
+    an earlier listing showed (that sync's, the receive before leaving's) that has not been seen, is gone — absent from
+    the listing, every recorded revision absent (`metadataListed`), and not found by name (`metadata`), the rule a listed
+    file's failed download uses ("Gone meanwhile"); a file listed before and found gone so is recorded as seen, merged
+    not at all, as a file gone meanwhile is. A file still found keeps the record — and the generation's files — until a
+    listing shows it again and it is received, and a lookup that fails, or a file awaiting an update recorded without a
+    revision, keeps it too, for the next sync to look again; while such a file stays, each sync in which the files may be
+    deleted makes up to one lookup per recorded revision, plus one by name, for it. Joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
     carried over — see "Delta sync: a delta reaching a left generation after its grace period is not carried over" in
     [known-issues.md](known-issues.md).

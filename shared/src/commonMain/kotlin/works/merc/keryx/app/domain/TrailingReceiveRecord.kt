@@ -9,7 +9,7 @@ import works.merc.keryx.app.core.Log
  * device left after receiving from it ("Never pointed at again" in `docs/sync-architecture.md`), the names of that
  * generation's transport files it has already seen — merged, covered by a base merged, found gone, or found unusable by
  * a trailing receive (left behind; when the merge itself found the data unusable, every file it fetched). Nothing else is
- * recorded: a file the receive before leaving listed but did not settle stays out, so a trailing receive ([DeltaSync])
+ * recorded as seen: a file the receive before leaving listed but did not settle is not (only its copies are, below), so a trailing receive ([DeltaSync])
  * — which merges every listed file of such a generation whose name is not here — takes it up. A transport file's name
  * carries its device and number, or its content's hash, and its content never changes, so the name alone tells whether
  * it was seen.
@@ -19,21 +19,28 @@ import works.merc.keryx.app.core.Log
  * copy of it this device has learned of, since one name can have several copies on Google Drive ([Record.pending],
  * [PendingFile]): such a file keeps the record — and with it the generation's files — until it is seen or found gone (every
  * recorded revision absent and its name finding nothing), also while a lagging listing omits it, and while it is newer
- * than this build every sync asks the user to update the app ([DeltaSync]). A pending name is never a seen one and always
- * of a recorded generation: [decode] and [encode] drop any other, so recording a name as seen, or removing a generation,
- * drops it from pending too, with its version and revisions.
+ * than this build every sync asks the user to update the app ([DeltaSync]). And for every other file of a recorded
+ * generation that a listing showed this device — in a trailing receive, or in the receive before leaving — and that it
+ * has not seen, the revisions of every copy of it learned of ([Record.known]): such a file keeps the record too, until it
+ * is seen or found gone by the same rule, so a delta whose surviving copy a lagging listing and name lookup miss is never
+ * recorded as seen unmerged. A pending or known name is never a seen one and always of a recorded generation, and a
+ * known name is never a pending one: [decodeRecord] and [encode] drop any other, so recording a name as seen, moving it
+ * to pending, or removing a generation drops it from known too (and from pending, with its version and revisions).
  */
 internal object TrailingReceiveRecord {
     private const val TAG = "Sync"
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * [pending], [pendingVersions] and [pendingRevSets] are not encoded when empty (`encodeDefaults` is off), so a record
-     * with nothing pending keeps the earlier format. [pendingVersions] (file name → the transport schema version it was
-     * met as) and [pendingRevSets] (file name → the revisions of every copy of it this device has learned of, sorted; a
-     * name with none has no entry) sit beside [pending] rather than in it, so a record written before either existed
-     * still decodes. [pendingRevs] (file name → one revision) is what an earlier build of this format wrote: it is decoded
-     * as a one-revision set, joined with [pendingRevSets], and never encoded again.
+     * [pending], [pendingVersions], [pendingRevSets] and [knownRevSets] are not encoded when empty (`encodeDefaults` is
+     * off), so a record with nothing pending or known keeps the earlier format. [pendingVersions] (file name → the
+     * transport schema version it was met as) and [pendingRevSets] (file name → the revisions of every copy of it this
+     * device has learned of, sorted; a name with none has no entry) sit beside [pending] rather than in it, so a record
+     * written before either existed still decodes. [pendingRevs] (file name → one revision) is what an earlier build of
+     * this format wrote: it is decoded as a one-revision set, joined with [pendingRevSets], and never encoded again.
+     * [knownRevSets] (file name → the revisions of every copy learned of, sorted) holds the unseen files not awaiting an
+     * update ([Record.known]); a file name carries its generation, so it needs no generation key. An earlier build of this
+     * format ignores it (`ignoreUnknownKeys`) and drops it on its next write.
      */
     @Serializable
     private data class Stored(
@@ -42,6 +49,7 @@ internal object TrailingReceiveRecord {
         val pendingVersions: Map<String, Long> = emptyMap(),
         val pendingRevs: Map<String, String> = emptyMap(),
         val pendingRevSets: Map<String, List<String>> = emptyMap(),
+        val knownRevSets: Map<String, List<String>> = emptyMap(),
     )
 
     /**
@@ -51,8 +59,15 @@ internal object TrailingReceiveRecord {
      */
     data class PendingFile(val version: Long, val revs: Set<String>)
 
-    /** The decoded record: per generation, its seen names and the files awaiting an update, by name. */
-    data class Record(val seen: Map<String, Set<String>>, val pending: Map<String, Map<String, PendingFile>>)
+    /**
+     * The decoded record: per generation, its seen names, the files awaiting an update by name, and the revisions of
+     * every copy learned of of each other unseen file a listing showed ([known], by name; never empty).
+     */
+    data class Record(
+        val seen: Map<String, Set<String>>,
+        val pending: Map<String, Map<String, PendingFile>>,
+        val known: Map<String, Map<String, Set<String>>> = emptyMap(),
+    )
 
     /**
      * Decodes [text]: only well-formed generation ids and transport file names of that generation are kept. Anything
@@ -61,10 +76,11 @@ internal object TrailingReceiveRecord {
     fun decode(text: String?): Map<String, Set<String>> = decodeRecord(text).seen
 
     /**
-     * [decode], with the names awaiting an update ([Record.pending]): only those of a recorded generation, of that
-     * generation, and not among its seen names are kept. A name recorded with no version (by a build before versions
-     * were recorded) is taken as newer than this build ([UNKNOWN_PENDING_VERSION]), as it was when it was met; its
-     * [PendingFile.revs] are those recorded for it in either stored form — empty when there are none.
+     * [decode], with the names awaiting an update ([Record.pending]) and the other unseen names' revisions
+     * ([Record.known]): only those of a recorded generation, of that generation, and not among its seen names are kept —
+     * and for [Record.known], not pending either and with a revision. A name recorded with no version (by a build before
+     * versions were recorded) is taken as newer than this build ([UNKNOWN_PENDING_VERSION]), as it was when it was met;
+     * its [PendingFile.revs] are those recorded for it in either stored form — empty when there are none.
      */
     fun decodeRecord(text: String?): Record {
         if (text.isNullOrEmpty()) return Record(emptyMap(), emptyMap())
@@ -83,33 +99,46 @@ internal object TrailingReceiveRecord {
                 PendingFile(stored.pendingVersions[name] ?: UNKNOWN_PENDING_VERSION, revs)
             }
         }
-        return Record(seen, pendingOf(seen, pending))
+        val known = mutableMapOf<String, MutableMap<String, Set<String>>>()
+        for ((name, revs) in stored.knownRevSets) {
+            val generation = TransportFileName.parse(name)?.generation ?: continue
+            known.getOrPut(generation) { mutableMapOf() }[name] = revs.toSet()
+        }
+        val keptPending = pendingOf(seen, pending)
+        return Record(seen, keptPending, knownOf(seen, keptPending, known))
     }
 
     /**
      * Encodes [record] with the files awaiting an update, their versions and the revisions of every copy learned of
-     * ([pending], kept as [decodeRecord] keeps them, and left out when none is; revisions sorted, as `pendingRevSets`), or
-     * `null` when [record] is empty. Every generation id must be one and every name a transport file name; a revision is
-     * the server's string and may hold any character, quotes included, so a caller writing the encoded text into SQL
-     * escapes it ([DeltaSync]'s trailing merge).
+     * ([Record.pending]), and the other unseen files' revisions ([Record.known]) — each kept as [decodeRecord] keeps them,
+     * and left out when none is; revisions sorted — or `null` when [record] has no generation. Every generation id must
+     * be one and every name a transport file name; a revision is the server's string and may hold any character, quotes
+     * included, so a caller writing the encoded text into SQL escapes it ([DeltaSync]'s trailing merge). It takes the
+     * whole record, so no writer can drop the pending or known part by encoding the seen names alone.
      */
-    fun encode(record: Map<String, Set<String>>, pending: Map<String, Map<String, PendingFile>> = emptyMap()): String? {
-        if (record.isEmpty()) return null
-        for ((generation, names) in record) {
+    fun encode(record: Record): String? {
+        val seen = record.seen
+        if (seen.isEmpty()) return null
+        for ((generation, names) in seen) {
             require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
             require(names.all { TransportFileName.parse(it) != null }) { "Not a transport file name" }
         }
-        for (names in pending.values) {
+        for (names in record.pending.values) {
+            require(names.keys.all { TransportFileName.parse(it) != null }) { "Not a transport file name" }
+        }
+        for (names in record.known.values) {
             require(names.keys.all { TransportFileName.parse(it) != null }) { "Not a transport file name" }
         }
         fun sorted(map: Map<String, Collection<String>>) = map.entries.sortedBy { it.key }.associate { (generation, names) -> generation to names.sorted() }
-        val kept = pendingOf(record, pending)
+        val kept = pendingOf(seen, record.pending)
         val files = kept.values.flatMap { it.entries }.sortedBy { it.key }
         val versions = files.associate { it.key to it.value.version }
         val revs = files.filter { it.value.revs.isNotEmpty() }.associate { (name, file) -> name to file.revs.sorted() }
+        val known = knownOf(seen, kept, record.known).values.flatMap { it.entries }.sortedBy { it.key }
+            .associate { (name, copies) -> name to copies.sorted() }
         return json.encodeToString(
             Stored.serializer(),
-            Stored(sorted(record), sorted(kept.mapValues { it.value.keys }), versions, pendingRevSets = revs),
+            Stored(sorted(seen), sorted(kept.mapValues { it.value.keys }), versions, pendingRevSets = revs, knownRevSets = known),
         )
     }
 
@@ -124,6 +153,24 @@ internal object TrailingReceiveRecord {
         pending.mapNotNull { (generation, names) ->
             val seenNames = seen[generation] ?: return@mapNotNull null
             val kept = names.filterKeys { it.isFileOf(generation) && it !in seenNames }
+            if (kept.isEmpty()) null else generation to kept
+        }.toMap()
+
+    /**
+     * [known] kept to the names of a generation in [seen], of that generation, neither seen there nor in [pending], and
+     * with at least one revision; empty maps dropped.
+     */
+    private fun knownOf(
+        seen: Map<String, Set<String>>,
+        pending: Map<String, Map<String, PendingFile>>,
+        known: Map<String, Map<String, Set<String>>>,
+    ): Map<String, Map<String, Set<String>>> =
+        known.mapNotNull { (generation, names) ->
+            val seenNames = seen[generation] ?: return@mapNotNull null
+            val pendingNames = pending[generation].orEmpty()
+            val kept = names.filter { (name, revs) ->
+                name.isFileOf(generation) && name !in seenNames && name !in pendingNames && revs.isNotEmpty()
+            }
             if (kept.isEmpty()) null else generation to kept
         }.toMap()
 

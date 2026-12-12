@@ -567,6 +567,142 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         aPendingCopyDecidesWhetherTheFileIsGone(CopyB.GONE)
     }
 
+    // ---- Google Drive: the copies an earlier listing showed of a file not seen yet ----
+
+    /** The revisions [d] records for [name], an unseen file of [generation] not awaiting an update. */
+    private fun knownOf(d: SyncDevice, generation: String, name: String): Set<String>? = trailingFull(d).known[generation]?.get(name)
+
+    /** The ids of [drive]'s files of [generation]. */
+    private fun g1FilesOf(drive: DriveEmulator, generation: String): Set<String> =
+        drive.files.values.filter { TransportFileName.parse(it.name)?.generation == generation }.map { it.id }.toSet()
+
+    /**
+     * Arms [drive] so that every request by id for a copy of [name] loses its response (a dropped connection, retried
+     * and then given up): its download fails transiently and its lookups by id fail, so the file stays unseen.
+     */
+    private fun DriveEmulator.failEveryRequestFor(name: String) {
+        dropResponseOf = { request -> request.kind == DriveEmulator.Kind.GET && request.name == name }
+    }
+
+    /**
+     * The review's interleaving: on Google Drive, sync 1 lists copies A and B of an ordinary delta of a left g1 and its
+     * download fails transiently, so it stays unseen — with both copies recorded. Sync 2's listing shows A alone (B hidden
+     * from listings and name lookups), and A is deleted right after it: the download by A's id gets a 404, the fallback by
+     * name finds nothing, but B — recorded by sync 1 — is found by its id, so the delta is not taken as gone and not
+     * recorded as seen unmerged. Once B is shown again, it is merged.
+     */
+    @Test
+    fun aCopyAnEarlierListingShowedKeepsAFailedDownloadUnseen() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val late = drive.plantTwoCopies(g1, "fLate")
+        drive.failEveryRequestFor(late)
+        now += 60_000
+        a.syncOk()
+        assertFalse(late in trailing(a).getValue(g1), "${trailing(a)}")
+        assertEquals(setOf("idcopy0001:1", "idcopy0002:1"), knownOf(a, g1, late), "every listed copy is recorded: ${trailingFull(a)}")
+
+        drive.hideIdFromListings("idcopy0002", 1_000)
+        drive.afterTheListingHide(late, remove = listOf("idcopy0001"), hideName = false, failLookups = { false })
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not gone while copy B, listed before, is found by its id: ${trailingFull(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.hideIdFromListings("idcopy0002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged")
+        assertTrue(late in trailing(a).getValue(g1))
+        assertNull(knownOf(a, g1, late), "seen, so its copies go: ${trailingFull(a)}")
+    }
+
+    /**
+     * Sync 1 lists copies A and B of a delta of g1 and its download fails, so it stays unseen. From then on every listing
+     * omits the name, A is deleted, and g1's files may go by the server's clock: the record and g1's files stay while B is
+     * found by its id (A, found absent, is dropped). Once B is deleted too, the delta is recorded as seen, unmerged, and
+     * the record ends.
+     */
+    @Test
+    fun anUnseenFileEveryLaterListingOmitsKeepsTheRecordWhileACopyIsFound() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val late = drive.plantTwoCopies(g1, "fLate")
+        drive.failEveryRequestFor(late)
+        now += 60_000
+        a.syncOk()
+        assertEquals(setOf("idcopy0001:1", "idcopy0002:1"), knownOf(a, g1, late), "${trailingFull(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(late, 1_000)
+        drive.files.remove("idcopy0001")
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        for (round in 2..3) {
+            now += 60_000
+            a.syncOk()
+            assertTrue(g1 in trailing(a), "sync $round: the record stays while copy B is found: ${trailingFull(a)}")
+            assertFalse(late in trailing(a).getValue(g1), "sync $round: ${trailingFull(a)}")
+            assertEquals(setOf("idcopy0002:1"), knownOf(a, g1, late), "sync $round: A, found absent, is dropped once B is found")
+            assertTrue(drive.files.keys.containsAll(g1Files), "sync $round: nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+        }
+
+        drive.files.remove("idcopy0002")
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertNull(trailing(a)[g1], "every copy gone: recorded as seen, and the record ends: ${trailingFull(a)}")
+    }
+
+    /**
+     * On Google Drive, a's own g1 holds an unusable delta whose name sorts first and a valid one (copies A and B), when a,
+     * finding no pointer, receives from g1 before leaving it: the unusable file stops that receive, which leaves the valid
+     * delta listed and not settled — and its copies recorded. From right after that listing on, every listing omits the
+     * valid delta; A is deleted, and g1's files may go by the server's clock: the record and g1's files stay while B is
+     * found by its id, and the delta is not recorded as seen.
+     */
+    @Test
+    fun aFileTheReceiveBeforeLeavingListedAndDidNotSettleKeepsTheRecord() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        val late = drive.plantTwoCopies(g1, "fLate")
+        // Sorts before every other device's delta: it stops the receive before leaving.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "00000000-0000-4000-8000-000000000001", 1, now, "0123456789ab").fileName
+        check(corrupt < late)
+        drive.files["idcorrupt1"] = DriveEmulator.DriveFile("idcorrupt1", corrupt, 1, "not gzip".encodeToByteArray())
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        a.repo.testHook = { point, _ ->
+            // Between the receive before leaving and the join: every later listing omits the valid delta.
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) drive.hideFromListings(late, 1_000)
+        }
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+        assertFalse(a.db.hasFeed("fLate"))
+        assertTrue(corrupt in trailing(a).getValue(g1), "the unusable file is recorded unmerged: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopy0001:1", "idcopy0002:1"), knownOf(a, g1, late), "the leaving listing's copies: ${trailingFull(a)}")
+
+        a.repo.testHook = null
+        drive.files.remove("idcopy0001")
+        val g1Files = g1FilesOf(drive, g1)
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+    }
+
     /**
      * On Google Drive, a's own generation g1 lists copies A and B of a delta when a, finding no pointer, receives from g1
      * before leaving it. Right after that listing A is deleted and the name hidden, so A's download fails while B is still
@@ -1285,7 +1421,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncAsksForUpdate("sync 1")
         val met = trailingFull(a)
         val updated = met.pending.mapValues { (_, names) -> names.mapValues { it.value.copy(version = TransportSchema.VERSION) } }
-        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.seen, updated)))
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.copy(pending = updated))))
 
         cloud.omitFromListings(newer)
         now += 60_000
@@ -1394,7 +1530,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncAsksForUpdate("sync 1")
         val met = trailingFull(a)
         val revless = met.pending.mapValues { (_, names) -> names.mapValues { it.value.copy(revs = emptySet()) } }
-        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.seen, revless)))
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.copy(pending = revless))))
 
         cloud.files.remove(newer)
         now += 60_000
@@ -1426,6 +1562,37 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(a.db.hasFeed("fLast"), "the later file is merged")
         assertTrue(last in trailing(a).getValue(g1), "${trailing(a)}")
         assertEquals(TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, setOf(rev)), trailingFull(a).pending[g1]?.get(newer), "${trailingFull(a)}")
+    }
+
+    /**
+     * A listing entry's revision may hold quotes: recorded for an unseen delta whose download failed, it rides along in a
+     * later trailing merge's SQL literal (while a lagging listing omits that delta), which escapes it, so the merge of
+     * another file of g1 succeeds and the revision round-trips.
+     */
+    @Test
+    fun aKnownRevisionHoldingQuotesSurvivesTheTrailingMerge() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val stuck = cloud.plantNextDeltaOf(b, g1, feedRow("fStuck"))
+        val rev = "\"etag-'1'\""
+        val f = cloud.files.getValue(stuck)
+        cloud.files[stuck] = FakeCloudStorage.StoredFile(f.bytes, rev, f.visibleFromListing, f.modifiedAt, f.id)
+        cloud.downloadHook = { name -> if (name == stuck) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        now += 60_000
+        a.syncOk()
+        assertEquals(setOf(rev), trailingFull(a).known[g1]?.get(stuck), "${trailingFull(a)}")
+
+        cloud.downloadHook = null
+        cloud.omitFromListings(stuck)
+        val last = cloud.plantDelta(g1, "99999999-9999-4999-8999-999999999999", 1, feedRow("fLast")).fileName
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLast"), "the later file is merged")
+        assertTrue(last in trailing(a).getValue(g1), "${trailing(a)}")
+        assertEquals(setOf(rev), trailingFull(a).known[g1]?.get(stuck), "${trailingFull(a)}")
     }
 
     // ---- Several copies of a newer-schema file ----
@@ -1542,7 +1709,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val current = cloud.files.getValue(newer).rev
         val met = trailingFull(a)
         val two = met.pending.mapValues { (_, names) -> names.mapValues { it.value.copy(revs = setOf("a-copy", current)) } }
-        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.seen, two)))
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.copy(pending = two))))
         check("a-copy" < current)
 
         cloud.omitFromListings(newer)
@@ -1657,9 +1824,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * On Google Drive, a left g1 holds a delta of a newer transport schema as copy A. Right after a's listing names A, A is
      * deleted and copy B created, so the download by A's id falls back by name to B — and the process stops once B is
-     * cached, before the file is recorded as awaiting an update. Copy C is then created and B hidden from listings and
-     * name lookups alike: the next sync meets the file through its cached copy (no download), whose revision, B, is
-     * recorded beside C's. Once C is deleted and g1's files may go, B — found by its own id — keeps the record and g1's
+     * cached, before the file is recorded as awaiting an update (A, listed, is already recorded as a copy learned of).
+     * Copy C is then created and B hidden from listings and name lookups alike: the next sync meets the file through its
+     * cached copy (no download), whose revision, B, is recorded beside C's and A's. Once C is deleted and g1's files may go, B — found by its own id — keeps the record and g1's
      * files, and the cached copy and its revision go once no listing shows the name.
      */
     @Test
@@ -1714,7 +1881,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncAsksForUpdate("sync 2")
         assertEquals(downloads, drive.contentDownloads(newer), "sync 2 used the cached copy")
-        assertEquals(setOf("idcopyB002:1", "idcopyC003:1"), revsOf(a, g1, newer), "the cached copy's revision beside the listed one: ${trailingFull(a)}")
+        assertEquals(
+            setOf("idcopyA001:1", "idcopyB002:1", "idcopyC003:1"),
+            revsOf(a, g1, newer),
+            "the cached copy's revision beside the listed ones: ${trailingFull(a)}",
+        )
 
         drive.files.remove("idcopyC003")
         val g1Files = drive.files.values.filter { TransportFileName.parse(it.name)?.generation == g1 }.map { it.id }.toSet()
@@ -1894,7 +2065,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val cloud = FakeCloudStorage()
         val (_, _, g1) = twoDevicesInOneGeneration(cloud)
         val c = device("c", cloud)
-        c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(mapOf(g1 to emptySet()))))
+        c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(TrailingReceiveRecord.Record(mapOf(g1 to emptySet()), emptyMap()))))
         c.syncOk()
         assertEquals(g1, c.generation())
         assertNull(c.state(SYNC_STATE_KS_TRAILING_RECEIVE))
