@@ -432,8 +432,10 @@ class SyncRepository(
      * ([AutoSyncScope.NO_BULK_TRANSFER]), returning [Result.Ok] and deferring the rest the same way;
      * [SyncTrigger.MANUAL] (the default) always runs in full, so a person who explicitly asked for a
      * sync always gets a real attempt.
-     * @return The synchronization result — a [SchemaVersionException] also for a sync that completed but left a file
-     * only a newer build can merge unseen in a generation this device left ([SyncOutcome.CompletedNeedingUpdate]).
+     * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
+     * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
+     * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
+     * name, or its lookup fails — until it is merged or gone, or the app is updated.
      */
     suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.

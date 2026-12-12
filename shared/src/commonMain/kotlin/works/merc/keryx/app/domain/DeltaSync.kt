@@ -142,8 +142,10 @@ internal sealed interface SyncOutcome {
      * The sync ran to its end — received, sent, compacted, collected, `last_synced_at` recorded — as [Completed], but a
      * generation this device left holds a file of a newer transport schema ([cause]) that only an updated build can
      * merge: the trailing receive left it unseen and went on with the rest ("Receiving afterwards" in
-     * `docs/sync-architecture.md`). The caller asks the user to update the app, as for a [SchemaVersionException] the
-     * sync failed with, without the sync having failed.
+     * `docs/sync-architecture.md`). Every sync ends this way while such a file newer than this build awaits an update
+     * there — met by this sync, or recorded before and listed or found by name now, a failed lookup included — until it
+     * is merged or gone, or the app is updated. The caller asks the user to update the app, as for a
+     * [SchemaVersionException] the sync failed with, without the sync having failed.
      */
     data class CompletedNeedingUpdate(val cause: SchemaVersionException) : SyncOutcome
 
@@ -675,7 +677,9 @@ internal class DeltaSync(
      * It never fails the sync: the generation left is not the current one, and a problem there must not stop this one
      * ([receiveTrailingFrom] says what happens instead). Returns the first [SchemaVersionException] a generation's
      * receive met — a file left unseen until the app is updated — for the completed sync to report
-     * ([SyncOutcome.CompletedNeedingUpdate]), or `null`.
+     * ([SyncOutcome.CompletedNeedingUpdate]); failing that, one for a file recorded as awaiting an update that is still
+     * there ([pendingNeedingUpdate]), so the request does not lapse while a lagging listing omits it, or a receive did not
+     * reach it this time; or `null`.
      */
     private suspend fun receiveTrailing(
         cloud: CloudStorage,
@@ -687,7 +691,37 @@ internal class DeltaSync(
             val newer = receiveTrailingFrom(cloud, generation, files, bulkTransferAllowed)
             if (first == null) first = newer
         }
-        return first
+        return first ?: pendingNeedingUpdate(cloud, listing)
+    }
+
+    /**
+     * A [SchemaVersionException] for the first file recorded as awaiting an update ([TrailingReceiveRecord.Record.pending],
+     * by generation and name) that is newer than this build and still there: shown in [listing] — met there before and
+     * not reached by this sync's receive (a transient failure, a base waiting for the network) — or, when the listing
+     * omits it, found by name (`metadata`); a lookup that fails is taken as the file being there, as it was when last
+     * seen, and is logged, never failing the sync. `null` when there is none — a file older than or as new as this build
+     * (recorded before the app was updated) needs no update, and one gone needs none either. The record is not changed:
+     * when a pending name is dropped stays [TrailingReceiveRecord]'s and [endTrailingIfDone]'s.
+     */
+    private suspend fun pendingNeedingUpdate(cloud: CloudStorage, listing: Listing): SchemaVersionException? {
+        for ((generation, names) in trailingRecordFull().pending.entries.sortedBy { it.key }) {
+            val listed = listing.trailing[generation]?.names.orEmpty()
+            for ((fileName, version) in names.entries.sortedBy { it.key }) {
+                if (version <= TransportSchema.VERSION) continue
+                val there = fileName in listed || when (val lookup = cloud.metadata(cloudPathOf(fileName))) {
+                    is Result.Ok -> lookup.value != null
+                    is Result.Err -> {
+                        Log.warn(TAG, "Sync: looking up $fileName of left generation $generation, awaiting an update, failed; asking for the update still: ${lookup.exception.message}")
+                        true
+                    }
+                }
+                if (there) {
+                    Log.info(TAG, "Sync: left generation $generation still holds $fileName, of a newer transport schema; asking for an update")
+                    return SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = version)
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -715,11 +749,13 @@ internal class DeltaSync(
      *   When the merge itself finds the data unusable, which does not tell the file it came from, the files it folded are
      *   merged one by one ([mergeTrailingFetched]), so only a file shown unusable on its own is recorded unmerged.
      * - A file of a newer transport schema ([SchemaVersionException]) is not unusable but needs an updated build: it is
-     *   skipped and not recorded as seen but, at once, as awaiting an update ([TrailingReceiveRecord.Record.pending]), so
-     *   it stays unseen until the app is updated, and the generation's record, with its files, stays while the file is
-     *   there — also while a lagging listing omits it ([endTrailingIfDone]). The files after it are fetched, folded,
-     *   merged and recorded as usual (a fold equals the files it replaces, so merging them without it loses nothing).
-     *   The first one is returned, for the sync to ask the user to update the app without failing.
+     *   skipped and not recorded as seen but, at once, as awaiting an update with the version it was met as
+     *   ([TrailingReceiveRecord.Record.pending]), so it stays unseen until the app is updated, and the generation's
+     *   record, with its files, stays while the file is there — also while a lagging listing omits it
+     *   ([endTrailingIfDone]). The files after it are fetched, folded, merged and recorded as usual (a fold equals the
+     *   files it replaces, so merging them without it loses nothing). The first one is returned, for the sync to ask the
+     *   user to update the app without failing; while the file stays there, later syncs ask too, also when they do not
+     *   meet it ([receiveTrailing]).
      * - Cancellation before the merge commits merges and records nothing (the merge is one transaction); once it has
      *   committed — during the post-commit id publication or indexing ([mergeAndRefresh]) — the merged rows and the names
      *   recorded with them stay, and `sync_index_pending` retries the indexing.
@@ -767,7 +803,7 @@ internal class DeltaSync(
                             Log.warn(TAG, "Sync: left generation $generation holds ${name.fileName}, of a newer transport schema; leaving it unseen until the app is updated")
                             // Recorded at once: a later failure in this receive records nothing more, and the next
                             // sync's listing may omit the file, which must not end the record while it is still there.
-                            addTrailingPending(generation, name.fileName)
+                            addTrailingPending(generation, name.fileName, failure.cloudVersion)
                             if (newer == null) newer = failure
                             continue
                         }
@@ -929,15 +965,15 @@ internal class DeltaSync(
     }
 
     /**
-     * Records [fileName], a file of [generation] met as a newer transport schema, as awaiting an update
+     * Records [fileName], a file of [generation] met as a newer transport schema ([version]), as awaiting an update
      * ([TrailingReceiveRecord.Record.pending]) — only while [generation] is still recorded.
      */
-    private fun addTrailingPending(generation: String, fileName: String) {
+    private fun addTrailingPending(generation: String, fileName: String, version: Long) {
         db.transaction {
             val record = trailingRecordFull()
             val seen = record.seen
             if (generation !in seen) return@transaction
-            val pending = record.pending + (generation to record.pending[generation].orEmpty() + fileName)
+            val pending = record.pending + (generation to record.pending[generation].orEmpty() + (fileName to version))
             val encoded = TrailingReceiveRecord.encode(seen, pending)
             if (encoded != null) setState(SYNC_STATE_KS_TRAILING_RECEIVE, encoded)
         }
@@ -952,7 +988,7 @@ internal class DeltaSync(
      */
     private suspend fun endTrailingIfDone(cloud: CloudStorage, generation: String, files: TrailingFiles) {
         if (!files.mayGo) return
-        for (fileName in trailingRecordFull().pending[generation].orEmpty().sorted()) {
+        for (fileName in trailingRecordFull().pending[generation].orEmpty().keys.sorted()) {
             when (val lookup = cloud.metadata(cloudPathOf(fileName))) {
                 is Result.Ok -> if (lookup.value != null) {
                     Log.info(TAG, "Sync: left generation $generation still holds $fileName, awaiting an update; receiving from it goes on")

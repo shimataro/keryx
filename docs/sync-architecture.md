@@ -354,7 +354,7 @@ it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
-its files of a newer transport schema awaiting an update — kept until its files may be deleted, every file listed there has
+its files of a newer transport schema awaiting an update, each with the transport schema version it was met as — kept until its files may be deleted, every file listed there has
 been seen and every file awaiting an update is gone (not listed, and not found by name), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
@@ -780,8 +780,12 @@ promise that nothing is deleted.
     with what was merged so far recorded — so only a file shown unusable on its own is left unmerged (a fold equals the
     files it replaces, so merging them one by one loses nothing). A file of a newer transport schema (`SchemaVersionException`)
     is not unusable but needs an updated build: it is left unseen — not recorded as seen but, at once, as awaiting an
-    update, so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
-    to update the app, as a sync failing with that exception does ("Schema Version"); the receive after the update
+    update, with the transport schema version it was met as, so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
+    to update the app, as a sync failing with that exception does ("Schema Version"). Every sync asks again while a file
+    newer than this build awaits an update there — met by that sync, or listed, or, when the listing omits it, found by
+    name (`metadata`), a lookup that fails included (logged; it never fails the sync) — so the request does not lapse with
+    a lagging listing; a file found gone, or one no newer than the build (the app updated since), asks for nothing, and
+    asking never changes the record. The receive after the update
     merges it, if the update comes before the file is deleted: this device's record keeps only its own deletion from
     removing the generation's files, not another device's (see "Delta sync: a delta reaching a left generation after its
     grace period is not carried over" in
@@ -1550,7 +1554,8 @@ Two versions are in play:
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
   it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes
-  while asking the user to update the app ("Receiving afterwards" under "Never pointed at again").
+  while asking the user to update the app — every sync does, while that file is there, also when the listing omits it
+  ("Receiving afterwards" under "Never pointed at again").
 
 Adding a `.sqm` must update, together, the transport schema (DDL, expectations, migration), `MergeSchema`, and the
 column lists the capture triggers compare; a test fails when they disagree. Unknown columns are never ignored: an
