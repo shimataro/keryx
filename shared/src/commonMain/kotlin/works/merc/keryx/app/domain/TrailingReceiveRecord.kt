@@ -15,22 +15,25 @@ import works.merc.keryx.app.core.Log
  * it was seen.
  *
  * Beside the seen names it holds, per recorded generation, the names of its files a trailing receive met as a newer
- * transport schema and has not seen yet, each with the transport schema version it was met as and the revision of the listing entry it was last met through
- * ([Record.pending], [PendingFile]): such a file keeps the record — and with it the generation's files — until it is
- * seen or found gone (neither its recorded revision nor its name finds it), also while a lagging listing omits it, and
- * while it is newer than this build every sync asks the user to update the app ([DeltaSync]). A pending name is never a
- * seen one and always of a recorded generation: [decode] and [encode] drop any other, so recording a name as seen, or
- * removing a generation, drops it from pending too, with its version and revision.
+ * transport schema and has not seen yet, each with the transport schema version it was met as and the revisions of every
+ * copy of it this device has learned of, since one name can have several copies on Google Drive ([Record.pending],
+ * [PendingFile]): such a file keeps the record — and with it the generation's files — until it is seen or found gone (every
+ * recorded revision absent and its name finding nothing), also while a lagging listing omits it, and while it is newer
+ * than this build every sync asks the user to update the app ([DeltaSync]). A pending name is never a seen one and always
+ * of a recorded generation: [decode] and [encode] drop any other, so recording a name as seen, or removing a generation,
+ * drops it from pending too, with its version and revisions.
  */
 internal object TrailingReceiveRecord {
     private const val TAG = "Sync"
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * [pending], [pendingVersions] and [pendingRevs] are not encoded when empty (`encodeDefaults` is off), so a record
+     * [pending], [pendingVersions] and [pendingRevSets] are not encoded when empty (`encodeDefaults` is off), so a record
      * with nothing pending keeps the earlier format. [pendingVersions] (file name → the transport schema version it was
-     * met as) and [pendingRevs] (file name → the revision of the listing entry it was last met through) sit beside
-     * [pending] rather than in it, so a record written before either existed still decodes.
+     * met as) and [pendingRevSets] (file name → the revisions of every copy of it this device has learned of, sorted; a
+     * name with none has no entry) sit beside [pending] rather than in it, so a record written before either existed
+     * still decodes. [pendingRevs] (file name → one revision) is what an earlier build of this format wrote: it is decoded
+     * as a one-revision set, joined with [pendingRevSets], and never encoded again.
      */
     @Serializable
     private data class Stored(
@@ -38,14 +41,15 @@ internal object TrailingReceiveRecord {
         val pending: Map<String, List<String>> = emptyMap(),
         val pendingVersions: Map<String, Long> = emptyMap(),
         val pendingRevs: Map<String, String> = emptyMap(),
+        val pendingRevSets: Map<String, List<String>> = emptyMap(),
     )
 
     /**
-     * A file awaiting an update: the transport schema [version] it was met as, and the [rev] of the listing entry it was
-     * last met through (`null` when recorded without one, by a build before revisions were recorded) — what tells
-     * whether that copy is still there even while a lagging listing and name lookup miss it ([DeltaSync]).
+     * A file awaiting an update: the transport schema [version] it was met as, and the [revs] of every copy of it this
+     * device has learned of (empty when recorded without one, by a build before revisions were recorded) — what tells
+     * whether a copy is still there even while a lagging listing and name lookup miss it ([DeltaSync]).
      */
-    data class PendingFile(val version: Long, val rev: String?)
+    data class PendingFile(val version: Long, val revs: Set<String>)
 
     /** The decoded record: per generation, its seen names and the files awaiting an update, by name. */
     data class Record(val seen: Map<String, Set<String>>, val pending: Map<String, Map<String, PendingFile>>)
@@ -59,8 +63,8 @@ internal object TrailingReceiveRecord {
     /**
      * [decode], with the names awaiting an update ([Record.pending]): only those of a recorded generation, of that
      * generation, and not among its seen names are kept. A name recorded with no version (by a build before versions
-     * were recorded) is taken as newer than this build ([UNKNOWN_PENDING_VERSION]), as it was when it was met; one
-     * recorded with no revision has a `null` [PendingFile.rev].
+     * were recorded) is taken as newer than this build ([UNKNOWN_PENDING_VERSION]), as it was when it was met; its
+     * [PendingFile.revs] are those recorded for it in either stored form — empty when there are none.
      */
     fun decodeRecord(text: String?): Record {
         if (text.isNullOrEmpty()) return Record(emptyMap(), emptyMap())
@@ -74,16 +78,20 @@ internal object TrailingReceiveRecord {
             .filterKeys(TransportFileName::isSyncId)
             .mapValues { (generation, names) -> names.filterTo(mutableSetOf()) { it.isFileOf(generation) } }
         val pending = stored.pending.mapValues { (_, names) ->
-            names.associateWith { PendingFile(stored.pendingVersions[it] ?: UNKNOWN_PENDING_VERSION, stored.pendingRevs[it]) }
+            names.associateWith { name ->
+                val revs = stored.pendingRevSets[name].orEmpty().toSet() + listOfNotNull(stored.pendingRevs[name])
+                PendingFile(stored.pendingVersions[name] ?: UNKNOWN_PENDING_VERSION, revs)
+            }
         }
         return Record(seen, pendingOf(seen, pending))
     }
 
     /**
-     * Encodes [record] with the files awaiting an update, their versions and revisions ([pending], kept as [decodeRecord]
-     * keeps them, and left out when none is), or `null` when [record] is empty. Every generation id must be one and every
-     * name a transport file name; a revision is the server's string and may hold any character, quotes included, so a
-     * caller writing the encoded text into SQL escapes it ([DeltaSync]'s trailing merge).
+     * Encodes [record] with the files awaiting an update, their versions and the revisions of every copy learned of
+     * ([pending], kept as [decodeRecord] keeps them, and left out when none is; revisions sorted, as `pendingRevSets`), or
+     * `null` when [record] is empty. Every generation id must be one and every name a transport file name; a revision is
+     * the server's string and may hold any character, quotes included, so a caller writing the encoded text into SQL
+     * escapes it ([DeltaSync]'s trailing merge).
      */
     fun encode(record: Map<String, Set<String>>, pending: Map<String, Map<String, PendingFile>> = emptyMap()): String? {
         if (record.isEmpty()) return null
@@ -98,8 +106,11 @@ internal object TrailingReceiveRecord {
         val kept = pendingOf(record, pending)
         val files = kept.values.flatMap { it.entries }.sortedBy { it.key }
         val versions = files.associate { it.key to it.value.version }
-        val revs = files.mapNotNull { (name, file) -> file.rev?.let { name to it } }.toMap()
-        return json.encodeToString(Stored.serializer(), Stored(sorted(record), sorted(kept.mapValues { it.value.keys }), versions, revs))
+        val revs = files.filter { it.value.revs.isNotEmpty() }.associate { (name, file) -> name to file.revs.sorted() }
+        return json.encodeToString(
+            Stored.serializer(),
+            Stored(sorted(record), sorted(kept.mapValues { it.value.keys }), versions, pendingRevSets = revs),
+        )
     }
 
     /**

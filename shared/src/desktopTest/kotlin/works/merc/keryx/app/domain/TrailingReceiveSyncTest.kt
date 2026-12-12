@@ -1074,7 +1074,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncAsksForUpdate("sync 1")
         assertEquals(
-            TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, cloud.files.getValue(newer).rev),
+            TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, setOf(cloud.files.getValue(newer).rev)),
             trailingFull(a).pending[g1]?.get(newer),
             "recorded with the version met and the listing entry's revision: ${trailingFull(a)}",
         )
@@ -1130,7 +1130,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertNull(a.repo.lastSyncError.value, "no update is asked for by a build as new as the file")
         assertTrue(g1 in trailing(a), "${trailing(a)}")
         assertEquals(
-            mapOf(newer to TrailingReceiveRecord.PendingFile(TransportSchema.VERSION, cloud.files.getValue(newer).rev)),
+            mapOf(newer to TrailingReceiveRecord.PendingFile(TransportSchema.VERSION, setOf(cloud.files.getValue(newer).rev))),
             trailingFull(a).pending[g1],
             "${trailingFull(a)}",
         )
@@ -1148,7 +1148,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val (a, g1, newer) = leftGenerationMayGoWithANewerFile(cloud)
 
         a.syncAsksForUpdate("sync 1")
-        assertEquals(cloud.files.getValue(newer).rev, trailingFull(a).pending[g1]?.get(newer)?.rev, "${trailingFull(a)}")
+        assertEquals(setOf(cloud.files.getValue(newer).rev), trailingFull(a).pending[g1]?.get(newer)?.revs, "${trailingFull(a)}")
 
         cloud.omitFromListings(newer)
         var nameLookups = 0
@@ -1223,14 +1223,14 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
         a.syncAsksForUpdate("sync 1")
         val met = trailingFull(a)
-        val revless = met.pending.mapValues { (_, names) -> names.mapValues { it.value.copy(rev = null) } }
+        val revless = met.pending.mapValues { (_, names) -> names.mapValues { it.value.copy(revs = emptySet()) } }
         a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.seen, revless)))
 
         cloud.files.remove(newer)
         now += 60_000
         a.syncAsksForUpdate("sync 2")
         assertTrue(g1 in trailing(a), "kept with no revision to look the file up by: ${trailing(a)}")
-        assertEquals(TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, null), trailingFull(a).pending[g1]?.get(newer))
+        assertEquals(TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, emptySet()), trailingFull(a).pending[g1]?.get(newer))
     }
 
     /**
@@ -1248,14 +1248,148 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
         now += 60_000
         a.syncAsksForUpdate("sync 1")
-        assertEquals(rev, trailingFull(a).pending[g1]?.get(newer)?.rev, "${trailingFull(a)}")
+        assertEquals(setOf(rev), trailingFull(a).pending[g1]?.get(newer)?.revs, "${trailingFull(a)}")
 
         val last = cloud.plantDelta(g1, "99999999-9999-4999-8999-999999999999", 1, feedRow("fLast")).fileName
         now += 60_000
         a.syncAsksForUpdate("sync 2")
         assertTrue(a.db.hasFeed("fLast"), "the later file is merged")
         assertTrue(last in trailing(a).getValue(g1), "${trailing(a)}")
-        assertEquals(TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, rev), trailingFull(a).pending[g1]?.get(newer), "${trailingFull(a)}")
+        assertEquals(TrailingReceiveRecord.PendingFile(TransportSchema.VERSION + 1, setOf(rev)), trailingFull(a).pending[g1]?.get(newer), "${trailingFull(a)}")
+    }
+
+    // ---- Several copies of a newer-schema file ----
+
+    /** The revisions [d] records for [name], a file of [generation] awaiting an update. */
+    private fun revsOf(d: SyncDevice, generation: String, name: String): Set<String>? = trailingFull(d).pending[generation]?.get(name)?.revs
+
+    /**
+     * Makes a lookup of [name] through a revision that is not its current copy's find nothing, as Google Drive's lookup by
+     * id answers for a copy deleted while another of the same name stays.
+     */
+    private fun FakeCloudStorage.answerOnlyTheCurrentCopy(name: String) {
+        metadataListedHook = { entry -> if (entry.name == name && entry.rev != files[name]?.rev) queueMetadataListed(Result.Ok(null)) }
+    }
+
+    /** Makes every lookup of [name] by name miss it, as a lagging name lookup does. */
+    private fun FakeCloudStorage.nameLookupLags(name: String) {
+        metadataHook = { path -> if (path.substringAfterLast('/') == name) queueMetadata(Result.Ok(null)) }
+    }
+
+    /**
+     * g1, past its grace period, holds a base of a newer transport schema, met as copy A. A is then replaced by copy B, and
+     * an automatic sync on a metered network leaves the base to a later network while its listing shows B: B is learned of
+     * all the same. Once the listing and the name lookup both miss B, the record stays — B is found through its own
+     * revision, A found absent is dropped — so a deletes nothing of g1 and every sync still asks for the update.
+     */
+    @Test
+    fun aCopyTheListingShowsWhileTheNetworkHoldsItsBaseBackIsRecorded() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net(mode = MeteredSyncMode.DELTAS_ONLY)
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud, net = net)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val (baseName, baseBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.BASE, checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID)), 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        val base = baseName.fileName
+        cloud.put(base, baseBytes, rev = "copyA")
+        cloud.answerOnlyTheCurrentCopy(base)
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncAsksForUpdate("sync 1")
+        assertEquals(setOf("copyA"), revsOf(a, g1, base), "${trailingFull(a)}")
+
+        cloud.put(base, baseBytes, rev = "copyB")
+        net.set(METERED)
+        now += 60_000
+        val gated = a.repo.sync(SyncTrigger.AUTOMATIC)
+        assertIs<Result.Err>(gated, "$gated")
+        assertIs<SchemaVersionException>(gated.exception)
+        assertEquals(setOf("copyA", "copyB"), revsOf(a, g1, base), "the copy listed is learned of while the base waits: ${trailingFull(a)}")
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        cloud.omitFromListings(base)
+        cloud.nameLookupLags(base)
+        for (round in 3..4) {
+            now += 60_000
+            a.syncAsksForUpdate("sync $round")
+            assertTrue(g1 in trailing(a), "sync $round: the record stays while copy B is there: ${trailing(a)}")
+            assertEquals(setOf("copyB"), revsOf(a, g1, base), "sync $round: A, found absent, is dropped once B is found")
+            assertTrue(deletedBy("a").none { TransportFileName.parse(it)?.generation == g1 }, "${deletedBy("a")}")
+        }
+    }
+
+    /**
+     * The newer file, met as copy A, is replaced by copy B, which the listing omits but the name lookup finds: B is
+     * recorded and A, found absent, dropped. The next sync's name lookup lags too, and B, found through its own revision,
+     * keeps the record — so a deletes nothing of g1 and the sync still asks for the update.
+     */
+    @Test
+    fun aCopyFoundByNameIsRecordedInPlaceOfOneFoundAbsent() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1, newer) = leftGenerationMayGoWithANewerFile(cloud)
+        cloud.answerOnlyTheCurrentCopy(newer)
+        a.syncAsksForUpdate("sync 1")
+        val copyA = cloud.files.getValue(newer).rev
+        assertEquals(setOf(copyA), revsOf(a, g1, newer), "${trailingFull(a)}")
+
+        cloud.put(newer, cloud.files.getValue(newer).bytes, rev = "copyB")
+        cloud.omitFromListings(newer)
+        now += 60_000
+        a.syncAsksForUpdate("sync 2")
+        assertEquals(setOf("copyB"), revsOf(a, g1, newer), "the copy the name finds replaces the one found absent: ${trailingFull(a)}")
+
+        cloud.nameLookupLags(newer)
+        now += 60_000
+        a.syncAsksForUpdate("sync 3")
+        assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value)
+        assertTrue(g1 in trailing(a), "the record stays while copy B is there: ${trailing(a)}")
+        assertTrue(deletedBy("a").none { TransportFileName.parse(it)?.generation == g1 }, "${deletedBy("a")}")
+    }
+
+    /** A listing showing the newer file twice (two copies, as Google Drive can hold): both copies are recorded. */
+    @Test
+    fun everyCopyOfANewerSchemaFileTheListingShowsIsRecorded() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1, newer) = leftGenerationMayGoWithANewerFile(cloud)
+        cloud.duplicateNames = true
+        a.syncAsksForUpdate("sync 1")
+        val rev = cloud.files.getValue(newer).rev
+        assertEquals(setOf(rev, "$rev-dup"), revsOf(a, g1, newer), "${trailingFull(a)}")
+    }
+
+    /**
+     * Two copies recorded, the listing omitting the file and its name lookup lagging: a lookup of the first copy that
+     * fails is not the file gone — the record stays with both revisions, nothing dropped, and the update is asked for.
+     */
+    @Test
+    fun aFailedLookupOfOneRecordedCopyKeepsTheRecordAndEveryRevision() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1, newer) = leftGenerationMayGoWithANewerFile(cloud)
+        a.syncAsksForUpdate("sync 1")
+        val current = cloud.files.getValue(newer).rev
+        val met = trailingFull(a)
+        val two = met.pending.mapValues { (_, names) -> names.mapValues { it.value.copy(revs = setOf("a-copy", current)) } }
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(met.seen, two)))
+        check("a-copy" < current)
+
+        cloud.omitFromListings(newer)
+        cloud.nameLookupLags(newer)
+        var failed = 0
+        cloud.metadataListedHook = { entry ->
+            if (entry.name == newer && entry.rev == "a-copy") {
+                failed++
+                cloud.queueMetadataListed(Result.Err(CloudStorageException("HTTP 503")))
+            }
+        }
+        now += 60_000
+        a.syncAsksForUpdate("the sync whose lookup of one copy fails")
+        assertTrue(failed >= 1, "the first copy was looked up")
+        assertTrue(g1 in trailing(a), "${trailing(a)}")
+        assertEquals(setOf("a-copy", current), revsOf(a, g1, newer), "nothing dropped: ${trailingFull(a)}")
+        assertTrue(deletedBy("a").none { TransportFileName.parse(it)?.generation == g1 }, "${deletedBy("a")}")
     }
 
     // ---- Deletion and the end of the record ----

@@ -259,9 +259,9 @@ this device has left the generation and the pointer a sync read does not name it
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left
 after receiving from it, with the names of its files already merged, covered, found gone, or found unusable there (every file a trailing receive fetched, when its merge found the data unusable),
 and the names of its files of a newer transport schema awaiting an update, each with the transport schema version it was
-met as and the revision of the listing entry it was last met through, so every sync asks the user to update the app while one newer than the build is still there — kept until that generation's files may be
-deleted, every file listed there has been seen and every file awaiting an update is gone (not listed, and found neither
-through its recorded revision nor by name; one recorded without a revision is never taken as gone), or until this device joins it; see "Receiving afterwards" under
+met as and the revisions of every copy of it this device has learned of (one name can have several copies on Google Drive), so every sync asks the user to update the app while one newer than the build is still there — kept until that generation's files may be
+deleted, every file listed there has been seen and every file awaiting an update is gone (not listed, every recorded
+revision absent, and not found by name; one recorded without a revision is never taken as gone), or until this device joins it; see "Receiving afterwards" under
 "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.

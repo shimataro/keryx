@@ -1782,7 +1782,9 @@ Updating that device.
 once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
 never syncs again afterwards; or a file of a newer transport schema that reaches such a generation in time, while every
 device still receiving from it is an older build that cannot merge it and is updated only after a device that does not
-receive from it has deleted the generation's files.
+receive from it has deleted the generation's files; or such a file whose every copy the device awaiting an update for
+it recorded is deleted on Google Drive, while no listing or lookup by name of that device shows the copy that remains
+until the generation's files may go.
 
 ### Symptom
 
@@ -1802,11 +1804,20 @@ generation is such an older build, none merges the file, while a device without 
 the generation, or whose receive from it has ended — deletes the generation's files once they may go; the older builds,
 updated after that, no longer find the file, and its changes are not carried over.
 
+The record of such a file can also end while the file is still there. Whether it is still there rests on the copies of
+it the device has learned of — every listing entry of its name, a copy a lookup by name finds —
+and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
+create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
+or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as
+gone, the record ends, and the remaining copy is deleted with the rest of the generation's files — the case above of a
+file a listing first shows only then.
+
 ### Why it is not closed
 
 Keeping the receive going for longer only moves the boundary: a device's deletion cannot know whether a device that
 has not synced for 30 days will still send, and no device keeps a left generation's files from another device's
-deletion. Closing it needs the devices to agree when a left generation's files may go.
+deletion. Nor can a device learn of a copy that neither its listing nor a lookup by name shows, and Google Drive offers
+no other way to find it. Closing it needs the devices to agree when a left generation's files may go.
 
 ### What a real fix would need
 

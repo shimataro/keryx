@@ -354,8 +354,8 @@ it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
-its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revision of the listing entry it was last met through — kept until its files may be deleted, every file listed there has
-been seen and every file awaiting an update is gone (not listed, and found neither through that revision nor by name; one recorded without a revision is never taken as gone), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
+its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of — kept until its files may be deleted, every file listed there has
+been seen and every file awaiting an update is gone (not listed, every recorded revision absent, and not found by name; one recorded without a revision is never taken as gone), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -780,15 +780,19 @@ promise that nothing is deleted.
     with what was merged so far recorded — so only a file shown unusable on its own is left unmerged (a fold equals the
     files it replaces, so merging them one by one loses nothing). A file of a newer transport schema (`SchemaVersionException`)
     is not unusable but needs an updated build: it is left unseen — not recorded as seen but, at once, as awaiting an
-    update, with the transport schema version it was met as and the revision of the listing entry it was met through (a
-    later listing that shows it again replaces the revision), so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
+    update, with the transport schema version it was met as and the revisions of every copy of it this device learns of
+    — one name can have several copies on Google Drive, a resend creating a second one that Drive's create race may later
+    delete either of — every listing entry of the name (also in a sync whose receive does not reach the file: a base the
+    network holds back, a transient failure on an earlier file) and a copy a name lookup finds, a revision whose lookup
+    finds nothing being dropped once another copy is found; so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
     to update the app, as a sync failing with that exception does ("Schema Version"). Every sync asks again while a file
     newer than this build awaits an update there — met by that sync, or listed, or, when the listing omits it, not found
-    gone: it counts as gone only once neither its recorded revision (`metadataListed`, Google Drive's lookup by id, which
-    a lagging listing does not affect) nor its name (`metadata`) finds it, so a lookup that fails (logged; it never fails
-    the sync), or a file recorded without a revision, asks too — so the request does not lapse with a lagging listing
-    or name lookup; a file found gone, or one no newer than the build (the app updated since), asks for nothing, and
-    asking never changes the record. The receive after the update
+    gone: it counts as gone only once every recorded revision is absent (`metadataListed`, Google Drive's lookup by id,
+    which a lagging listing does not affect; asked in order until one finds its copy) and its name (`metadata`, asked
+    only then) finds nothing either, so a lookup that fails (logged; it never fails the sync), or a file recorded without
+    a revision, asks too — so the request does not lapse with a lagging listing or name lookup; a file found gone, or one
+    no newer than the build (the app updated since), asks for nothing. Asking never drops a file from the record; a lookup
+    that finds it records the copy found by name and drops the revisions found absent before it. The receive after the update
     merges it, if the update comes before the file is deleted: this device's record keeps only its own deletion from
     removing the generation's files, not another device's (see "Delta sync: a delta reaching a left generation after its
     grace period is not carried over" in
@@ -796,9 +800,9 @@ promise that nothing is deleted.
     While the generation is recorded, this device's
     own deletion of stale files leaves its files alone ("What" below). Its record ends in a sync in which its files may
     be deleted ("When" below), every file listed there has been seen, and every file awaiting an update is gone — absent
-    from the listing, and found neither through its recorded revision (`metadataListed`) nor by name (`metadata`), the
-    rule a listed file's failed download uses ("Gone meanwhile"); a lookup that fails, or a file recorded without a
-    revision, keeps the record, for the next sync to look again. Joining that generation also ends it, and a
+    from the listing, every recorded revision absent (`metadataListed`), and not found by name (`metadata`), the rule a
+    listed file's failed download uses ("Gone meanwhile"); a lookup that fails, or a file recorded without a revision,
+    keeps the record, for the next sync to look again. Joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
     carried over — see "Delta sync: a delta reaching a left generation after its grace period is not carried over" in
     [known-issues.md](known-issues.md).
