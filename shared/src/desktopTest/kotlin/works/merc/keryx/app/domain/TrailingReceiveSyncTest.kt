@@ -1955,6 +1955,62 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * On Google Drive, a left g1 holds a delta of a newer transport schema as copy A. Right after a's listing names A, A is
+     * deleted and copy B created, so the download by A's id falls back by name to B — and the process stops once B is
+     * cached, before the file is recorded as awaiting an update. B's revision is in the trailing record all the same, from
+     * the moment the download returned. The next sync, with g1's files past their grace period by the server's clock and
+     * no listing showing the name (B hidden by id), prunes the cached copy, yet the record and g1's files stay while B is
+     * found by its id; once B is listed again, it is recorded as awaiting an update with B's revision.
+     */
+    @Test
+    fun aStopBeforeRecordingAFallbackCopyAsPendingLosesNothingWhenTheCacheIsPruned() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val (newerName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        val newer = newerName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", newer, 1, bytes)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", newer, 1, bytes)
+            }
+            false
+        }
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_TRAILING_PENDING && name == newer) throw SimulatedStop()
+        }
+        now += 60_000
+        assertFailsWith<SimulatedStop> { a.repo.sync() }
+        assertNull(revsOf(a, g1, newer), "not recorded as awaiting an update before the stop: ${trailingFull(a)}")
+        assertTrue("idcopyB002:1" in knownOf(a, g1, newer).orEmpty(), "B, which the fallback reached, is recorded: ${trailingFull(a)}")
+        assertEquals(setOf(newer, "$newer.rev"), cachedNames(a), "the copy is cached with the revision it was downloaded as")
+
+        a.restart()
+        drive.dropResponseOf = { false }
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(cachedNames(a).none { it.startsWith(newer) }, "no listing shows the name, so the copy is pruned: ${cachedNames(a)}")
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, newer), "A, found absent, is dropped: ${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncAsksForUpdate("once B is listed again")
+        assertEquals(setOf("idcopyB002:1"), revsOf(a, g1, newer), "${trailingFull(a)}")
+        assertNull(knownOf(a, g1, newer), "moved to the pending revisions: ${trailingFull(a)}")
+    }
+
+    /**
      * The process stops right after a newer-schema delta of the left generation is cached and unpacked, before the
      * revision it was downloaded as is kept beside it. The next sync does not take that copy from the cache: it downloads
      * the file again, records its revision and asks for the update — and the sync after reuses the copy.

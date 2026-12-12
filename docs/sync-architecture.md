@@ -523,7 +523,11 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    copy from the cache reports as a download would ("Receiving afterwards"); a copy without one (a sync that stopped
    between caching the copy and writing it, or a copy an earlier build cached) counts as never downloaded, and is removed
    and downloaded again. A listing that omits it (one lagging behind) has its copy pruned with the other names it does
-   not show, right after that listing, and it is downloaded again once a listing shows it again. A recorded base that a later receive still needs (it covers a delta this device has not
+   not show, right after that listing, and it is downloaded again once a listing shows it again. For a file of a
+   generation this device left, that loses nothing — nor does a sync stopping between caching such a copy and recording
+   the file as awaiting an update: the trailing record already holds the revision the copy was downloaded as (the listed
+   copy's from the receive's start, a copy a fallback by name reached from the moment the download returned), so the
+   record and the generation's files stay while that copy is found ("Receiving afterwards"). A recorded base that a later receive still needs (it covers a delta this device has not
    merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
    it, which costs only a download), not the temp directory, which is `/tmp` on Linux and readable by other local
