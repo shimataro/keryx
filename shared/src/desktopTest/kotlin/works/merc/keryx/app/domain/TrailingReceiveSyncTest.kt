@@ -20,6 +20,7 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.data.cloud.GoogleDriveStorage
 import works.merc.keryx.app.insertFeed
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1480,6 +1481,123 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncAsksForUpdate("sync 2")
         assertEquals(setOf(copyA, "copyB"), revsOf(a, g1, newer), "${trailingFull(a)}")
         assertEquals(1, downloads, "the second sync used the cached copy")
+    }
+
+    /** The names in [d]'s download cache. */
+    private fun cachedNames(d: SyncDevice): Set<String> = File(d.tempDir, "ks-cache").list().orEmpty().toSet()
+
+    /** How many times [drive] served the contents of a file named [name]. */
+    private fun DriveEmulator.contentDownloads(name: String): Int = requests.count { request ->
+        request.url.parameters["alt"] == "media" && request.url.encodedPath.startsWith("/drive/v3/files/") &&
+            files[request.url.encodedPath.removePrefix("/drive/v3/files/")]?.name.let { it == null || it == name }
+    }
+
+    /**
+     * On Google Drive, a left g1 holds a delta of a newer transport schema as copy A. Right after a's listing names A, A is
+     * deleted and copy B created, so the download by A's id falls back by name to B — and the process stops once B is
+     * cached, before the file is recorded as awaiting an update. Copy C is then created and B hidden from listings and
+     * name lookups alike: the next sync meets the file through its cached copy (no download), whose revision, B, is
+     * recorded beside C's. Once C is deleted and g1's files may go, B — found by its own id — keeps the record and g1's
+     * files, and the cached copy and its revision go once no listing shows the name.
+     */
+    @Test
+    fun aCachedNewerSchemaCopyRecordsTheCopyItWasDownloadedAs() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+
+        val (newerName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        val newer = newerName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", newer, 1, bytes)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", newer, 1, bytes)
+            }
+            false
+        }
+        var stopped = false
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_TRAILING_PENDING && name == newer) {
+                stopped = true
+                throw SimulatedStop()
+            }
+        }
+        now += 60_000
+        assertFailsWith<SimulatedStop> { a.repo.sync() }
+        assertTrue(stopped, "the process stopped before recording the file")
+        assertNull(revsOf(a, g1, newer), "nothing recorded before the stop: ${trailingFull(a)}")
+        assertEquals(setOf(newer, "$newer.rev"), cachedNames(a), "the copy is cached with the revision it was downloaded as")
+        val downloads = drive.contentDownloads(newer)
+
+        a.restart()
+        drive.dropResponseOf = { false }
+        drive.files["idcopyC003"] = DriveEmulator.DriveFile("idcopyC003", newer, 1, bytes)
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        now += 60_000
+        a.syncAsksForUpdate("sync 2")
+        assertEquals(downloads, drive.contentDownloads(newer), "sync 2 used the cached copy")
+        assertEquals(setOf("idcopyB002:1", "idcopyC003:1"), revsOf(a, g1, newer), "the cached copy's revision beside the listed one: ${trailingFull(a)}")
+
+        drive.files.remove("idcopyC003")
+        val g1Files = drive.files.values.filter { TransportFileName.parse(it.name)?.generation == g1 }.map { it.id }.toSet()
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncAsksForUpdate("sync 3")
+        assertTrue(g1 in trailing(a), "the record stays while copy B is there: ${trailing(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+        assertTrue(cachedNames(a).none { it.startsWith(newer) }, "the copy and its revision go once no listing shows the name: ${cachedNames(a)}")
+    }
+
+    /**
+     * The process stops right after a newer-schema delta of the left generation is cached and unpacked, before the
+     * revision it was downloaded as is kept beside it. The next sync does not take that copy from the cache: it downloads
+     * the file again, records its revision and asks for the update — and the sync after reuses the copy.
+     */
+    @Test
+    fun aCachedNewerSchemaCopyWithoutItsRevisionIsDownloadedAgain() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1, newer) = leftGenerationWithANewerFile(cloud)
+        var downloads = 0
+        cloud.downloadHook = { name -> if (name == newer) downloads++ }
+        var stopped = false
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.AFTER_UNPACK && name == newer && !stopped) {
+                stopped = true
+                throw SimulatedStop()
+            }
+        }
+        now += 60_000
+        assertFailsWith<SimulatedStop> { a.repo.sync() }
+        assertTrue(stopped)
+        assertNull(revsOf(a, g1, newer), "nothing recorded before the stop: ${trailingFull(a)}")
+        assertEquals(setOf(newer), cachedNames(a), "the copy is cached, with no revision beside it")
+
+        a.restart()
+        now += 60_000
+        a.syncAsksForUpdate("sync 2")
+        assertEquals(2, downloads, "the copy with no revision beside it was downloaded again")
+        assertEquals(setOf(cloud.files.getValue(newer).rev), revsOf(a, g1, newer), "${trailingFull(a)}")
+
+        now += 60_000
+        a.syncAsksForUpdate("sync 3")
+        assertEquals(2, downloads, "sync 3 reused the cached copy")
     }
 
     // ---- Deletion and the end of the record ----

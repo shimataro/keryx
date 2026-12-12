@@ -509,7 +509,11 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    a copy that fails a check. A file of a newer transport schema ("Schema Version") fails no check of its own — this
    build only cannot merge it — so its copy is not removed: it stays, like any other file not yet merged, until a build
    that can merge it does so after the app is updated, and, while listings keep showing it, is not downloaded again by
-   every sync until then. A listing that omits it (one lagging behind) has its copy pruned with the other names it does
+   every sync until then. Beside it stays the revision of the copy it was downloaded as (`<name>.rev`, written to
+   `<name>.rev.part` and moved into place once complete, and kept or pruned with the copy), which a sync that takes the
+   copy from the cache reports as a download would ("Receiving afterwards"); a copy without one (a sync that stopped
+   between caching the copy and writing it, or a copy an earlier build cached) counts as never downloaded, and is removed
+   and downloaded again. A listing that omits it (one lagging behind) has its copy pruned with the other names it does
    not show, right after that listing, and it is downloaded again once a listing shows it again. A recorded base that a later receive still needs (it covers a delta this device has not
    merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
@@ -784,7 +788,7 @@ promise that nothing is deleted.
     — one name can have several copies on Google Drive, a resend creating a second one that Drive's create race may later
     delete either of — every listing entry of the name (also in a sync whose receive does not reach the file: a base the
     network holds back, a transient failure on an earlier file), the copy its download actually got (the listing entry's,
-    or another a fallback by name found; a cached copy adds none, and never replaces those recorded before) and a copy a
+    or another a fallback by name found; a cached copy adds the revision it was downloaded as) and a copy a
     name lookup finds, a revision whose lookup
     finds nothing being dropped once another copy is found; so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
     to update the app, as a sync failing with that exception does ("Schema Version"). Every sync asks again while a file

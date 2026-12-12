@@ -50,7 +50,8 @@ import kotlinx.serialization.json.putJsonArray
  *   placed in the app-data folder by `parents: ["appDataFolder"]`
  *   (https://developers.google.com/workspace/drive/api/guides/appdata).
  * - `files.list` with `spaces=appDataFolder` (the same appdata guide), and a `q` of `trashed = false`, optionally
- *   with `name = '<name>' and`. Its lag is emulated by [hideFromListings].
+ *   with `name = '<name>' and`. Its lag is emulated by [hideFromListings] (every copy of a name) and
+ *   [hideIdFromListings] (one copy).
  * - `files.get` of an id: metadata, or the contents with `alt=media`; an unknown id is a 404 `notFound` ("File not found:
  *   {fileId}", the handle-errors guide).
  * - `files.update` (`PATCH /upload/drive/v3/files/{id}?uploadType=media` for contents, `PATCH /drive/v3/files/{id}` for
@@ -90,6 +91,7 @@ internal class DriveEmulator {
 
     private var nextId = 1
     private val hiddenListings = mutableMapOf<String, Int>()
+    private val hiddenIdListings = mutableMapOf<String, Int>()
 
     /** When it returns true for a request, that request is carried out and its response is lost (an [IOException]). */
     var dropResponseOf: (DriveRequest) -> Boolean = { false }
@@ -136,6 +138,14 @@ internal class DriveEmulator {
         hiddenListings[name] = count
     }
 
+    /**
+     * The next [count] `files.list` responses that would show the file [id] — a full listing or a query by its name —
+     * leave it out, while they still show the other copies of its name. `files.get` by id still finds it.
+     */
+    fun hideIdFromListings(id: String, count: Int) {
+        hiddenIdListings[id] = count
+    }
+
     fun fileNamed(name: String): DriveFile? = files.values.filter { it.name == name }.minByOrNull { it.id }
 
     fun client(): HttpClient = HttpClient(MockEngine { request -> serve(request) }) { expectSuccess = false }
@@ -175,11 +185,13 @@ internal class DriveEmulator {
                 val matching = files.values.filter { nameFilter == null || it.name == nameFilter }
                 val shown = matching.filter { file ->
                     val hidden = hiddenListings[file.name] ?: 0
+                    val hiddenId = hiddenIdListings[file.id] ?: 0
+                    if (hiddenId > 0) hiddenIdListings[file.id] = hiddenId - 1
                     if (hidden > 0) {
                         hiddenListings[file.name] = hidden - 1
                         false
                     } else {
-                        true
+                        hiddenId <= 0
                     }
                 }
                 done(DriveRequest(Kind.LIST, nameFilter)) {
