@@ -960,6 +960,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         val second = a.repo.sync()
         assertIs<Result.Err>(second, "not taken as gone while B, recorded before, is there: $second")
+        assertIs<CloudStorageException>(second.exception)
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
         assertNull(trailing(a)[g1], "${trailing(a)}")
         assertFalse(a.db.hasFeed("fLate"))
