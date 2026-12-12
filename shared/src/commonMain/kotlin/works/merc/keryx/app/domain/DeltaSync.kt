@@ -312,8 +312,9 @@ internal class DeltaSync(
     /**
      * What a receive before leaving ([receiveBeforeLeaving]) leaves for the join to record for the trailing receive
      * ([join]): the names of the generation's listed files it settled ([seen]), and, for every listed file it did not
-     * settle, the revisions of every listing entry of its name ([unsettled]) — what tells, while later listings omit the
-     * file, whether it is gone ([TrailingReceiveRecord.Record.known], [endTrailingIfDone]).
+     * settle, the revisions of every listing entry of its name and of every copy of it a download's fallback by name
+     * reached during that receive ([unsettled]) — what tells, while later listings omit the file, whether it is gone
+     * ([TrailingReceiveRecord.Record.known], [endTrailingIfDone]).
      */
     private class LeftFiles(val seen: Set<String>, val unsettled: Map<String, Set<String>>)
 
@@ -603,7 +604,8 @@ internal class DeltaSync(
      * before, covered by a base merged or known, or gone) for the join that leaves the generation to record as seen
      * ([join]): later syncs go on receiving every file of the generation not recorded ([receiveTrailing]) — one that
      * listing did not show, or one it showed that this receive did not settle. For each listed file it did not settle,
-     * the revisions of every listing entry of its name come with them ([LeftFiles.unsettled]), which the join records too
+     * the revisions of every listing entry of its name, and of every copy of it a download's fallback by name reached
+     * during this receive, come with them ([LeftFiles.unsettled]), which the join records too
      * ([TrailingReceiveRecord.Record.known]): should every later listing omit the file, those copies still tell whether
      * it is gone before the trailing receive may end ([endTrailingIfDone]). `null`, having merged nothing, when the
      * receive stopped before a base download the network does not allow. A failure is returned for the sync to fail
@@ -644,8 +646,14 @@ internal class DeltaSync(
             listing.trailing.values.flatMap { it.names }
         pruneCache { it in listed }
         val downloads = Downloads(tempDir)
+        // The copies this receive's downloads resolved by name, per file name, for the join to record with the unsettled.
+        val found = mutableMapOf<String, MutableSet<String>>()
         try {
-            val outcome = when (val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed, exhaustive = true)) {
+            val outcome = when (
+                val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed, exhaustive = true) { name, revs ->
+                    found.getOrPut(name.fileName) { mutableSetOf() } += revs
+                }
+            ) {
                 is Result.Ok -> result.value
                 is Result.Err -> {
                     if (result.exception is CloudDataIncompatibleException) {
@@ -655,14 +663,14 @@ internal class DeltaSync(
                     } else {
                         return result
                     }
-                    return Result.Ok(leftFiles(listing, settledWithoutReceive(listing)))
+                    return Result.Ok(leftFiles(listing, settledWithoutReceive(listing), found))
                 }
             }
             return when (val received = outcome) {
                 Received.Deferred -> Result.Ok(null)
                 is Received.Done -> {
                     received.path?.let(::deleteDb)
-                    Result.Ok(leftFiles(listing, received.settled))
+                    Result.Ok(leftFiles(listing, received.settled, found))
                 }
             }
         } finally {
@@ -673,13 +681,14 @@ internal class DeltaSync(
 
     /**
      * [settled], the names of [listing]'s files a receive before leaving settled, with the revisions of every listing
-     * entry of each listed file it did not settle ([LeftFiles]).
+     * entry of each listed file it did not settle, and of every copy of it that receive's downloads resolved by name
+     * ([found], per file name) ([LeftFiles]).
      */
-    private fun leftFiles(listing: Listing, settled: Set<String>): LeftFiles =
+    private fun leftFiles(listing: Listing, settled: Set<String>, found: Map<String, Set<String>>): LeftFiles =
         LeftFiles(
             seen = settled,
             unsettled = (listing.deltas.keys + listing.bases.keys).filter { it.fileName !in settled }
-                .associate { it.fileName to listing.revs[it].orEmpty() },
+                .associate { it.fileName to listing.revs[it].orEmpty() + found[it.fileName].orEmpty() },
         )
 
     /**
@@ -2162,6 +2171,9 @@ internal class DeltaSync(
      * joining or long-away device does, however recently it received: a receive before leaving
      * ([receiveBeforeLeaving]) is the last ordinary receive from its generation, and a change only a base holds — its
      * delta garbage-collected, still listed or no longer — must not be left behind as seen.
+     *
+     * [onCopiesFound] gets, for a file this receive downloaded, the revisions of the copies its download resolved by name
+     * ([downloadAndValidateUnchecked]) — also when the receive then stops with a failure — on this coroutine.
      */
     private suspend fun receive(
         cloud: CloudStorage,
@@ -2170,6 +2182,7 @@ internal class DeltaSync(
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
         exhaustive: Boolean = false,
+        onCopiesFound: (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
     ): Result<Received> {
         val self = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID)) { "No sync identity" }
         val generation = checkNotNull(ownGeneration()) { "No generation" }
@@ -2211,7 +2224,7 @@ internal class DeltaSync(
         suspend fun mayFetchBase(name: TransportFileName): Boolean = downloads.pathFor(name) != null || bulkTransferAllowed()
 
         suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
-            val coverage = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: run {
+            val coverage = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) }).valueOrElse { return it } ?: run {
                 gone += name
                 return Result.Ok(null)
             }
@@ -2272,7 +2285,7 @@ internal class DeltaSync(
             }
             val fetchedDeltas = mutableListOf<TransportFileName>()
             // Downloaded several at a time, folded one by one in name order.
-            for ((name, coverage) in fetchDeltas(cloud, toFetch, listing, downloads).valueOrElse { return it }) {
+            for ((name, coverage) in fetchDeltas(cloud, toFetch, listing, downloads, onCopiesFound = onCopiesFound).valueOrElse { return it }) {
                 if (coverage == null) {
                     gone += name
                     continue
@@ -2389,6 +2402,11 @@ internal class DeltaSync(
      * exception is rethrown the same way. Files are recorded only once every download has ended, so
      * nothing touches [downloads] concurrently, and a download that ends in anything but a valid
      * file removes what it wrote.
+     *
+     * [onCopiesFound] gets, per file, the revisions of the copies its download resolved by name
+     * ([downloadAndValidateUnchecked]), whatever that download's outcome — delivered on this coroutine, in name order,
+     * once every download has ended and before a failure is returned or rethrown. The concurrent downloads only collect
+     * them; nothing is delivered when the downloads are cancelled (or [mayStart] throws), which propagates.
      */
     private suspend fun fetchDeltas(
         cloud: CloudStorage,
@@ -2396,6 +2414,7 @@ internal class DeltaSync(
         listing: Listing,
         downloads: Downloads,
         mayStart: suspend () -> Boolean = { true },
+        onCopiesFound: (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
     ): Result<List<Pair<TransportFileName, BaseCoverage?>>> {
         val sorted = names.sortedBy { it.fileName }
         // Allocated here, one by one, so the downloads below never touch [downloads].
@@ -2403,22 +2422,24 @@ internal class DeltaSync(
         if (paths.isNotEmpty()) setPhase(SyncPhase.DOWNLOADING)
         val stop = MutableStateFlow(false)
         val permits = Semaphore(KS_DOWNLOAD_CONCURRENCY)
-        // Per started download: its outcome, or what it threw. Absent: never started.
-        val outcomes: Map<TransportFileName, kotlin.Result<Fetched>> = try {
+        // Per started download: its outcome, or what it threw, with the copies it resolved by name. Absent: never started.
+        val started: Map<TransportFileName, Pair<kotlin.Result<Fetched>, Set<String>>> = try {
             coroutineScope {
                 paths.map { (name, path) ->
                     async {
                         permits.withPermit {
                             if (stop.value || !mayStart()) return@withPermit null
+                            // Local to this download; handed to [onCopiesFound] on the calling coroutine below.
+                            val found = mutableSetOf<String>()
                             val outcome = try {
-                                kotlin.Result.success(downloadAndValidate(cloud, name, listing, path, setPhase = {}))
+                                kotlin.Result.success(downloadAndValidate(cloud, name, listing, path, setPhase = {}, onCopiesFound = { found += it }))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) {
                                 kotlin.Result.failure(e)
                             }
                             if (outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
-                            name to outcome
+                            name to (outcome to found.toSet())
                         }
                     }
                 }.awaitAll().filterNotNull().toMap()
@@ -2429,6 +2450,12 @@ internal class DeltaSync(
             for (path in paths.values) deleteDb(path)
             throw e
         }
+        // Before anything below can return a failure or rethrow, whatever each download's outcome.
+        for (name in sorted) {
+            val found = started[name]?.second.orEmpty()
+            if (found.isNotEmpty()) onCopiesFound(name, found)
+        }
+        val outcomes = started.mapValues { (_, it) -> it.first }
         for ((name, outcome) in outcomes) {
             (outcome.getOrNull() as? Fetched.Valid)?.let { downloads.record(name, it.path) }
         }
@@ -2555,7 +2582,8 @@ internal class DeltaSync(
      * download returns, successful or not, and before anything else (the lookup of a failed one, the cache move of a
      * complete one), so a caller recording it (the trailing receive) keeps it whatever follows; and a failed download is
      * asked after it too, so a copy found and then not transferred is never taken for a file gone while it is still there.
-     * [onCopiesFound] is called on this coroutine; [fetchDeltas]'s concurrent downloads pass none.
+     * [onCopiesFound] is called on this coroutine; [fetchDeltas]'s concurrent downloads pass one that only collects the
+     * revisions, which [fetchDeltas] hands on once every download has ended.
      */
     private suspend fun downloadAndValidateUnchecked(
         cloud: CloudStorage,

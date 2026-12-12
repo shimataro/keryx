@@ -704,6 +704,88 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * On Google Drive, a's own g1 holds an unusable delta and a valid file of [kind] — a delta whose name sorts before the
+     * unusable one's, so its download starts first, or a base, which the receive fetches before any delta — as copy A,
+     * when a, finding no pointer, receives from g1 before leaving it. Right after that receive's listing names A, A is
+     * deleted and copy B of the same name and content created: the download by A's id falls back by name to B and
+     * succeeds, and then the unusable delta stops the receive, which leaves the valid file listed and not settled. The
+     * join records B beside A. From then on every listing and name lookup omits the file and g1's files may go by the
+     * server's clock: the record and g1's files stay while B is found by its id, and once B is shown again it is merged.
+     */
+    private suspend fun TestScope.aCopyTheReceiveBeforeLeavingFellBackToIsRecorded(kind: TransportFileKind) {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, kind, "66666666-6666-4666-8666-666666666666", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        // Sorts after the valid delta: its failure stops new downloads only once that one has started.
+        val corrupt = TransportFileName(g1, TransportFileKind.DELTA, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, now, "0123456789ab").fileName
+        check(kind == TransportFileKind.BASE || late < corrupt)
+        drive.files["idcorrupt1"] = DriveEmulator.DriveFile("idcorrupt1", corrupt, 1, "not gzip".encodeToByteArray())
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", late, 1, bytes)
+            }
+            false
+        }
+        a.repo.testHook = { point, _ ->
+            // Between the receive before leaving and the join: every later listing and name lookup omits the file.
+            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) drive.hideFromListings(late, 1_000)
+        }
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+        assertFalse(a.db.hasFeed("fLate"))
+        assertTrue(corrupt in trailing(a).getValue(g1), "the unusable file is recorded unmerged: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), knownOf(a, g1, late), "the listed copy and the one the fallback reached: ${trailingFull(a)}")
+
+        a.repo.testHook = null
+        drive.dropResponseOf = { false }
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "A, found absent, is dropped once B is found: ${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideFromListings(late, 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+        assertNull(trailing(a)[g1], "every file seen and g1's files may go: the record ends: ${trailingFull(a)}")
+    }
+
+    /** [aCopyTheReceiveBeforeLeavingFellBackToIsRecorded] for a delta, downloaded among several at once. */
+    @Test
+    fun aCopyADeltaDownloadBeforeLeavingFellBackToIsRecorded() = slowTest {
+        aCopyTheReceiveBeforeLeavingFellBackToIsRecorded(TransportFileKind.DELTA)
+    }
+
+    /** [aCopyTheReceiveBeforeLeavingFellBackToIsRecorded] for a base, downloaded on its own. */
+    @Test
+    fun aCopyABaseDownloadBeforeLeavingFellBackToIsRecorded() = slowTest {
+        aCopyTheReceiveBeforeLeavingFellBackToIsRecorded(TransportFileKind.BASE)
+    }
+
+    /**
      * On Google Drive, a's own generation g1 lists copies A and B of a delta when a, finding no pointer, receives from g1
      * before leaving it. Right after that listing A is deleted and the name hidden, so A's download fails while B is still
      * there by its id: the receive before leaving does not take the delta as gone, so the sync fails without leaving, and

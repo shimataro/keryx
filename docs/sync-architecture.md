@@ -781,7 +781,8 @@ promise that nothing is deleted.
     join records the generation left, with the names of the files that receive settled — merged then or before, covered
     by a base merged or known, or found gone — in `ks_trailing_receive` (in the join's transaction); a file it listed and
     did not settle (one after an unusable file, say) is not recorded as seen, so it is received like one it never listed —
-    only the revisions of every listing entry of its name are recorded with it, as below. Every
+    only the revisions of every listing entry of its name, and of every copy a download's fallback by name reached during
+    that receive, are recorded with it, as below. Every
     later sync — the one that left included, after its own receive and before its send — lists
     that generation's files too and receives those not recorded yet: bases first, then deltas, folded into one file
     and merged in one transaction **with capture on** (no `sync_merging`, as the pre-delta merge), which records their
