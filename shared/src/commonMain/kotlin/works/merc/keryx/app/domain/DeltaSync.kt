@@ -318,7 +318,8 @@ internal class DeltaSync(
      * What a receive before leaving ([receiveBeforeLeaving]) leaves for the join to record for the trailing receive
      * ([join]): the names of the generation's listed files it settled ([seen]), and, for every listed file it did not
      * settle, the revisions of every listing entry of its name and of every copy of it a download's fallback by name
-     * reached during the receives before leaving the generation — this attempt's or an earlier one's ([unsettled],
+     * reached or a failed download's lookup by name found during the receives before leaving the generation — this
+     * attempt's or an earlier one's ([unsettled],
      * [SYNC_STATE_KS_DEPARTURE_COPIES]) — what
      * tells, while later listings omit the file, whether it is gone ([TrailingReceiveRecord.Record.known],
      * [endTrailingIfDone]).
@@ -611,15 +612,16 @@ internal class DeltaSync(
      * before, covered by a base merged or known, or gone) for the join that leaves the generation to record as seen
      * ([join]): later syncs go on receiving every file of the generation not recorded ([receiveTrailing]) — one that
      * listing did not show, or one it showed that this receive did not settle. For each listed file it did not settle,
-     * the revisions of every listing entry of its name, and of every copy of it a download's fallback by name reached,
-     * during this receive or an earlier attempt at it, come with them ([LeftFiles.unsettled]), which the join records too
-     * ([TrailingReceiveRecord.Record.known]): should every later listing omit the file, those copies still tell whether
-     * it is gone before the trailing receive may end ([endTrailingIfDone]). Each such copy is recorded
-     * ([SYNC_STATE_KS_DEPARTURE_COPIES]) — the listing's entries of every listed file not in `sync_applied` in one
-     * transaction before any download, and a copy a download's fallback finds as it is found, before its contents are
-     * requested — so an attempt that fails or stops keeps it: the next attempt asks after it before taking its file as
-     * gone, and a file an earlier attempt listed or reached that this listing omits is not settled either, unless
-     * `sync_applied` holds it. `null`,
+     * the revisions of every listing entry of its name, and of every copy of it a download's fallback by name reached or
+     * a failed download's lookup by name found, during this receive or an earlier attempt at it, come with them
+     * ([LeftFiles.unsettled]), which the join records too ([TrailingReceiveRecord.Record.known]): should every later
+     * listing omit the file, those copies still tell whether it is gone before the trailing receive may end
+     * ([endTrailingIfDone]). Each such copy is recorded ([SYNC_STATE_KS_DEPARTURE_COPIES]) — the listing's entries of
+     * every listed file not in `sync_applied` in one transaction before any download, a copy a download's fallback finds
+     * as it is found, before its contents are requested, and a copy a failed download's lookup by name finds before the
+     * failure is returned — so an attempt that fails or stops keeps it: the next attempt asks after it before taking its
+     * file as gone, and a file an earlier attempt listed, reached or found that this listing omits is not settled
+     * either, unless `sync_applied` holds it. `null`,
      * having merged nothing, when the receive stopped before a base download the network does not allow. A failure is returned for the sync to fail
      * with: the generation is then left only by a later sync, never without its files received — except
      * [CloudDataIncompatibleException], which [DatabaseMerger] and the download's validation raise only once the cloud
@@ -743,8 +745,9 @@ internal class DeltaSync(
 
     /**
      * The revisions of the copies the receives before leaving [generation] learned of, per file name — every listing
-     * entry of each listed file they had not merged, and every copy their downloads reached by name
-     * ([SYNC_STATE_KS_DEPARTURE_COPIES]); empty when it records another generation or none.
+     * entry of each listed file they had not merged, and every copy their downloads reached by name or a failed
+     * download's lookup by name found ([SYNC_STATE_KS_DEPARTURE_COPIES]); empty when it records another generation or
+     * none.
      */
     private fun departureCopies(generation: String): Map<String, Set<String>> =
         TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
@@ -2262,7 +2265,8 @@ internal class DeltaSync(
      * delta garbage-collected, still listed or no longer — must not be left behind as seen.
      *
      * [onCopiesFound] gets, for a file this receive downloads, the revision of each copy its download resolves by name, as
-     * the copy is found and before its contents are requested ([downloadAndValidateUnchecked]) — on the download's
+     * the copy is found and before its contents are requested, and of the copy a failed download's lookup by name finds
+     * ([downloadAndValidateUnchecked]) — on the download's
      * coroutine, so for deltas possibly concurrently ([fetchDeltas]).
      */
     private suspend fun receive(
@@ -2442,8 +2446,8 @@ internal class DeltaSync(
      * [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt. A file of a newer transport schema calls [onTooNew] with the revision of the copy it came from — the copy
      * downloaded now, or, for a cached copy, the one it was downloaded as ([validCached]) — before its error is returned.
-     * [onCopiesFound] gets the revision of each copy a download resolves by name, as it is found
-     * ([downloadAndValidateUnchecked]).
+     * [onCopiesFound] gets the revision of each copy a download resolves by name, as it is found, and of the copy a failed
+     * download's lookup by name finds ([downloadAndValidateUnchecked]).
      */
     private suspend fun fetch(
         cloud: CloudStorage,
@@ -2495,7 +2499,8 @@ internal class DeltaSync(
      * file removes what it wrote.
      *
      * [onCopiesFound] gets, per file, the revision of each copy its download resolves by name, as the copy is found and
-     * before its contents are requested ([downloadAndValidateUnchecked]) — called on that download's coroutine, so several
+     * before its contents are requested, and of the copy a failed download's lookup by name finds
+     * ([downloadAndValidateUnchecked]) — called on that download's coroutine, so several
      * downloads can call it at once.
      */
     private suspend fun fetchDeltas(
@@ -2666,6 +2671,8 @@ internal class DeltaSync(
      * found and before its contents are requested, so a caller recording it (the trailing receive, the receive before
      * leaving) keeps it whatever follows, the process being killed during the transfer included; and a failed download is
      * asked after it too, so a copy found and then not transferred is never taken for a file gone while it is still there.
+     * The copy a failed download's lookup by name finds ([lookUpCopies]' [CopyLookup.Present.foundRev]) is passed to
+     * [onCopiesFound] too, under [NonCancellable], before the failure is returned.
      *
      * A failure of [onCopiesFound] (a local DB failure) never reaches the cloud layer, which would report it as a
      * [CloudStorageException]: it is held, and thrown once the download returns — whatever its result, which is
@@ -2738,9 +2745,18 @@ internal class DeltaSync(
                 // downloaded by name (not listed) is asked by its name alone. A failed lookup is never a file gone. A
                 // copy the download found by name is asked after too: it was there a moment ago.
                 val revs = if (entry != null) listing.revs[name].orEmpty() + entry.rev + found else emptySet()
-                if (lookUpCopies(cloud, name.fileName, revs, "of generation ${name.generation}") == CopyLookup.Gone) {
+                val lookup = lookUpCopies(cloud, name.fileName, revs, "of generation ${name.generation}")
+                if (lookup == CopyLookup.Gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone
+                }
+                // A copy the name lookup found is one more this device knows of, which a later listing and name lookup
+                // can both miss: passed to [onCopiesFound] like one a fallback found — outside any cloud call, so a
+                // failure of it surfaces as the local failure it is, and under [NonCancellable], so a cancellation
+                // (waiting for a lock, say) does not lose it. One found through a revision asked is recorded already.
+                if (lookup is CopyLookup.Present && lookup.foundRev != null) {
+                    val foundRev = lookup.foundRev
+                    withContext(NonCancellable) { onCopiesFound(setOf(foundRev)) }
                 }
                 Log.error(TAG, "Sync: download of $name failed: ${downloaded.exception.message}")
                 return Fetched.Failed(downloaded)

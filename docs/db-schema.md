@@ -266,8 +266,8 @@ revision absent, and not found by name — one listed before is then recorded as
 "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_departure_copies` (JSON
 `{"generation": …, "copies": {<file name>: [<rev>, …]}}`: this device's own generation it is leaving, and per file name of it the revisions
 of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it
-reached through a download's fallback by name on Google Drive — recorded as each is found, before its contents are requested — so a failed
-or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
+reached through a download's fallback by name, or a failed download's lookup by name found, on Google Drive — recorded as each is found, a
+fallback's before its contents are requested — so a failed or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
 by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation
 moving those of every file not settled into `ks_trailing_receive`; one naming another generation is ignored; see "The
 receive" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up

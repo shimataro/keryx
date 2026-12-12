@@ -2219,6 +2219,108 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * Arms [drive] for a's next sync: right after its next full listing names copy A of [late], A is deleted and copy B
+     * of the same name and contents ([bytes]) created, and the next listing or name query that would show B — the
+     * download's fallback by name — leaves it out. The download by A's id gets a 404 and its fallback finds nothing, while
+     * the failed download's lookup by name (`metadata`) finds B.
+     */
+    private fun DriveEmulator.replaceAAfterTheListingHidingBFromTheFallback(late: String, bytes: ByteArray) {
+        var listed = false
+        dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                files.remove("idcopyA001")
+                files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", late, 1, bytes)
+                hideFromListings(late, 1)
+            }
+            false
+        }
+    }
+
+    /**
+     * The review's interleaving, in the trailing receive: on Google Drive, a left g1 holds an ordinary delta as copy A.
+     * Right after a's listing names A, A is deleted and copy B created, and the download's fallback by name misses B,
+     * while the failed download's lookup by name finds it: the trailing receive fails transiently, the sync succeeds, and
+     * B is recorded for the delta. The next sync — g1's files past their grace period by the server's clock, the delta
+     * omitted from listings and name lookups — keeps the record and g1's files while B is found by its id; once B is
+     * shown, it is merged.
+     */
+    @Test
+    fun theCopyAFailedDownloadsNameLookupFoundKeepsTheDeltaUnseen() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        drive.replaceAAfterTheListingHidingBFromTheFallback(late, bytes)
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not gone while copy B, which the lookup found, is there: ${trailingFull(a)}")
+        assertTrue("idcopyB002:1" in knownOf(a, g1, late).orEmpty(), "B is recorded: ${trailingFull(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(late, 1_000)
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "A, found absent, is dropped once B is found: ${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideFromListings(late, 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+    }
+
+    /**
+     * As [theCopyAFailedDownloadsNameLookupFoundKeepsTheDeltaUnseen], in a's receive before leaving its own g1 (no
+     * pointer), with every `ks_departure_copies` write holding B's revision failing (a local DB failure; the listing's A,
+     * recorded before any download, is written): the sync fails with that failure — not as a cloud storage failure — a
+     * stays in g1, and nothing is merged or recorded as seen.
+     */
+    @Test
+    fun aFailureToRecordTheCopyAFailedDownloadsNameLookupFoundIsALocalFailure() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        drive.replaceAAfterTheListingHidingBFromTheFallback(late, bytes)
+        for (event in listOf("INSERT", "UPDATE")) {
+            a.driver.execute(
+                null,
+                "CREATE TRIGGER fail_departure_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "AND NEW.value LIKE '%idcopyB002%' " +
+                    "BEGIN SELECT RAISE(ABORT, 'record failed'); END",
+                0,
+            )
+        }
+        now += 60_000
+        val failure = assertFails { a.repo.sync() }
+        assertFalse(failure is CloudStorageException, "$failure")
+        assertTrue(failure.message.orEmpty().contains("record failed"), "$failure")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertEquals(setOf("idcopyA001:1"), departureCopiesOf(a, g1, late), "the listing's A alone is recorded")
+        assertFalse(a.db.hasFeed("fLate"))
+    }
+
+    /**
      * On Google Drive, a left g1 holds an ordinary delta as copy A. Right after a's listing names A, A is deleted and copy
      * B of the same name and content created: the download by A's id gets a 404 and falls back by name to B, and the
      * request for B's contents cancels the sync and answers 500, so the transient retry's wait unwinds with the
