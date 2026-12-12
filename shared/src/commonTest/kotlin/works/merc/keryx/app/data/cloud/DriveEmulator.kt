@@ -132,15 +132,16 @@ internal class DriveEmulator {
     enum class Kind { GENERATE_IDS, LIST, GET, CREATE, UPDATE_CONTENT, UPDATE_METADATA, DELETE }
 
     /**
-     * The next [count] `files.list` responses that would show a file named [name] leave it out, as Drive's listing can
-     * for a while after a write. `files.get` by id still finds it.
-     */
-    /**
      * The HTTP `Date` a `files.list` response carries, or none when `null` (the default): with it, a listing reports
      * every file's age as this date minus the fixed `modifiedTime` every file has (2026-01-01).
      */
     var listingDate: String? = null
 
+    /**
+     * The next [count] `files.list` responses that would show a file named [name] — a full listing or a query by the name —
+     * leave out every copy of it, as Drive's listing can for a while after a write. The count goes down once per such
+     * response, however many copies of the name it holds. `files.get` by id still finds them.
+     */
     fun hideFromListings(name: String, count: Int) {
         hiddenListings[name] = count
     }
@@ -190,16 +191,13 @@ internal class DriveEmulator {
                     return error(HttpStatusCode.BadRequest, "badRequest", "Unsupported q: $q")
                 }
                 val matching = files.values.filter { nameFilter == null || it.name == nameFilter }
+                // Decided once per response: a hidden name leaves out every copy of it, and its count goes down once.
+                val hiddenNames = matching.mapTo(mutableSetOf()) { it.name }.filterTo(mutableSetOf()) { (hiddenListings[it] ?: 0) > 0 }
+                for (name in hiddenNames) hiddenListings[name] = hiddenListings.getValue(name) - 1
                 val shown = matching.filter { file ->
-                    val hidden = hiddenListings[file.name] ?: 0
                     val hiddenId = hiddenIdListings[file.id] ?: 0
                     if (hiddenId > 0) hiddenIdListings[file.id] = hiddenId - 1
-                    if (hidden > 0) {
-                        hiddenListings[file.name] = hidden - 1
-                        false
-                    } else {
-                        hiddenId <= 0
-                    }
+                    file.name !in hiddenNames && hiddenId <= 0
                 }
                 done(DriveRequest(Kind.LIST, nameFilter)) {
                     val body = buildJsonObject {
