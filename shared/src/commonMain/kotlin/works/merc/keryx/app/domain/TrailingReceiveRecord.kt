@@ -184,8 +184,9 @@ internal object TrailingReceiveRecord {
 
     /**
      * `sync_state.ks_departure_copies` ([works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES]): the [generation]
-     * the receive before leaving is leaving, and per file name of it the revisions of the copies that receive's
-     * downloads reached by name ([copies]; never empty).
+     * the receive before leaving is leaving, and per file name of it the revisions of the copies that receive learned of
+     * ([copies]; never empty): every listing entry of each listed file it had not merged (recorded before any download),
+     * and every copy its downloads reached by name.
      */
     data class DepartureCopies(val generation: String, val copies: Map<String, Set<String>>)
 

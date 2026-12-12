@@ -318,7 +318,8 @@ internal class DeltaSync(
      * What a receive before leaving ([receiveBeforeLeaving]) leaves for the join to record for the trailing receive
      * ([join]): the names of the generation's listed files it settled ([seen]), and, for every listed file it did not
      * settle, the revisions of every listing entry of its name and of every copy of it a download's fallback by name
-     * reached during the receives before leaving the generation ([unsettled], [SYNC_STATE_KS_DEPARTURE_COPIES]) — what
+     * reached during the receives before leaving the generation — this attempt's or an earlier one's ([unsettled],
+     * [SYNC_STATE_KS_DEPARTURE_COPIES]) — what
      * tells, while later listings omit the file, whether it is gone ([TrailingReceiveRecord.Record.known],
      * [endTrailingIfDone]).
      */
@@ -610,13 +611,15 @@ internal class DeltaSync(
      * before, covered by a base merged or known, or gone) for the join that leaves the generation to record as seen
      * ([join]): later syncs go on receiving every file of the generation not recorded ([receiveTrailing]) — one that
      * listing did not show, or one it showed that this receive did not settle. For each listed file it did not settle,
-     * the revisions of every listing entry of its name, and of every copy of it a download's fallback by name reached
+     * the revisions of every listing entry of its name, and of every copy of it a download's fallback by name reached,
      * during this receive or an earlier attempt at it, come with them ([LeftFiles.unsettled]), which the join records too
      * ([TrailingReceiveRecord.Record.known]): should every later listing omit the file, those copies still tell whether
      * it is gone before the trailing receive may end ([endTrailingIfDone]). Each such copy is recorded
-     * ([SYNC_STATE_KS_DEPARTURE_COPIES]) as its download's fallback finds it, before its contents are requested, so an
-     * attempt that fails or stops keeps it: the next attempt asks after it before taking its file as gone, and a file an
-     * earlier attempt reached that this listing omits is not settled either, unless `sync_applied` holds it. `null`,
+     * ([SYNC_STATE_KS_DEPARTURE_COPIES]) — the listing's entries of every listed file not in `sync_applied` in one
+     * transaction before any download, and a copy a download's fallback finds as it is found, before its contents are
+     * requested — so an attempt that fails or stops keeps it: the next attempt asks after it before taking its file as
+     * gone, and a file an earlier attempt listed or reached that this listing omits is not settled either, unless
+     * `sync_applied` holds it. `null`,
      * having merged nothing, when the receive stopped before a base download the network does not allow. A failure is returned for the sync to fail
      * with: the generation is then left only by a later sync, never without its files received — except
      * [CloudDataIncompatibleException], which [DatabaseMerger] and the download's validation raise only once the cloud
@@ -650,7 +653,19 @@ internal class DeltaSync(
                 return Result.Ok(leftFiles(null, emptySet(), departureCopies(generation)))
             }
         }
-        // The copies an earlier attempt's fallbacks reached are asked after too before a file is taken as gone.
+        // Every listing entry of each listed file not merged yet is recorded before any download, as the trailing receive
+        // records its listing's: a later attempt whose listing omits the file, or shows only a copy deleted since, still
+        // asks after every copy this one learned of before taking the file as gone. No download runs yet, so this write
+        // needs no [recording] lock; a failure fails the sync, before any cloud call, as the local failure it is.
+        val applied = appliedNames()
+        addDepartureCopies(
+            generation,
+            (ownListing.deltas.keys + ownListing.bases.keys)
+                .filter { it.fileName !in applied }
+                .associate { it.fileName to ownListing.revs[it].orEmpty() },
+        )
+        // What this and earlier attempts recorded — their listings' entries and the copies their fallbacks reached — is
+        // asked after too before a file is taken as gone.
         val recorded = departureCopies(generation)
         val listing = Listing(
             deltas = ownListing.deltas,
@@ -674,7 +689,7 @@ internal class DeltaSync(
         try {
             val outcome = when (
                 val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed, exhaustive = true) { name, revs ->
-                    recording.withLock { addDepartureCopies(generation, name.fileName, revs) }
+                    recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
                 }
             ) {
                 is Result.Ok -> result.value
@@ -704,10 +719,11 @@ internal class DeltaSync(
 
     /**
      * [settled], the names of [listing]'s files a receive before leaving settled, with the revisions of every listing
-     * entry of each listed file it did not settle, and of every copy of it the downloads of the receives before leaving
-     * this generation resolved by name ([recorded], per file name, [SYNC_STATE_KS_DEPARTURE_COPIES]) ([LeftFiles]). A
-     * recorded file [listing] does not show (an earlier attempt's listing did; `null` when listing failed) is not
-     * settled either, unless `sync_applied` holds it: its recorded copies come with it.
+     * entry of each listed file it did not settle, and of every copy of it the receives before leaving this generation
+     * learned of — their listings' entries and the copies their downloads resolved by name ([recorded], per file name,
+     * [SYNC_STATE_KS_DEPARTURE_COPIES]) ([LeftFiles]). A recorded file [listing] does not show (an earlier attempt's
+     * listing did, or its fallback reached it; `null` when listing failed) is not settled either, unless `sync_applied`
+     * holds it: its recorded copies come with it.
      */
     private fun leftFiles(listing: Listing?, settled: Set<String>, recorded: Map<String, Set<String>>): LeftFiles {
         val unsettled = mutableMapOf<String, Set<String>>()
@@ -726,7 +742,8 @@ internal class DeltaSync(
     }
 
     /**
-     * The revisions of the copies the receives before leaving [generation] reached by name, per file name
+     * The revisions of the copies the receives before leaving [generation] learned of, per file name — every listing
+     * entry of each listed file they had not merged, and every copy their downloads reached by name
      * ([SYNC_STATE_KS_DEPARTURE_COPIES]); empty when it records another generation or none.
      */
     private fun departureCopies(generation: String): Map<String, Set<String>> =
@@ -734,19 +751,22 @@ internal class DeltaSync(
             ?.takeIf { it.generation == generation }?.copies.orEmpty()
 
     /**
-     * Adds [revs] to the copies recorded for [fileName] of [generation], the own generation a receive before leaving is
-     * leaving ([SYNC_STATE_KS_DEPARTURE_COPIES]), in one transaction that reads the record again: one naming another
-     * generation is replaced, and nothing is written when nothing changes.
+     * Adds [copies] — revisions per file name — to the copies recorded for [generation], the own generation a receive
+     * before leaving is leaving ([SYNC_STATE_KS_DEPARTURE_COPIES]), in one transaction that reads the record again: one
+     * naming another generation is replaced, an empty set of revisions is skipped, and nothing is written when nothing
+     * changes.
      */
-    private fun addDepartureCopies(generation: String, fileName: String, revs: Set<String>) {
-        if (revs.isEmpty()) return
+    private fun addDepartureCopies(generation: String, copies: Map<String, Set<String>>) {
+        val adding = copies.filterValues { it.isNotEmpty() }
+        if (adding.isEmpty()) return
         db.transaction {
             val stored = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
                 ?.takeIf { it.generation == generation }
-            val copies = stored?.copies.orEmpty()
-            val before = copies[fileName].orEmpty()
-            if (stored != null && before.containsAll(revs)) return@transaction
-            val record = TrailingReceiveRecord.DepartureCopies(generation, copies + (fileName to before + revs))
+            val before = stored?.copies.orEmpty()
+            if (stored != null && adding.all { (name, revs) -> before[name].orEmpty().containsAll(revs) }) return@transaction
+            val after = before.toMutableMap()
+            for ((name, revs) in adding) after[name] = after[name].orEmpty() + revs
+            val record = TrailingReceiveRecord.DepartureCopies(generation, after)
             setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(record))
         }
     }

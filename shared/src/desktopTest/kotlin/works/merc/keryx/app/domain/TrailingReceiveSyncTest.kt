@@ -822,6 +822,51 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
     }
 
+    /**
+     * The review's interleaving: as [theReceiveBeforeLeavingDoesNotTakeAListedDuplicateAsGone], whose first attempt fails
+     * while its listing shows copies A and B and its fallback by name finds nothing — so the copies are known from that
+     * listing alone. The next attempt's listing shows only A, deleted right after it, while B is hidden from listings and
+     * name lookups: B, recorded from the first attempt's listing before any download, is found by its id, so the delta is
+     * not taken as gone, a does not leave g1 and nothing is recorded as seen. Once B is shown, it is merged and a leaves.
+     */
+    @Test
+    fun aCopyAnEarlierAttemptBeforeLeavingListedIsAskedAfterByTheNextAttempt() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(drive)
+        val late = drive.plantTwoCopies(g1, "fLate")
+        val bytes = checkNotNull(drive.files["idcopy0001"]).content
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        drive.afterTheListingHide(late, remove = listOf("idcopy0001"), hideName = true, failLookups = { false })
+        now += 60_000
+        val first = a.repo.sync()
+        assertIs<Result.Err>(first, "$first")
+        assertIs<CloudStorageException>(first.exception)
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertEquals(setOf("idcopy0001:1", "idcopy0002:1"), departureCopiesOf(a, g1, late), "the listing's copies are recorded")
+
+        // A is back in the listing, deleted right after it; B is hidden from listings and name lookups.
+        drive.hideFromListings(late, 0)
+        drive.files["idcopy0001"] = DriveEmulator.DriveFile("idcopy0001", late, 1, bytes)
+        drive.hideIdFromListings("idcopy0002", 1_000)
+        drive.afterTheListingHide(late, remove = listOf("idcopy0001"), hideName = false, failLookups = { false })
+        now += 60_000
+        val second = a.repo.sync()
+        assertIs<Result.Err>(second, "not taken as gone while B, listed by the first attempt, is there: $second")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fLate"))
+
+        drive.dropResponseOf = { false }
+        drive.hideIdFromListings("idcopy0002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "merged before leaving")
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+    }
+
     // ---- Google Drive: the copies a receive before leaving reached, kept across its attempts ----
 
     /** The revisions [d] records for [name] of [generation] as a copy a receive before leaving reached by name. */
@@ -897,7 +942,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val first = a.repo.sync()
         assertIs<Result.Err>(first, "$first")
         assertIs<CloudStorageException>(first.exception)
-        assertEquals(setOf("idcopyB002:1"), setup.recordedAtTransfer, "B is recorded before its contents are asked for")
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), setup.recordedAtTransfer, "the listed A, and B before its contents are asked for")
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
 
         // A is back in the listing, deleted right after it; B is hidden from listings and name lookups.
@@ -911,7 +956,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
         assertNull(trailing(a)[g1], "${trailing(a)}")
         assertFalse(a.db.hasFeed("fLate"))
-        assertEquals(setOf("idcopyB002:1"), departureCopiesOf(a, g1, late))
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(a, g1, late))
 
         drive.dropResponseOf = { false }
         drive.hideIdFromListings("idcopyB002", 0)
@@ -943,7 +988,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
         assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
-        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "B, which the failed attempt reached: ${trailingFull(a)}")
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), knownOf(a, g1, late), "A, listed, and B, which the failed attempt reached: ${trailingFull(a)}")
         assertNull(a.state(SYNC_STATE_KS_DEPARTURE_COPIES), "the join clears the record")
 
         val g1Files = g1FilesOf(drive, g1)
@@ -961,8 +1006,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * Recording the copy a receive before leaving reached fails (a local DB failure): the sync fails with that failure —
-     * not as a cloud storage failure — even though B's download itself succeeds, and nothing is merged or recorded as seen.
+     * Recording the copy a receive before leaving reached fails (a local DB failure; the listing's A, recorded before any
+     * download, is written, and only a write holding B fails): the sync fails with that failure — not as a cloud storage
+     * failure — even though B's download itself succeeds, and nothing is merged or recorded as seen.
      */
     @Test
     fun aFailureToRecordAReachedCopyIsALocalFailureNotACloudOne() = slowTest {
@@ -973,6 +1019,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             a.driver.execute(
                 null,
                 "CREATE TRIGGER fail_departure_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "AND NEW.value LIKE '%idcopyB002%' " +
                     "BEGIN SELECT RAISE(ABORT, 'record failed'); END",
                 0,
             )
@@ -991,7 +1038,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val drive = DriveEmulator()
         val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
         assertIs<Result.Err>(setup.a.repo.sync())
-        assertEquals(setOf("idcopyB002:1"), departureCopiesOf(setup.a, setup.g1, setup.late))
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(setup.a, setup.g1, setup.late))
         setup.a.repo.clearSyncFailureState()
         assertNull(setup.a.state(SYNC_STATE_KS_DEPARTURE_COPIES))
     }
