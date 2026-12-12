@@ -45,6 +45,7 @@ import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.valueOrElse
+import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -805,7 +806,11 @@ internal class DeltaSync(
                     basesSkipped = true
                     continue
                 }
-                val fetchedFile = trailingLocalStep(generation) { fetch(cloud, name, source, downloads) } ?: return newer
+                // The copy a download of a newer-schema file actually got (a fallback by name may find another copy).
+                var downloadedRev: String? = null
+                val fetchedFile = trailingLocalStep(generation) {
+                    fetch(cloud, name, source, downloads, onDownloadedTooNew = { downloadedRev = it })
+                } ?: return newer
                 val coverage = when (val result = fetchedFile) {
                     is Result.Ok -> result.value
                     is Result.Err -> {
@@ -814,9 +819,10 @@ internal class DeltaSync(
                             Log.warn(TAG, "Sync: left generation $generation holds ${name.fileName}, of a newer transport schema; leaving it unseen until the app is updated")
                             // Recorded at once: a later failure in this receive records nothing more, and the next
                             // sync's listing may omit the file, which must not end the record while it is still there.
-                            // With the revision of every copy the listing shows, which later tells whether a copy is
-                            // still there even while a lagging listing and name lookup miss it (pendingFileGone).
-                            val revs = checkNotNull(files.revs[name]) { "An unseen file not listed" }
+                            // With the revision of every copy the listing shows and of the copy downloaded, which later
+                            // tell whether a copy is still there even while a lagging listing and name lookup miss it
+                            // (pendingFileGone). A cached copy adds none; the revisions recorded before stay.
+                            val revs = checkNotNull(files.revs[name]) { "An unseen file not listed" } + setOfNotNull(downloadedRev)
                             addTrailingPending(generation, name.fileName, TrailingReceiveRecord.PendingFile(failure.cloudVersion, revs))
                             if (newer == null) newer = failure
                             continue
@@ -2217,9 +2223,16 @@ internal class DeltaSync(
      * Downloads and validates [name] ("Validating Cloud Files") into a file [downloads] records, and
      * returns its coverage — or `null` when the download failed because the file no longer exists
      * (neither its listing entry nor its name finds it, [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
-     * corrupt.
+     * corrupt. A file of a newer transport schema that was downloaded now (not taken from the cache) calls
+     * [onDownloadedTooNew] with the revision of the copy downloaded, before its error is returned.
      */
-    private suspend fun fetch(cloud: CloudStorage, name: TransportFileName, listing: Listing, downloads: Downloads): Result<BaseCoverage?> {
+    private suspend fun fetch(
+        cloud: CloudStorage,
+        name: TransportFileName,
+        listing: Listing,
+        downloads: Downloads,
+        onDownloadedTooNew: (rev: String) -> Unit = {},
+    ): Result<BaseCoverage?> {
         downloads.pathFor(name)?.let { return Result.Ok(TransportFiles.readCoverage(it, name)) }
         return when (val outcome = downloadAndValidate(cloud, name, listing, downloads.newPath(), setPhase)) {
             is Fetched.Valid -> {
@@ -2227,7 +2240,10 @@ internal class DeltaSync(
                 Result.Ok(outcome.coverage)
             }
             Fetched.Gone -> Result.Ok(null)
-            is Fetched.Failed -> outcome.error
+            is Fetched.Failed -> {
+                outcome.rev?.let(onDownloadedTooNew)
+                outcome.error
+            }
         }
     }
 
@@ -2239,7 +2255,11 @@ internal class DeltaSync(
         /** Listed, but no longer in the cloud. */
         data object Gone : Fetched
 
-        class Failed(val error: Result.Err) : Fetched
+        /**
+         * Failed with [error]; for a file of a newer transport schema just downloaded, [rev] is the revision of the copy
+         * downloaded (`null` otherwise, and for a cached copy).
+         */
+        class Failed(val error: Result.Err, val rev: String? = null) : Fetched
     }
 
     /**
@@ -2399,9 +2419,12 @@ internal class DeltaSync(
         return if (digest.lowercase().startsWith(name.hash12)) "" else "hash mismatch"
     }
 
-    /** A file of a newer transport schema ([verdict]): one only an updated build can merge. */
-    private fun tooNew(verdict: TransportValidation.TooNew): Fetched.Failed =
-        Fetched.Failed(Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)))
+    /**
+     * A file of a newer transport schema ([verdict]): one only an updated build can merge — downloaded as the copy of
+     * [rev], or `null` for a cached copy.
+     */
+    private fun tooNew(verdict: TransportValidation.TooNew, rev: String? = null): Fetched.Failed =
+        Fetched.Failed(Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)), rev)
 
     private suspend fun downloadAndValidateUnchecked(
         cloud: CloudStorage,
@@ -2469,7 +2492,8 @@ internal class DeltaSync(
                         Log.warn(TAG, "Cloud file $name could not be validated: ${verdict.reason}")
                         Fetched.Failed(Result.Err(CloudStorageException("Cloud file could not be validated")))
                     }
-                    is TransportValidation.TooNew -> tooNew(verdict)
+                    // The copy downloaded: the listing entry's, or another of the same name a fallback by name found.
+                    is TransportValidation.TooNew -> tooNew(verdict, downloaded.valueOrNull?.rev)
                 }
             }
             deleteDb(plain)

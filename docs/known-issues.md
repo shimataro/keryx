@@ -1805,7 +1805,7 @@ the generation, or whose receive from it has ended — deletes the generation's 
 updated after that, no longer find the file, and its changes are not carried over.
 
 The record of such a file can also end while the file is still there. Whether it is still there rests on the copies of
-it the device has learned of — every listing entry of its name, a copy a lookup by name finds —
+it the device has learned of — every listing entry of its name, the copy it downloaded, a copy a lookup by name finds —
 and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
 create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
 or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as

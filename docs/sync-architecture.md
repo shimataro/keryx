@@ -783,7 +783,9 @@ promise that nothing is deleted.
     update, with the transport schema version it was met as and the revisions of every copy of it this device learns of
     — one name can have several copies on Google Drive, a resend creating a second one that Drive's create race may later
     delete either of — every listing entry of the name (also in a sync whose receive does not reach the file: a base the
-    network holds back, a transient failure on an earlier file) and a copy a name lookup finds, a revision whose lookup
+    network holds back, a transient failure on an earlier file), the copy its download actually got (the listing entry's,
+    or another a fallback by name found; a cached copy adds none, and never replaces those recorded before) and a copy a
+    name lookup finds, a revision whose lookup
     finds nothing being dropped once another copy is found; so the generation's record and its files stay, even while a lagging listing omits the file — while the files after it are received as usual, and the sync completes all the same and asks the user
     to update the app, as a sync failing with that exception does ("Schema Version"). Every sync asks again while a file
     newer than this build awaits an update there — met by that sync, or listed, or, when the listing omits it, not found

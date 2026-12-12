@@ -1392,6 +1392,89 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(deletedBy("a").none { TransportFileName.parse(it)?.generation == g1 }, "${deletedBy("a")}")
     }
 
+    /**
+     * On Google Drive, a left g1 holds a delta of a newer transport schema as copy A. Right after a's listing names A, A is
+     * deleted and copy B of the same name and content created, so no listing shows B: the download by A's id gets a 404
+     * and falls back by name to B, and both copies are recorded. From then on B is hidden from listings and name lookups
+     * alike: the next sync still asks for the update — B is found by its own id, and A, found absent, is dropped — and,
+     * with g1's files past their grace period by the server's clock, the record stays and a deletes nothing of g1.
+     */
+    @Test
+    fun theCopyADownloadFallsBackToIsRecordedAndKeepsTheRecord() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+
+        val (newerName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        val newer = newerName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", newer, 1, bytes)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", newer, 1, bytes)
+            }
+            false
+        }
+        now += 60_000
+        a.syncAsksForUpdate("sync 1")
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), revsOf(a, g1, newer), "the listed copy and the one downloaded: ${trailingFull(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(newer, 1_000)
+        now += 60_000
+        a.syncAsksForUpdate("sync 2")
+        assertEquals(setOf("idcopyB002:1"), revsOf(a, g1, newer), "A, found absent, is dropped once B is found: ${trailingFull(a)}")
+
+        val g1Files = drive.files.values.filter { TransportFileName.parse(it.name)?.generation == g1 }.map { it.id }.toSet()
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        for (round in 3..4) {
+            now += 60_000
+            a.syncAsksForUpdate("sync $round")
+            assertTrue(g1 in trailing(a), "sync $round: the record stays while copy B is there: ${trailing(a)}")
+            assertTrue(drive.files.keys.containsAll(g1Files), "sync $round: nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+        }
+    }
+
+    /**
+     * A sync that meets the newer file through its cached copy (no download) while the listing entry names another
+     * revision records that revision beside the one recorded before, rather than in its place; the file is downloaded
+     * once.
+     */
+    @Test
+    fun aCacheHitKeepsTheRevisionsRecordedBefore() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1, newer) = leftGenerationWithANewerFile(cloud)
+        var downloads = 0
+        cloud.downloadHook = { name -> if (name == newer) downloads++ }
+        now += 60_000
+        a.syncAsksForUpdate("sync 1")
+        val copyA = cloud.files.getValue(newer).rev
+        assertEquals(setOf(copyA), revsOf(a, g1, newer))
+
+        val f = cloud.files.getValue(newer)
+        cloud.files[newer] = FakeCloudStorage.StoredFile(f.bytes, "copyB", f.visibleFromListing, f.modifiedAt, f.id)
+        now += 60_000
+        a.syncAsksForUpdate("sync 2")
+        assertEquals(setOf(copyA, "copyB"), revsOf(a, g1, newer), "${trailingFull(a)}")
+        assertEquals(1, downloads, "the second sync used the cached copy")
+    }
+
     // ---- Deletion and the end of the record ----
 
     /**
