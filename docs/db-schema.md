@@ -268,7 +268,8 @@ revision absent, and not found by name — one listed before is then recorded as
 of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it
 reached through a download's fallback by name on Google Drive — recorded as each is found, before its contents are requested — so a failed
 or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
-by every join, which moves those of every file not settled into `ks_trailing_receive`; one naming another generation is ignored; see "The
+by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation
+moving those of every file not settled into `ks_trailing_receive`; one naming another generation is ignored; see "The
 receive" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.

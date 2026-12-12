@@ -878,8 +878,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * On Google Drive, a's own generation g1 holds copy A of a delta and no pointer, so a's next sync receives from g1
      * before leaving it. Right after that receive's listing names A, A is deleted and copy B of the same name created: the
      * download by A's id falls back by name to B, and B's contents fail ([failBContents]) — the sync then fails and a stays
-     * in g1 (with [failBContents]). Returns a, g1, the delta's name, its contents, and the copies recorded for it while
-     * B's contents were first asked for — the state a process killed during that transfer would leave.
+     * in g1 (with [failBContents]). Returns a, g1, the delta's name, its contents, the pointer removed, and the copies
+     * recorded for it while B's contents were first asked for — the state a process killed during that transfer would
+     * leave.
      */
     private suspend fun TestScope.aReceiveBeforeLeavingWhoseFallbackReachedB(
         drive: DriveEmulator,
@@ -895,7 +896,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         )
         val late = lateName.fileName
         drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
-        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        val pointer = checkNotNull(drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id))
         var listed = false
         drive.dropResponseOf = { request ->
             if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
@@ -905,7 +906,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             }
             false
         }
-        val setup = ReceiveBeforeLeavingFellBack(a, g1, late, bytes)
+        val setup = ReceiveBeforeLeavingFellBack(a, g1, late, bytes, pointer)
         drive.failMediaOf = { id ->
             if (id == "idcopyB002" && !setup.transferAsked) {
                 setup.transferAsked = true
@@ -921,7 +922,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * What [aReceiveBeforeLeavingWhoseFallbackReachedB] sets up, and — once B's contents were first asked for
      * ([transferAsked]) — the copies recorded for the delta then ([recordedAtTransfer]).
      */
-    private class ReceiveBeforeLeavingFellBack(val a: SyncDevice, val g1: String, val late: String, val bytes: ByteArray) {
+    private class ReceiveBeforeLeavingFellBack(
+        val a: SyncDevice,
+        val g1: String,
+        val late: String,
+        val bytes: ByteArray,
+        val pointer: DriveEmulator.DriveFile,
+    ) {
         var transferAsked = false
         var recordedAtTransfer: Set<String>? = null
     }
@@ -1030,6 +1037,66 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
         assertNull(trailing(a)[g1], "${trailing(a)}")
         assertFalse(a.db.hasFeed("fLate"))
+    }
+
+    /**
+     * The review's interleaving: a's receive before leaving its own g1 falls back by name from copy A to copy B, whose
+     * contents fail, so the sync fails with A and B recorded. The pointer naming g1 then comes back, and a delta written
+     * under a's own device id above its last sequence number — another copy of a's database — makes a's next sync rejoin
+     * g1 (that sync's listing omits the delta of A and B): a new device id in the same generation, which keeps the copies
+     * recorded, since g1 is still the generation a leaves. Once the pointer is gone again, the next attempt's listing
+     * shows only A, deleted right after it, while B is hidden from listings and name lookups: B, recorded before the
+     * rejoin, is found by its id, so the delta is not taken as gone and a does not leave g1. Once B is shown, it is
+     * merged and a leaves g1.
+     */
+    @Test
+    fun aRejoinOfTheGenerationBeingLeftKeepsTheCopiesItsReceiveBeforeLeavingReached() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
+        val (a, g1, late) = Triple(setup.a, setup.g1, setup.late)
+        assertIs<Result.Err>(a.repo.sync())
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION))
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(a, g1, late))
+
+        // The pointer is back, and another copy of a's database has sent a delta as a: a's next sync rejoins g1.
+        drive.failMediaOf = { false }
+        drive.files[setup.pointer.id] = setup.pointer
+        val device = checkNotNull(a.state(SYNC_STATE_KS_DEVICE_ID))
+        val lastSeq = checkNotNull(a.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val (cloneName, cloneBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, device, lastSeq + 1, now),
+            feedRow("fClone"),
+        )
+        drive.files["idclone001"] = DriveEmulator.DriveFile("idclone001", cloneName.fileName, 1, cloneBytes)
+        drive.hideFromListings(late, 1_000)
+        now += 60_000
+        a.syncOk()
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a rejoined g1")
+        assertNotEquals(device, a.state(SYNC_STATE_KS_DEVICE_ID), "as a new device")
+        assertTrue(a.db.hasFeed("fClone"))
+        assertFalse(a.db.hasFeed("fLate"))
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(a, g1, late), "kept across the rejoin")
+
+        // No pointer again: A is back in the listing, deleted right after it; B is hidden from listings and name lookups.
+        drive.files.remove(setup.pointer.id)
+        drive.hideFromListings(late, 0)
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, setup.bytes)
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        drive.afterTheListingHide(late, remove = listOf("idcopyA001"), hideName = false, failLookups = { false })
+        now += 60_000
+        val leaving = a.repo.sync()
+        assertIs<Result.Err>(leaving, "not taken as gone while B, recorded before the rejoin, is there: $leaving")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fLate"))
+
+        drive.dropResponseOf = { false }
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "merged before leaving")
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+        assertNull(a.state(SYNC_STATE_KS_DEPARTURE_COPIES), "the join of a new generation clears the record")
     }
 
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */

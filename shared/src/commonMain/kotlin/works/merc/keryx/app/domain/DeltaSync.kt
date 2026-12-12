@@ -2018,7 +2018,9 @@ internal class DeltaSync(
      * added to [SYNC_STATE_KS_TRAILING_RECEIVE] in the same transaction (the names as seen, the revisions as the copies
      * learned of, [TrailingReceiveRecord.Record.known]), so leaving it and going on receiving from it
      * ([receiveTrailing]) happen together or not at all. [generation] itself leaves that record: once joined, the
-     * ordinary receive takes it over.
+     * ordinary receive takes it over. The copies the receives before leaving reached ([SYNC_STATE_KS_DEPARTURE_COPIES])
+     * are kept when [generation] is the one they name — a rejoin of this device's own generation after a clone was
+     * detected — and cleared by any other join.
      */
     private fun join(generation: String, pointerRev: String?, leaving: Pair<String, LeftFiles>? = null) {
         val device = newId()
@@ -2035,8 +2037,12 @@ internal class DeltaSync(
             }
             seen.remove(generation)
             saveTrailingRecord(record.copy(seen = seen, known = known))
-            // Whatever generation those copies were reached in is no longer being left: [leaving]'s are in the record.
-            deleteState(SYNC_STATE_KS_DEPARTURE_COPIES)
+            // Only a receive before leaving this device's own generation writes the departure copies, so they name the
+            // generation it is in. A rejoin of that generation (a clone detected) keeps them: it is still being left, and
+            // its next receive before leaving asks after them. Any other join leaves it behind, [leaving]'s copies being
+            // in the record now (none when another device's reset retired it).
+            val departure = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
+            if (departure?.generation != generation) deleteState(SYNC_STATE_KS_DEPARTURE_COPIES)
             setState(SYNC_STATE_KS_DEVICE_ID, device)
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")
