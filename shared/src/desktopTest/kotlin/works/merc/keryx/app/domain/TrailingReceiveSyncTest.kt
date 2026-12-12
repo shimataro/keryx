@@ -1032,7 +1032,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * Sync 1 meets the newer file, then the download of a later file of g1 fails transiently, so the receive returns
-     * early: the newer file's name is recorded as pending all the same. Sync 2's listing omits the newer file, receives
+     * early: the newer file's name is recorded as pending all the same, and sync 1 still asks for an update. Sync 2's listing omits the newer file, receives
      * the later one — and the record stays, and the update is still asked for.
      */
     @Test
@@ -1043,7 +1043,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         check(newer < last)
         cloud.downloadHook = { name -> if (name == last) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
 
-        a.repo.sync()
+        a.syncAsksForUpdate("sync 1")
         cloud.downloadHook = null
         assertFalse(a.db.hasFeed("fLast"), "the later file's download failed")
         val record = TrailingReceiveRecord.decodeRecord(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
