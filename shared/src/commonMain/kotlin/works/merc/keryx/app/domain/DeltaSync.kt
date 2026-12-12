@@ -811,7 +811,8 @@ internal class DeltaSync(
             // path first. The next unpack to a download path overwrites the file but not a `-journal` left beside it; such a
             // journal never reaches the new file, since every download is first opened read-only (validation), which
             // SQLite refuses rather than rolling a hot journal back, so the file fails as undetermined, and that failure
-            // deletes the file and its journal (`downloadAndValidate`).
+            // tries to delete the file and its journal (`downloadAndValidate`); should that fail, the next attempt fails
+            // the same way.
             downloads.deleteAllBestEffort()
             if (accumulatorCreated) deleteDbBestEffort(accumulator)
         }
