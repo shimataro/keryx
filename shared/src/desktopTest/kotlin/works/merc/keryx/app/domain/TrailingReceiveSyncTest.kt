@@ -12,6 +12,7 @@ import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
@@ -436,6 +437,167 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fLate"), "the other copy is merged")
+    }
+
+    // ---- Google Drive: every copy this device knows of decides whether a file is gone ----
+
+    /** a and b on [drive] share g1, then a leaves g1 (its pointer removed) and receives from it. Returns a and g1. */
+    private suspend fun TestScope.driveDeviceThatLeft(drive: DriveEmulator): Pair<SyncDevice, String> {
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a))
+        return a to g1
+    }
+
+    /**
+     * Arms [drive] for the next sync: right after its next full listing, the copies in [remove] are deleted and, when
+     * [hideName], every copy of [name] is hidden from listings and name lookups; while [failLookups] says so, every request
+     * by id for a copy of [name] that is left loses its response (a dropped connection, retried and then given up).
+     */
+    private fun DriveEmulator.afterTheListingHide(name: String, remove: List<String>, hideName: Boolean, failLookups: () -> Boolean) {
+        var listed = false
+        dropResponseOf = { request ->
+            when {
+                request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed -> {
+                    listed = true
+                    remove.forEach { files.remove(it) }
+                    if (hideName) hideFromListings(name, 1_000)
+                    false
+                }
+                request.kind == DriveEmulator.Kind.GET && request.name == name -> failLookups()
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * On Google Drive, g1's listing shows copies A and B of one delta, and names A. Right after the listing, A is deleted
+     * and the name hidden from listings and name lookups, so the download by A fails (a 404, and the fallback by name finds
+     * nothing). B is still there by its id — or, with [bLookupFails], its lookup fails — so the delta is not taken as gone
+     * and not recorded as seen; the sync completes, and the next one, with B visible, merges it.
+     */
+    private suspend fun TestScope.aListedDuplicateKeepsTheDeltaUnseen(bLookupFails: Boolean) {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val late = drive.plantTwoCopies(g1, "fLate")
+        drive.afterTheListingHide(late, remove = listOf("idcopy0001"), hideName = true, failLookups = { bLookupFails })
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not gone while another listed copy is not known absent: ${trailing(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(late, 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "the other copy is merged")
+        assertTrue(late in trailing(a).getValue(g1))
+    }
+
+    @Test
+    fun aListedDuplicateStillThereKeepsAFailedDownloadUnseen() = slowTest {
+        aListedDuplicateKeepsTheDeltaUnseen(bLookupFails = false)
+    }
+
+    @Test
+    fun aListedDuplicateWhoseLookupFailsKeepsAFailedDownloadUnseen() = slowTest {
+        aListedDuplicateKeepsTheDeltaUnseen(bLookupFails = true)
+    }
+
+    /** What happens to copy B of a pending newer-schema file in [aPendingCopyDecidesWhetherTheFileIsGone]. */
+    private enum class CopyB { THERE, LOOKUP_FAILS, GONE }
+
+    /**
+     * On Google Drive, a left g1 holds copies A and B of a newer-schema delta, both listed, so sync 1 records both
+     * revisions while it awaits an update. The OS then clears the cache, B is hidden from listings and name lookups, and
+     * right after sync 2's listing (which shows A alone) A is deleted, so its download fails. With B still there by its
+     * id, or its lookup failing, the file stays pending — not seen — and the sync asks for the update; with B gone too,
+     * every known copy is absent and the name finds nothing, so it is settled as gone.
+     */
+    private suspend fun TestScope.aPendingCopyDecidesWhetherTheFileIsGone(b: CopyB) {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val (newerName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        val newer = newerName.fileName
+        for (id in listOf("idcopyA001", "idcopyB002")) drive.files[id] = DriveEmulator.DriveFile(id, newer, 1, bytes)
+        now += 60_000
+        a.syncAsksForUpdate("sync 1")
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), revsOf(a, g1, newer), "${trailingFull(a)}")
+
+        File(a.tempDir, "ks-cache").deleteRecursively()
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        val remove = if (b == CopyB.GONE) listOf("idcopyA001", "idcopyB002") else listOf("idcopyA001")
+        drive.afterTheListingHide(newer, remove, hideName = false, failLookups = { b == CopyB.LOOKUP_FAILS })
+        now += 60_000
+        if (b == CopyB.GONE) {
+            a.syncOk()
+            assertTrue(newer in trailing(a).getValue(g1), "every known copy absent: settled as gone: ${trailingFull(a)}")
+            assertNull(revsOf(a, g1, newer), "${trailingFull(a)}")
+        } else {
+            a.syncAsksForUpdate("sync 2")
+            assertFalse(newer in trailing(a).getValue(g1), "not seen while copy B is not known absent: ${trailingFull(a)}")
+            assertTrue("idcopyB002:1" in revsOf(a, g1, newer).orEmpty(), "${trailingFull(a)}")
+        }
+    }
+
+    @Test
+    fun aPendingCopyStillThereKeepsAFailedDownloadPending() = slowTest {
+        aPendingCopyDecidesWhetherTheFileIsGone(CopyB.THERE)
+    }
+
+    @Test
+    fun aPendingCopyWhoseLookupFailsKeepsAFailedDownloadPending() = slowTest {
+        aPendingCopyDecidesWhetherTheFileIsGone(CopyB.LOOKUP_FAILS)
+    }
+
+    @Test
+    fun aPendingFileWhoseEveryKnownCopyIsGoneIsSettledAsGone() = slowTest {
+        aPendingCopyDecidesWhetherTheFileIsGone(CopyB.GONE)
+    }
+
+    /**
+     * On Google Drive, a's own generation g1 lists copies A and B of a delta when a, finding no pointer, receives from g1
+     * before leaving it. Right after that listing A is deleted and the name hidden, so A's download fails while B is still
+     * there by its id: the receive before leaving does not take the delta as gone, so the sync fails without leaving, and
+     * the next one, with B visible, merges the delta and leaves — the delta is never recorded as seen unmerged.
+     */
+    @Test
+    fun theReceiveBeforeLeavingDoesNotTakeAListedDuplicateAsGone() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(drive)
+        val late = drive.plantTwoCopies(g1, "fLate")
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        drive.afterTheListingHide(late, remove = listOf("idcopy0001"), hideName = true, failLookups = { false })
+
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudStorageException>(result.exception)
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fLate"))
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(late, 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "merged before leaving")
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
     }
 
     /**

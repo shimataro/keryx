@@ -272,8 +272,10 @@ internal class DeltaSync(
     }
 
     /**
-     * The current generation's files, deduplicated by name (Drive can list a name twice), the
-     * names of the retired generations' files and archives the same listing showed old enough to delete
+     * The current generation's files, deduplicated by name (Drive can list a name twice), with the revisions of
+     * every entry the listing shows per name ([revs], duplicates included — the copies of one name Google Drive can
+     * hold, which the deduplication keeps one of, and which tell whether a file whose download failed is gone,
+     * [lookUpCopies]), the names of the retired generations' files and archives the same listing showed old enough to delete
      * ([doomed], see [StaleCloudFiles.deletable]), and whether the generation the pointer names must not be
      * current ([currentRetired]: the listing shows its retirement marker, or this device lost the pointer write for
      * it) — which [syncAttempt] repairs by replacing it — and, for every generation this device still receives from
@@ -287,6 +289,7 @@ internal class DeltaSync(
         val currentRetired: Boolean,
         val trailing: Map<String, TrailingFiles> = emptyMap(),
         val duplicatePointer: Boolean = false,
+        val revs: Map<TransportFileName, Set<String>> = emptyMap(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
     }
@@ -720,9 +723,9 @@ internal class DeltaSync(
             for ((fileName, file) in names.entries.sortedBy { it.key }) {
                 if (file.version <= TransportSchema.VERSION) continue
                 val stillThere = fileName in listed || when (val lookup = pendingFileGone(cloud, generation, fileName, file)) {
-                    PendingLookup.Gone -> false
-                    PendingLookup.Unknown -> true
-                    is PendingLookup.Present -> {
+                    CopyLookup.Gone -> false
+                    CopyLookup.Unknown -> true
+                    is CopyLookup.Present -> {
                         recordPendingLookup(generation, fileName, lookup)
                         true
                     }
@@ -796,7 +799,16 @@ internal class DeltaSync(
         // Whether the network refused a base, so this and the remaining bases are left unseen.
         var basesSkipped = false
         // Its own download paths and fold file: the ordinary receive's are still in use until the send.
-        val source = Listing(deltas = files.deltas, bases = files.bases.toMutableMap(), doomed = emptyList(), currentRetired = false)
+        // With every copy this device knows of per name — the listing's entries, and the revisions recorded for a file
+        // awaiting an update — so a failed download is taken as a file gone only once every one is absent (lookUpCopies).
+        val pendingRevs = trailingRecordFull().pending[generation].orEmpty()
+        val source = Listing(
+            deltas = files.deltas,
+            bases = files.bases.toMutableMap(),
+            doomed = emptyList(),
+            currentRetired = false,
+            revs = unseen.associateWith { files.revs[it].orEmpty() + pendingRevs[it.fileName]?.revs.orEmpty() },
+        )
         val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
         val accumulator = FileIO.join(tempDir, "ks-trailing.db")
         var accumulatorCreated = false
@@ -1034,11 +1046,11 @@ internal class DeltaSync(
     }
 
     /**
-     * What a lookup that found [fileName] of [generation] ([PendingLookup.Present]) teaches about its copies: the copy
+     * What a lookup that found [fileName] of [generation] ([CopyLookup.Present]) teaches about its copies: the copy
      * found by name is recorded, and the recorded revisions found absent before it are dropped — another copy is there,
      * so they are no longer what tells whether the file is ([updatePendingRevs]).
      */
-    private fun recordPendingLookup(generation: String, fileName: String, lookup: PendingLookup.Present) {
+    private fun recordPendingLookup(generation: String, fileName: String, lookup: CopyLookup.Present) {
         updatePendingRevs(generation, fileName, add = setOfNotNull(lookup.foundRev), remove = lookup.absentRevs)
     }
 
@@ -1055,8 +1067,8 @@ internal class DeltaSync(
         if (!files.mayGo) return
         for ((fileName, file) in trailingRecordFull().pending[generation].orEmpty().entries.sortedBy { it.key }) {
             val lookup = pendingFileGone(cloud, generation, fileName, file)
-            if (lookup != PendingLookup.Gone) {
-                if (lookup is PendingLookup.Present) recordPendingLookup(generation, fileName, lookup)
+            if (lookup != CopyLookup.Gone) {
+                if (lookup is CopyLookup.Present) recordPendingLookup(generation, fileName, lookup)
                 Log.info(TAG, "Sync: left generation $generation may still hold $fileName, awaiting an update; receiving from it goes on")
                 return
             }
@@ -1068,54 +1080,64 @@ internal class DeltaSync(
         Log.info(TAG, "Sync: left generation $generation's files may go now; receiving from it ends")
     }
 
-    /** What [pendingFileGone] found of a file awaiting an update. */
-    private sealed interface PendingLookup {
-        /** Every recorded revision absent, and nothing found by name. */
-        data object Gone : PendingLookup
+    /** What [lookUpCopies] found of a file. */
+    private sealed interface CopyLookup {
+        /** Every revision asked absent, and nothing found by name. */
+        data object Gone : CopyLookup
 
         /**
-         * Found: through a recorded revision ([foundRev] `null`), or by name ([foundRev], the revision of the copy the
-         * name finds); [absentRevs] are the recorded revisions whose lookup found nothing before it.
+         * Found: through a revision asked ([foundRev] `null`), or by name ([foundRev], the revision of the copy the
+         * name finds); [absentRevs] are the revisions whose lookup found nothing before it.
          */
-        class Present(val foundRev: String?, val absentRevs: Set<String>) : PendingLookup
+        class Present(val foundRev: String?, val absentRevs: Set<String>) : CopyLookup
 
-        /** Not known to be gone: a lookup failed (logged), or no revision is recorded. */
-        data object Unknown : PendingLookup
+        /** Not known to be gone: a lookup failed (logged), or — for [pendingFileGone] — no revision is recorded. */
+        data object Unknown : CopyLookup
+    }
+
+    /**
+     * Whether [fileName] is gone, over every copy of it this device knows of ([revs]): each revision, in sorted order, is
+     * looked up (`metadataListed` — Google Drive's lookup by id, which a lagging listing does not affect) until one finds
+     * its copy; only when every one is absent is the name asked (`metadata`), since another copy of the same name may
+     * remain. Gone only when that finds nothing too; with no revision, the name alone decides. A lookup that fails is
+     * [CopyLookup.Unknown] (logged, as [where] the file is), never a file gone: taking a file still there for one gone
+     * could lose the changes it carries (`docs/external-spec.md` §5), while keeping one that is in fact gone only waits
+     * for a later listing or lookup to settle it. The one rule every "gone" decision uses: a listed file whose download
+     * failed ([downloadAndValidateUnchecked]) and a file awaiting an update that a listing did not show
+     * ([pendingFileGone]).
+     */
+    private suspend fun lookUpCopies(cloud: CloudStorage, fileName: String, revs: Set<String>, where: String): CopyLookup {
+        fun failed(lookup: Result.Err, how: String): CopyLookup {
+            Log.warn(TAG, "Sync: looking up $fileName $where $how failed; taking it as still there: ${lookup.exception.message}")
+            return CopyLookup.Unknown
+        }
+        val absent = mutableSetOf<String>()
+        for (rev in revs.sorted()) {
+            when (val lookup = cloud.metadataListed(CloudFileEntry(fileName, rev, size = 0))) {
+                is Result.Ok -> if (lookup.value != null) return CopyLookup.Present(foundRev = null, absentRevs = absent) else absent += rev
+                is Result.Err -> return failed(lookup, "by a revision")
+            }
+        }
+        return when (val lookup = cloud.metadata(cloudPathOf(fileName))) {
+            is Result.Ok -> lookup.value?.let { CopyLookup.Present(foundRev = it.rev, absentRevs = absent) } ?: CopyLookup.Gone
+            is Result.Err -> failed(lookup, "by name")
+        }
     }
 
     /**
      * Whether [fileName], a file of [generation] awaiting an update ([file]) that a listing did not show, is gone — by the
-     * rule a listed file's failed download uses ([downloadAndValidateUnchecked]), over every copy this device has learned
-     * of: each recorded revision, in sorted order, is looked up (`metadataListed` — Google Drive's lookup by id, which a
-     * lagging listing does not affect) until one finds its copy; only when every one is absent is the name asked
-     * (`metadata`), since another copy of the same name may remain. Gone only when that finds nothing too. A lookup that
-     * fails (logged; the next sync looks again), or no revision recorded (by a build before revisions were recorded), is
-     * [PendingLookup.Unknown], since the name lookup alone can miss a file a lagging listing omits. Keeping the record for a
-     * file that is in fact gone costs only storage until a later listing or lookup settles it; dropping it for one still
-     * there could lose the changes it carries (`docs/external-spec.md` §5).
+     * rule a listed file's failed download uses ([lookUpCopies]), over every revision recorded for it. No revision
+     * recorded (by a build before revisions were recorded) is [CopyLookup.Unknown], since the name lookup alone can miss a
+     * file a lagging listing omits.
      */
     private suspend fun pendingFileGone(
         cloud: CloudStorage,
         generation: String,
         fileName: String,
         file: TrailingReceiveRecord.PendingFile,
-    ): PendingLookup {
-        if (file.revs.isEmpty()) return PendingLookup.Unknown
-        fun failed(lookup: Result.Err, how: String): PendingLookup {
-            Log.warn(TAG, "Sync: looking up $fileName of left generation $generation $how failed; taking it as still there: ${lookup.exception.message}")
-            return PendingLookup.Unknown
-        }
-        val absent = mutableSetOf<String>()
-        for (rev in file.revs.sorted()) {
-            when (val lookup = cloud.metadataListed(CloudFileEntry(fileName, rev, size = 0))) {
-                is Result.Ok -> if (lookup.value != null) return PendingLookup.Present(foundRev = null, absentRevs = absent) else absent += rev
-                is Result.Err -> return failed(lookup, "by a recorded revision")
-            }
-        }
-        return when (val lookup = cloud.metadata(cloudPathOf(fileName))) {
-            is Result.Ok -> lookup.value?.let { PendingLookup.Present(foundRev = it.rev, absentRevs = absent) } ?: PendingLookup.Gone
-            is Result.Err -> failed(lookup, "by name")
-        }
+    ): CopyLookup {
+        if (file.revs.isEmpty()) return CopyLookup.Unknown
+        return lookUpCopies(cloud, fileName, file.revs, "of left generation $generation")
     }
 
     /**
@@ -1958,8 +1980,8 @@ internal class DeltaSync(
         val trailingGenerations = trailingRecord().keys - generation
         val deltas = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         val bases = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
-        // Every listed revision per name of a left generation, before the deduplication above keeps one entry per name.
-        val trailingRevs = mutableMapOf<String, MutableMap<TransportFileName, MutableSet<String>>>()
+        // Every listed revision per name, by generation, before the deduplication below keeps one entry per name.
+        val revs = mutableMapOf<String, MutableMap<TransportFileName, MutableSet<String>>>()
         for (entry in entries) {
             // Anything that does not match the pattern is not ours, and is ignored.
             val name = TransportFileName.parse(entry.name)
@@ -1967,9 +1989,7 @@ internal class DeltaSync(
             val target = (if (name.kind == TransportFileKind.DELTA) deltas else bases).getOrPut(name.generation) { mutableMapOf() }
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
-            if (name.generation != generation) {
-                trailingRevs.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableSetOf() } += entry.rev
-            }
+            revs.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableSetOf() } += entry.rev
         }
         val pointerRev = state(SYNC_STATE_KS_POINTER_REV)
         return Result.Ok(
@@ -1990,10 +2010,11 @@ internal class DeltaSync(
                         deltas = deltas[left].orEmpty(),
                         bases = bases[left].orEmpty(),
                         mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev),
-                        revs = trailingRevs[left].orEmpty(),
+                        revs = revs[left].orEmpty(),
                     )
                 },
                 duplicatePointer = StaleCloudFiles.hasDuplicatePointer(entries),
+                revs = revs[generation].orEmpty(),
             ),
         )
     }
@@ -2231,7 +2252,8 @@ internal class DeltaSync(
     /**
      * Downloads and validates [name] ("Validating Cloud Files") into a file [downloads] records, and
      * returns its coverage — or `null` when the download failed because the file no longer exists
-     * (neither its listing entry nor its name finds it, [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
+     * (no copy of it this device knows of, nor its name, finds it — [lookUpCopies], through
+     * [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt. A file of a newer transport schema calls [onTooNew] with the revision of the copy it came from — the copy
      * downloaded now, or, for a cached copy, the one it was downloaded as ([validCached]) — before its error is returned.
      */
@@ -2459,18 +2481,13 @@ internal class DeltaSync(
             val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download(cloudPathOf(name.fileName), part)
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
-                // Asked the way the download was made: a name lookup can miss a listed file (Google Drive's lag), which
-                // must not make a failed download look like a file gone. A listed file is gone only once its name finds
-                // nothing either: the entry's own copy can be gone (Google Drive's id) while another of the same name and
-                // content is still there — the one a download by the listing entry falls back to — so its absence alone
-                // would take a file still in the cloud for one gone.
-                fun absent(lookup: Result<CloudFileMeta?>) = lookup is Result.Ok && lookup.value == null
-                val gone = if (entry != null) {
-                    absent(cloud.metadataListed(entry)) && absent(cloud.metadata(cloudPathOf(name.fileName)))
-                } else {
-                    absent(cloud.metadata(cloudPathOf(name.fileName)))
-                }
-                if (gone) {
+                // A listed file is gone only once every copy of it this device knows of is absent — every listing entry
+                // of the name, and for a file awaiting an update every revision recorded for it ([Listing.revs]) — and
+                // its name finds nothing either (lookUpCopies): one copy can be gone (Google Drive's id) while another of
+                // the same name and content is still there, which a lagging listing or name lookup can miss. A file
+                // downloaded by name (not listed) is asked by its name alone. A failed lookup is never a file gone.
+                val revs = if (entry != null) listing.revs[name].orEmpty() + entry.rev else emptySet()
+                if (lookUpCopies(cloud, name.fileName, revs, "of generation ${name.generation}") == CopyLookup.Gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone
                 }
