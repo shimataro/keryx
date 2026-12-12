@@ -8,7 +8,8 @@ import kotlin.test.assertTrue
 
 /**
  * [TrailingReceiveRecord]'s encoding: the seen names per generation, and the names awaiting an update (`pending`) with the
- * transport schema version each was met as (`pendingVersions`).
+ * transport schema version each was met as (`pendingVersions`) and the revision of the listing entry it was last met
+ * through (`pendingRevs`).
  */
 class TrailingReceiveRecordTest {
 
@@ -18,6 +19,9 @@ class TrailingReceiveRecordTest {
 
     /** A version newer than this build, as a pending file is met as. */
     private val newer = TransportSchema.VERSION + 1
+
+    /** A pending file met as [version], through a listing entry of [rev]. */
+    private fun pendingFile(version: Long = newer, rev: String? = null) = TrailingReceiveRecord.PendingFile(version, rev)
 
     private fun delta(generation: String, number: Long) =
         TransportFileName(generation, TransportFileKind.DELTA, device, number, 1_700_000_000_000L, "0123456789ab").fileName
@@ -52,13 +56,13 @@ class TrailingReceiveRecordTest {
     @Test
     fun anEmptyRecordEncodesToNull() {
         assertNull(TrailingReceiveRecord.encode(emptyMap()))
-        assertNull(TrailingReceiveRecord.encode(emptyMap(), mapOf(g1 to mapOf(delta(g1, 2) to newer))))
+        assertNull(TrailingReceiveRecord.encode(emptyMap(), mapOf(g1 to mapOf(delta(g1, 2) to pendingFile()))))
     }
 
     @Test
     fun pendingRoundTrips() {
         val seen = mapOf(g1 to setOf(delta(g1, 1)))
-        val pending = mapOf(g1 to mapOf(delta(g1, 2) to newer, delta(g1, 3) to newer + 1))
+        val pending = mapOf(g1 to mapOf(delta(g1, 2) to pendingFile(), delta(g1, 3) to pendingFile(newer + 1)))
         val encoded = TrailingReceiveRecord.encode(seen, pending)!!
         assertTrue("\"pending\"" in encoded, encoded)
         assertTrue("\"pendingVersions\"" in encoded, encoded)
@@ -76,7 +80,7 @@ class TrailingReceiveRecordTest {
             """"pendingVersions":{"$waiting":$newer,"$seenName":$newer,"${delta(g2, 6)}":$newer}}"""
         val record = TrailingReceiveRecord.decodeRecord(text)
         assertEquals(mapOf(g1 to setOf(seenName)), record.seen)
-        assertEquals(mapOf(g1 to mapOf(waiting to newer)), record.pending)
+        assertEquals(mapOf(g1 to mapOf(waiting to pendingFile())), record.pending)
         // Re-encoded, the dropped names' versions are dropped with them.
         assertEquals(
             """{"generations":{"$g1":["$seenName"]},"pending":{"$g1":["$waiting"]},"pendingVersions":{"$waiting":$newer}}""",
@@ -95,8 +99,8 @@ class TrailingReceiveRecordTest {
     fun encodeDropsPendingOfGenerationsNotRecordedAndNamesSeenOrOfAnotherGeneration() {
         val seen = mapOf(g1 to setOf(delta(g1, 1)))
         val pending = mapOf(
-            g1 to mapOf(delta(g1, 1) to newer, delta(g1, 2) to newer, delta(g2, 3) to newer),
-            g2 to mapOf(delta(g2, 4) to newer),
+            g1 to mapOf(delta(g1, 1) to pendingFile(rev = "r1"), delta(g1, 2) to pendingFile(), delta(g2, 3) to pendingFile(rev = "r3")),
+            g2 to mapOf(delta(g2, 4) to pendingFile(rev = "r4")),
         )
         val encoded = TrailingReceiveRecord.encode(seen, pending)!!
         assertEquals(
@@ -107,7 +111,7 @@ class TrailingReceiveRecordTest {
         // Only pending of generations not in the seen map: nothing pending is left, so the earlier format.
         assertEquals(
             TrailingReceiveRecord.encode(seen),
-            TrailingReceiveRecord.encode(seen, mapOf(g2 to mapOf(delta(g2, 4) to newer))),
+            TrailingReceiveRecord.encode(seen, mapOf(g2 to mapOf(delta(g2, 4) to pendingFile(rev = "r4")))),
         )
     }
 
@@ -121,11 +125,60 @@ class TrailingReceiveRecordTest {
             """"pendingVersions":{"$versioned":${TransportSchema.VERSION}}}"""
         val record = TrailingReceiveRecord.decodeRecord(text)
         assertEquals(
-            mapOf(g1 to mapOf(unversioned to TransportSchema.VERSION + 1, versioned to TransportSchema.VERSION)),
+            mapOf(g1 to mapOf(unversioned to pendingFile(TransportSchema.VERSION + 1), versioned to pendingFile(TransportSchema.VERSION))),
             record.pending,
         )
         assertEquals(TransportSchema.VERSION + 1, TrailingReceiveRecord.UNKNOWN_PENDING_VERSION)
         val legacy = """{"generations":{"$g1":["$seenName"]},"pending":{"$g1":["$unversioned"]}}"""
-        assertEquals(mapOf(g1 to mapOf(unversioned to TransportSchema.VERSION + 1)), TrailingReceiveRecord.decodeRecord(legacy).pending)
+        assertEquals(mapOf(g1 to mapOf(unversioned to pendingFile(TransportSchema.VERSION + 1))), TrailingReceiveRecord.decodeRecord(legacy).pending)
+    }
+
+    @Test
+    fun pendingRevsRoundTripWhateverTheyHold() {
+        val seen = mapOf(g1 to setOf(delta(g1, 1)))
+        // Server strings: an ETag holds `"`, and nothing rules out `'` or `\`.
+        val pending = mapOf(
+            g1 to mapOf(
+                delta(g1, 2) to pendingFile(rev = "\"etag-'1'\""),
+                delta(g1, 3) to pendingFile(newer + 1, rev = "id:7\\x"),
+                delta(g1, 4) to pendingFile(),
+            ),
+        )
+        val encoded = TrailingReceiveRecord.encode(seen, pending)!!
+        assertTrue("\"pendingRevs\"" in encoded, encoded)
+        assertFalse(delta(g1, 4) in encoded.substringAfter("\"pendingRevs\""), "a file with no revision has no entry: $encoded")
+        assertEquals(TrailingReceiveRecord.Record(seen, pending), TrailingReceiveRecord.decodeRecord(encoded))
+    }
+
+    @Test
+    fun aRecordWithoutPendingRevsDecodesWithNoRevision() {
+        val seenName = delta(g1, 1)
+        val pendingName = delta(g1, 2)
+        // As a build that recorded versions but no revisions wrote it.
+        val text = """{"generations":{"$g1":["$seenName"]},"pending":{"$g1":["$pendingName"]},"pendingVersions":{"$pendingName":$newer}}"""
+        assertEquals(mapOf(g1 to mapOf(pendingName to pendingFile(newer, rev = null))), TrailingReceiveRecord.decodeRecord(text).pending)
+        assertEquals(text, TrailingReceiveRecord.encode(mapOf(g1 to setOf(seenName)), TrailingReceiveRecord.decodeRecord(text).pending), "nothing to encode as revisions")
+    }
+
+    @Test
+    fun revsArePrunedWithTheirNames() {
+        val seenName = delta(g1, 1)
+        val kept = delta(g1, 2)
+        val text = """{"generations":{"$g1":["$seenName"]},"pending":{""" +
+            """"$g1":["$seenName","$kept","${delta(g2, 5)}"],"$g2":["${delta(g2, 6)}"]},""" +
+            """"pendingVersions":{"$kept":$newer,"$seenName":$newer,"${delta(g2, 5)}":$newer,"${delta(g2, 6)}":$newer},""" +
+            """"pendingRevs":{"$kept":"rk","$seenName":"rs","${delta(g2, 5)}":"r5","${delta(g2, 6)}":"r6"}}"""
+        val record = TrailingReceiveRecord.decodeRecord(text)
+        assertEquals(mapOf(g1 to mapOf(kept to pendingFile(rev = "rk"))), record.pending)
+        assertEquals(
+            """{"generations":{"$g1":["$seenName"]},"pending":{"$g1":["$kept"]},"pendingVersions":{"$kept":$newer},""" +
+                """"pendingRevs":{"$kept":"rk"}}""",
+            TrailingReceiveRecord.encode(record.seen, record.pending),
+        )
+        // Recording the name as seen drops its revision with it.
+        assertEquals(
+            TrailingReceiveRecord.encode(mapOf(g1 to setOf(seenName, kept))),
+            TrailingReceiveRecord.encode(mapOf(g1 to setOf(seenName, kept)), record.pending),
+        )
     }
 }

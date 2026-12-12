@@ -220,13 +220,17 @@ internal class FakeCloudStorage : CloudStorage {
     /** A one-shot result for the next [metadataListed] (a failed lookup by id, say). */
     fun queueMetadataListed(r: Result<CloudFileMeta?>) = metadataListedQueue.addLast(r)
 
+    /** Runs at the start of every [metadataListed] call, with the entry (it may [queueMetadataListed] that call's answer). */
+    var metadataListedHook: (suspend (CloudFileEntry) -> Unit)? = null
+
     /**
      * The file itself, as a provider addressing it by what the entry's rev carries answers (Google Drive by id): never
      * from [queueMetadata]'s queue, which stands for the name lookup's listing lag, and never hooked by [metadataHook];
-     * [queueMetadataListed] forces its own answers.
+     * [queueMetadataListed] (or [metadataListedHook]) forces its own answers.
      */
     override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> {
         metadataListedCount++
+        metadataListedHook?.invoke(entry)
         metadataListedQueue.removeFirstOrNull()?.let { return it }
         if (entry.rev in reservations) {
             return Result.Ok(files[entry.name]?.takeIf { it.id == entry.rev }?.let { CloudFileMeta(it.rev) })

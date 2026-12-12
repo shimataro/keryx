@@ -698,26 +698,20 @@ internal class DeltaSync(
      * A [SchemaVersionException] for the first file recorded as awaiting an update ([TrailingReceiveRecord.Record.pending],
      * by generation and name) that is newer than this build and still there: shown in [listing] — met there before and
      * not reached by this sync's receive (a transient failure, a base waiting for the network) — or, when the listing
-     * omits it, found by name (`metadata`); a lookup that fails is taken as the file being there, as it was when last
-     * seen, and is logged, never failing the sync. `null` when there is none — a file older than or as new as this build
-     * (recorded before the app was updated) needs no update, and one gone needs none either. The record is not changed:
-     * when a pending name is dropped stays [TrailingReceiveRecord]'s and [endTrailingIfDone]'s.
+     * omits it, not gone ([pendingFileGone]: found through its recorded revision or by name, a lookup that failed — taken
+     * as the file being there, as it was when last seen, logged and never failing the sync — or no revision recorded).
+     * `null` when there is none — a file older than or as new as this build (recorded before the app was updated) needs
+     * no update, and one gone needs none either. The record is not changed: when a pending name is dropped stays
+     * [TrailingReceiveRecord]'s and [endTrailingIfDone]'s.
      */
     private suspend fun pendingNeedingUpdate(cloud: CloudStorage, listing: Listing): SchemaVersionException? {
         for ((generation, names) in trailingRecordFull().pending.entries.sortedBy { it.key }) {
             val listed = listing.trailing[generation]?.names.orEmpty()
-            for ((fileName, version) in names.entries.sortedBy { it.key }) {
-                if (version <= TransportSchema.VERSION) continue
-                val there = fileName in listed || when (val lookup = cloud.metadata(cloudPathOf(fileName))) {
-                    is Result.Ok -> lookup.value != null
-                    is Result.Err -> {
-                        Log.warn(TAG, "Sync: looking up $fileName of left generation $generation, awaiting an update, failed; asking for the update still: ${lookup.exception.message}")
-                        true
-                    }
-                }
-                if (there) {
+            for ((fileName, file) in names.entries.sortedBy { it.key }) {
+                if (file.version <= TransportSchema.VERSION) continue
+                if (fileName in listed || !pendingFileGone(cloud, generation, fileName, file)) {
                     Log.info(TAG, "Sync: left generation $generation still holds $fileName, of a newer transport schema; asking for an update")
-                    return SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = version)
+                    return SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = file.version)
                 }
             }
         }
@@ -803,7 +797,10 @@ internal class DeltaSync(
                             Log.warn(TAG, "Sync: left generation $generation holds ${name.fileName}, of a newer transport schema; leaving it unseen until the app is updated")
                             // Recorded at once: a later failure in this receive records nothing more, and the next
                             // sync's listing may omit the file, which must not end the record while it is still there.
-                            addTrailingPending(generation, name.fileName, failure.cloudVersion)
+                            // With the listing entry's revision, which later tells whether this copy is gone even
+                            // while a lagging listing and name lookup miss it (pendingFileGone).
+                            val entry = checkNotNull(files.deltas[name] ?: files.bases[name]) { "An unseen file not listed" }
+                            addTrailingPending(generation, name.fileName, TrailingReceiveRecord.PendingFile(failure.cloudVersion, entry.rev))
                             if (newer == null) newer = failure
                             continue
                         }
@@ -965,15 +962,18 @@ internal class DeltaSync(
     }
 
     /**
-     * Records [fileName], a file of [generation] met as a newer transport schema ([version]), as awaiting an update
-     * ([TrailingReceiveRecord.Record.pending]) — only while [generation] is still recorded.
+     * Records [fileName], a file of [generation] met as a newer transport schema, as awaiting an update with [file] —
+     * the version it was met as and the revision of the listing entry it was met through
+     * ([TrailingReceiveRecord.Record.pending]) — only while [generation] is still recorded. A file met again replaces
+     * what was recorded for it, so a later listing's revision (a copy created since, or one recorded without a revision)
+     * is the one kept.
      */
-    private fun addTrailingPending(generation: String, fileName: String, version: Long) {
+    private fun addTrailingPending(generation: String, fileName: String, file: TrailingReceiveRecord.PendingFile) {
         db.transaction {
             val record = trailingRecordFull()
             val seen = record.seen
             if (generation !in seen) return@transaction
-            val pending = record.pending + (generation to record.pending[generation].orEmpty() + (fileName to version))
+            val pending = record.pending + (generation to record.pending[generation].orEmpty() + (fileName to file))
             val encoded = TrailingReceiveRecord.encode(seen, pending)
             if (encoded != null) setState(SYNC_STATE_KS_TRAILING_RECEIVE, encoded)
         }
@@ -982,22 +982,17 @@ internal class DeltaSync(
     /**
      * Ends the trailing receive from [generation] once its files may be deleted ([TrailingFiles.mayGo]) and every file
      * of it awaiting an update ([TrailingReceiveRecord.Record.pending]) — met as a newer transport schema, and not listed
-     * now, or it would have been fetched again — is gone: not found by name either (`metadata`, "Gone meanwhile"). A
-     * file still found, or a lookup that failed, keeps the record, and with it the generation's files; the next sync
-     * looks again. No lookup is made while the files may not go, since the record stays anyway.
+     * now, or it would have been fetched again — is gone ([pendingFileGone]: found neither through its recorded revision
+     * nor by name). A file not found gone — still found, a lookup that failed, or no revision recorded — keeps the record,
+     * and with it the generation's files; the next sync looks again. No lookup is made while the files may not go, since
+     * the record stays anyway.
      */
     private suspend fun endTrailingIfDone(cloud: CloudStorage, generation: String, files: TrailingFiles) {
         if (!files.mayGo) return
-        for (fileName in trailingRecordFull().pending[generation].orEmpty().keys.sorted()) {
-            when (val lookup = cloud.metadata(cloudPathOf(fileName))) {
-                is Result.Ok -> if (lookup.value != null) {
-                    Log.info(TAG, "Sync: left generation $generation still holds $fileName, awaiting an update; receiving from it goes on")
-                    return
-                }
-                is Result.Err -> {
-                    Log.warn(TAG, "Sync: looking up $fileName of left generation $generation failed; the next sync looks again: ${lookup.exception.message}")
-                    return
-                }
+        for ((fileName, file) in trailingRecordFull().pending[generation].orEmpty().entries.sortedBy { it.key }) {
+            if (!pendingFileGone(cloud, generation, fileName, file)) {
+                Log.info(TAG, "Sync: left generation $generation may still hold $fileName, awaiting an update; receiving from it goes on")
+                return
             }
         }
         db.transaction {
@@ -1005,6 +1000,35 @@ internal class DeltaSync(
             if (record.remove(generation) != null) saveTrailingRecord(record)
         }
         Log.info(TAG, "Sync: left generation $generation's files may go now; receiving from it ends")
+    }
+
+    /**
+     * Whether [fileName], a file of [generation] awaiting an update ([file]) that a listing did not show, is gone — by the
+     * rule a listed file's failed download uses ([downloadAndValidateUnchecked]): absent through the listing entry it was
+     * last met through (`metadataListed` with its recorded revision — Google Drive's lookup by id, which a lagging listing
+     * does not affect) **and** absent by name (`metadata`, asked only once the first finds nothing: another copy of the
+     * same name may remain). Anything else is not gone: found either way, a lookup that failed (logged; the next sync
+     * looks again), or no revision recorded (by a build before revisions were recorded), since the name lookup alone can
+     * miss a file a lagging listing omits. Keeping the record for a file that is in fact gone costs only storage until a
+     * later listing or lookup settles it; dropping it for one still there could lose the changes it carries
+     * (`docs/external-spec.md` §5).
+     */
+    private suspend fun pendingFileGone(
+        cloud: CloudStorage,
+        generation: String,
+        fileName: String,
+        file: TrailingReceiveRecord.PendingFile,
+    ): Boolean {
+        val rev = file.rev ?: return false
+        fun absent(lookup: Result<CloudFileMeta?>, how: String): Boolean = when (lookup) {
+            is Result.Ok -> lookup.value == null
+            is Result.Err -> {
+                Log.warn(TAG, "Sync: looking up $fileName of left generation $generation $how failed; taking it as still there: ${lookup.exception.message}")
+                false
+            }
+        }
+        if (!absent(cloud.metadataListed(CloudFileEntry(fileName, rev, size = 0)), "by its revision")) return false
+        return absent(cloud.metadata(cloudPathOf(fileName)), "by name")
     }
 
     /**
@@ -1016,13 +1040,14 @@ internal class DeltaSync(
      * current generation's, and are not touched. The post-commit steps are [mergeAndRefresh]'s.
      */
     private suspend fun mergeTrailing(accumulator: String, record: Map<String, Set<String>>): Result<Unit> {
-        // Generation ids and parsed transport file names only (TrailingReceiveRecord.encode): no quote reaches SQL.
+        // Generation ids and transport file names hold no quote, but a pending file's revision is the server's string
+        // and may (TrailingReceiveRecord.encode): the literal is escaped as SQLite quotes one.
         val encoded = checkNotNull(TrailingReceiveRecord.encode(record, trailingRecordFull().pending)) { "An empty trailing-receive record" }
-        check('\'' !in encoded) { "Malformed trailing-receive record" }
+        val literal = encoded.replace("'", "''")
         val statements = buildList {
             addAll(MergeSql.transport)
             add(
-                "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_KS_TRAILING_RECEIVE', '$encoded') " +
+                "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_KS_TRAILING_RECEIVE', '$literal') " +
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )
             add(MARK_INDEX_PENDING_SQL)
