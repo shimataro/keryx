@@ -424,6 +424,16 @@ const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
 const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
 
 /**
+ * The copies of this device's own generation's files that the receive before leaving it reached through a download's
+ * fallback by name (JSON, `domain/TrailingReceiveRecord`: the generation and, per file name, the copies' revisions),
+ * recorded as each is found — before its contents are requested — so an attempt that fails or stops keeps them: the
+ * next attempt asks after them before taking a file as gone, and the join that leaves the generation moves those of
+ * every file not settled into [SYNC_STATE_KS_TRAILING_RECEIVE]. Cleared by every join (its generation changes); one
+ * naming another generation than the own is ignored. Its `ks_` prefix clears it on a disconnect.
+ */
+const val SYNC_STATE_KS_DEPARTURE_COPIES = "ks_departure_copies"
+
+/**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
  * index has caught up with it (`FtsManager.indexMissing()`), so an indexing failure after the commit is
  * retried by the next sync even when it has nothing to merge. No `ks_` prefix: the work belongs to the

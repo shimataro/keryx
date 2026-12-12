@@ -1820,7 +1820,9 @@ file a listing first shows only then.
 Keeping the receive going for longer only moves the boundary: a device's deletion cannot know whether a device that
 has not synced for 30 days will still send, and no device keeps a left generation's files from another device's
 deletion. Nor can a device learn of a copy that neither its listing nor a lookup by name shows, and Google Drive offers
-no other way to find it. Closing it needs the devices to agree when a left generation's files may go.
+no other way to find it; a copy a download's fallback by name found that the device could not record — the app stopped,
+or the write failed, between the lookup's answer and the write, which comes before the copy's contents are requested —
+counts as one the device never learned of. Closing it needs the devices to agree when a left generation's files may go.
 
 ### What a real fix would need
 

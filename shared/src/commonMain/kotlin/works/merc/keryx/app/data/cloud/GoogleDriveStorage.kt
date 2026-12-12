@@ -108,9 +108,10 @@ class GoogleDriveStorage(
 
     /**
      * [download], calling [onFound] with the revision of the file the name lookup resolved, before its contents are
-     * requested ([downloadListed]'s fallback) — again for every attempt [withToken] runs.
+     * requested ([downloadListed]'s fallback) — again for every attempt [withToken] runs. [onFound] may suspend; see
+     * [CloudStorage.downloadListed].
      */
-    private suspend fun downloadByName(path: String, destPath: String, onFound: (rev: String) -> Unit): Result<CloudFileMeta> =
+    private suspend fun downloadByName(path: String, destPath: String, onFound: suspend (rev: String) -> Unit): Result<CloudFileMeta> =
         withToken(retryTransient = true) { token ->
             val file = findFile(token, cloudFileName(path)).valueOrElse { return@withToken it }
                 ?: return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
@@ -129,7 +130,7 @@ class GoogleDriveStorage(
      * the callers' file names are content hashes. A fallback reports the file its name lookup resolved to [onFound]
      * before requesting its contents, so a caller learns of that copy even when its download then fails.
      */
-    override suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: (rev: String) -> Unit): Result<CloudFileMeta> {
+    override suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: suspend (rev: String) -> Unit): Result<CloudFileMeta> {
         val file = DriveFile.fromRev(entry.rev) ?: return downloadByName("/${entry.name}", destPath, onFound)
         var missing = false
         val result = withToken(retryTransient = true) { token ->

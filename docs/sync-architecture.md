@@ -211,7 +211,9 @@ id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking
 sync file whose download failed is taken as gone only once every copy this device knows of (every listing entry of the
 name, the copy the download's fallback by name reached — reported by `downloadListed` before its contents are requested,
 so even when they then fail — and, for a file of a generation this device left, every revision recorded for it — every
-copy an earlier listing showed, a fallback reached, or a lookup found, "Receiving afterwards") is absent and its name
+copy an earlier listing showed, a fallback reached, or a lookup found, "Receiving afterwards" —, and for a file of the
+generation this device is leaving, every copy an earlier attempt at the receive before leaving reached through a
+fallback, `ks_departure_copies`) is absent and its name
 finds nothing either ("Gone meanwhile" under "Receiving"); a lookup that fails is never a file gone: Drive may list two copies of one name, and the
 listed copy's id being gone leaves the other, which a download falls back to by name and a lagging listing or name
 lookup can miss.
@@ -359,7 +361,7 @@ it — same section),
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
 its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of, and, for every other file of it a listing showed and this device has not seen, the revisions of every copy of it learned of — kept until its files may be deleted, every file listed there has
-been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_legacy_stub_rev`, `sync_index_pending` (present
+been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it; "Receiving afterwards" under "Never pointed at again"), `ks_departure_copies` (JSON: this device's own generation it is leaving, with, per file name of it, the revisions of the copies the receive before leaving reached through a download's fallback by name — recorded as each is found, before its contents are requested, so a failed or stopped attempt keeps them; cleared by every join, which moves those of every file not settled into `ks_trailing_receive`; one naming another generation is ignored — same section), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -488,8 +490,9 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    - **Gone meanwhile.** A listed file whose download fails while every copy of it this device knows of — every listing
      entry of the name, the copy its fallback by name reached even if its transfer then failed (Google Drive, "Listing"),
      and for a file of a generation this device left every revision recorded for it, such a copy included — recorded as
-     soon as the download returns, or is cancelled after the fallback found it ("Receiving afterwards" under "Never
-     pointed at again") — is absent (`metadataListed`)
+     soon as the fallback finds it, before its contents are requested ("Receiving afterwards" under "Never pointed at
+     again"), as is such a copy an earlier attempt at the receive before leaving this device's own generation reached
+     (`ks_departure_copies`, "The receive" there) — is absent (`metadataListed`)
      and its
      name (`metadata`) finds nothing either (garbage-collected, the listing not caught up) counts as not listed (a lookup
      that fails is a failed download, which the next sync tries again): nothing is merged from it, and the cursor stops below it unless a base this receive fetches
@@ -527,8 +530,8 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    not show, right after that listing, and it is downloaded again once a listing shows it again. For a file of a
    generation this device left, that loses nothing — nor does a sync stopping between caching such a copy and recording
    the file as awaiting an update: the trailing record already holds the revision the copy was downloaded as (the listed
-   copy's from the receive's start, a copy a fallback by name reached from the moment the download returned, or was
-   cancelled after the fallback found it), so the
+   copy's from the receive's start, a copy a fallback by name reached as soon as the fallback found it, before its
+   contents were requested), so the
    record and the generation's files stay while that copy is found ("Receiving afterwards"). A recorded base that a later receive still needs (it covers a delta this device has not
    merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
@@ -763,7 +766,9 @@ promise that nothing is deleted.
     device's cursor below it while everything else is merged; the merged copy a receive keeps for a full send's
     except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
-    by a later sync — never without its files received — with one exception: cloud data the receive finds unusable
+    by a later sync — never without its files received; what the failed attempt learned of the copies a download's
+    fallback by name reached is kept for that sync (`ks_departure_copies`, "Receiving afterwards" below) — with one
+    exception: cloud data the receive finds unusable
     (`CloudDataIncompatibleException`: a corrupt file, or a constraint violation that "Merge Failure Classification"
     pins on the cloud rows). Failing the sync with it would offer the cloud-data reset and suspend automatic syncs
     ("Automatic-Sync Suspension"), and a reset replaces the generation the pointer names — a sound one — not the one
@@ -784,7 +789,13 @@ promise that nothing is deleted.
     by a base merged or known, or found gone — in `ks_trailing_receive` (in the join's transaction); a file it listed and
     did not settle (one after an unusable file, say) is not recorded as seen, so it is received like one it never listed —
     only the revisions of every listing entry of its name, and of every copy a download's fallback by name reached during
-    that receive, are recorded with it, as below. Every
+    that receive or an earlier attempt at it, are recorded with it, as below. That receive records each such copy as
+    the fallback finds it, before its contents are requested (`ks_departure_copies`, in its own transaction), so an
+    attempt that fails or stops keeps it: the next attempt asks after it before taking its file as gone ("Gone
+    meanwhile"), even while its listing still shows only a copy deleted since, and a file an earlier attempt reached
+    that the next one's listing omits is not settled either (unless `sync_applied` holds it). The join moves the copies
+    of every file not settled into `ks_trailing_receive` and clears `ks_departure_copies` — every join does, since the
+    generation they were reached in is then no longer being left. Every
     later sync — the one that left included, after its own receive and before its send — lists
     that generation's files too and receives those not recorded yet: bases first, then deltas, folded into one file
     and merged in one transaction **with capture on** (no `sync_merging`, as the pre-delta merge), which records their

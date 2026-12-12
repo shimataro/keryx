@@ -2,14 +2,18 @@ package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.Clock
@@ -31,6 +35,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
@@ -313,8 +318,9 @@ internal class DeltaSync(
      * What a receive before leaving ([receiveBeforeLeaving]) leaves for the join to record for the trailing receive
      * ([join]): the names of the generation's listed files it settled ([seen]), and, for every listed file it did not
      * settle, the revisions of every listing entry of its name and of every copy of it a download's fallback by name
-     * reached during that receive ([unsettled]) — what tells, while later listings omit the file, whether it is gone
-     * ([TrailingReceiveRecord.Record.known], [endTrailingIfDone]).
+     * reached during the receives before leaving the generation ([unsettled], [SYNC_STATE_KS_DEPARTURE_COPIES]) — what
+     * tells, while later listings omit the file, whether it is gone ([TrailingReceiveRecord.Record.known],
+     * [endTrailingIfDone]).
      */
     private class LeftFiles(val seen: Set<String>, val unsettled: Map<String, Set<String>>)
 
@@ -605,10 +611,13 @@ internal class DeltaSync(
      * ([join]): later syncs go on receiving every file of the generation not recorded ([receiveTrailing]) — one that
      * listing did not show, or one it showed that this receive did not settle. For each listed file it did not settle,
      * the revisions of every listing entry of its name, and of every copy of it a download's fallback by name reached
-     * during this receive, come with them ([LeftFiles.unsettled]), which the join records too
+     * during this receive or an earlier attempt at it, come with them ([LeftFiles.unsettled]), which the join records too
      * ([TrailingReceiveRecord.Record.known]): should every later listing omit the file, those copies still tell whether
-     * it is gone before the trailing receive may end ([endTrailingIfDone]). `null`, having merged nothing, when the
-     * receive stopped before a base download the network does not allow. A failure is returned for the sync to fail
+     * it is gone before the trailing receive may end ([endTrailingIfDone]). Each such copy is recorded
+     * ([SYNC_STATE_KS_DEPARTURE_COPIES]) as its download's fallback finds it, before its contents are requested, so an
+     * attempt that fails or stops keeps it: the next attempt asks after it before taking its file as gone, and a file an
+     * earlier attempt reached that this listing omits is not settled either, unless `sync_applied` holds it. `null`,
+     * having merged nothing, when the receive stopped before a base download the network does not allow. A failure is returned for the sync to fail
      * with: the generation is then left only by a later sync, never without its files received — except
      * [CloudDataIncompatibleException], which [DatabaseMerger] and the download's validation raise only once the cloud
      * is confirmed as the cause (a corrupt file, a constraint violation from the cloud rows). Failing the sync with it
@@ -633,25 +642,39 @@ internal class DeltaSync(
         tolerateFailure: Boolean = false,
     ): Result<LeftFiles?> {
         val generation = checkNotNull(ownGeneration()) { "No generation" }
-        val listing = when (val listed = list(cloud, generation)) {
+        val ownListing = when (val listed = list(cloud, generation)) {
             is Result.Ok -> listed.value
             is Result.Err -> {
                 if (!tolerateFailure) return listed
                 Log.warn(TAG, "Sync: listing generation $generation failed; leaving its receive to the trailing receive: ${listed.exception.message}")
-                return Result.Ok(LeftFiles(emptySet(), emptyMap()))
+                return Result.Ok(leftFiles(null, emptySet(), departureCopies(generation)))
             }
         }
+        // The copies an earlier attempt's fallbacks reached are asked after too before a file is taken as gone.
+        val recorded = departureCopies(generation)
+        val listing = Listing(
+            deltas = ownListing.deltas,
+            bases = ownListing.bases,
+            doomed = ownListing.doomed,
+            currentRetired = ownListing.currentRetired,
+            trailing = ownListing.trailing,
+            duplicatePointer = ownListing.duplicatePointer,
+            revs = (ownListing.deltas.keys + ownListing.bases.keys)
+                .associateWith { ownListing.revs[it].orEmpty() + recorded[it.fileName].orEmpty() },
+        )
         // Only a listed file may be reused, as in the main flow.
         val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
             listing.trailing.values.flatMap { it.names }
         pruneCache { it in listed }
         val downloads = Downloads(tempDir)
-        // The copies this receive's downloads resolved by name, per file name, for the join to record with the unsettled.
-        val found = mutableMapOf<String, MutableSet<String>>()
+        // The copies this receive's downloads resolve by name are recorded as each is found, before its contents are
+        // requested, so a failed or stopped attempt keeps them. Serialised: [fetchDeltas]' downloads run concurrently,
+        // and two read-then-write transactions on connections of their own can fail with SQLITE_BUSY instead of waiting.
+        val recording = Mutex()
         try {
             val outcome = when (
                 val result = receive(cloud, listing, joining = false, downloads, bulkTransferAllowed, exhaustive = true) { name, revs ->
-                    found.getOrPut(name.fileName) { mutableSetOf() } += revs
+                    recording.withLock { addDepartureCopies(generation, name.fileName, revs) }
                 }
             ) {
                 is Result.Ok -> result.value
@@ -663,14 +686,14 @@ internal class DeltaSync(
                     } else {
                         return result
                     }
-                    return Result.Ok(leftFiles(listing, settledWithoutReceive(listing), found))
+                    return Result.Ok(leftFiles(listing, settledWithoutReceive(listing), departureCopies(generation)))
                 }
             }
             return when (val received = outcome) {
                 Received.Deferred -> Result.Ok(null)
                 is Received.Done -> {
                     received.path?.let(::deleteDb)
-                    Result.Ok(leftFiles(listing, received.settled, found))
+                    Result.Ok(leftFiles(listing, received.settled, departureCopies(generation)))
                 }
             }
         } finally {
@@ -681,15 +704,52 @@ internal class DeltaSync(
 
     /**
      * [settled], the names of [listing]'s files a receive before leaving settled, with the revisions of every listing
-     * entry of each listed file it did not settle, and of every copy of it that receive's downloads resolved by name
-     * ([found], per file name) ([LeftFiles]).
+     * entry of each listed file it did not settle, and of every copy of it the downloads of the receives before leaving
+     * this generation resolved by name ([recorded], per file name, [SYNC_STATE_KS_DEPARTURE_COPIES]) ([LeftFiles]). A
+     * recorded file [listing] does not show (an earlier attempt's listing did; `null` when listing failed) is not
+     * settled either, unless `sync_applied` holds it: its recorded copies come with it.
      */
-    private fun leftFiles(listing: Listing, settled: Set<String>, found: Map<String, Set<String>>): LeftFiles =
-        LeftFiles(
-            seen = settled,
-            unsettled = (listing.deltas.keys + listing.bases.keys).filter { it.fileName !in settled }
-                .associate { it.fileName to listing.revs[it].orEmpty() + found[it.fileName].orEmpty() },
-        )
+    private fun leftFiles(listing: Listing?, settled: Set<String>, recorded: Map<String, Set<String>>): LeftFiles {
+        val unsettled = mutableMapOf<String, Set<String>>()
+        if (listing != null) {
+            for (name in listing.deltas.keys + listing.bases.keys) {
+                if (name.fileName in settled) continue
+                unsettled[name.fileName] = unsettled[name.fileName].orEmpty() + listing.revs[name].orEmpty() + recorded[name.fileName].orEmpty()
+            }
+        }
+        val applied = if (recorded.keys.any { it !in unsettled && it !in settled }) appliedNames() else emptySet()
+        for ((name, revs) in recorded) {
+            if (name in unsettled || name in settled || name in applied) continue
+            unsettled[name] = revs
+        }
+        return LeftFiles(seen = settled, unsettled = unsettled)
+    }
+
+    /**
+     * The revisions of the copies the receives before leaving [generation] reached by name, per file name
+     * ([SYNC_STATE_KS_DEPARTURE_COPIES]); empty when it records another generation or none.
+     */
+    private fun departureCopies(generation: String): Map<String, Set<String>> =
+        TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
+            ?.takeIf { it.generation == generation }?.copies.orEmpty()
+
+    /**
+     * Adds [revs] to the copies recorded for [fileName] of [generation], the own generation a receive before leaving is
+     * leaving ([SYNC_STATE_KS_DEPARTURE_COPIES]), in one transaction that reads the record again: one naming another
+     * generation is replaced, and nothing is written when nothing changes.
+     */
+    private fun addDepartureCopies(generation: String, fileName: String, revs: Set<String>) {
+        if (revs.isEmpty()) return
+        db.transaction {
+            val stored = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
+                ?.takeIf { it.generation == generation }
+            val copies = stored?.copies.orEmpty()
+            val before = copies[fileName].orEmpty()
+            if (stored != null && before.containsAll(revs)) return@transaction
+            val record = TrailingReceiveRecord.DepartureCopies(generation, copies + (fileName to before + revs))
+            setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(record))
+        }
+    }
 
     /**
      * The files of [listing] that earlier receives have settled, for a receive before leaving that stopped
@@ -1954,6 +2014,8 @@ internal class DeltaSync(
             }
             seen.remove(generation)
             saveTrailingRecord(record.copy(seen = seen, known = known))
+            // Whatever generation those copies were reached in is no longer being left: [leaving]'s are in the record.
+            deleteState(SYNC_STATE_KS_DEPARTURE_COPIES)
             setState(SYNC_STATE_KS_DEVICE_ID, device)
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")
@@ -2172,8 +2234,9 @@ internal class DeltaSync(
      * ([receiveBeforeLeaving]) is the last ordinary receive from its generation, and a change only a base holds — its
      * delta garbage-collected, still listed or no longer — must not be left behind as seen.
      *
-     * [onCopiesFound] gets, for a file this receive downloaded, the revisions of the copies its download resolved by name
-     * ([downloadAndValidateUnchecked]) — also when the receive then stops with a failure — on this coroutine.
+     * [onCopiesFound] gets, for a file this receive downloads, the revision of each copy its download resolves by name, as
+     * the copy is found and before its contents are requested ([downloadAndValidateUnchecked]) — on the download's
+     * coroutine, so for deltas possibly concurrently ([fetchDeltas]).
      */
     private suspend fun receive(
         cloud: CloudStorage,
@@ -2182,7 +2245,7 @@ internal class DeltaSync(
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
         exhaustive: Boolean = false,
-        onCopiesFound: (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
     ): Result<Received> {
         val self = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID)) { "No sync identity" }
         val generation = checkNotNull(ownGeneration()) { "No generation" }
@@ -2352,7 +2415,8 @@ internal class DeltaSync(
      * [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt. A file of a newer transport schema calls [onTooNew] with the revision of the copy it came from — the copy
      * downloaded now, or, for a cached copy, the one it was downloaded as ([validCached]) — before its error is returned.
-     * [onCopiesFound] gets the revisions of the copies a download resolved by name ([downloadAndValidateUnchecked]).
+     * [onCopiesFound] gets the revision of each copy a download resolves by name, as it is found
+     * ([downloadAndValidateUnchecked]).
      */
     private suspend fun fetch(
         cloud: CloudStorage,
@@ -2360,7 +2424,7 @@ internal class DeltaSync(
         listing: Listing,
         downloads: Downloads,
         onTooNew: (rev: String) -> Unit = {},
-        onCopiesFound: (revs: Set<String>) -> Unit = {},
+        onCopiesFound: suspend (revs: Set<String>) -> Unit = {},
     ): Result<BaseCoverage?> {
         downloads.pathFor(name)?.let { return Result.Ok(TransportFiles.readCoverage(it, name)) }
         return when (val outcome = downloadAndValidate(cloud, name, listing, downloads.newPath(), setPhase, onCopiesFound)) {
@@ -2403,10 +2467,9 @@ internal class DeltaSync(
      * nothing touches [downloads] concurrently, and a download that ends in anything but a valid
      * file removes what it wrote.
      *
-     * [onCopiesFound] gets, per file, the revisions of the copies its download resolved by name
-     * ([downloadAndValidateUnchecked]), whatever that download's outcome — delivered on this coroutine, in name order,
-     * once every download has ended and before a failure is returned or rethrown. The concurrent downloads only collect
-     * them; nothing is delivered when the downloads are cancelled (or [mayStart] throws), which propagates.
+     * [onCopiesFound] gets, per file, the revision of each copy its download resolves by name, as the copy is found and
+     * before its contents are requested ([downloadAndValidateUnchecked]) — called on that download's coroutine, so several
+     * downloads can call it at once.
      */
     private suspend fun fetchDeltas(
         cloud: CloudStorage,
@@ -2414,7 +2477,7 @@ internal class DeltaSync(
         listing: Listing,
         downloads: Downloads,
         mayStart: suspend () -> Boolean = { true },
-        onCopiesFound: (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
     ): Result<List<Pair<TransportFileName, BaseCoverage?>>> {
         val sorted = names.sortedBy { it.fileName }
         // Allocated here, one by one, so the downloads below never touch [downloads].
@@ -2422,24 +2485,24 @@ internal class DeltaSync(
         if (paths.isNotEmpty()) setPhase(SyncPhase.DOWNLOADING)
         val stop = MutableStateFlow(false)
         val permits = Semaphore(KS_DOWNLOAD_CONCURRENCY)
-        // Per started download: its outcome, or what it threw, with the copies it resolved by name. Absent: never started.
-        val started: Map<TransportFileName, Pair<kotlin.Result<Fetched>, Set<String>>> = try {
+        // Per started download: its outcome, or what it threw. Absent: never started.
+        val outcomes: Map<TransportFileName, kotlin.Result<Fetched>> = try {
             coroutineScope {
                 paths.map { (name, path) ->
                     async {
                         permits.withPermit {
                             if (stop.value || !mayStart()) return@withPermit null
-                            // Local to this download; handed to [onCopiesFound] on the calling coroutine below.
-                            val found = mutableSetOf<String>()
                             val outcome = try {
-                                kotlin.Result.success(downloadAndValidate(cloud, name, listing, path, setPhase = {}, onCopiesFound = { found += it }))
+                                kotlin.Result.success(
+                                    downloadAndValidate(cloud, name, listing, path, setPhase = {}, onCopiesFound = { onCopiesFound(name, it) }),
+                                )
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) {
                                 kotlin.Result.failure(e)
                             }
                             if (outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
-                            name to (outcome to found.toSet())
+                            name to outcome
                         }
                     }
                 }.awaitAll().filterNotNull().toMap()
@@ -2450,12 +2513,6 @@ internal class DeltaSync(
             for (path in paths.values) deleteDb(path)
             throw e
         }
-        // Before anything below can return a failure or rethrow, whatever each download's outcome.
-        for (name in sorted) {
-            val found = started[name]?.second.orEmpty()
-            if (found.isNotEmpty()) onCopiesFound(name, found)
-        }
-        val outcomes = started.mapValues { (_, it) -> it.first }
         for ((name, outcome) in outcomes) {
             (outcome.getOrNull() as? Fetched.Valid)?.let { downloads.record(name, it.path) }
         }
@@ -2495,7 +2552,7 @@ internal class DeltaSync(
         listing: Listing,
         plain: String,
         setPhase: (SyncPhase) -> Unit,
-        onCopiesFound: (revs: Set<String>) -> Unit = {},
+        onCopiesFound: suspend (revs: Set<String>) -> Unit = {},
     ): Fetched {
         val part = partPath(name)
         var outcome: Fetched? = null
@@ -2577,15 +2634,18 @@ internal class DeltaSync(
         Fetched.Failed(Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)), rev)
 
     /**
-     * [downloadAndValidate]'s download and checks. A copy a listed file's download resolved by name — another of the same
-     * name a fallback found (`CloudStorage.downloadListed`'s `onFound`) — is passed to [onCopiesFound] once per download,
-     * when it returns, successful or not, or unwinds — cancellation included (the original throwable still propagates, a
-     * failure of [onCopiesFound] then added to it as suppressed) — and before anything else (the lookup of a failed one,
-     * the cache move of a complete one), so a caller recording it (the trailing receive, whose recording does not
-     * suspend and so runs under cancellation too) keeps it whatever follows; and a failed download is asked after it too,
-     * so a copy found and then not transferred is never taken for a file gone while it is still there.
-     * [onCopiesFound] is called on this coroutine; [fetchDeltas]'s concurrent downloads pass one that only collects the
-     * revisions, which [fetchDeltas] hands on once every download has ended.
+     * [downloadAndValidate]'s download and checks. A copy a listed file's download resolves by name — another of the same
+     * name a fallback found (`CloudStorage.downloadListed`'s `onFound`) — is passed to [onCopiesFound] at once, as it is
+     * found and before its contents are requested, so a caller recording it (the trailing receive, the receive before
+     * leaving) keeps it whatever follows, the process being killed during the transfer included; and a failed download is
+     * asked after it too, so a copy found and then not transferred is never taken for a file gone while it is still there.
+     *
+     * A failure of [onCopiesFound] (a local DB failure) never reaches the cloud layer, which would report it as a
+     * [CloudStorageException]: it is held, and thrown once the download returns — whatever its result, which is
+     * discarded — so it surfaces as the local failure it is. Should the download unwind instead (a cancellation, say),
+     * every copy found and not recorded — one whose recording failed or was cancelled (waiting for a lock) — is passed
+     * to [onCopiesFound] once more under [NonCancellable], and what unwinds stays the throwable propagated, a failure of
+     * that delivery and a held one added to it as suppressed. [onCopiesFound] is called on this coroutine.
      */
     private suspend fun downloadAndValidateUnchecked(
         cloud: CloudStorage,
@@ -2594,7 +2654,7 @@ internal class DeltaSync(
         plain: String,
         part: String,
         setPhase: (SyncPhase) -> Unit,
-        onCopiesFound: (revs: Set<String>) -> Unit = {},
+        onCopiesFound: suspend (revs: Set<String>) -> Unit = {},
     ): Fetched {
         var problem = ""
         repeat(2) { attempt ->
@@ -2605,25 +2665,42 @@ internal class DeltaSync(
             val entry = listing.deltas[name] ?: listing.bases[name]
             // The copies the download resolved by name (Google Drive's fallback), which may be another than the entry's.
             val found = mutableSetOf<String>()
+            // Those of [found] not passed to [onCopiesFound], and the first failure of that delivery.
+            val unrecorded = mutableSetOf<String>()
+            var recordFailure: Throwable? = null
             val downloaded = try {
                 if (entry != null) {
-                    cloud.downloadListed(entry, part, onFound = { found += it })
+                    cloud.downloadListed(entry, part, onFound = { rev ->
+                        found += rev
+                        try {
+                            onCopiesFound(setOf(rev))
+                        } catch (e: CancellationException) {
+                            unrecorded += rev
+                            throw e
+                        } catch (e: Throwable) {
+                            // Held: thrown here, it would come back from the cloud layer as a CloudStorageException.
+                            unrecorded += rev
+                            val held = recordFailure
+                            if (held == null) recordFailure = e else held.addSuppressed(e)
+                        }
+                    })
                 } else {
                     cloud.download(cloudPathOf(name.fileName), part)
                 }
             } catch (e: Throwable) {
-                // Unwinding (a cancellation after the fallback found a copy, say): the copy found is still reported, and
-                // what unwinds stays the throwable propagated.
-                if (found.isNotEmpty()) {
+                // Unwinding (a cancellation after the fallback found a copy, say): a copy found and not recorded is
+                // recorded now, and what unwinds stays the throwable propagated.
+                if (unrecorded.isNotEmpty()) {
                     try {
-                        onCopiesFound(found.toSet())
+                        withContext(NonCancellable) { onCopiesFound(unrecorded.toSet()) }
                     } catch (reportFailure: Throwable) {
                         e.addSuppressed(reportFailure)
                     }
                 }
+                recordFailure?.let(e::addSuppressed)
                 throw e
             }
-            if (found.isNotEmpty()) onCopiesFound(found.toSet())
+            recordFailure?.let { throw it }
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
                 // A listed file is gone only once every copy of it this device knows of is absent — every listing entry

@@ -181,4 +181,44 @@ internal object TrailingReceiveRecord {
     val UNKNOWN_PENDING_VERSION: Long = TransportSchema.VERSION + 1
 
     private fun String.isFileOf(generation: String): Boolean = TransportFileName.parse(this)?.generation == generation
+
+    /**
+     * `sync_state.ks_departure_copies` ([works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES]): the [generation]
+     * the receive before leaving is leaving, and per file name of it the revisions of the copies that receive's
+     * downloads reached by name ([copies]; never empty).
+     */
+    data class DepartureCopies(val generation: String, val copies: Map<String, Set<String>>)
+
+    @Serializable
+    private data class StoredDepartureCopies(val generation: String, val copies: Map<String, List<String>> = emptyMap())
+
+    /**
+     * Decodes [text]: only a well-formed generation id and transport file names of that generation, each with a
+     * revision, are kept. `null` when there is no value or it is unreadable (never expected; logged) — no copy recorded.
+     */
+    fun decodeDepartureCopies(text: String?): DepartureCopies? {
+        if (text.isNullOrEmpty()) return null
+        val stored = try {
+            json.decodeFromString(StoredDepartureCopies.serializer(), text)
+        } catch (e: Exception) {
+            Log.warn(TAG, "Sync: the departure copies record is unreadable; dropping it: ${e.message}")
+            return null
+        }
+        if (!TransportFileName.isSyncId(stored.generation)) {
+            Log.warn(TAG, "Sync: the departure copies record names no generation; dropping it")
+            return null
+        }
+        val copies = stored.copies
+            .filter { (name, revs) -> name.isFileOf(stored.generation) && revs.isNotEmpty() }
+            .mapValues { it.value.toSet() }
+        return DepartureCopies(stored.generation, copies)
+    }
+
+    /** Encodes [record], names and revisions sorted. Its generation must be one and every name a transport file name. */
+    fun encodeDepartureCopies(record: DepartureCopies): String {
+        require(TransportFileName.isSyncId(record.generation)) { "Not a generation id" }
+        require(record.copies.keys.all { TransportFileName.parse(it) != null }) { "Not a transport file name" }
+        val copies = record.copies.filterValues { it.isNotEmpty() }.entries.sortedBy { it.key }.associate { (name, revs) -> name to revs.sorted() }
+        return json.encodeToString(StoredDepartureCopies.serializer(), StoredDepartureCopies(record.generation, copies))
+    }
 }

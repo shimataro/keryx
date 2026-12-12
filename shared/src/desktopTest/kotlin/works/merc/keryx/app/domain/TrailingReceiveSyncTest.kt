@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
@@ -26,6 +27,7 @@ import works.merc.keryx.app.insertFeed
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -818,6 +820,180 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertTrue(a.db.hasFeed("fLate"), "merged before leaving")
         assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+    }
+
+    // ---- Google Drive: the copies a receive before leaving reached, kept across its attempts ----
+
+    /** The revisions [d] records for [name] of [generation] as a copy a receive before leaving reached by name. */
+    private fun departureCopiesOf(d: SyncDevice, generation: String, name: String): Set<String>? =
+        TrailingReceiveRecord.decodeDepartureCopies(d.state(SYNC_STATE_KS_DEPARTURE_COPIES))
+            ?.takeIf { it.generation == generation }?.copies?.get(name)
+
+    /**
+     * On Google Drive, a's own generation g1 holds copy A of a delta and no pointer, so a's next sync receives from g1
+     * before leaving it. Right after that receive's listing names A, A is deleted and copy B of the same name created: the
+     * download by A's id falls back by name to B, and B's contents fail ([failBContents]) — the sync then fails and a stays
+     * in g1 (with [failBContents]). Returns a, g1, the delta's name, its contents, and the copies recorded for it while
+     * B's contents were first asked for — the state a process killed during that transfer would leave.
+     */
+    private suspend fun TestScope.aReceiveBeforeLeavingWhoseFallbackReachedB(
+        drive: DriveEmulator,
+        failBContents: Boolean = true,
+    ): ReceiveBeforeLeavingFellBack {
+        val a = driveDevice(drive, "a")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", late, 1, bytes)
+            }
+            false
+        }
+        val setup = ReceiveBeforeLeavingFellBack(a, g1, late, bytes)
+        drive.failMediaOf = { id ->
+            if (id == "idcopyB002" && !setup.transferAsked) {
+                setup.transferAsked = true
+                setup.recordedAtTransfer = departureCopiesOf(a, g1, late)
+            }
+            failBContents && id == "idcopyB002"
+        }
+        now += 60_000
+        return setup
+    }
+
+    /**
+     * What [aReceiveBeforeLeavingWhoseFallbackReachedB] sets up, and — once B's contents were first asked for
+     * ([transferAsked]) — the copies recorded for the delta then ([recordedAtTransfer]).
+     */
+    private class ReceiveBeforeLeavingFellBack(val a: SyncDevice, val g1: String, val late: String, val bytes: ByteArray) {
+        var transferAsked = false
+        var recordedAtTransfer: Set<String>? = null
+    }
+
+    /**
+     * The review's interleaving: a's receive before leaving its own g1 falls back by name from copy A to copy B, whose
+     * contents fail, so the sync fails. B is recorded before its contents are asked for, so a process killed during the
+     * transfer keeps it too. The next attempt's listing still shows A, deleted right after it, while listings and name
+     * lookups miss B: A's download fails and its fallback finds nothing, but B — recorded by the earlier attempt — is
+     * found by its id, so the delta is not taken as gone and a does not leave g1. Once B is shown, it is merged, a leaves
+     * g1, and the join clears the record.
+     */
+    @Test
+    fun aCopyAFailedReceiveBeforeLeavingReachedIsAskedAfterByTheNextAttempt() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
+        val (a, g1, late) = Triple(setup.a, setup.g1, setup.late)
+        val first = a.repo.sync()
+        assertIs<Result.Err>(first, "$first")
+        assertIs<CloudStorageException>(first.exception)
+        assertEquals(setOf("idcopyB002:1"), setup.recordedAtTransfer, "B is recorded before its contents are asked for")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+
+        // A is back in the listing, deleted right after it; B is hidden from listings and name lookups.
+        drive.failMediaOf = { false }
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, setup.bytes)
+        drive.afterTheListingHide(late, remove = listOf("idcopyA001"), hideName = false, failLookups = { false })
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        now += 60_000
+        val second = a.repo.sync()
+        assertIs<Result.Err>(second, "not taken as gone while B, recorded before, is there: $second")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fLate"))
+        assertEquals(setOf("idcopyB002:1"), departureCopiesOf(a, g1, late))
+
+        drive.dropResponseOf = { false }
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "merged before leaving")
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+        assertNull(a.state(SYNC_STATE_KS_DEPARTURE_COPIES), "the join clears the record")
+    }
+
+    /**
+     * As [aCopyAFailedReceiveBeforeLeavingReachedIsAskedAfterByTheNextAttempt], but the next attempt's listing omits every
+     * copy of the delta, so its receive before leaving succeeds without it and a leaves g1: the join records B, which the
+     * failed attempt reached, for the unseen delta. From then on g1's files may go by the server's clock: the record and
+     * g1's files stay while B is found by its id, and once B is shown again it is merged.
+     */
+    @Test
+    fun aCopyAFailedReceiveBeforeLeavingReachedIsRecordedWhenALaterListingOmitsTheFile() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
+        val (a, g1, late) = Triple(setup.a, setup.g1, setup.late)
+        assertIs<Result.Err>(a.repo.sync())
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION))
+
+        drive.dropResponseOf = { false }
+        drive.failMediaOf = { false }
+        drive.hideFromListings(late, 1_000)
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "B, which the failed attempt reached: ${trailingFull(a)}")
+        assertNull(a.state(SYNC_STATE_KS_DEPARTURE_COPIES), "the join clears the record")
+
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideFromListings(late, 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+    }
+
+    /**
+     * Recording the copy a receive before leaving reached fails (a local DB failure): the sync fails with that failure —
+     * not as a cloud storage failure — even though B's download itself succeeds, and nothing is merged or recorded as seen.
+     */
+    @Test
+    fun aFailureToRecordAReachedCopyIsALocalFailureNotACloudOne() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive, failBContents = false)
+        val (a, g1) = setup.a to setup.g1
+        for (event in listOf("INSERT", "UPDATE")) {
+            a.driver.execute(
+                null,
+                "CREATE TRIGGER fail_departure_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "BEGIN SELECT RAISE(ABORT, 'record failed'); END",
+                0,
+            )
+        }
+        val failure = assertFails { a.repo.sync() }
+        assertFalse(failure is CloudStorageException, "$failure")
+        assertTrue(failure.message.orEmpty().contains("record failed"), "$failure")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fLate"))
+    }
+
+    /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */
+    @Test
+    fun disconnectingDropsTheDepartureCopies() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
+        assertIs<Result.Err>(setup.a.repo.sync())
+        assertEquals(setOf("idcopyB002:1"), departureCopiesOf(setup.a, setup.g1, setup.late))
+        setup.a.repo.clearSyncFailureState()
+        assertNull(setup.a.state(SYNC_STATE_KS_DEPARTURE_COPIES))
     }
 
     /**
