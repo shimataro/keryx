@@ -2165,6 +2165,64 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * On Google Drive, a left g1 holds an ordinary delta as copy A. Right after a's listing names A, A is deleted and copy
+     * B of the same name and content created: the download by A's id falls back by name to B. When B's contents are asked
+     * for, B is already in the trailing record — the state a process killed during the transfer leaves, with no unwind to
+     * record anything. Past g1's grace period by the server's clock, with A gone and B hidden from listings and name
+     * lookups, a sync keeps the record and g1's files while B is found by its id; once B is shown, it is merged.
+     */
+    @Test
+    fun theCopyAFallbackFoundIsRecordedBeforeItsContentsAreRequested() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", late, 1, bytes)
+            }
+            false
+        }
+        var atTransfer: Set<String>? = null
+        var asked = false
+        drive.failMediaOf = { id ->
+            if (id == "idcopyB002" && !asked) {
+                asked = true
+                atTransfer = knownOf(a, g1, late)
+            }
+            id == "idcopyB002"
+        }
+        now += 60_000
+        a.syncOk()
+        assertTrue(asked, "B's contents were asked for")
+        assertTrue("idcopyB002:1" in atTransfer.orEmpty(), "B is in the trailing record before its contents are asked for: $atTransfer")
+
+        drive.dropResponseOf = { false }
+        drive.failMediaOf = { false }
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+    }
+
+    /**
      * A sync that meets the newer file through its cached copy (no download) while the listing entry names another
      * revision records that revision beside the one recorded before, rather than in its place; the file is downloaded
      * once.

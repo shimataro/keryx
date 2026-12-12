@@ -928,8 +928,9 @@ internal class DeltaSync(
                 // another copy), or, for a cached copy, the one it was downloaded as.
                 var tooNewRev: String? = null
                 val fetchedFile = trailingLocalStep(generation) {
-                    // A copy a fallback by name found is recorded at once — before a failure's lookup and before the cache
-                    // move — so whatever follows, it is asked after until the file is seen or gone ([recordRevs]).
+                    // A copy a fallback by name finds is in the trailing record before its contents are requested — so
+                    // before a failure's lookup and the cache move, and a process killed during the transfer keeps it
+                    // too: whatever follows, it is asked after until the file is seen or gone ([recordRevs]).
                     fetch(
                         cloud,
                         name,
