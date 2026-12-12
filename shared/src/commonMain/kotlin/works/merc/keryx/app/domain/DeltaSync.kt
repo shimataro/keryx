@@ -859,7 +859,16 @@ internal class DeltaSync(
                 // another copy), or, for a cached copy, the one it was downloaded as.
                 var tooNewRev: String? = null
                 val fetchedFile = trailingLocalStep(generation) {
-                    fetch(cloud, name, source, downloads, onTooNew = { tooNewRev = it })
+                    // A copy a fallback by name found is recorded at once — before a failure's lookup and before the cache
+                    // move — so whatever follows, it is asked after until the file is seen or gone ([recordRevs]).
+                    fetch(
+                        cloud,
+                        name,
+                        source,
+                        downloads,
+                        onTooNew = { tooNewRev = it },
+                        onCopiesFound = { addKnownRevs(generation, name.fileName, it) },
+                    )
                 } ?: return newer
                 val coverage = when (val result = fetchedFile) {
                     is Result.Ok -> result.value
@@ -2330,6 +2339,7 @@ internal class DeltaSync(
      * [downloadAndValidateUnchecked]). A file failing check 3 is downloaded once more; failing again, it is
      * corrupt. A file of a newer transport schema calls [onTooNew] with the revision of the copy it came from — the copy
      * downloaded now, or, for a cached copy, the one it was downloaded as ([validCached]) — before its error is returned.
+     * [onCopiesFound] gets the revisions of the copies a download resolved by name ([downloadAndValidateUnchecked]).
      */
     private suspend fun fetch(
         cloud: CloudStorage,
@@ -2337,9 +2347,10 @@ internal class DeltaSync(
         listing: Listing,
         downloads: Downloads,
         onTooNew: (rev: String) -> Unit = {},
+        onCopiesFound: (revs: Set<String>) -> Unit = {},
     ): Result<BaseCoverage?> {
         downloads.pathFor(name)?.let { return Result.Ok(TransportFiles.readCoverage(it, name)) }
-        return when (val outcome = downloadAndValidate(cloud, name, listing, downloads.newPath(), setPhase)) {
+        return when (val outcome = downloadAndValidate(cloud, name, listing, downloads.newPath(), setPhase, onCopiesFound)) {
             is Fetched.Valid -> {
                 downloads.record(name, outcome.path)
                 Result.Ok(outcome.coverage)
@@ -2449,7 +2460,7 @@ internal class DeltaSync(
      * newer transport schema fails no check of its own, so its copy stays until an updated build merges
      * it ([validCached]), with the revision it was downloaded as beside it ([keepCachedRev]). A download
      * lands in `<name>.part` and is moved under its name only once complete, so an interrupted one is
-     * never mistaken for a whole file.
+     * never mistaken for a whole file. [onCopiesFound]: see [downloadAndValidateUnchecked].
      */
     private suspend fun downloadAndValidate(
         cloud: CloudStorage,
@@ -2457,12 +2468,13 @@ internal class DeltaSync(
         listing: Listing,
         plain: String,
         setPhase: (SyncPhase) -> Unit,
+        onCopiesFound: (revs: Set<String>) -> Unit = {},
     ): Fetched {
         val part = partPath(name)
         var outcome: Fetched? = null
         try {
             outcome = validCached(name, plain, setPhase)
-                ?: downloadAndValidateUnchecked(cloud, name, listing, plain, part, setPhase)
+                ?: downloadAndValidateUnchecked(cloud, name, listing, plain, part, setPhase, onCopiesFound)
             return outcome
         } finally {
             FileIO.delete(part)
@@ -2537,6 +2549,14 @@ internal class DeltaSync(
     private fun tooNew(verdict: TransportValidation.TooNew, rev: String): Fetched.Failed =
         Fetched.Failed(Result.Err(SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = verdict.version)), rev)
 
+    /**
+     * [downloadAndValidate]'s download and checks. A copy a listed file's download resolved by name — another of the same
+     * name a fallback found (`CloudStorage.downloadListed`'s `onFound`) — is passed to [onCopiesFound] right after the
+     * download returns, successful or not, and before anything else (the lookup of a failed one, the cache move of a
+     * complete one), so a caller recording it (the trailing receive) keeps it whatever follows; and a failed download is
+     * asked after it too, so a copy found and then not transferred is never taken for a file gone while it is still there.
+     * [onCopiesFound] is called on this coroutine; [fetchDeltas]'s concurrent downloads pass none.
+     */
     private suspend fun downloadAndValidateUnchecked(
         cloud: CloudStorage,
         name: TransportFileName,
@@ -2544,6 +2564,7 @@ internal class DeltaSync(
         plain: String,
         part: String,
         setPhase: (SyncPhase) -> Unit,
+        onCopiesFound: (revs: Set<String>) -> Unit = {},
     ): Fetched {
         var problem = ""
         repeat(2) { attempt ->
@@ -2552,7 +2573,14 @@ internal class DeltaSync(
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
             val entry = listing.deltas[name] ?: listing.bases[name]
-            val downloaded = if (entry != null) cloud.downloadListed(entry, part) else cloud.download(cloudPathOf(name.fileName), part)
+            // The copies the download resolved by name (Google Drive's fallback), which may be another than the entry's.
+            val found = mutableSetOf<String>()
+            val downloaded = if (entry != null) {
+                cloud.downloadListed(entry, part, onFound = { found += it })
+            } else {
+                cloud.download(cloudPathOf(name.fileName), part)
+            }
+            if (found.isNotEmpty()) onCopiesFound(found.toSet())
             if (downloaded is Result.Err) {
                 FileIO.delete(part)
                 // A listed file is gone only once every copy of it this device knows of is absent — every listing entry
@@ -2560,8 +2588,9 @@ internal class DeltaSync(
                 // ([Listing.revs]) — and its name finds nothing either (lookUpCopies): one copy can be gone (Google
                 // Drive's id) while another of the same name and content is still there, which a lagging listing or
                 // name lookup can miss. A file
-                // downloaded by name (not listed) is asked by its name alone. A failed lookup is never a file gone.
-                val revs = if (entry != null) listing.revs[name].orEmpty() + entry.rev else emptySet()
+                // downloaded by name (not listed) is asked by its name alone. A failed lookup is never a file gone. A
+                // copy the download found by name is asked after too: it was there a moment ago.
+                val revs = if (entry != null) listing.revs[name].orEmpty() + entry.rev + found else emptySet()
                 if (lookUpCopies(cloud, name.fileName, revs, "of generation ${name.generation}") == CopyLookup.Gone) {
                     Log.info(TAG, "Sync: $name is listed but no longer exists")
                     return Fetched.Gone

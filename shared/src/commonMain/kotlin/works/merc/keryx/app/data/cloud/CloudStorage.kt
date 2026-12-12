@@ -520,8 +520,15 @@ interface CloudStorage {
      * a provider may return [entry]'s revision rather than the one it downloaded, and may use what
      * the listing already told it to skip a lookup — Google Drive downloads by the id its listing
      * carries instead of resolving the name again. The default simply downloads by name.
+     *
+     * A provider that can find a copy of the name other than [entry]'s — Google Drive, whose fallback
+     * by name can resolve to another file of the same name — calls [onFound] with that copy's revision
+     * once it has resolved it and before requesting its contents, so a download that fails after that
+     * still names the copy it reached. It may be called more than once (a retried attempt), never with
+     * [entry]'s own revision for a download by it, and must not throw. The default calls nothing: a
+     * path-addressed provider holds one file per name.
      */
-    suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> =
+    suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: (rev: String) -> Unit = {}): Result<CloudFileMeta> =
         download("/${entry.name}", destPath)
 
     /**

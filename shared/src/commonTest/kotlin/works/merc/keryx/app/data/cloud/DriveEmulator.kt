@@ -96,6 +96,13 @@ internal class DriveEmulator {
     /** When it returns true for a request, that request is carried out and its response is lost (an [IOException]). */
     var dropResponseOf: (DriveRequest) -> Boolean = { false }
 
+    /**
+     * When it returns true for the file id it is given, a request for that file's contents (`alt=media`) is answered with
+     * a `500 backendError` and serves nothing, while its metadata stays readable by id — unlike [dropResponseOf], which
+     * matches every request of a kind and name.
+     */
+    var failMediaOf: (id: String) -> Boolean = { false }
+
     /** When it returns true for a create, the connection drops before the server carries it out (an [IOException]). */
     var dropCreateBeforeServer: (name: String) -> Boolean = { false }
 
@@ -212,6 +219,9 @@ internal class DriveEmulator {
             }
             request.method == HttpMethod.Get && path.startsWith("/drive/v3/files/") -> {
                 val file = files[path.removePrefix("/drive/v3/files/")] ?: return notFound(path)
+                if (params["alt"] == "media" && failMediaOf(file.id)) {
+                    return error(HttpStatusCode.InternalServerError, "backendError", "Backend Error")
+                }
                 done(DriveRequest(Kind.GET, file.name)) {
                     if (params["alt"] == "media") {
                         respond(file.content, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/octet-stream"))

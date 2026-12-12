@@ -209,9 +209,10 @@ name with a `files.list` query, which its listing lag can leave without a file f
 the file by the id the `rev` carries (`files.get`): gone (404), trashed or renamed is absent, and a `rev` that holds no
 id falls back to the lookup by name. Step 1 of "Sync Flow" uses it before taking the pointer as absent. A listed
 sync file whose download failed is taken as gone only once every copy this device knows of (every listing entry of the
-name, and, for a file of a generation this device left, every revision recorded for it — every copy an earlier listing
-showed, or a lookup found, "Receiving afterwards") is absent and its name finds nothing either ("Gone meanwhile" under
-"Receiving"); a lookup that fails is never a file gone: Drive may list two copies of one name, and the
+name, the copy the download's fallback by name reached — reported by `downloadListed` before its contents are requested,
+so even when they then fail — and, for a file of a generation this device left, every revision recorded for it — every
+copy an earlier listing showed, a fallback reached, or a lookup found, "Receiving afterwards") is absent and its name
+finds nothing either ("Gone meanwhile" under "Receiving"); a lookup that fails is never a file gone: Drive may list two copies of one name, and the
 listed copy's id being gone leaves the other, which a download falls back to by name and a lagging listing or name
 lookup can miss.
 
@@ -485,8 +486,10 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
      "Never pointed at again").
    - **Gone meanwhile.** A listed file whose download fails while every copy of it this device knows of — every listing
-     entry of the name, and for a file of a generation this device left every revision recorded for it ("Receiving
-     afterwards" under "Never pointed at again") — is absent (`metadataListed`) and its
+     entry of the name, the copy its fallback by name reached even if its transfer then failed (Google Drive, "Listing"),
+     and for a file of a generation this device left every revision recorded for it, such a copy included — recorded as
+     soon as the download returns ("Receiving afterwards" under "Never pointed at again") — is absent (`metadataListed`)
+     and its
      name (`metadata`) finds nothing either (garbage-collected, the listing not caught up) counts as not listed (a lookup
      that fails is a failed download, which the next sync tries again): nothing is merged from it, and the cursor stops below it unless a base this receive fetches
      covers it (the cursor's advance takes a fetched base's vector and the names it covers into account). A delta

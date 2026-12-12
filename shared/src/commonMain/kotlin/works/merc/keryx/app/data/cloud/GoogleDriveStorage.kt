@@ -104,13 +104,21 @@ class GoogleDriveStorage(
      * @param destPath The local file to write the contents to.
      * @return The downloaded file's Google Drive revision.
      */
-    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
-        val file = findFile(token, cloudFileName(path)).valueOrElse { return@withToken it }
-            ?: return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
-        // The rev came from the name lookup above, which is the same read this download is
-        // already based on — no extra request to learn what was just fetched.
-        saveMedia(getMedia(token, file.id), destPath, file)
-    }
+    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = downloadByName(path, destPath, onFound = {})
+
+    /**
+     * [download], calling [onFound] with the revision of the file the name lookup resolved, before its contents are
+     * requested ([downloadListed]'s fallback) — again for every attempt [withToken] runs.
+     */
+    private suspend fun downloadByName(path: String, destPath: String, onFound: (rev: String) -> Unit): Result<CloudFileMeta> =
+        withToken(retryTransient = true) { token ->
+            val file = findFile(token, cloudFileName(path)).valueOrElse { return@withToken it }
+                ?: return@withToken Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
+            onFound(file.rev)
+            // The rev came from the name lookup above, which is the same read this download is
+            // already based on — no extra request to learn what was just fetched.
+            saveMedia(getMedia(token, file.id), destPath, file)
+        }
 
     /**
      * Downloads [entry] by the file id its listing `rev` carries, skipping [download]'s name lookup
@@ -118,10 +126,11 @@ class GoogleDriveStorage(
      *
      * Falls back to [download] when the rev holds no id (one this storage did not list) or the id
      * is gone (404) — a file of the same name created after the listing has the same content, since
-     * the callers' file names are content hashes.
+     * the callers' file names are content hashes. A fallback reports the file its name lookup resolved to [onFound]
+     * before requesting its contents, so a caller learns of that copy even when its download then fails.
      */
-    override suspend fun downloadListed(entry: CloudFileEntry, destPath: String): Result<CloudFileMeta> {
-        val file = DriveFile.fromRev(entry.rev) ?: return download("/${entry.name}", destPath)
+    override suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: (rev: String) -> Unit): Result<CloudFileMeta> {
+        val file = DriveFile.fromRev(entry.rev) ?: return downloadByName("/${entry.name}", destPath, onFound)
         var missing = false
         val result = withToken(retryTransient = true) { token ->
             val response = getMedia(token, file.id)
@@ -131,7 +140,7 @@ class GoogleDriveStorage(
             }
             saveMedia(response, destPath, file)
         }
-        return if (missing) download("/${entry.name}", destPath) else result
+        return if (missing) downloadByName("/${entry.name}", destPath, onFound) else result
     }
 
     /**

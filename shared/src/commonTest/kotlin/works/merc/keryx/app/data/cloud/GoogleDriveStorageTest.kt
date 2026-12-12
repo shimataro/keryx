@@ -115,6 +115,36 @@ class GoogleDriveStorageTest {
     }
 
     @Test
+    fun downloadListedReportsTheCopyItsFallbackFoundEvenWhenItsContentsFail() = runTest {
+        val server500: MockRequestHandler = { respondError(HttpStatusCode.InternalServerError) }
+        val nameFindsF2: MockRequestHandler = { respond(foundFile(id = "F2", version = "r1"), HttpStatusCode.OK) }
+        // The listed id is gone; the name finds F2, whose contents fail — the whole by-name attempt retried, then given up.
+        val (s, history, verify) = storage(
+            "tok",
+            { respondError(HttpStatusCode.NotFound) },
+            nameFindsF2, server500, nameFindsF2, server500, nameFindsF2, server500,
+        )
+        val found = mutableListOf<String>()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", 1), downloadDestPath(), onFound = { found += it })
+        assertIs<Result.Err>(r)
+        assertEquals(CloudStorageException::class, r.exception::class, "the failure is returned as without onFound")
+        assertEquals(setOf("F2:r1"), found.toSet(), "the copy the fallback reached is reported")
+        assertEquals("/drive/v3/files/F9", history[0].url.encodedPath)
+        verify()
+    }
+
+    @Test
+    fun downloadListedByTheListedIdReportsNoOtherCopy() = runTest {
+        val bytes = byteArrayOf(5, 6, 7)
+        val (s, _, verify) = storage("tok", { respond(bytes, HttpStatusCode.OK) })
+        val found = mutableListOf<String>()
+        val r = s.downloadListed(CloudFileEntry("ks-file.db.gz", "F9:r7", bytes.size.toLong()), downloadDestPath(), onFound = { found += it })
+        assertIs<Result.Ok<CloudFileMeta>>(r)
+        assertEquals(emptyList(), found)
+        verify()
+    }
+
+    @Test
     fun downloadListedFallsBackToTheNameLookupWhenTheRevHoldsNoId() = runTest {
         val bytes = byteArrayOf(1)
         val (s, history, verify) = storage(

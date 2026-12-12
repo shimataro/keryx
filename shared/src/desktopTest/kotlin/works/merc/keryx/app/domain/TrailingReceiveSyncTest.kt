@@ -1789,6 +1789,62 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * On Google Drive, a left g1 holds an ordinary delta as copy A. Right after a's listing names A, A is deleted and copy
+     * B of the same name and content created, so no listing shows B: the download by A's id gets a 404 and falls back by
+     * name to B, whose contents then fail, and from then on B is hidden from listings and name lookups alike. B, found by
+     * the fallback, is recorded and asked after by its id, so the delta is not taken as gone. The next sync — g1's files
+     * past their grace period by the server's clock, no copy listed — keeps the record and g1's files while B is found;
+     * once B is listed and downloads, it is merged.
+     */
+    @Test
+    fun theCopyAFailedFallbackDownloadFoundKeepsTheDeltaUnseen() = slowTest {
+        val drive = DriveEmulator()
+        val (a, g1) = driveDeviceThatLeft(drive)
+        val (lateName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fLate"),
+        )
+        val late = lateName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", late, 1, bytes)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", late, 1, bytes)
+            }
+            false
+        }
+        drive.failMediaOf = { id ->
+            // B's contents fail, and from then on no listing or name lookup shows B.
+            if (id == "idcopyB002") drive.hideIdFromListings("idcopyB002", 1_000)
+            id == "idcopyB002"
+        }
+        now += 60_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("fLate"))
+        assertFalse(late in trailing(a).getValue(g1), "not gone while copy B, which the fallback found, is there: ${trailingFull(a)}")
+        assertTrue("idcopyB002:1" in knownOf(a, g1, late).orEmpty(), "B is recorded: ${trailingFull(a)}")
+
+        drive.dropResponseOf = { false }
+        drive.failMediaOf = { false }
+        val g1Files = g1FilesOf(drive, g1)
+        // Every file is long past its grace period by the server's clock.
+        drive.listingDate = "Sat, 01 Jan 2028 00:00:00 GMT"
+        now += 60_000
+        a.syncOk()
+        assertTrue(g1 in trailing(a), "the record stays while copy B is found: ${trailingFull(a)}")
+        assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "A, found absent, is dropped once B is found: ${trailingFull(a)}")
+        assertTrue(drive.files.keys.containsAll(g1Files), "nothing of g1 is deleted: ${drive.files.values.map { it.name }}")
+
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+    }
+
+    /**
      * A sync that meets the newer file through its cached copy (no download) while the listing entry names another
      * revision records that revision beside the one recorded before, rather than in its place; the file is downloaded
      * once.
