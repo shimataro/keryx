@@ -1148,7 +1148,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val (a, g1, newer) = leftGenerationMayGoWithANewerFile(cloud)
 
         a.syncAsksForUpdate("sync 1")
-        assertEquals(setOf(cloud.files.getValue(newer).rev), trailingFull(a).pending[g1]?.get(newer)?.revs, "${trailingFull(a)}")
+        val recorded = cloud.files.getValue(newer).rev
+        assertEquals(setOf(recorded), trailingFull(a).pending[g1]?.get(newer)?.revs, "${trailingFull(a)}")
 
         cloud.omitFromListings(newer)
         var nameLookups = 0
@@ -1160,7 +1161,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             }
         }
         var revLookups = 0
-        cloud.metadataListedHook = { entry -> if (entry.name == newer) revLookups++ }
+        // Only the recorded revision finds the file, as Drive's lookup by id does: a lookup through any other would find
+        // nothing, leaving the lagging name lookup to end the record.
+        cloud.metadataListedHook = { entry ->
+            if (entry.name == newer) {
+                if (entry.rev == recorded) revLookups++ else cloud.queueMetadataListed(Result.Ok(null))
+            }
+        }
         now += 60_000
         a.syncAsksForUpdate("sync 2")
         assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value, "the update is still asked for")
