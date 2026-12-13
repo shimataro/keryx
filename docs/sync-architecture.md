@@ -849,7 +849,9 @@ promise that nothing is deleted.
     stale and finds no gap; a lookup that finds it adds the copy found there). The ordinary receive there records the
     copies of such a file in `ks_departure_copies` too, as a receive before leaving does: every listing entry of it before
     any download, and each copy a download reaches by name or a failed download's lookup by name finds as it is found, so
-    a later sync whose listing and name lookup both miss the file still finds it through a revision recorded then; and
+    a later sync whose listing and name lookup both miss the file still finds it through a revision recorded then, as long
+    as that copy is still there (should every recorded copy be deleted while an unrecorded one stays, see
+    [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)); and
     the self-repair that leaves it again asks in its own completed sync, the join having recorded the file as awaiting
     an update once more. Asking never drops a file from the record; a lookup
     that finds it records the copy found by name and drops the revisions found absent before it. The receive after the update
