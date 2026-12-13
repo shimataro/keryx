@@ -432,9 +432,9 @@ const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
  * taking a file as gone, and the join that leaves the generation moves those of every file not settled into
  * [SYNC_STATE_KS_TRAILING_RECEIVE]. A join of a generation [SYNC_STATE_KS_TRAILING_RECEIVE] records fills it with what
  * that record held for the generation's unseen files, and while this device is back in that generation its ordinary
- * receive adds the copies of every file named here the same way. Cleared by a join of another generation (a rejoin of
- * the same generation after a clone was detected keeps it); one naming another generation than the own is ignored. Its
- * `ks_` prefix clears it on a disconnect.
+ * receive, and compaction's downloads, add the copies of every file named here the same way. Cleared by a join of another
+ * generation (a rejoin of the same generation after a clone was detected keeps it); one naming another generation than
+ * the own is ignored. Its `ks_` prefix clears it on a disconnect.
  */
 const val SYNC_STATE_KS_DEPARTURE_COPIES = "ks_departure_copies"
 

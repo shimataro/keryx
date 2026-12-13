@@ -594,6 +594,24 @@ internal class DeltaSync(
         val recordDepartureCopy: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
             if (name.fileName in recordedNames) recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
         }
+        // Compaction's downloads record the same copies ([compact]), but [compact] logs and swallows every failure, while
+        // a failure to record is a local DB failure, not a fold's: its first one is held here (set under [recording]) and
+        // rethrown as soon as [compact] returns, so the sync fails as with the ordinary receive's recorder.
+        var compactionRecordFailure: Throwable? = null
+        val recordDepartureCopyWhileCompacting: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
+            if (name.fileName in recordedNames) {
+                recording.withLock {
+                    try {
+                        addDepartureCopies(generation, mapOf(name.fileName to revs))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (compactionRecordFailure == null) compactionRecordFailure = e
+                        throw e
+                    }
+                }
+            }
+        }
         val downloads = Downloads(tempDir)
         var exceptPath: String? = null
         // A left generation's file only a newer build can merge, which this sync completing still reports.
@@ -620,7 +638,9 @@ internal class DeltaSync(
             exceptPath?.let(::deleteDb)
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
-            compact(cloud, generation, listing, downloads).valueOrElse { return it }
+            val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
+            compactionRecordFailure?.let { throw it }
+            compacted.valueOrElse { return it }
             if (listing.duplicatePointer) deleteDuplicatePointers(cloud)
             stale.collect(cloud, listing.doomed, state(SYNC_STATE_KS_POINTER_REV))
         } finally {
@@ -3246,11 +3266,21 @@ internal class DeltaSync(
      * "Bases and Garbage Collection". Folding is skipped unless [compactionAllowed]; a transient
      * failure is logged and left to a later sync (nothing waits for a fold), while a corrupt or too-new
      * input is reported like any other cloud file.
+     *
+     * [onCopiesFound] gets, per file its downloads fetch, the revision of each copy a download resolves by name, and of
+     * the copy a failed download's lookup by name finds ([fetch], [fetchDeltas]) — the rejoined generation's departure
+     * copies ([syncAttempt]). A failure of it is swallowed here like any other; the caller holds and rethrows it.
      */
-    private suspend fun compact(cloud: CloudStorage, generation: String, listing: Listing, downloads: Downloads): Result<Unit> {
+    private suspend fun compact(
+        cloud: CloudStorage,
+        generation: String,
+        listing: Listing,
+        downloads: Downloads,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
+    ): Result<Unit> {
         if (!compactionAllowed()) return Result.Ok(Unit)
         val outcome = try {
-            compactUnchecked(cloud, generation, listing, downloads)
+            compactUnchecked(cloud, generation, listing, downloads, onCopiesFound)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -3269,7 +3299,13 @@ internal class DeltaSync(
         }
     }
 
-    private suspend fun compactUnchecked(cloud: CloudStorage, generation: String, listing: Listing, downloads: Downloads): Result<Unit> {
+    private suspend fun compactUnchecked(
+        cloud: CloudStorage,
+        generation: String,
+        listing: Listing,
+        downloads: Downloads,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
+    ): Result<Unit> {
         val self = deviceId()
         val cache = loadBases().toMutableMap()
         fun listedKnown() = listing.bases.keys.mapNotNull { cache[it.fileName] }
@@ -3291,11 +3327,12 @@ internal class DeltaSync(
                 // The network may stop allowing folding mid-way: stop the whole compaction, as [compact] does.
                 if (!compactionAllowed()) return Result.Ok(Unit)
                 // Gone meanwhile (garbage-collected by another device): nothing to learn from it.
-                cache[name.fileName] = fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: continue
+                cache[name.fileName] = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) })
+                    .valueOrElse { return it } ?: continue
             }
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
             if (thresholdMet(listedKnown())) {
-                val built = buildBase(cloud, generation, self, nonDominated(listedKnown()), listing, downloads).valueOrElse { return it }
+                val built = buildBase(cloud, generation, self, nonDominated(listedKnown()), listing, downloads, onCopiesFound).valueOrElse { return it }
                 if (built != null) {
                     cache[built.first.name] = built.first
                     listing.bases[built.first.fileName] = built.second
@@ -3311,7 +3348,7 @@ internal class DeltaSync(
      * Folds [inputBases] and every listed delta none of them covers into a new base — **never from the
      * local database**, whose merge may have skipped rows — and uploads it. Returns its coverage and
      * listing entry, or `null` when it would add nothing or [compactionAllowed] stops allowing the fold
-     * before an input's download or the upload.
+     * before an input's download or the upload. [onCopiesFound]: see [compact].
      */
     private suspend fun buildBase(
         cloud: CloudStorage,
@@ -3320,6 +3357,7 @@ internal class DeltaSync(
         inputBases: List<BaseCoverage>,
         listing: Listing,
         downloads: Downloads,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<Pair<BaseCoverage, CloudFileEntry>?> {
         val inputDeltas = listing.deltaNames.filter { d -> inputBases.none { it.covers(d) } }
         if (inputDeltas.isEmpty()) return Result.Ok(null)
@@ -3338,14 +3376,15 @@ internal class DeltaSync(
                 // before the next download rather than finish a fold the policy no longer allows.
                 if (!compactionAllowed()) return Result.Ok(null)
                 // An input gone meanwhile leaves the base incomplete: build it on a later sync.
-                fetch(cloud, name, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
+                fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) })
+                    .valueOrElse { return it } ?: return Result.Ok(null)
                 setPhase(SyncPhase.PREPARING)
                 TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
             }
             // The deltas are downloaded several at a time; once the network stops allowing the fold,
             // no further download starts (those already running finish). A delta gone meanwhile or
             // never started leaves the base incomplete: build it on a later sync.
-            val deltas = fetchDeltas(cloud, inputDeltas, listing, downloads, mayStart = { compactionAllowed() })
+            val deltas = fetchDeltas(cloud, inputDeltas, listing, downloads, mayStart = { compactionAllowed() }, onCopiesFound = onCopiesFound)
                 .valueOrElse { return it }
             if (deltas.any { (_, coverage) -> coverage == null }) return Result.Ok(null)
             setPhase(SyncPhase.PREPARING)

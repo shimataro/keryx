@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
+import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
@@ -32,6 +33,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -1594,6 +1596,175 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         assertTrue(c.db.hasFeed("fX"), "copy B is merged")
         assertTrue(x in trailing(c).getValue(g1))
+    }
+
+    /**
+     * On Google Drive: a and b share g1, a resets the cloud data to g2 and c joins g2. A base P of g1 of a newer transport
+     * schema, kept out of every listing, is in c's trailing record as awaiting an update with the revision of its copy A.
+     * The pointer then names g1 again and g1's marker is not listed, so c rejoins g1 — the join moving P to the departure
+     * copies — and that sync's receive, P not listed, completes and records its time. Then P is listed again, a large
+     * delta of another device makes the uncovered deltas meet the compaction threshold, and c has a change to send; the
+     * next sync's listing shows P as copy A, deleted right after it and replaced by copy B. That sync's ordinary receive
+     * does not fetch P (an unknown base, a recent receive with no gap), so it is compaction's download of P that falls back
+     * by name to B. Returns c, g1 and P's name.
+     */
+    private suspend fun TestScope.aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches(
+        drive: DriveEmulator,
+    ): RejoinedBaseForCompaction {
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(drive)
+        assertNotEquals(g1, g2)
+        val c = driveDevice(drive, "c")
+        c.syncOk()
+        assertEquals(g2, c.generation())
+
+        // P, a base of g1 of a newer schema, held by c's record as awaiting an update through copy A; no listing shows it.
+        val newer = TransportSchema.VERSION + 1
+        val (pName, pBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.BASE, "55555555-5555-4555-8555-555555555555", 1, now),
+            "PRAGMA user_version = $newer",
+        )
+        val p = pName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", p, 1, pBytes)
+        drive.hideFromListings(p, 1_000)
+        val record = TrailingReceiveRecord.Record(
+            seen = mapOf(g1 to emptySet()),
+            pending = mapOf(g1 to mapOf(p to TrailingReceiveRecord.PendingFile(newer, setOf("idcopyA001:1")))),
+            known = emptyMap(),
+        )
+        c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(record)))
+        // The pointer names g1 again, and g1's marker is not listed yet.
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        drive.files["idpointer9"] = DriveEmulator.DriveFile("idpointer9", pointerName, 1, SyncPointer.encode(g1).encodeToByteArray())
+        val marker = StaleCloudFiles.markerName(g1, g2)
+        assertTrue(drive.fileNamed(marker) != null, "the reset marked g1: ${drive.files.values.map { it.name }}")
+        drive.hideFromListings(marker, 1_000)
+        now += 60_000
+        c.syncAsksForUpdate("the sync in the rejoined g1")
+        assertEquals(g1, c.generation(), "c is back in g1")
+        assertNotNull(c.state(SYNC_STATE_KS_RECEIVED_AT), "the rejoined g1's receive completed")
+        val departure = checkNotNull(TrailingReceiveRecord.decodeDepartureCopies(c.state(SYNC_STATE_KS_DEPARTURE_COPIES)))
+        assertEquals(newer, departure.pending[p], "the join moved P to the departure copies as awaiting an update: $departure")
+        assertEquals(setOf("idcopyA001:1"), departure.copies[p], "$departure")
+
+        // A large delta of another device in g1 makes the deltas no listed base c knows covers meet the threshold.
+        val filler = buildString { val r = java.util.Random(1); repeat(200_000) { append("0123456789abcdef"[r.nextInt(16)]) } }
+        val (deltaName, deltaBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "88888888-8888-4888-8888-888888888888", 1, now),
+            "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('fBig', 'https://fBig', '$filler', 1, 1, 0)",
+        )
+        drive.files["idbigdelta"] = DriveEmulator.DriveFile("idbigdelta", deltaName.fileName, 1, deltaBytes)
+        val largestBase = drive.files.values
+            .filter { TransportFileName.parse(it.name)?.let { n -> n.generation == g1 && n.kind == TransportFileKind.BASE } == true }
+            .maxOf { it.content.size }
+        assertTrue(deltaBytes.size >= KS_COMPACT_MAX_DELTA_RATIO * largestBase, "the delta alone meets the threshold: ${deltaBytes.size} vs $largestBase")
+        c.db.insertFeed("fc", now = 3)
+
+        // P is listed again, as copy A; right after the sync's listing, A is deleted and copy B created.
+        drive.hideFromListings(p, 0)
+        var listed = false
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && !listed) {
+                listed = true
+                drive.files.remove("idcopyA001")
+                drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", p, 1, pBytes)
+            }
+            false
+        }
+        now += 60_000
+        return RejoinedBaseForCompaction(c, g1, p)
+    }
+
+    /** What [aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches] sets up. */
+    private class RejoinedBaseForCompaction(val c: SyncDevice, val g1: String, val p: String)
+
+    /**
+     * The review's interleaving ([aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches]): the ordinary
+     * receive does not fetch P, compaction does, and its download by A's id falls back by name to copy B, of the newer
+     * schema, so the sync asks for the update. Compaction's download records B in the departure copies as the ordinary
+     * receive's would: once A is gone and listings and name lookups miss B, the next sync finds P through B's recorded
+     * revision and still asks for the update.
+     */
+    @Test
+    fun aRejoinedGenerationsCompactionRecordsTheCopyItsDownloadOfABaseAwaitingAnUpdateReached() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches(drive)
+        val (c, g1, p) = Triple(setup.c, setup.g1, setup.p)
+        var sent = false
+        var recordedBeforeCompaction: Set<String>? = null
+        c.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD && !sent) {
+                sent = true
+                recordedBeforeCompaction = departureCopiesOf(c, g1, p)
+            }
+        }
+        var bAskedAfterSend: Boolean? = null
+        drive.failMediaOf = { id ->
+            if (id == "idcopyB002" && bAskedAfterSend == null) bAskedAfterSend = sent
+            false
+        }
+        c.syncAsksForUpdate("compaction meets B")
+        assertTrue(c.db.hasFeed("fBig"), "the ordinary receive merged the delta")
+        assertEquals(setOf("idcopyA001:1"), recordedBeforeCompaction, "the ordinary receive recorded the listed A alone, never reaching B")
+        assertEquals(true, bAskedAfterSend, "B's contents were first asked for after the send, by compaction")
+        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(c, g1, p), "compaction's fallback recorded B")
+        assertEquals(g1, c.generation())
+
+        // A is gone; listings and name lookups miss B, which only its recorded revision finds.
+        drive.dropResponseOf = { false }
+        drive.failMediaOf = { false }
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        c.repo.testHook = null
+        now += 60_000
+        c.syncAsksForUpdate("B is found through the revision compaction recorded")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+        assertEquals(g1, c.generation())
+    }
+
+    /**
+     * As [aRejoinedGenerationsCompactionRecordsTheCopyItsDownloadOfABaseAwaitingAnUpdateReached], but recording the copy
+     * compaction's fallback reached fails (a local DB failure; only a write holding B fails, so the ordinary receive's
+     * record of the listed A is written): the sync fails with that failure — not with the update request B's download,
+     * which goes through, leads to, and not swallowed as a failed fold.
+     */
+    @Test
+    fun aFailureToRecordACopyCompactionReachedFailsTheSync() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches(drive)
+        val (c, g1, p) = Triple(setup.c, setup.g1, setup.p)
+        for (event in listOf("INSERT", "UPDATE")) {
+            c.driver.execute(
+                null,
+                "CREATE TRIGGER fail_departure_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "AND NEW.value LIKE '%idcopyB002%' " +
+                    "BEGIN SELECT RAISE(ABORT, 'record failed'); END",
+                0,
+            )
+        }
+        var sent = false
+        c.repo.testHook = { point, _ -> if (point == SyncHookPoint.AFTER_SEND_UPLOAD) sent = true }
+        var bContentsAsked = false
+        drive.failMediaOf = { id ->
+            if (id == "idcopyB002") bContentsAsked = true
+            false
+        }
+        val failure = assertFails { c.repo.sync() }
+        assertFalse(failure is SchemaVersionException, "$failure")
+        assertFalse(failure is CloudStorageException, "$failure")
+        assertTrue(failure.message.orEmpty().contains("record failed"), "$failure")
+        assertTrue(sent, "the failure came after the send, in compaction")
+        assertTrue(bContentsAsked, "the failure wins over B's download, which went through to its newer schema")
+        assertEquals(setOf("idcopyA001:1"), departureCopiesOf(c, g1, p), "the listed A, recorded before any download")
+        assertEquals(g1, c.generation())
     }
 
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */
