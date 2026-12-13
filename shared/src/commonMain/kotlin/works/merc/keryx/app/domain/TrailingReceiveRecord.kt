@@ -196,7 +196,10 @@ internal object TrailingReceiveRecord {
      * and [Record.pending]'s with a revision), moved here by that join. That join also moves, per file name, the transport
      * schema version of every file [Record] held as awaiting an update ([pending]; those recorded without a revision
      * included, which have no [copies] entry), so the join that leaves [generation] again records them as awaiting an
-     * update once more, with their revisions, rather than as known copies.
+     * update once more, with their revisions, rather than as known copies. While this device is back in [generation],
+     * its ordinary receive adds to [copies] the same way for every file named here (in [copies] or [pending]): every
+     * listing entry of such a file before any download, and every copy its downloads reach by name or a failed
+     * download's lookup by name finds; it never adds to [pending].
      */
     data class DepartureCopies(
         val generation: String,

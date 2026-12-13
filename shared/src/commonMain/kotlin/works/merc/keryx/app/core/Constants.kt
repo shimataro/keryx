@@ -424,12 +424,17 @@ const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
 const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
 
 /**
- * The copies of this device's own generation's files that the receive before leaving it reached through a download's
- * fallback by name (JSON, `domain/TrailingReceiveRecord`: the generation and, per file name, the copies' revisions),
- * recorded as each is found — before its contents are requested — so an attempt that fails or stops keeps them: the
- * next attempt asks after them before taking a file as gone, and the join that leaves the generation moves those of
- * every file not settled into [SYNC_STATE_KS_TRAILING_RECEIVE]. Cleared by every join (its generation changes); one
- * naming another generation than the own is ignored. Its `ks_` prefix clears it on a disconnect.
+ * The copies of this device's own generation's files that the receive before leaving it learned of (JSON,
+ * `domain/TrailingReceiveRecord`: the generation and, per file name, the copies' revisions, with the transport schema
+ * version of each file awaiting an update): every listing entry of each listed file it had not merged, before any
+ * download, and every copy a download's fallback by name reached — before its contents are requested — or a failed
+ * download's lookup by name found, so an attempt that fails or stops keeps them: the next attempt asks after them before
+ * taking a file as gone, and the join that leaves the generation moves those of every file not settled into
+ * [SYNC_STATE_KS_TRAILING_RECEIVE]. A join of a generation [SYNC_STATE_KS_TRAILING_RECEIVE] records fills it with what
+ * that record held for the generation's unseen files, and while this device is back in that generation its ordinary
+ * receive adds the copies of every file named here the same way. Cleared by a join of another generation (a rejoin of
+ * the same generation after a clone was detected keeps it); one naming another generation than the own is ignored. Its
+ * `ks_` prefix clears it on a disconnect.
  */
 const val SYNC_STATE_KS_DEPARTURE_COPIES = "ks_departure_copies"
 

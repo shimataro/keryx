@@ -1492,6 +1492,110 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setup.g1, c.generation())
     }
 
+    /**
+     * The review's interleaving, on Google Drive: a and b share g1, a resets the cloud data to g2 and c joins g2. A delta X
+     * of g1, of the current transport schema and kept out of every listing, is in c's trailing record as a known copy A
+     * (never met as newer). The pointer then names g1 again and g1's marker is not listed yet, so c rejoins g1 — the join
+     * moving A to the departure copies as a known copy — and syncs there as usual. By then A has been replaced by copy B,
+     * which the listing shows and whose contents fail, so that sync fails with X unmerged: B is recorded in the departure
+     * copies all the same, as a known copy, never as awaiting an update. Once g1's marker is listed, the next sync finds
+     * g1 retired and leaves it again after receiving from it: that receive's listing shows A again (B hidden from
+     * listings), and right after it A is deleted and X's name hidden from name lookups, so A's download fails and its
+     * fallback finds nothing — but B, recorded by the ordinary receive in the rejoined g1, is found by its id, so X is not
+     * taken as gone: the leaving join records B for the unseen X, and once B is shown the trailing receive merges it.
+     */
+    @Test
+    fun aRejoinedGenerationsOrdinaryReceiveRecordsTheCopiesOfItsKnownFilesForTheSelfRepair() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        val b = driveDevice(drive, "b")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(drive)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(drive)
+        assertNotEquals(g1, g2)
+        val c = driveDevice(drive, "c")
+        c.syncOk()
+        assertEquals(g2, c.generation())
+
+        // X of g1, of the current schema, held by c's record as the known copy A, which every listing omits.
+        val (xName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "55555555-5555-4555-8555-555555555555", 1, now),
+            feedRow("fX"),
+        )
+        val x = xName.fileName
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", x, 1, bytes)
+        drive.hideFromListings(x, 1_000)
+        val record = TrailingReceiveRecord.Record(
+            seen = mapOf(g1 to emptySet()),
+            pending = emptyMap(),
+            known = mapOf(g1 to mapOf(x to setOf("idcopyA001:1"))),
+        )
+        c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(record)))
+        // The pointer names g1 again, and g1's marker is not listed yet.
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        drive.files["idpointer9"] = DriveEmulator.DriveFile("idpointer9", pointerName, 1, SyncPointer.encode(g1).encodeToByteArray())
+        val marker = StaleCloudFiles.markerName(g1, g2)
+        assertTrue(drive.fileNamed(marker) != null, "the reset marked g1: ${drive.files.values.map { it.name }}")
+        drive.hideFromListings(marker, 1_000)
+
+        // A is replaced by copy B, listed, whose contents fail.
+        drive.files.remove("idcopyA001")
+        drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", x, 1, bytes)
+        drive.hideFromListings(x, 0)
+        drive.failMediaOf = { id -> id == "idcopyB002" }
+        now += 60_000
+        val rejoin = c.repo.sync()
+        assertIs<Result.Err>(rejoin, "$rejoin")
+        assertIs<CloudStorageException>(rejoin.exception)
+        assertEquals(g1, c.generation(), "c is back in g1")
+        assertFalse(c.db.hasFeed("fX"))
+        assertTrue("idcopyB002:1" in departureCopiesOf(c, g1, x).orEmpty(), "B is recorded: ${c.state(SYNC_STATE_KS_DEPARTURE_COPIES)}")
+        val departure = checkNotNull(TrailingReceiveRecord.decodeDepartureCopies(c.state(SYNC_STATE_KS_DEPARTURE_COPIES)))
+        assertFalse(x in departure.pending, "recording never marks a file as awaiting an update: $departure")
+
+        // g1's marker is listed; A is back, listed, and goes right after the receive before leaving g1 lists it — the
+        // second full listing of the sync (the first is the sync's own, which finds g1 retired) — with X's name hidden
+        // from listings and name lookups from then on; B is hidden from listings.
+        drive.failMediaOf = { false }
+        drive.hideFromListings(marker, 0)
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", x, 1, bytes)
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        var listingsInG1 = 0
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && c.state(SYNC_STATE_KS_GENERATION) == g1) {
+                listingsInG1++
+                if (listingsInG1 == 2) {
+                    drive.files.remove("idcopyA001")
+                    drive.hideFromListings(x, 1_000)
+                }
+            }
+            false
+        }
+        now += 60_000
+        c.syncOk()
+        assertEquals(2, listingsInG1, "the sync's listing and its receive before leaving's")
+        val fresh = c.generation()
+        assertTrue(fresh != g1 && fresh != g2, "c replaced g1: $fresh")
+        assertFalse(c.db.hasFeed("fX"))
+        val left = trailingFull(c)
+        assertFalse(x in left.seen[g1].orEmpty(), "not gone while B, recorded in the rejoined g1, is found by its id: $left")
+        assertTrue("idcopyB002:1" in left.known[g1]?.get(x).orEmpty(), "B is recorded for the unseen X: $left")
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(x, 0)
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fX"), "copy B is merged")
+        assertTrue(x in trailing(c).getValue(g1))
+    }
+
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */
     @Test
     fun disconnectingDropsTheDepartureCopies() = slowTest {

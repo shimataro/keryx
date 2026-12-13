@@ -570,24 +570,29 @@ internal class DeltaSync(
             join(generation, state(SYNC_STATE_KS_POINTER_REV))
             joining = true
         }
-        // A rejoined generation's files awaiting an update (the departure copies' pending names, moved there by the join
-        // that rejoined it): every listing entry of one this listing shows is recorded before any download, and the copies
-        // the ordinary receive's downloads reach by name, or a failed download's lookup by name finds, as each is found —
-        // as a receive before leaving records them — so a later sync whose listing and name lookup both miss the file
-        // still finds it through a revision recorded here ([pendingNeedingUpdate]). No download runs yet, so this write
-        // needs no [recording] lock; a failure fails the sync, before any cloud call, as the local failure it is.
-        val awaitingUpdate = departureCopies(generation).pending.keys
+        // Every file the current generation's departure copies hold — the known copies and the files awaiting an update
+        // that the join rejoining a generation this device left moved there, or those a receive before leaving recorded
+        // and its join has not taken yet: every listing entry of one this listing shows is recorded before any download,
+        // and the copies the ordinary receive's downloads reach by name, or a failed download's lookup by name finds, as
+        // each is found — as a receive before leaving records them — so the self-repair that leaves the generation again
+        // asks after them before taking the file as gone, and a later sync whose listing and name lookup both miss a file
+        // awaiting an update still finds it through a revision recorded here ([pendingNeedingUpdate]). Recording only adds
+        // revisions; it never marks a file as awaiting an update. A device whose departure copies name no generation it
+        // is in records nothing. No download runs yet, so this write needs no [recording] lock; a failure fails the sync,
+        // before any cloud call, as the local failure it is.
+        val departure = departureCopies(generation)
+        val recordedNames = departure.copies.keys + departure.pending.keys
         addDepartureCopies(
             generation,
             (listing.deltas.keys + listing.bases.keys)
-                .filter { it.fileName in awaitingUpdate }
+                .filter { it.fileName in recordedNames }
                 .associate { it.fileName to listing.revs[it].orEmpty() },
         )
         // Serialised: [fetchDeltas]' downloads run concurrently, and two read-then-write transactions on connections of
         // their own can fail with SQLITE_BUSY instead of waiting.
         val recording = Mutex()
-        val recordAwaitingUpdate: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
-            if (name.fileName in awaitingUpdate) recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
+        val recordDepartureCopy: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
+            if (name.fileName in recordedNames) recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
         }
         val downloads = Downloads(tempDir)
         var exceptPath: String? = null
@@ -595,7 +600,7 @@ internal class DeltaSync(
         var needsUpdate: SchemaVersionException? = null
         try {
             exceptPath = receivedPath(
-                receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordAwaitingUpdate).valueOrElse { return it },
+                receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy).valueOrElse { return it },
             ) { return it }
             if (!joining && cloneDetectedInBases(listing)) {
                 exceptPath?.let(::deleteDb)
@@ -604,7 +609,7 @@ internal class DeltaSync(
                 Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
                 join(generation, state(SYNC_STATE_KS_POINTER_REV))
                 exceptPath = receivedPath(
-                    receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordAwaitingUpdate)
+                    receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
                         .valueOrElse { return it },
                 ) { return it }
             }
@@ -905,9 +910,10 @@ internal class DeltaSync(
      * the file is shown in [listedCurrent] (the names this sync's listing showed in the current generation: the ordinary
      * receive does not always fetch a listed file — an unknown base, when that receive is not stale and finds no gap —
      * so a listed one counts as there) or, when the listing omits it, is not gone by the same rule over the revisions
-     * recorded there — which the rejoined generation's ordinary receive adds to as a receive before leaving does: every
-     * listing entry of such a file, and every copy its download reached by name or a failed download's lookup by name
-     * found ([syncAttempt]). `null` when there is none — a file older
+     * recorded there — which the rejoined generation's ordinary receive adds to, for every file the departure copies
+     * hold (known copies and files awaiting an update alike), as a receive before leaving does: every listing entry of
+     * such a file, and every copy its download reached by name or a failed download's lookup by name found
+     * ([syncAttempt]). `null` when there is none — a file older
      * than or as new as this build (recorded before the app was updated) needs no update, and one gone needs none either.
      * A pending name is never dropped here (that stays [TrailingReceiveRecord]'s, [endTrailingIfDone]'s and [join]'s); a
      * lookup that finds the file only updates the revisions recorded for it ([recordLookup], or for the current
