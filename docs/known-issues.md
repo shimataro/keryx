@@ -1820,13 +1820,21 @@ file a listing first shows only then.
 Keeping the receive going for longer only moves the boundary: a device's deletion cannot know whether a device that
 has not synced for 30 days will still send, and no device keeps a left generation's files from another device's
 deletion. Nor can a device learn of a copy that neither its listing nor a lookup by name shows, and Google Drive offers
-no other way to find it; a copy a download's fallback by name found that the device could not record — the app stopped,
-or the write failed, between the lookup's answer and the write, which comes before the copy's contents are requested —
-counts as one the device never learned of. Closing it needs the devices to agree when a left generation's files may go.
+no other way to find it; a copy a download's fallback by name found, or a failed download's lookup by name found, that
+the device could not record — the app stopped, or the write failed, between the lookup's answer and the write, which
+comes before the copy's contents are requested (a fallback's) or before the failure is returned (a failed download's) —
+counts as one the device never learned of. A file awaiting an update that a build before revisions were recorded
+recorded without a revision has no copy to carry over when the device joins its generation again: the join drops it
+from the record, so should every later listing omit it, the generation's files can go without it, as with a file a
+listing first shows only then. Closing it needs the devices to agree when a left generation's files may go.
 
 ### What a real fix would need
 
 Coordinating stale-generation deletion across devices — for example each device recording in the cloud which left
 generations it has finished receiving from, and a generation's files going only once every device that was in it has
 recorded so (with a rule for devices that never sync again) — or a device that finds its generation gone rejoining
-with its unsent changes through a full send rather than sending into it.
+with its unsent changes through a full send rather than sending into it. Persisting an "unresolved" mark for a file
+before its lookup by name does not close the copy that could not be recorded: the mark carries no revision, so it can
+never tell the file gone (it stays even if the app stops after the lookup answered "none" and before the mark is
+cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
+receive before leaving and the receive afterwards end.
