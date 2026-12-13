@@ -855,6 +855,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         val second = a.repo.sync()
         assertIs<Result.Err>(second, "not taken as gone while B, listed by the first attempt, is there: $second")
+        assertIs<CloudStorageException>(second.exception)
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
         assertNull(trailing(a)[g1], "${trailing(a)}")
         assertFalse(a.db.hasFeed("fLate"))
@@ -986,7 +987,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val drive = DriveEmulator()
         val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
         val (a, g1, late) = Triple(setup.a, setup.g1, setup.late)
-        assertIs<Result.Err>(a.repo.sync())
+        val first = a.repo.sync()
+        assertIs<Result.Err>(first, "$first")
+        assertIs<CloudStorageException>(first.exception)
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION))
 
         drive.dropResponseOf = { false }
@@ -1055,7 +1058,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val drive = DriveEmulator()
         val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
         val (a, g1, late) = Triple(setup.a, setup.g1, setup.late)
-        assertIs<Result.Err>(a.repo.sync())
+        val first = a.repo.sync()
+        assertIs<Result.Err>(first, "$first")
+        assertIs<CloudStorageException>(first.exception)
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION))
         assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(a, g1, late))
 
@@ -1087,6 +1092,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         val leaving = a.repo.sync()
         assertIs<Result.Err>(leaving, "not taken as gone while B, recorded before the rejoin, is there: $leaving")
+        assertIs<CloudStorageException>(leaving.exception)
         assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
         assertNull(trailing(a)[g1], "${trailing(a)}")
         assertFalse(a.db.hasFeed("fLate"))
@@ -1193,7 +1199,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     fun disconnectingDropsTheDepartureCopies() = slowTest {
         val drive = DriveEmulator()
         val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive)
-        assertIs<Result.Err>(setup.a.repo.sync())
+        val first = setup.a.repo.sync()
+        assertIs<Result.Err>(first, "$first")
+        assertIs<CloudStorageException>(first.exception)
         assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), departureCopiesOf(setup.a, setup.g1, setup.late))
         setup.a.repo.clearSyncFailureState()
         assertNull(setup.a.state(SYNC_STATE_KS_DEPARTURE_COPIES))
