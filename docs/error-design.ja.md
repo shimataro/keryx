@@ -93,10 +93,10 @@
   `syncAttempt`）。離れる前の受信の終わりに消す、展開したダウンロードと、受信が終わったときに消す畳み込みファイル
   （`receiveBeforeLeaving`）。受信が終わらなかったときの受信の畳み込みファイル（`ks-receive.db`、`receive`）。ダウンロードの途中のファイル
   （`<name>.part`。ダウンロードが失敗した時点でも消す、`downloadAndValidateUnchecked`）と、有効でなかった展開ファイル
-  （`downloadAndValidate`）、キャンセルされたデルタの一括ダウンロードが
+  （`downloadAndValidate`。もう一度ダウンロードする前にも消す、`validCached`、`downloadAndValidateUnchecked`）、キャンセルされたデルタの一括ダウンロードが
   残したダウンロード（`fetchDeltas`）。ダウンロードした、または書き込んだポインタのローカルのコピー（`downloadPointer`、
   `withPointerFile`）。再開する送信の保存ファイルを確かめるための展開コピー（`pendingFileMatches`）。送信の書き出した
-  ファイル、フル送信のデータベースのコピー、書き込めなかった保存ファイル（`sendDelta`、`sendFull`、`recordAndUpload`）。畳み込みの
+  ファイル（行がなく、アップロードせずにコミットするものも含む）、フル送信のデータベースのコピー、書き込めなかった保存ファイル（`sendDelta`、`sendFull`、`recordAndUpload`）。畳み込みの
   ファイル（`buildBase`）。DB アクセスではないが、同じ判断である:
   消せないファイルはログに残して置いておき、スローしない。後片付けからスローすると、すでに伝わっている、または返されようとしている失敗——たとえば
   ダウンロードがたどり着いたコピーを記録する DB の失敗で、それ自体として呼び出し元に届かなければならない——を置き換えるか、

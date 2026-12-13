@@ -144,6 +144,9 @@ internal enum class SyncHookPoint {
 
     /** A receive is done; its fold file (the path, or empty when it folded none) is handed to its caller next. */
     AFTER_RECEIVE,
+
+    /** A send's file is exported; recording it (or, when it has no rows, committing it at once) is next. */
+    BEFORE_SEND_RECORD,
 }
 
 /**
@@ -2823,7 +2826,9 @@ internal class DeltaSync(
             "${e::class.simpleName}: ${e.message}"
         }
         Log.info(TAG, "Sync: the cached copy of $name failed its check ($failure); downloading it again")
-        deleteDb(plain)
+        // Best effort ([deleteDbBestEffort]), as in [downloadAndValidate]: the fresh download goes ahead, and its unpack
+        // overwrites [plain].
+        deleteDbBestEffort(plain)
         evictCached(name)
         return null
     }
@@ -2994,7 +2999,9 @@ internal class DeltaSync(
                     }
                 }
             }
-            deleteDb(plain)
+            // Best effort ([deleteDbBestEffort]), as in [downloadAndValidate]: the second download, or the file found
+            // corrupt, stands; the next unpack overwrites [plain].
+            deleteDbBestEffort(plain)
             evictCached(name)
             Log.warn(TAG, "Cloud file $name failed its integrity check (attempt ${attempt + 1}): $problem")
         }
@@ -3214,8 +3221,11 @@ internal class DeltaSync(
         full: Boolean,
         empty: Boolean,
     ): Result<TransportFileName?> {
+        testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
         if (empty) {
-            deleteDb(plain)
+            // Best effort ([deleteDbBestEffort]), as the removal below: the commit goes ahead. The next export deletes what
+            // is left at [plain] first ([TransportFiles.createEmpty]).
+            deleteDbBestEffort(plain)
             db.transaction {
                 highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
                 if (full) db.sync_bookkeepingQueries.clearFullPending()

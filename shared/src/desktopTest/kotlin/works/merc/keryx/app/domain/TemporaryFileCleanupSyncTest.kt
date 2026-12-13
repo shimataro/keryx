@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
@@ -63,6 +64,10 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
         check(file.deleteRecursively())
         blockers -= file
     }
+
+    /** Blocks the removal of the `-journal` beside every unpacked download not made yet, and returns the blockers. */
+    private fun blockUnpackedJournals(tempDir: File): List<File> =
+        (0 until 32).map { File(tempDir, "ks-in-$it.db-journal") }.filter { !it.exists() }.map(::blockRemoval)
 
     /** A failed sync whose failure is [message]'s storage error — not an exception a removal threw in its place. */
     private fun assertStorageFailure(result: Result<Unit>, message: String) {
@@ -417,5 +422,87 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
         val c = device("c", cloud)
         c.syncOk()
         assertTrue(c.db.hasFeed("fb"), "the new generation's base carries b's change")
+    }
+
+    /**
+     * a's cached copy of b's delta is a sound transport file of other content, so it fails its hash, and its unpacked file
+     * cannot be removed before the delta is downloaded afresh: the fresh download is merged all the same.
+     */
+    @Test
+    fun aFreshDownloadIsMergedWhenAFailedCachedCopyCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b) = firstDeviceSynced(cloud)
+        b.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        val delta = cloud.written.last { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+        val other = SyncFiles.transportFile(
+            TransportMeta(generationOf(cloud), TransportFileKind.DELTA, ids(), 1, PLANTED_FILE_TIME_MS),
+            feedRow("fOther"),
+        ).second
+        File(a.tempDir, "ks-cache/$delta").apply { parentFile.mkdirs() }.writeBytes(other)
+        val made = mutableListOf<File>()
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.AFTER_UNPACK && name == delta && made.isEmpty()) made += blockUnpackedJournals(a.tempDir)
+        }
+        var downloadedAfresh = false
+        cloud.downloadHook = { name ->
+            if (name == delta) {
+                downloadedAfresh = true
+                made.filter { it.isDirectory }.forEach(::unblock)
+            }
+        }
+        now += 60_000
+        a.syncOk()
+        assertTrue(made.isNotEmpty(), "the cached copy was unpacked")
+        assertTrue(downloadedAfresh, "the delta was downloaded afresh")
+        assertTrue(a.db.hasFeed("fb"))
+        assertFalse(a.db.hasFeed("fOther"), "the cached copy's content is not merged")
+    }
+
+    /**
+     * A delta whose name's hash does not match its content fails its check, and its unpacked file cannot be removed
+     * before the second download: the sync still ends with the file found corrupt.
+     */
+    @Test
+    fun aCorruptDownloadIsReportedWhenItsUnpackedFileCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _) = firstDeviceSynced(cloud)
+        val generation = generationOf(cloud)
+        val device = ids()
+        val bytes = SyncFiles.transportFile(
+            TransportMeta(generation, TransportFileKind.DELTA, device, 1, PLANTED_FILE_TIME_MS),
+            feedRow("fe"),
+        ).second
+        val misnamed = TransportFileName(generation, TransportFileKind.DELTA, device, 1, PLANTED_FILE_TIME_MS, "0123456789ab").fileName
+        cloud.put(misnamed, bytes)
+        val made = mutableListOf<File>()
+        a.repo.testHook = { point, name ->
+            if (point == SyncHookPoint.AFTER_UNPACK && name == misnamed && made.isEmpty()) made += blockUnpackedJournals(a.tempDir)
+        }
+        now += 60_000
+        val result = a.repo.sync()
+        assertIs<Result.Err>(result, "$result")
+        assertIs<CloudDataIncompatibleException>(result.exception, "${result.exception}")
+        assertTrue(made.isNotEmpty() && made.all { it.isDirectory }, "the removal did fail")
+        assertFalse(a.db.hasFeed("fe"))
+    }
+
+    /**
+     * b's first sync makes the full send, which leaves out every row it has just received and so has none, and its
+     * exported file cannot be removed: the empty send is committed all the same, with nothing uploaded.
+     */
+    @Test
+    fun anEmptySendIsCommittedWhenItsFileCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val (_, b) = firstDeviceSynced(cloud)
+        val blocker = File(b.tempDir, "ks-send.db-journal")
+        b.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_RECORD && !blocker.exists()) blockRemoval(blocker) }
+        b.syncOk()
+        assertTrue(blocker.isDirectory, "the removal did fail")
+        assertEquals(0L, b.capture().full_pending, "the full send is committed")
+        val self = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        assertTrue(cloud.written.mapNotNull(TransportFileName::parse).none { it.device == self }, "nothing of b's uploaded: ${cloud.written}")
+        assertTrue(b.db.hasFeed("fa"))
     }
 }

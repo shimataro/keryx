@@ -99,11 +99,11 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   attempt (`syncAttempt`); its unpacked downloads at the end of a receive before leaving, and its fold file once its
   receive is done (`receiveBeforeLeaving`); a receive's fold file (`ks-receive.db`) when the receive did not finish (`receive`); a download's partial file
   (`<name>.part`, also as soon as the download fails, `downloadAndValidateUnchecked`) and an unpacked file that was not
-  valid (`downloadAndValidate`), and the downloads a batch of delta
+  valid (`downloadAndValidate`, and before it is downloaded again: `validCached`, `downloadAndValidateUnchecked`), and the downloads a batch of delta
   downloads that was cancelled leaves (`fetchDeltas`); the local copy of the pointer, once downloaded or written
   (`downloadPointer`, `withPointerFile`); the unpacked copy a resumed send's saved file is checked through
-  (`pendingFileMatches`); a send's exported file, a full send's database copy, and a saved file that could not be
-  written (`sendDelta`, `sendFull`, `recordAndUpload`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
+  (`pendingFileMatches`); a send's exported file (also one with no rows, committed without an upload), a full send's database copy, and a
+  saved file that could not be written (`sendDelta`, `sendFull`, `recordAndUpload`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
   a file that cannot be removed is logged and left, never thrown. Thrown from the cleanup, it would replace the failure
   already unwinding or about to be returned — a DB failure recording a copy a download reached, say, which must reach the caller as itself — or
   fail a sync that completed. A leftover is harmless: the downloads and fold files for the reasons given for the
