@@ -1165,7 +1165,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * A device joining a generation its record names moves the copies recorded for that generation's unseen files — the
      * known ones, and the revisions of those awaiting an update — to the departure copies of that generation, so a later
      * receive before leaving it asks after them, and with them the version of every file awaiting an update, one
-     * recorded without a revision included, so the join that leaves it again records them as awaiting an update.
+     * recorded without a revision included, so the join that leaves it again records them as awaiting an update. The
+     * revisionless one is never taken as gone, so the sync in the rejoined generation asks for the update.
      */
     @Test
     fun joiningARecordedGenerationMovesItsRecordedCopiesToTheDepartureCopies() = runTest {
@@ -1186,7 +1187,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         )
         val c = device("c", cloud)
         c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(record)))
-        c.syncOk()
+        c.syncAsksForUpdate("the revisionless file awaiting an update in the rejoined g1")
         assertEquals(g1, c.generation())
         assertNull(c.state(SYNC_STATE_KS_TRAILING_RECEIVE))
         assertEquals(
@@ -1214,12 +1215,14 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * The review's setup: a and b share g1, and a resets the cloud data to g2, so g1's marker is listed; c joins g2. Two
      * deltas of g1 of a newer transport schema are in the cloud and kept out of every listing: [withRev], and — unless
      * [withRevisionless] is false — [revisionless]. c's trailing record holds g1 with both awaiting an update: [withRev]
-     * with the revision of its copy, [revisionless] recorded without one (by a build before revisions were recorded).
-     * Then the pointer is re-created naming g1, as an earlier build re-creating a removed pointer would.
+     * with the revision of its copy, [revisionless] recorded without one (by a build before revisions were recorded) —
+     * or, with [asKnown], [withRev] alone as a known copy (a file the trailing receive never met as newer). Then the
+     * pointer is re-created naming g1, as an earlier build re-creating a removed pointer would.
      */
     private suspend fun TestScope.aRecordedRetiredGenerationPointedAtAgain(
         cloud: FakeCloudStorage,
         withRevisionless: Boolean = true,
+        asKnown: Boolean = false,
     ): RetiredGenerationWithPendingFiles {
         val (a, _, g1) = twoDevicesInOneGeneration(cloud)
         now += 60_000
@@ -1229,13 +1232,22 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         assertEquals(g2, c.generation())
         val withRev = cloud.plantOmittedNewerDelta(g1, "55555555-5555-4555-8555-555555555555")
-        val revisionless = if (withRevisionless) cloud.plantOmittedNewerDelta(g1, "66666666-6666-4666-8666-666666666666") else null
+        val revisionless = if (withRevisionless && !asKnown) cloud.plantOmittedNewerDelta(g1, "66666666-6666-4666-8666-666666666666") else null
         val newer = TransportSchema.VERSION + 1
-        val pending = buildMap {
-            put(withRev, TrailingReceiveRecord.PendingFile(newer, setOf(cloud.files.getValue(withRev).rev)))
-            if (revisionless != null) put(revisionless, TrailingReceiveRecord.PendingFile(newer, emptySet()))
+        val rev = cloud.files.getValue(withRev).rev
+        val pending = if (asKnown) {
+            emptyMap()
+        } else {
+            buildMap {
+                put(withRev, TrailingReceiveRecord.PendingFile(newer, setOf(rev)))
+                if (revisionless != null) put(revisionless, TrailingReceiveRecord.PendingFile(newer, emptySet()))
+            }
         }
-        val record = TrailingReceiveRecord.Record(seen = mapOf(g1 to emptySet()), pending = mapOf(g1 to pending))
+        val record = TrailingReceiveRecord.Record(
+            seen = mapOf(g1 to emptySet()),
+            pending = if (pending.isEmpty()) emptyMap() else mapOf(g1 to pending),
+            known = if (asKnown) mapOf(g1 to mapOf(withRev to setOf(rev))) else emptyMap(),
+        )
         c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(record)))
         cloud.files.remove(pointerName)
         cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g1).encodeToByteArray())
@@ -1273,6 +1285,73 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setup.pending, record.pending[setup.g1], "$record")
         assertTrue(record.known[setup.g1].orEmpty().keys.none { it in setup.pending }, "$record")
         assertNull(c.state(SYNC_STATE_KS_DEPARTURE_COPIES))
+    }
+
+    /**
+     * The review's case: the self-repair of the rejoined g1 meets neither file awaiting an update (every listing omits
+     * them), yet its own completed sync asks for the update — returned through [SyncRepository.sync] as the sync
+     * failing with it — rather than clearing the request, and points at a new generation. The next sync, the listing
+     * still omitting the files, asks again.
+     */
+    @Test
+    fun theSelfRepairOfARejoinedGenerationAsksForAnUpdateForItsFilesAwaitingOne() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud)
+        val c = setup.c
+        c.syncAsksForUpdate("the repair's sync")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+        assertFalse(offeredAReset(c))
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != setup.g1 && fresh != setup.g2, "c replaced g1: $fresh")
+        assertEquals(fresh, c.generation())
+
+        now += 60_000
+        c.syncAsksForUpdate("the next sync")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+    }
+
+    /**
+     * A file of the rejoined g1 the record held as a known copy — never met as a newer transport schema — comes back as a
+     * known copy, and the self-repair's sync completes without asking for an update.
+     */
+    @Test
+    fun theSelfRepairOfARejoinedGenerationWithOnlyAKnownCopyCompletes() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, asKnown = true)
+        val c = setup.c
+        val result = c.repo.sync()
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertNull(c.repo.lastSyncError.value)
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != setup.g1 && fresh != setup.g2, "c replaced g1: $fresh")
+        val record = trailingFull(c)
+        assertEquals(setOf(cloud.files.getValue(setup.withRev).rev), record.known[setup.g1]?.get(setup.withRev), "$record")
+        assertNull(record.pending[setup.g1], "$record")
+    }
+
+    /**
+     * g1's marker is not listed yet either, so c rejoins g1 and syncs there as usual: g1 is current again and its file
+     * awaiting an update, which every listing omits, sits in the departure copies — the sync still asks for the update.
+     * Once the file is gone (its recorded revision absent and its name finding nothing), the next sync completes without
+     * asking.
+     */
+    @Test
+    fun aRejoinedGenerationThatIsCurrentAgainAsksForAnUpdateWhileItsFileAwaitingOneIsThere() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
+        val c = setup.c
+        cloud.omitFromListings(StaleCloudFiles.markerName(setup.g1, setup.g2))
+        c.syncAsksForUpdate("the sync in the rejoined g1")
+        assertEquals(setup.g1, c.generation(), "c is back in g1")
+        assertEquals(setup.g1, generationOf(cloud), "no repair: the marker is not listed")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+
+        cloud.files.remove(setup.withRev)
+        now += 60_000
+        val result = c.repo.sync()
+        assertIs<Result.Ok<Unit>>(result, "the file is gone: $result")
+        assertNull(c.repo.lastSyncError.value)
+        assertEquals(setup.g1, c.generation())
     }
 
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */

@@ -842,7 +842,12 @@ promise that nothing is deleted.
     which a lagging listing does not affect; asked in order until one finds its copy) and its name (`metadata`, asked
     only then) finds nothing either, so a lookup that fails (logged; it never fails the sync), or a file recorded without
     a revision, asks too — so the request does not lapse with a lagging listing or name lookup; a file found gone, or one
-    no newer than the build (the app updated since), asks for nothing. Asking never drops a file from the record; a lookup
+    no newer than the build (the app updated since), asks for nothing. The request lasts through a rejoin of that
+    generation: while this device is back in it — the pointer naming it again, its marker not listed yet — every sync asks
+    while such a file, moved to `ks_departure_copies` with its version, is still there by the same rule (a listed one fails
+    the ordinary receive with `SchemaVersionException` anyway; a lookup that finds it adds the copy found there); and
+    the self-repair that leaves it again asks in its own completed sync, the join having recorded the file as awaiting
+    an update once more. Asking never drops a file from the record; a lookup
     that finds it records the copy found by name and drops the revisions found absent before it. The receive after the update
     merges it, if the update comes before the file is deleted: this device's record keeps only its own deletion from
     removing the generation's files, not another device's (see "Delta sync: a delta reaching a left generation after its
@@ -941,7 +946,10 @@ promise that nothing is deleted.
   may be partly gone or broken could otherwise never finish. A file of a newer transport schema the repair's receive
   meets is the exception (`SchemaVersionException`): it is not broken but needs a newer build, so the sync fails with
   it and asks the user to update the app ("Validating Cloud Files"), changing nothing in the cloud; the repair runs
-  once the app is updated. The pointer writes `"replaced":null`, so every device in
+  once the app is updated. A newer file the repair's receive did not meet but that this device recorded as awaiting an
+  update — the generation rejoined from `ks_trailing_receive`, every listing omitting the file — is recorded as awaiting
+  one again by the join that leaves the generation, and the completed repair asks for the update too, so its sync does
+  not clear a request a lagging listing hides from it. The pointer writes `"replaced":null`, so every device in
   the replaced generation — or in one the repair's write overwrote unnoticed — receives from its own before leaving it
   too ("Leaving for a pointer that did not replace this generation" above). This also covers a sound generation marked
   only because the pointer looked absent twice within one sync (the name lookup and the revision lookup both missing

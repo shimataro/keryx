@@ -156,8 +156,11 @@ internal sealed interface SyncOutcome {
      * merge: the trailing receive left it unseen and went on with the rest ("Receiving afterwards" in
      * `docs/sync-architecture.md`). Every sync ends this way while such a file newer than this build awaits an update
      * there — met by this sync, or recorded before and listed or found by name now, a failed lookup included — until it
-     * is merged or gone, or the app is updated. The caller asks the user to update the app, as for a
-     * [SchemaVersionException] the sync failed with, without the sync having failed.
+     * is merged or gone, or the app is updated: also while this device is back in that generation, the pointer naming it
+     * again (the file then awaits an update in the departure copies, [SYNC_STATE_KS_DEPARTURE_COPIES]), and the
+     * self-repair of a retired generation whose sync replaced it ([DeltaSync]'s `repairRetiredGeneration`), which
+     * receives before leaving and replaces the generation but does not send, compact or collect. The caller asks the user
+     * to update the app, as for a [SchemaVersionException] the sync failed with, without the sync having failed.
      */
     data class CompletedNeedingUpdate(val cause: SchemaVersionException) : SyncOutcome
 
@@ -845,8 +848,9 @@ internal class DeltaSync(
      * ([receiveTrailingFrom] says what happens instead). Returns the first [SchemaVersionException] a generation's
      * receive met — a file left unseen until the app is updated — for the completed sync to report
      * ([SyncOutcome.CompletedNeedingUpdate]); failing that, one for a file recorded as awaiting an update that is still
-     * there ([pendingNeedingUpdate]), so the request does not lapse while a lagging listing omits it, or a receive did not
-     * reach it this time; or `null`.
+     * there ([pendingNeedingUpdate]) — in a generation the record holds, or in the current one when this device rejoined
+     * it — so the request does not lapse while a lagging listing omits it, or a receive did not reach it this time; or
+     * `null`.
      */
     private suspend fun receiveTrailing(
         cloud: CloudStorage,
@@ -858,26 +862,31 @@ internal class DeltaSync(
             val newer = receiveTrailingFrom(cloud, generation, files, bulkTransferAllowed)
             if (first == null) first = newer
         }
-        return first ?: pendingNeedingUpdate(cloud, listing)
+        return first ?: pendingNeedingUpdate(cloud, listing.trailing.mapValues { it.value.names })
     }
 
     /**
      * A [SchemaVersionException] for the first file recorded as awaiting an update ([TrailingReceiveRecord.Record.pending],
-     * by generation and name) that is newer than this build and still there: shown in [listing] — met there before and
-     * not reached by this sync's receive (a transient failure, a base waiting for the network) — or, when the listing
-     * omits it, not gone ([pendingFileGone]: found through a recorded revision or by name, a lookup that failed — taken
-     * as the file being there, as it was when last seen, logged and never failing the sync — or no revision recorded).
-     * `null` when there is none — a file older than or as new as this build (recorded before the app was updated) needs
-     * no update, and one gone needs none either. A pending name is never dropped here (that stays
-     * [TrailingReceiveRecord]'s and [endTrailingIfDone]'s); a lookup that finds the file only updates the revisions
-     * recorded for it ([recordLookup]).
+     * by generation and name) that is newer than this build and still there: shown in [listed] (the names a listing
+     * showed, per left generation) — met there before and not reached by this sync's receive (a transient failure, a
+     * base waiting for the network) — or, when the listing omits it, not gone ([pendingFileGone]: found through a
+     * recorded revision or by name, a lookup that failed — taken as the file being there, as it was when last seen,
+     * logged and never failing the sync — or no revision recorded). Failing that, the same for a file of the current
+     * generation the departure copies hold as awaiting an update ([TrailingReceiveRecord.DepartureCopies.pending]): this
+     * device rejoined a generation it had left — the pointer naming it again, its retirement marker not listed yet — and
+     * the file is not listed (a listed one fails the ordinary receive with [SchemaVersionException] before this runs), so
+     * it is asked after by the same rule over the revisions recorded there. `null` when there is none — a file older
+     * than or as new as this build (recorded before the app was updated) needs no update, and one gone needs none either.
+     * A pending name is never dropped here (that stays [TrailingReceiveRecord]'s, [endTrailingIfDone]'s and [join]'s); a
+     * lookup that finds the file only updates the revisions recorded for it ([recordLookup], or for the current
+     * generation [addDepartureCopies], which adds the copy found and removes none).
      */
-    private suspend fun pendingNeedingUpdate(cloud: CloudStorage, listing: Listing): SchemaVersionException? {
+    private suspend fun pendingNeedingUpdate(cloud: CloudStorage, listed: Map<String, Set<String>>): SchemaVersionException? {
         for ((generation, names) in trailingRecordFull().pending.entries.sortedBy { it.key }) {
-            val listed = listing.trailing[generation]?.names.orEmpty()
+            val listedThere = listed[generation].orEmpty()
             for ((fileName, file) in names.entries.sortedBy { it.key }) {
                 if (file.version <= TransportSchema.VERSION) continue
-                val stillThere = fileName in listed || when (val lookup = pendingFileGone(cloud, generation, fileName, file)) {
+                val stillThere = fileName in listedThere || when (val lookup = pendingFileGone(cloud, generation, fileName, file)) {
                     CopyLookup.Gone -> false
                     CopyLookup.Unknown -> true
                     is CopyLookup.Present -> {
@@ -889,6 +898,24 @@ internal class DeltaSync(
                     Log.info(TAG, "Sync: left generation $generation still holds $fileName, of a newer transport schema; asking for an update")
                     return SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = file.version)
                 }
+            }
+        }
+        val current = ownGeneration() ?: return null
+        val departure = departureCopies(current)
+        for ((fileName, version) in departure.pending.entries.sortedBy { it.key }) {
+            if (version <= TransportSchema.VERSION) continue
+            val file = TrailingReceiveRecord.PendingFile(version, departure.copies[fileName].orEmpty())
+            val stillThere = when (val lookup = pendingFileGone(cloud, current, fileName, file)) {
+                CopyLookup.Gone -> false
+                CopyLookup.Unknown -> true
+                is CopyLookup.Present -> {
+                    addDepartureCopies(current, mapOf(fileName to setOfNotNull(lookup.foundRev)))
+                    true
+                }
+            }
+            if (stillThere) {
+                Log.info(TAG, "Sync: rejoined generation $current still holds $fileName, of a newer transport schema; asking for an update")
+                return SchemaVersionException(localVersion = TransportSchema.VERSION, cloudVersion = version)
             }
         }
         return null
@@ -1395,7 +1422,11 @@ internal class DeltaSync(
      * never finish: what the receive did not settle is left to the trailing receive. A file of a newer transport schema
      * the receive meets fails the sync instead ([receiveBeforeLeaving]); one it did not reach — stopped earlier by
      * unusable data — is left to the trailing receive too, which leaves it unseen and has a later sync ask the user to
-     * update the app, without offering a reset ([receiveTrailingFrom], [SyncOutcome.CompletedNeedingUpdate]). No file is
+     * update the app, without offering a reset ([receiveTrailingFrom], [SyncOutcome.CompletedNeedingUpdate]). One the
+     * receive did not meet but that was recorded as awaiting an update — [generation] rejoined, the join moving it to the
+     * departure copies, and the join leaving it moving it back ([LeftFiles.pending]) — has the repair's own completed
+     * sync ask for the update already ([pendingNeedingUpdate]), so that sync does not clear an update request a lagging
+     * listing hides from it. No file is
      * scanned ahead of the replacement for it, which would download every listed file before every repair. The pointer
      * written names no
      * replaced generation (`"replaced":null`, [SyncPointer]), so every device in [generation] — or in a generation the
@@ -1435,7 +1466,11 @@ internal class DeltaSync(
         return when (replaced) {
             Replaced.Won -> {
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
-                Result.Ok(SyncOutcome.Completed)
+                // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
+                // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
+                // generations in this sync, so every such file is asked after by its recorded revisions and name).
+                val needsUpdate = pendingNeedingUpdate(cloud, emptyMap())
+                Result.Ok(needsUpdate?.let(SyncOutcome::CompletedNeedingUpdate) ?: SyncOutcome.Completed)
             }
             Replaced.Lost -> null
         }

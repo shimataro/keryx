@@ -435,7 +435,8 @@ class SyncRepository(
      * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
      * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
      * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
-     * name, or its lookup fails — until it is merged or gone, or the app is updated.
+     * name, or its lookup fails — until it is merged or gone, or the app is updated; also while this device is back in that
+     * generation (the pointer naming it again), and the self-repair of a retired generation whose sync replaced it.
      */
     suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
