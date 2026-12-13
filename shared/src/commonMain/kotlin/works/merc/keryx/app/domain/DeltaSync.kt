@@ -141,6 +141,9 @@ internal enum class SyncHookPoint {
      * known; recording it as awaiting an update (`addTrailingPending`) is next.
      */
     BEFORE_TRAILING_PENDING,
+
+    /** A receive is done; its fold file (the path, or empty when it folded none) is handed to its caller next. */
+    AFTER_RECEIVE,
 }
 
 /**
@@ -616,7 +619,9 @@ internal class DeltaSync(
                 receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy).valueOrElse { return it },
             ) { return it }
             if (!joining && cloneDetectedInBases(listing)) {
-                exceptPath?.let(::deleteDb)
+                // Best effort ([deleteDbBestEffort]): the deferral or the rejoin below stands. The rejoin's receive deletes
+                // what is left at the path first ([TransportFiles.createEmpty]), and fails its fold if it cannot.
+                exceptPath?.let(::deleteDbBestEffort)
                 exceptPath = null
                 if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
                 Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
@@ -630,7 +635,9 @@ internal class DeltaSync(
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
-            exceptPath?.let(::deleteDb)
+            // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
+            // is left at the path first ([TransportFiles.createEmpty]).
+            exceptPath?.let(::deleteDbBestEffort)
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
@@ -766,7 +773,10 @@ internal class DeltaSync(
             return when (val received = outcome) {
                 Received.Deferred -> Result.Ok(null)
                 is Received.Done -> {
-                    received.path?.let(::deleteDb)
+                    // Best effort ([deleteDbBestEffort]): what the receive merged and recorded stands. The next fold's
+                    // creation deletes what is left at the path first ([TransportFiles.createEmpty]), and fails its fold
+                    // if it cannot.
+                    received.path?.let(::deleteDbBestEffort)
                     Result.Ok(leftFiles(listing, received.settled, departureCopies(generation)))
                 }
             }
@@ -2601,6 +2611,7 @@ internal class DeltaSync(
                 listing.deltas.keys.filter { name -> name.fileName in applied || covering.any { it.covers(name) } }.mapTo(this) { it.fileName }
                 listing.bases.keys.filter { name -> knownBefore.any { it.name == name.fileName && !lacks(it) } }.mapTo(this) { it.fileName }
             }
+            testHook?.invoke(SyncHookPoint.AFTER_RECEIVE, if (accumulatorCreated) accumulator else "")
             succeeded = true
             return Result.Ok(Received.Done(if (accumulatorCreated) accumulator else null, settled))
         } finally {

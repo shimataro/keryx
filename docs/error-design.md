@@ -94,9 +94,10 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   which the trailing receive settles without failing the sync — unusable data records only a file shown unusable on its
   own as seen, unmerged (a fold of several files is merged again one file at a time), and anything else is logged as a
   transient failure for the next sync to try again.
-- Removing a sync's other temporary files (`DeltaSync`): at the end of a sync attempt, its unpacked downloads and the
-  fold file kept as a full send's except-file (`syncAttempt`); at the end of a receive before leaving, its unpacked
-  downloads (`receiveBeforeLeaving`); a receive's fold file (`ks-receive.db`) when the receive did not finish (`receive`); a download's partial file
+- Removing a sync's other temporary files (`DeltaSync`): its unpacked downloads at the end of a sync attempt, and the
+  fold file kept as the send's except-file once the send is done, when a clone forces a rejoin, and at the end of a sync
+  attempt (`syncAttempt`); its unpacked downloads at the end of a receive before leaving, and its fold file once its
+  receive is done (`receiveBeforeLeaving`); a receive's fold file (`ks-receive.db`) when the receive did not finish (`receive`); a download's partial file
   (`<name>.part`, also as soon as the download fails, `downloadAndValidateUnchecked`) and an unpacked file that was not
   valid (`downloadAndValidate`), and the downloads a batch of delta
   downloads that was cancelled leaves (`fetchDeltas`); the local copy of the pointer, once downloaded or written
@@ -109,7 +110,7 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   trailing receive's above; a `.part` is overwritten by the next download of its name and removed by the next attempt's
   pruning of the download cache (no listed name ends in `.part`); a pointer's or a checked send's local copy is
   overwritten before it is next read; an export, a database copy and a fold file are deleted first by the next
-  creation at their path (a fold's compressed copy is overwritten by the next fold's); and a saved file no send records is never uploaded, and is overwritten by the next send of
+  creation at their path, which fails what it creates should that deletion fail, so nothing is ever built on a leftover (a fold's compressed copy is overwritten by the next fold's); and a saved file no send records is never uploaded, and is overwritten by the next send of
   its number or removed by the next sync's sweep of saved files.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An

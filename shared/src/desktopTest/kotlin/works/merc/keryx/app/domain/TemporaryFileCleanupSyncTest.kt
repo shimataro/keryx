@@ -8,12 +8,16 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
+import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.insertFeed
 import java.io.File
 import kotlin.test.Test
@@ -21,6 +25,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -306,5 +311,111 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(made.isNotEmpty(), "the delta's download started")
         assertIs<CancellationException>(thrown, "$thrown")
         assertFalse(a.db.hasFeed("fb"))
+    }
+
+    /**
+     * a's sync receives b's delta, and the fold file the receive leaves (kept as the send's except-file) cannot be
+     * removed once the send is done: the sync completes — compaction, collection and `last_synced_at` included — and
+     * what a sent reaches b.
+     */
+    @Test
+    fun aSyncCompletesWhenItsReceiveFoldFileCannotBeRemovedAfterTheSend() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b) = firstDeviceSynced(cloud)
+        b.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.db.insertFeed("f2", now = 5)
+        val blocker = File(a.tempDir, "ks-receive.db-journal")
+        a.repo.testHook = { point, path ->
+            if (point == SyncHookPoint.AFTER_RECEIVE && path.isNotEmpty() && !blocker.exists()) blockRemoval(blocker)
+        }
+        now += 60_000
+        a.syncOk()
+        assertTrue(blocker.isDirectory, "the removal did fail")
+        assertEquals(now.toString(), a.state(SYNC_STATE_LAST_SYNCED_AT), "the sync ran to its end")
+        assertTrue(a.db.hasFeed("fb"))
+        now += 60_000
+        b.syncOk()
+        assertTrue(b.db.hasFeed("f2"), "a's send went out")
+    }
+
+    /**
+     * A base shows another copy of this database writing as a, and the fold file of the receive that read it cannot be
+     * removed before the rejoin; the network then allows no bulk transfer: the sync is deferred, as it would be with the
+     * file removed, and the next sync rejoins.
+     */
+    @Test
+    fun aCloneSeenInABaseIsDeferredWhenTheReceiveFoldFileCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val net = Net()
+        val w = device("w", cloud)
+        w.db.insertFeed("fw", now = 1)
+        w.syncOk()
+        val a = device("a", cloud, automaticSyncScopeFlow = net.flow)
+        a.syncOk()
+        val blocker = File(a.tempDir, "ks-receive.db-journal")
+        val self = checkNotNull(a.state(SYNC_STATE_KS_DEVICE_ID))
+        val last = checkNotNull(a.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        // A base covering deltas of a's own identity it never wrote: a copy restored from a backup.
+        val base = cloud.plantBase(generationOf(cloud), ids(), mapOf(self to last + 3), feedRow("fromBase"))
+        now += KS_DELTA_GRACE_MS // stale: the unknown base is fetched
+        cloud.downloadHook = { if (it == base.fileName) net.set(METERED) }
+        a.repo.testHook = { point, path ->
+            if (point == SyncHookPoint.AFTER_RECEIVE && path.isNotEmpty() && !blocker.exists()) blockRemoval(blocker)
+        }
+
+        val result = a.repo.sync(SyncTrigger.AUTOMATIC)
+
+        cloud.downloadHook = null
+        a.repo.testHook = null
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertTrue(blocker.isDirectory, "the removal did fail")
+        assertTrue(a.repo.syncDeferredForNetwork.value, "deferred before the rejoin")
+        assertEquals(self, a.state(SYNC_STATE_KS_DEVICE_ID), "not rejoined")
+        assertTrue(a.db.hasFeed("fromBase"), "the receive committed before the stop stays merged")
+
+        unblock(blocker)
+        net.set(NetworkCondition.UNRESTRICTED)
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(self, a.state(SYNC_STATE_KS_DEVICE_ID), "rejoined")
+    }
+
+    /**
+     * The pointer is gone, so a receives b's delta from its own generation before leaving it, and that receive's fold
+     * file cannot be removed afterwards: a still replaces the generation, and the new one's base carries b's change.
+     */
+    @Test
+    fun aGenerationIsLeftWhenTheDepartureReceiveFoldFileCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b) = firstDeviceSynced(cloud)
+        b.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.files.remove(pointerName)
+        val blocker = File(a.tempDir, "ks-receive.db-journal")
+        var blockedSeen = false
+        a.repo.testHook = { point, path ->
+            when {
+                point == SyncHookPoint.AFTER_RECEIVE && path.isNotEmpty() && !blockedSeen && !blocker.exists() ->
+                    blockRemoval(blocker)
+                // After the departure receive's cleanup and before this sync's own receive, whose fold needs the path.
+                point == SyncHookPoint.BEFORE_POINTER_CREATE && blocker.exists() -> {
+                    assertTrue(blocker.isDirectory, "the removal did fail")
+                    blockedSeen = true
+                    unblock(blocker)
+                }
+            }
+        }
+        now += 60_000
+        a.syncOk()
+        assertTrue(blockedSeen, "the departure receive's fold file was left")
+        assertNotEquals(g1, generationOf(cloud), "replaced by a new generation")
+        assertTrue(a.db.hasFeed("fb"), "a received b's change before leaving")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fb"), "the new generation's base carries b's change")
     }
 }
