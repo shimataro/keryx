@@ -264,8 +264,8 @@ and, for every other file of it a listing showed this device and it has not seen
 deleted, every file listed there has been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded
 revision absent, and not found by name — one listed before is then recorded as seen; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); see "Receiving afterwards" under
 "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_departure_copies` (JSON
-`{"generation": …, "copies": {<file name>: [<rev>, …]}, "pendingVersions": {<file name>: <version>}}`, `pendingVersions` left out when
-empty: this device's own generation it is leaving, and per file name of it the revisions
+`{"generation": …, "copies": {<file name>: [<rev>, …]}, "pendingVersions": {<file name>: <version>}}`, `copies` and `pendingVersions` each left out when
+empty (`copies` is empty when every file recorded awaits an update without a revision): this device's own generation it is leaving, and per file name of it the revisions
 of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it
 reached through a download's fallback by name, or a failed download's lookup by name found, on Google Drive — recorded as each is found, a
 fallback's before its contents are requested — so a failed or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared

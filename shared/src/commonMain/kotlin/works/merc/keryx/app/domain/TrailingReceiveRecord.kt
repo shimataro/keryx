@@ -205,8 +205,9 @@ internal object TrailingReceiveRecord {
     )
 
     /**
-     * [pendingVersions] ([DepartureCopies.pending]) is not encoded when empty (`encodeDefaults` is off), so a value with
-     * no file awaiting an update keeps the earlier format.
+     * [copies] and [pendingVersions] ([DepartureCopies.pending]) are each not encoded when empty (`encodeDefaults` is
+     * off), so a value with no file awaiting an update keeps the earlier format; [copies] is empty when every file
+     * recorded awaits an update without a revision.
      */
     @Serializable
     private data class StoredDepartureCopies(
