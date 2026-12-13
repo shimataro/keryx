@@ -1823,10 +1823,7 @@ deletion. Nor can a device learn of a copy that neither its listing nor a lookup
 no other way to find it; a copy a download's fallback by name found, or a failed download's lookup by name found, that
 the device could not record — the app stopped, or the write failed, between the lookup's answer and the write, which
 comes before the copy's contents are requested (a fallback's) or before the failure is returned (a failed download's) —
-counts as one the device never learned of. A file awaiting an update that a build before revisions were recorded
-recorded without a revision has no copy to carry over when the device joins its generation again: the join drops it
-from the record, so should every later listing omit it, the generation's files can go without it, as with a file a
-listing first shows only then. Closing it needs the devices to agree when a left generation's files may go.
+counts as one the device never learned of. Closing it needs the devices to agree when a left generation's files may go.
 
 ### What a real fix would need
 

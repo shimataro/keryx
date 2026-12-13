@@ -262,16 +262,18 @@ and the names of its files of a newer transport schema awaiting an update, each 
 met as and the revisions of every copy of it this device has learned of (one name can have several copies on Google Drive), so every sync asks the user to update the app while one newer than the build is still there,
 and, for every other file of it a listing showed this device and it has not seen, the revisions of every copy of it learned of — kept until that generation's files may be
 deleted, every file listed there has been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded
-revision absent, and not found by name — one listed before is then recorded as seen; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files then move to `ks_departure_copies`); see "Receiving afterwards" under
+revision absent, and not found by name — one listed before is then recorded as seen; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); see "Receiving afterwards" under
 "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_departure_copies` (JSON
-`{"generation": …, "copies": {<file name>: [<rev>, …]}}`: this device's own generation it is leaving, and per file name of it the revisions
+`{"generation": …, "copies": {<file name>: [<rev>, …]}, "pendingVersions": {<file name>: <version>}}`, `pendingVersions` left out when
+empty: this device's own generation it is leaving, and per file name of it the revisions
 of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it
 reached through a download's fallback by name, or a failed download's lookup by name found, on Google Drive — recorded as each is found, a
 fallback's before its contents are requested — so a failed or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
 by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation
 moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions
-that record holds for its unseen files (those awaiting an update recorded without a revision have none), so a receive before leaving it asks
-after them too; one naming another generation is ignored; see "The
+that record holds for its unseen files, and in `pendingVersions` the transport schema version of each file awaiting an update (one recorded
+without a revision included), so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an
+update again; one naming another generation is ignored; see "The
 receive" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.

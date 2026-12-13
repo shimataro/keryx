@@ -27,8 +27,10 @@ import works.merc.keryx.app.core.Log
  * recorded as seen unmerged. A pending or known name is never a seen one and always of a recorded generation, and a
  * known name is never a pending one: [decodeRecord] and [encode] drop any other, so recording a name as seen, moving it
  * to pending, or removing a generation drops it from known too (and from pending, with its version and revisions). The
- * join that removes a generation this device joins ([DeltaSync]) first moves the revisions of its known and pending files
- * to [DepartureCopies], so a receive before leaving that generation asks after them.
+ * join that removes a generation this device joins ([DeltaSync]) first moves the revisions of its known and pending files,
+ * and the version of each pending one (those recorded without a revision included), to [DepartureCopies], so a receive
+ * before leaving that generation asks after them, and the join that leaves it again records the pending ones as awaiting
+ * an update once more.
  */
 internal object TrailingReceiveRecord {
     private const val TAG = "Sync"
@@ -191,16 +193,32 @@ internal object TrailingReceiveRecord {
      * ([copies]; never empty): every listing entry of each listed file it had not merged (recorded before any download),
      * and every copy its downloads reached by name or a failed download's lookup by name found — and, when this device
      * joined [generation] while [Record] held it, the revisions that record held for its unseen files ([Record.known],
-     * and [Record.pending]'s with a revision), moved here by that join.
+     * and [Record.pending]'s with a revision), moved here by that join. That join also moves, per file name, the transport
+     * schema version of every file [Record] held as awaiting an update ([pending]; those recorded without a revision
+     * included, which have no [copies] entry), so the join that leaves [generation] again records them as awaiting an
+     * update once more, with their revisions, rather than as known copies.
      */
-    data class DepartureCopies(val generation: String, val copies: Map<String, Set<String>>)
-
-    @Serializable
-    private data class StoredDepartureCopies(val generation: String, val copies: Map<String, List<String>> = emptyMap())
+    data class DepartureCopies(
+        val generation: String,
+        val copies: Map<String, Set<String>>,
+        val pending: Map<String, Long> = emptyMap(),
+    )
 
     /**
-     * Decodes [text]: only a well-formed generation id and transport file names of that generation, each with a
-     * revision, are kept. `null` when there is no value or it is unreadable (never expected; logged) — no copy recorded.
+     * [pendingVersions] ([DepartureCopies.pending]) is not encoded when empty (`encodeDefaults` is off), so a value with
+     * no file awaiting an update keeps the earlier format.
+     */
+    @Serializable
+    private data class StoredDepartureCopies(
+        val generation: String,
+        val copies: Map<String, List<String>> = emptyMap(),
+        val pendingVersions: Map<String, Long> = emptyMap(),
+    )
+
+    /**
+     * Decodes [text]: only a well-formed generation id and transport file names of that generation are kept — in
+     * [DepartureCopies.copies] each with a revision, in [DepartureCopies.pending] with or without one. `null` when there
+     * is no value or it is unreadable (never expected; logged) — no copy recorded.
      */
     fun decodeDepartureCopies(text: String?): DepartureCopies? {
         if (text.isNullOrEmpty()) return null
@@ -217,14 +235,19 @@ internal object TrailingReceiveRecord {
         val copies = stored.copies
             .filter { (name, revs) -> name.isFileOf(stored.generation) && revs.isNotEmpty() }
             .mapValues { it.value.toSet() }
-        return DepartureCopies(stored.generation, copies)
+        val pending = stored.pendingVersions.filterKeys { it.isFileOf(stored.generation) }
+        return DepartureCopies(stored.generation, copies, pending)
     }
 
-    /** Encodes [record], names and revisions sorted. Its generation must be one and every name a transport file name. */
+    /**
+     * Encodes [record], names and revisions sorted. Its generation must be one and every name a transport file name.
+     */
     fun encodeDepartureCopies(record: DepartureCopies): String {
         require(TransportFileName.isSyncId(record.generation)) { "Not a generation id" }
         require(record.copies.keys.all { TransportFileName.parse(it) != null }) { "Not a transport file name" }
+        require(record.pending.keys.all { TransportFileName.parse(it) != null }) { "Not a transport file name" }
         val copies = record.copies.filterValues { it.isNotEmpty() }.entries.sortedBy { it.key }.associate { (name, revs) -> name to revs.sorted() }
-        return json.encodeToString(StoredDepartureCopies.serializer(), StoredDepartureCopies(record.generation, copies))
+        val pending = record.pending.entries.sortedBy { it.key }.associate { it.key to it.value }
+        return json.encodeToString(StoredDepartureCopies.serializer(), StoredDepartureCopies(record.generation, copies, pending))
     }
 }

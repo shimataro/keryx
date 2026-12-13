@@ -309,4 +309,44 @@ class TrailingReceiveRecordTest {
         assertTrue(""""${delta(g1, 2)}":["\"etag-'1'\"","id:7\\x"]""" in encoded, encoded)
         assertEquals(record, TrailingReceiveRecord.decodeRecord(encoded))
     }
+
+    // ---- ks_departure_copies ----
+
+    @Test
+    fun departureCopiesRoundTripWithPendingVersionsIncludingARevisionlessName() {
+        val withRevs = delta(g1, 2)
+        val revisionless = delta(g1, 3)
+        val known = delta(g1, 1)
+        val record = TrailingReceiveRecord.DepartureCopies(
+            g1,
+            copies = mapOf(withRevs to setOf("r2b", "r2a"), known to setOf("r1")),
+            pending = mapOf(revisionless to newer + 1, withRevs to newer),
+        )
+        val encoded = TrailingReceiveRecord.encodeDepartureCopies(record)
+        assertEquals(
+            """{"generation":"$g1","copies":{"$known":["r1"],"$withRevs":["r2a","r2b"]},""" +
+                """"pendingVersions":{"$withRevs":$newer,"$revisionless":${newer + 1}}}""",
+            encoded,
+        )
+        assertEquals(record, TrailingReceiveRecord.decodeDepartureCopies(encoded))
+    }
+
+    @Test
+    fun departureCopiesWithoutPendingVersionsDecodeWithNonePendingAndKeepTheEarlierFormat() {
+        val text = """{"generation":"$g1","copies":{"${delta(g1, 1)}":["r1"]}}"""
+        val record = TrailingReceiveRecord.decodeDepartureCopies(text)
+        assertEquals(TrailingReceiveRecord.DepartureCopies(g1, mapOf(delta(g1, 1) to setOf("r1"))), record)
+        assertEquals(emptyMap(), record!!.pending)
+        assertEquals(text, TrailingReceiveRecord.encodeDepartureCopies(record))
+    }
+
+    @Test
+    fun departureCopiesDropAPendingNameOfAnotherGenerationOrMalformed() {
+        val kept = delta(g1, 1)
+        val text = """{"generation":"$g1","pendingVersions":{"$kept":$newer,"${delta(g2, 2)}":$newer,"not-a-transport-name":$newer}}"""
+        assertEquals(
+            TrailingReceiveRecord.DepartureCopies(g1, emptyMap(), mapOf(kept to newer)),
+            TrailingReceiveRecord.decodeDepartureCopies(text),
+        )
+    }
 }

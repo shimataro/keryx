@@ -322,9 +322,17 @@ internal class DeltaSync(
      * attempt's or an earlier one's ([unsettled],
      * [SYNC_STATE_KS_DEPARTURE_COPIES]) — what
      * tells, while later listings omit the file, whether it is gone ([TrailingReceiveRecord.Record.known],
-     * [endTrailingIfDone]).
+     * [endTrailingIfDone]). A file the departure copies record as awaiting an update
+     * ([TrailingReceiveRecord.DepartureCopies.pending] — moved there by the join that rejoined the generation) that the
+     * receive did not settle and `sync_applied` does not hold is in [pending] instead, with its version and those
+     * revisions (possibly none), whether or not the listing shows it, so the join records it as awaiting an update again
+     * ([TrailingReceiveRecord.Record.pending]).
      */
-    private class LeftFiles(val seen: Set<String>, val unsettled: Map<String, Set<String>>)
+    private class LeftFiles(
+        val seen: Set<String>,
+        val unsettled: Map<String, Set<String>>,
+        val pending: Map<String, TrailingReceiveRecord.PendingFile> = emptyMap(),
+    )
 
     /**
      * What this device has merged — `sync_applied`, the delta seqs among it and the cursor per device —
@@ -677,7 +685,7 @@ internal class DeltaSync(
             trailing = ownListing.trailing,
             duplicatePointer = ownListing.duplicatePointer,
             revs = (ownListing.deltas.keys + ownListing.bases.keys)
-                .associateWith { ownListing.revs[it].orEmpty() + recorded[it.fileName].orEmpty() },
+                .associateWith { ownListing.revs[it].orEmpty() + recorded.copies[it.fileName].orEmpty() },
         )
         // Only a listed file may be reused, as in the main flow.
         val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
@@ -724,34 +732,45 @@ internal class DeltaSync(
      * entry of each listed file it did not settle, and of every copy of it the receives before leaving this generation
      * learned of — their listings' entries and the copies their downloads resolved by name ([recorded], per file name,
      * [SYNC_STATE_KS_DEPARTURE_COPIES]) ([LeftFiles]). A recorded file [listing] does not show (an earlier attempt's
-     * listing did, or its fallback reached it; `null` when listing failed) is not settled either, unless `sync_applied`
-     * holds it: its recorded copies come with it.
+     * listing did, or its fallback reached it, or the join that rejoined the generation moved it there; `null` when
+     * listing failed) is not settled either, unless `sync_applied` holds it: its recorded copies come with it. A file
+     * [recorded] holds as awaiting an update ([TrailingReceiveRecord.DepartureCopies.pending]) not settled that way goes
+     * to [LeftFiles.pending] with its version and those revisions, possibly none, rather than to [LeftFiles.unsettled].
      */
-    private fun leftFiles(listing: Listing?, settled: Set<String>, recorded: Map<String, Set<String>>): LeftFiles {
+    private fun leftFiles(listing: Listing?, settled: Set<String>, recorded: TrailingReceiveRecord.DepartureCopies): LeftFiles {
         val unsettled = mutableMapOf<String, Set<String>>()
         if (listing != null) {
             for (name in listing.deltas.keys + listing.bases.keys) {
                 if (name.fileName in settled) continue
-                unsettled[name.fileName] = unsettled[name.fileName].orEmpty() + listing.revs[name].orEmpty() + recorded[name.fileName].orEmpty()
+                unsettled[name.fileName] = unsettled[name.fileName].orEmpty() + listing.revs[name].orEmpty() + recorded.copies[name.fileName].orEmpty()
             }
         }
-        val applied = if (recorded.keys.any { it !in unsettled && it !in settled }) appliedNames() else emptySet()
-        for ((name, revs) in recorded) {
-            if (name in unsettled || name in settled || name in applied) continue
-            unsettled[name] = revs
+        val unlisted = (recorded.copies.keys + recorded.pending.keys).filter { it !in unsettled && it !in settled }
+        val applied = if (unlisted.isNotEmpty()) appliedNames() else emptySet()
+        for (name in unlisted) {
+            if (name in applied) continue
+            unsettled[name] = recorded.copies[name].orEmpty()
         }
-        return LeftFiles(seen = settled, unsettled = unsettled)
+        val pending = mutableMapOf<String, TrailingReceiveRecord.PendingFile>()
+        for ((name, version) in recorded.pending) {
+            val revs = unsettled.remove(name) ?: continue
+            pending[name] = TrailingReceiveRecord.PendingFile(version, revs)
+        }
+        return LeftFiles(seen = settled, unsettled = unsettled, pending = pending)
     }
 
     /**
-     * The revisions of the copies the receives before leaving [generation] learned of, per file name — every listing
-     * entry of each listed file they had not merged, and every copy their downloads reached by name or a failed
-     * download's lookup by name found ([SYNC_STATE_KS_DEPARTURE_COPIES]), and those the trailing-receive record held for
-     * [generation]'s unseen files when this device joined it ([join]); empty when it records another generation or none.
+     * The departure copies of [generation] ([SYNC_STATE_KS_DEPARTURE_COPIES]): the revisions of the copies the receives
+     * before leaving it learned of, per file name — every listing entry of each listed file they had not merged, and
+     * every copy their downloads reached by name or a failed download's lookup by name found — and those the
+     * trailing-receive record held for [generation]'s unseen files when this device joined it, with the versions of the
+     * files it held as awaiting an update ([join], [TrailingReceiveRecord.DepartureCopies.pending]); empty when it records
+     * another generation or none.
      */
-    private fun departureCopies(generation: String): Map<String, Set<String>> =
+    private fun departureCopies(generation: String): TrailingReceiveRecord.DepartureCopies =
         TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
-            ?.takeIf { it.generation == generation }?.copies.orEmpty()
+            ?.takeIf { it.generation == generation }
+            ?: TrailingReceiveRecord.DepartureCopies(generation, emptyMap())
 
     /**
      * Adds [copies] — revisions per file name — to the copies recorded for [generation], the own generation a receive
@@ -765,18 +784,33 @@ internal class DeltaSync(
 
     /**
      * [addDepartureCopies]' body, for a caller already inside a transaction ([join]): reads the record again, replaces
-     * one naming another generation, skips an empty set of revisions, and writes nothing when nothing changes.
+     * one naming another generation, skips an empty set of revisions, and writes nothing when nothing changes. [pending]
+     * — the transport schema versions of files awaiting an update, by name ([TrailingReceiveRecord.DepartureCopies.pending])
+     * — is added too, with or without revisions in [copies]; a name already recorded keeps the greater version.
      */
-    private fun addDepartureCopiesInTransaction(generation: String, copies: Map<String, Set<String>>) {
+    private fun addDepartureCopiesInTransaction(
+        generation: String,
+        copies: Map<String, Set<String>>,
+        pending: Map<String, Long> = emptyMap(),
+    ) {
         val adding = copies.filterValues { it.isNotEmpty() }
-        if (adding.isEmpty()) return
+        if (adding.isEmpty() && pending.isEmpty()) return
         val stored = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
             ?.takeIf { it.generation == generation }
         val before = stored?.copies.orEmpty()
-        if (stored != null && adding.all { (name, revs) -> before[name].orEmpty().containsAll(revs) }) return
+        val pendingBefore = stored?.pending.orEmpty()
+        if (
+            stored != null &&
+            adding.all { (name, revs) -> before[name].orEmpty().containsAll(revs) } &&
+            pending.all { (name, version) -> (pendingBefore[name] ?: Long.MIN_VALUE) >= version }
+        ) {
+            return
+        }
         val after = before.toMutableMap()
         for ((name, revs) in adding) after[name] = after[name].orEmpty() + revs
-        val record = TrailingReceiveRecord.DepartureCopies(generation, after)
+        val pendingAfter = pendingBefore.toMutableMap()
+        for ((name, version) in pending) pendingAfter[name] = maxOf(pendingAfter[name] ?: version, version)
+        val record = TrailingReceiveRecord.DepartureCopies(generation, after, pendingAfter)
         setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(record))
     }
 
@@ -2033,8 +2067,10 @@ internal class DeltaSync(
      * ones' and the revisions of those awaiting an update ([TrailingReceiveRecord.Record.known],
      * [TrailingReceiveRecord.Record.pending]) — move, in the same transaction, to the departure copies of [generation],
      * so a receive before leaving it — the self-repair of a retired generation the pointer names again, say — asks after
-     * them before taking a file as gone ([leftFiles] hands them back to the record when it leaves). A file awaiting an
-     * update recorded without a revision has none to move.
+     * them before taking a file as gone ([leftFiles] hands them back to the record when it leaves). The version of every
+     * file awaiting an update moves with them ([TrailingReceiveRecord.DepartureCopies.pending]), one recorded without a
+     * revision included, so the join that leaves [generation] again records it as awaiting an update once more
+     * ([LeftFiles.pending]) rather than as a known copy, or drops it for want of a revision.
      */
     private fun join(generation: String, pointerRev: String?, leaving: Pair<String, LeftFiles>? = null) {
         val device = newId()
@@ -2042,19 +2078,33 @@ internal class DeltaSync(
             val record = trailingRecordFull()
             val seen = record.seen.toMutableMap()
             val known = record.known.toMutableMap()
+            val pending = record.pending.toMutableMap()
             if (leaving != null) {
                 val (left, files) = leaving
                 seen[left] = seen[left].orEmpty() + files.seen
                 val copies = known[left].orEmpty().toMutableMap()
                 for ((name, revs) in files.unsettled) copies[name] = copies[name].orEmpty() + revs
                 known[left] = copies
+                // The files the departure copies held as awaiting an update go back to awaiting one, with every
+                // revision learned of; a known entry of the same name gives way to it (TrailingReceiveRecord's rule).
+                if (files.pending.isNotEmpty()) {
+                    val awaiting = pending[left].orEmpty().toMutableMap()
+                    for ((name, file) in files.pending) {
+                        val before = awaiting[name]
+                        val revs = before?.revs.orEmpty() + copies[name].orEmpty() + file.revs
+                        awaiting[name] = TrailingReceiveRecord.PendingFile(maxOf(before?.version ?: file.version, file.version), revs)
+                    }
+                    pending[left] = awaiting
+                }
             }
-            // The copies recorded for [generation]'s unseen files, which leave the record with it below.
+            // The copies recorded for [generation]'s unseen files, and the versions of those awaiting an update, which
+            // leave the record with it below.
             val carried = mutableMapOf<String, Set<String>>()
             for ((name, revs) in record.known[generation].orEmpty()) carried[name] = carried[name].orEmpty() + revs
             for ((name, file) in record.pending[generation].orEmpty()) carried[name] = carried[name].orEmpty() + file.revs
+            val carriedPending = record.pending[generation].orEmpty().mapValues { it.value.version }
             seen.remove(generation)
-            saveTrailingRecord(record.copy(seen = seen, known = known))
+            saveTrailingRecord(record.copy(seen = seen, known = known, pending = pending))
             // Only a receive before leaving this device's own generation, or a join moving the copies above, writes the
             // departure copies, so they name the generation it is in. A rejoin of that generation (a clone detected)
             // keeps them: it is still being left, and its next receive before leaving asks after them. Any other join
@@ -2062,7 +2112,7 @@ internal class DeltaSync(
             // it). The copies [generation]'s record held are added, so a receive before leaving it asks after them.
             val departure = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
             if (departure?.generation != generation) deleteState(SYNC_STATE_KS_DEPARTURE_COPIES)
-            addDepartureCopiesInTransaction(generation, carried)
+            addDepartureCopiesInTransaction(generation, carried, carriedPending)
             setState(SYNC_STATE_KS_DEVICE_ID, device)
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")

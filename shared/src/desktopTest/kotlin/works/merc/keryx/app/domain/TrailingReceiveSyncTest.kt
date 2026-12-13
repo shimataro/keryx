@@ -1164,7 +1164,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * A device joining a generation its record names moves the copies recorded for that generation's unseen files — the
      * known ones, and the revisions of those awaiting an update — to the departure copies of that generation, so a later
-     * receive before leaving it asks after them; a file awaiting an update recorded without a revision has none to move.
+     * receive before leaving it asks after them, and with them the version of every file awaiting an update, one
+     * recorded without a revision included, so the join that leaves it again records them as awaiting an update.
      */
     @Test
     fun joiningARecordedGenerationMovesItsRecordedCopiesToTheDepartureCopies() = runTest {
@@ -1189,9 +1190,89 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g1, c.generation())
         assertNull(c.state(SYNC_STATE_KS_TRAILING_RECEIVE))
         assertEquals(
-            TrailingReceiveRecord.DepartureCopies(g1, mapOf(known to setOf("revK1", "revK2"), pending to setOf("revP1", "revP2"))),
+            TrailingReceiveRecord.DepartureCopies(
+                g1,
+                copies = mapOf(known to setOf("revK1", "revK2"), pending to setOf("revP1", "revP2")),
+                pending = mapOf(pending to TransportSchema.VERSION + 1, pendingWithoutRev to TransportSchema.VERSION + 1),
+            ),
             TrailingReceiveRecord.decodeDepartureCopies(c.state(SYNC_STATE_KS_DEPARTURE_COPIES)),
         )
+    }
+
+    /** A delta of [generation] by [device], of a newer transport schema, stored and kept out of every listing. */
+    private fun FakeCloudStorage.plantOmittedNewerDelta(generation: String, device: String): String {
+        val (name, bytes) = SyncFiles.transportFile(
+            TransportMeta(generation, TransportFileKind.DELTA, device, 1, now),
+            "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
+        )
+        put(name.fileName, bytes)
+        omitFromListings(name.fileName)
+        return name.fileName
+    }
+
+    /**
+     * The review's setup: a and b share g1, and a resets the cloud data to g2, so g1's marker is listed; c joins g2. Two
+     * deltas of g1 of a newer transport schema are in the cloud and kept out of every listing: [withRev], and — unless
+     * [withRevisionless] is false — [revisionless]. c's trailing record holds g1 with both awaiting an update: [withRev]
+     * with the revision of its copy, [revisionless] recorded without one (by a build before revisions were recorded).
+     * Then the pointer is re-created naming g1, as an earlier build re-creating a removed pointer would.
+     */
+    private suspend fun TestScope.aRecordedRetiredGenerationPointedAtAgain(
+        cloud: FakeCloudStorage,
+        withRevisionless: Boolean = true,
+    ): RetiredGenerationWithPendingFiles {
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g2, c.generation())
+        val withRev = cloud.plantOmittedNewerDelta(g1, "55555555-5555-4555-8555-555555555555")
+        val revisionless = if (withRevisionless) cloud.plantOmittedNewerDelta(g1, "66666666-6666-4666-8666-666666666666") else null
+        val newer = TransportSchema.VERSION + 1
+        val pending = buildMap {
+            put(withRev, TrailingReceiveRecord.PendingFile(newer, setOf(cloud.files.getValue(withRev).rev)))
+            if (revisionless != null) put(revisionless, TrailingReceiveRecord.PendingFile(newer, emptySet()))
+        }
+        val record = TrailingReceiveRecord.Record(seen = mapOf(g1 to emptySet()), pending = mapOf(g1 to pending))
+        c.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, checkNotNull(TrailingReceiveRecord.encode(record)))
+        cloud.files.remove(pointerName)
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g1).encodeToByteArray())
+        now += 60_000
+        return RetiredGenerationWithPendingFiles(c, g1, g2, withRev, revisionless, pending)
+    }
+
+    /** What [aRecordedRetiredGenerationPointedAtAgain] sets up; [pending] is c's record of g1's files awaiting an update. */
+    private class RetiredGenerationWithPendingFiles(
+        val c: SyncDevice,
+        val g1: String,
+        val g2: String,
+        val withRev: String,
+        val revisionless: String?,
+        val pending: Map<String, TrailingReceiveRecord.PendingFile>,
+    )
+
+    /**
+     * The review's interleaving: c's record holds g1 with two files awaiting an update — one with a revision, one
+     * recorded without — that every listing omits. The pointer names g1 again: c joins g1 (moving both to the departure
+     * copies with their versions), finds it retired and replaces it after receiving from it. The join that leaves g1
+     * records both as awaiting an update again, with their versions and revisions — the revisionless one included, and
+     * neither as a known copy.
+     */
+    @Test
+    fun aRejoinedGenerationsFilesAwaitingAnUpdateAreAwaitingAnUpdateAgainOnceItIsLeft() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud)
+        val c = setup.c
+        c.repo.sync()
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != setup.g1 && fresh != setup.g2, "c replaced g1: $fresh")
+        assertEquals(fresh, c.generation())
+        val record = trailingFull(c)
+        assertEquals(setup.pending, record.pending[setup.g1], "$record")
+        assertTrue(record.known[setup.g1].orEmpty().keys.none { it in setup.pending }, "$record")
+        assertNull(c.state(SYNC_STATE_KS_DEPARTURE_COPIES))
     }
 
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */
