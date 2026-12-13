@@ -1394,6 +1394,81 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setup.g1, c.generation())
     }
 
+    /**
+     * c rejoins g1 (its marker not listed yet), whose delta of a newer transport schema awaits an update with the revision
+     * of its copy A in the departure copies. Copy A is deleted and copy B of the same name is listed: the sync's ordinary
+     * receive meets B and asks for the update, and B's revision is recorded in the departure copies too. The next sync's
+     * listing and name lookup both miss B and the lookup through A's revision finds nothing (as Google Drive's lookup by
+     * id answers for a deleted copy), yet the lookup through B's revision finds it, so that sync asks for the update too.
+     */
+    @Test
+    fun aRejoinedGenerationsOrdinaryReceiveRecordsTheCopiesOfItsFilesAwaitingAnUpdate() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
+        val c = setup.c
+        cloud.omitFromListings(StaleCloudFiles.markerName(setup.g1, setup.g2))
+        val revA = cloud.files.getValue(setup.withRev).rev
+        val bytes = cloud.files.getValue(setup.withRev).bytes
+        cloud.files.remove(setup.withRev)
+        cloud.put(setup.withRev, bytes)
+        val revB = cloud.files.getValue(setup.withRev).rev
+        c.syncAsksForUpdate("the ordinary receive meets B")
+        assertEquals(setup.g1, c.generation(), "c is back in g1")
+        assertEquals(setOf(revA, revB), departureCopiesOf(c, setup.g1, setup.withRev))
+
+        cloud.omitFromListings(setup.withRev)
+        cloud.nameLookupLags(setup.withRev)
+        cloud.answerOnlyTheCurrentCopy(setup.withRev)
+        now += 60_000
+        c.syncAsksForUpdate("B is found through its recorded revision")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+        assertEquals(setup.g1, c.generation())
+    }
+
+    /**
+     * c rejoins g1 (its marker not listed yet), whose delta of a newer transport schema awaits an update with the revision
+     * of its copy A in the departure copies; A has been replaced by copy B, which the listing shows. While the ordinary
+     * receive downloads B, B is replaced by copy C and the download fails: the lookup through B's revision finds nothing
+     * (as Google Drive's lookup by id answers for a deleted copy) and the lookup by name finds C, which is recorded in the
+     * departure copies although the sync fails. The next sync's listing and name lookup both miss C, yet the lookup
+     * through C's revision finds it, so that sync asks for the update.
+     */
+    @Test
+    fun aRejoinedGenerationsOrdinaryReceiveRecordsACopyAFailedDownloadsLookupFound() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
+        val c = setup.c
+        cloud.omitFromListings(StaleCloudFiles.markerName(setup.g1, setup.g2))
+        val bytes = cloud.files.getValue(setup.withRev).bytes
+        cloud.files.remove(setup.withRev)
+        cloud.put(setup.withRev, bytes)
+        cloud.answerOnlyTheCurrentCopy(setup.withRev)
+        var replaced = false
+        cloud.downloadHook = { name ->
+            if (name == setup.withRev && !replaced) {
+                replaced = true
+                cloud.files.remove(setup.withRev)
+                cloud.put(setup.withRev, bytes)
+                cloud.omitFromListings(setup.withRev)
+                cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500: forced")))
+            }
+        }
+        val first = c.repo.sync()
+        assertIs<Result.Err>(first, "$first")
+        assertIs<CloudStorageException>(first.exception)
+        assertTrue(replaced)
+        assertEquals(setup.g1, c.generation(), "c is back in g1")
+        val revC = cloud.files.getValue(setup.withRev).rev
+        assertTrue(revC in departureCopiesOf(c, setup.g1, setup.withRev).orEmpty(), "C is recorded: ${c.state(SYNC_STATE_KS_DEPARTURE_COPIES)}")
+
+        cloud.downloadHook = null
+        cloud.nameLookupLags(setup.withRev)
+        now += 60_000
+        c.syncAsksForUpdate("C is found through its recorded revision")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+        assertEquals(setup.g1, c.generation())
+    }
+
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */
     @Test
     fun disconnectingDropsTheDepartureCopies() = slowTest {
