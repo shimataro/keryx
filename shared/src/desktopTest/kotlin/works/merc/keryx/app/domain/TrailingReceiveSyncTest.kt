@@ -1301,16 +1301,39 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * The review's case: the self-repair of the rejoined g1 meets neither file awaiting an update (every listing omits
-     * them), yet its own completed sync asks for the update — returned through [SyncRepository.sync] as the sync
-     * failing with it — rather than clearing the request, and points at a new generation. The next sync, the listing
-     * still omitting the files, asks again.
+     * The review's case: the self-repair of the rejoined g1 does not meet its file awaiting an update — one recorded with
+     * a revision, the only one, which every listing omits — yet its own completed sync asks for the update — returned
+     * through [SyncRepository.sync] as the sync failing with it — rather than clearing the request, and points at a new
+     * generation. The next sync, the listing still omitting the file, asks again.
      */
     @Test
     fun theSelfRepairOfARejoinedGenerationAsksForAnUpdateForItsFilesAwaitingOne() = runTest {
         val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
+        val c = setup.c
+        c.syncAsksForUpdate("the repair's sync")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+        assertFalse(offeredAReset(c))
+        val fresh = generationOf(cloud)
+        assertTrue(fresh != setup.g1 && fresh != setup.g2, "c replaced g1: $fresh")
+        assertEquals(fresh, c.generation())
+
+        now += 60_000
+        c.syncAsksForUpdate("the next sync")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+    }
+
+    /**
+     * As [theSelfRepairOfARejoinedGenerationAsksForAnUpdateForItsFilesAwaitingOne], but the file recorded with a revision is
+     * gone before the repair, leaving the one recorded without a revision, which is never taken as gone: the repair's sync
+     * and the next one ask for the update all the same.
+     */
+    @Test
+    fun theSelfRepairOfARejoinedGenerationAsksForAnUpdateForItsRevisionlessFileAwaitingOne() = runTest {
+        val cloud = FakeCloudStorage()
         val setup = aRecordedRetiredGenerationPointedAtAgain(cloud)
         val c = setup.c
+        cloud.files.remove(setup.withRev)
         c.syncAsksForUpdate("the repair's sync")
         assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
         assertFalse(offeredAReset(c))
