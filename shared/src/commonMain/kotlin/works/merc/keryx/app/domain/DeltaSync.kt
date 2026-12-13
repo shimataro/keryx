@@ -2914,7 +2914,10 @@ internal class DeltaSync(
             }
             recordFailure?.let { throw it }
             if (downloaded is Result.Err) {
-                FileIO.delete(part)
+                // Best effort ([deleteBestEffort]): the download's own failure is returned. A partial file left behind
+                // never passes for the whole file, which only a completed download is moved to; the next download of
+                // the name overwrites it, and the next attempt's [pruneCache] removes it (no listed name ends in `.part`).
+                deleteBestEffort(part)
                 // A listed file is gone only once every copy of it this device knows of is absent — every listing entry
                 // of the name, and for an unseen file of a left generation every revision recorded for it
                 // ([Listing.revs]) — and its name finds nothing either (lookUpCopies): one copy can be gone (Google
@@ -3144,7 +3147,9 @@ internal class DeltaSync(
             throw e
         } catch (e: Throwable) {
             Log.error(TAG, "Building the delta failed", e)
-            deleteDb(plain)
+            // Best effort ([deleteDbBestEffort]): the delta's own failure is returned. The next export deletes what is
+            // left at [plain] first ([TransportFiles.createEmpty]).
+            deleteDbBestEffort(plain)
             return Result.Err(CloudStorageException("Building the delta failed: ${e.message}"))
         } ?: return Result.Ok(null)
         return recordAndUpload(cloud, plain, meta, export.highWaterSeq, full = false, empty = export.rowCounts.values.all { it == 0L })

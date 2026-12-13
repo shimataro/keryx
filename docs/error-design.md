@@ -97,13 +97,14 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - Removing a sync's other temporary files (`DeltaSync`): at the end of a sync attempt, its unpacked downloads and the
   fold file kept as a full send's except-file (`syncAttempt`); at the end of a receive before leaving, its unpacked
   downloads (`receiveBeforeLeaving`); a receive's fold file (`ks-receive.db`) when the receive did not finish (`receive`); a download's partial file
-  (`<name>.part`) and an unpacked file that was not valid (`downloadAndValidate`), and the downloads a batch of delta
+  (`<name>.part`, also as soon as the download fails, `downloadAndValidateUnchecked`) and an unpacked file that was not
+  valid (`downloadAndValidate`), and the downloads a batch of delta
   downloads that was cancelled leaves (`fetchDeltas`); the local copy of the pointer, once downloaded or written
   (`downloadPointer`, `withPointerFile`); the unpacked copy a resumed send's saved file is checked through
   (`pendingFileMatches`); a send's exported file, a full send's database copy, and a saved file that could not be
-  written (`sendFull`, `recordAndUpload`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
+  written (`sendDelta`, `sendFull`, `recordAndUpload`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
   a file that cannot be removed is logged and left, never thrown. Thrown from the cleanup, it would replace the failure
-  already unwinding — a DB failure recording a copy a download reached, say, which must reach the caller as itself — or
+  already unwinding or about to be returned — a DB failure recording a copy a download reached, say, which must reach the caller as itself — or
   fail a sync that completed. A leftover is harmless: the downloads and fold files for the reasons given for the
   trailing receive's above; a `.part` is overwritten by the next download of its name and removed by the next attempt's
   pruning of the download cache (no listed name ends in `.part`); a pointer's or a checked send's local copy is

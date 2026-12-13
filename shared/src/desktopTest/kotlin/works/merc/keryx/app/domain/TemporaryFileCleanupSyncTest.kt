@@ -172,6 +172,54 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * An ordinary delta fails exporting its file, which then cannot be removed either: the sync fails with the delta's
+     * failure.
+     */
+    @Test
+    fun aFailedDeltaKeepsItsFailureWhenItsFileCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b) = firstDeviceSynced(cloud)
+        a.db.insertFeed("f2", now = 5)
+        val blocker = blockRemoval(File(a.tempDir, "ks-send.db-journal"))
+        assertStorageFailure(a.repo.sync(), "Building the delta failed")
+        assertTrue(blocker.isDirectory, "the removal did fail")
+        unblock(blocker)
+        a.syncOk()
+        b.syncOk()
+        assertTrue(b.db.hasFeed("f2"))
+    }
+
+    /**
+     * The download of b's delta fails having left a partial file that cannot be removed: the sync fails with the
+     * download's failure, and the next sync, the path free again, merges the delta.
+     */
+    @Test
+    fun aFailedDownloadKeepsItsFailureWhenItsPartialFileCannotBeRemoved() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b) = firstDeviceSynced(cloud)
+        b.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        val delta = cloud.written.last { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+        val part = File(a.tempDir, "ks-cache/$delta.part")
+        cloud.downloadHook = { name ->
+            if (name == delta && !part.exists()) {
+                blockRemoval(part)
+                cloud.queueDownload(Result.Err(CloudStorageException("simulated: the delta's download failed")))
+            }
+        }
+        now += 60_000
+        assertStorageFailure(a.repo.sync(), "the delta's download failed")
+        assertTrue(part.isDirectory, "the removal did fail")
+        assertFalse(a.db.hasFeed("fb"))
+        cloud.downloadHook = null
+        unblock(part)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fb"))
+    }
+
+    /**
      * A delta's saved file cannot be written, nor removed: the sync fails with the failure to prepare the send.
      */
     @Test
