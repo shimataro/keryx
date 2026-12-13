@@ -1773,6 +1773,130 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g1, c.generation())
     }
 
+    /** Makes [file] impossible to remove — a non-empty directory at its path — and returns it. */
+    private fun blockRemoval(file: File): File {
+        check(file.mkdir() && File(file, "occupied").createNewFile()) { "could not block $file" }
+        return file
+    }
+
+    /** Makes every write of [d]'s departure copies that holds copy B fail, as a local DB failure. */
+    private fun failRecordingCopyB(d: SyncDevice) {
+        for (event in listOf("INSERT", "UPDATE")) {
+            d.driver.execute(
+                null,
+                "CREATE TRIGGER fail_departure_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "AND NEW.value LIKE '%idcopyB002%' " +
+                    "BEGIN SELECT RAISE(ABORT, 'record failed'); END",
+                0,
+            )
+        }
+    }
+
+    /** The DB failure recording copy B, as it reached the caller: not replaced by anything thrown on its way out. */
+    private fun assertTheRecordFailure(failure: Throwable) {
+        assertFalse(failure is SchemaVersionException, "$failure")
+        assertFalse(failure is CloudStorageException, "$failure")
+        assertFalse(failure is java.io.IOException, "a temporary file's removal replaced the failure: $failure")
+        assertTrue(failure.message.orEmpty().contains("record failed"), "$failure")
+    }
+
+    /**
+     * As [aFailureToRecordACopyCompactionReachedFailsTheSync], but none of the attempt's downloads can be removed (the
+     * journal path beside each is a non-empty directory, put there once the failure is held, as B's contents are asked
+     * for): the failure still reaches the caller as itself, and every download is still tried — none is left.
+     */
+    @Test
+    fun aFailureToRecordACopyCompactionReachedSurvivesTheAttemptsCleanup() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches(drive)
+        val (c, g1) = setup.c to setup.g1
+        failRecordingCopyB(c)
+        val blockers = mutableListOf<File>()
+        drive.failMediaOf = { id ->
+            if (id == "idcopyB002" && blockers.isEmpty()) {
+                for (i in 0 until 32) {
+                    val journal = File(c.tempDir, "ks-in-$i.db-journal")
+                    if (!journal.exists()) blockers += blockRemoval(journal)
+                }
+            }
+            false
+        }
+        try {
+            val failure = assertFails { c.repo.sync() }
+            assertTheRecordFailure(failure)
+            assertTrue(blockers.isNotEmpty() && blockers.all { it.isDirectory }, "the removals did fail")
+            val left = c.tempDir.list().orEmpty().filter { Regex("ks-in-\\d+\\.db").matches(it) }
+            assertTrue(left.isEmpty(), "every download is still removed: $left")
+            assertEquals(g1, c.generation())
+        } finally {
+            blockers.forEach { it.deleteRecursively() }
+        }
+    }
+
+    /**
+     * As [aFailureToRecordAReachedCopyIsALocalFailureNotACloudOne], but the download's unpacked file cannot be removed
+     * (the journal path beside it is a non-empty directory): the failure still reaches the caller as itself.
+     */
+    @Test
+    fun aFailureToRecordAReachedCopySurvivesTheDownloadsCleanup() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive, failBContents = false)
+        val (a, g1) = setup.a to setup.g1
+        failRecordingCopyB(a)
+        // The receive before leaving downloads the delta alone, so its path is the first one.
+        val blocker = blockRemoval(File(a.tempDir, "ks-in-0.db-journal"))
+        try {
+            val failure = assertFails { a.repo.sync() }
+            assertTheRecordFailure(failure)
+            assertTrue(blocker.isDirectory, "the removal did fail")
+            assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+            assertNull(trailing(a)[g1], "${trailing(a)}")
+            assertFalse(a.db.hasFeed("fLate"))
+        } finally {
+            blocker.deleteRecursively()
+        }
+    }
+
+    /**
+     * As [aFailureToRecordAReachedCopyIsALocalFailureNotACloudOne], with a base of another device in g1 that a has never
+     * seen: the receive before leaving folds it first, then the delta's download reaches B and recording B fails. The
+     * fold file cannot be removed (the journal path beside it is a non-empty directory, put there as B's contents are
+     * asked for, once the base is folded): the failure still reaches the caller as itself, the fold file itself is
+     * still removed, and nothing is merged.
+     */
+    @Test
+    fun aFailureToRecordAReachedCopySurvivesTheReceivesCleanupAfterAFold() = slowTest {
+        val drive = DriveEmulator()
+        val setup = aReceiveBeforeLeavingWhoseFallbackReachedB(drive, failBContents = false)
+        val (a, g1) = setup.a to setup.g1
+        val (baseName, baseBytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.BASE, "66666666-6666-4666-8666-666666666666", 1, now),
+            feedRow("fBase"),
+        )
+        drive.files["idotherbase"] = DriveEmulator.DriveFile("idotherbase", baseName.fileName, 1, baseBytes)
+        failRecordingCopyB(a)
+        val blocker = File(a.tempDir, "ks-receive.db-journal")
+        val setupFailMedia = drive.failMediaOf
+        drive.failMediaOf = { id ->
+            if (id == "idcopyB002" && !blocker.exists()) {
+                assertTrue(File(a.tempDir, "ks-receive.db").exists(), "the base is folded before the delta is downloaded")
+                blockRemoval(blocker)
+            }
+            setupFailMedia(id)
+        }
+        try {
+            val failure = assertFails { a.repo.sync() }
+            assertTheRecordFailure(failure)
+            assertTrue(blocker.isDirectory, "the removal did fail")
+            assertFalse(File(a.tempDir, "ks-receive.db").exists(), "the fold file itself is removed")
+            assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a has not left g1")
+            assertFalse(a.db.hasFeed("fLate"))
+            assertFalse(a.db.hasFeed("fBase"))
+        } finally {
+            blocker.deleteRecursively()
+        }
+    }
+
     /** A disconnect drops the copies a receive before leaving reached, with every other `ks_` key. */
     @Test
     fun disconnectingDropsTheDepartureCopies() = slowTest {
@@ -2148,6 +2272,42 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(b.db.hasFeed("fbLate"), "with what the trailing receive merged")
 
         check(blocker.deleteRecursively())
+        now += 60_000
+        a.syncOk()
+    }
+
+    /**
+     * Removing the sync attempt's downloads at its end fails — the journal path beside the download of b's delta is a
+     * non-empty directory, put there once the receive is done and a's own change uploaded
+     * ([SyncHookPoint.AFTER_SEND_UPLOAD]) — and the sync completes all the same: b's change is merged, a's is sent,
+     * `last_synced_at` is recorded, and the download itself is still removed. Once the directory is gone, the next sync
+     * completes as usual.
+     */
+    @Test
+    fun aTemporaryFileTheAttemptCannotRemoveDoesNotFailTheSync() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, _) = twoDevicesInOneGeneration(cloud)
+        b.db.insertFeed("fbNew", now = 5)
+        b.syncOk()
+        a.db.insertFeed("faNew", now = 6)
+        val blocker = java.io.File(a.tempDir, "ks-in-0.db-journal")
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_SEND_UPLOAD) check(blocker.mkdir() && java.io.File(blocker, "occupied").createNewFile())
+        }
+        now += 60_000
+        val result = a.repo.sync()
+        a.repo.testHook = null
+        try {
+            assertIs<Result.Ok<Unit>>(result, "$result")
+            assertTrue(blocker.isDirectory, "the removal did fail")
+            assertEquals(now.toString(), a.state(SYNC_STATE_LAST_SYNCED_AT), "the sync completed")
+            assertTrue(a.db.hasFeed("fbNew"), "b's change is merged")
+            assertFalse(java.io.File(a.tempDir, "ks-in-0.db").exists(), "the download itself is removed all the same")
+            b.syncOk()
+            assertTrue(b.db.hasFeed("faNew"), "a's change was sent")
+        } finally {
+            blocker.deleteRecursively()
+        }
         now += 60_000
         a.syncOk()
     }

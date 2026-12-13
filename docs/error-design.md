@@ -87,13 +87,22 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   nor fails the sync — the next fold file's creation deletes what is at its path first, and the next unpack to a download
   path overwrites the file. A `-journal` left beside it is not overwritten, but never reaches the new file: a download
   is first opened read-only, which SQLite refuses rather than rolling the journal back, so that file fails transiently
-  and the failure tries to delete it and its journal (`deleteDb` deletes the file, then the journal, and throws on the
-  first it cannot remove); should that deletion fail as well, the next attempt at the same file fails transiently the
+  and the failure tries to delete it and its journal (each of the two is tried on its own, and a failure is logged,
+  not thrown); should that deletion fail as well, the next attempt at the same file fails transiently the
   same way and tries again — the journal still never reaches the new file. Its record reads and writes are not covered: they propagate as before and fail the sync. Its
   merge does not go through `trailingLocalStep` either: a failure comes back as the merge's `Result` (`mergeAndRefresh`),
   which the trailing receive settles without failing the sync — unusable data records only a file shown unusable on its
   own as seen, unmerged (a fold of several files is merged again one file at a time), and anything else is logged as a
   transient failure for the next sync to try again.
+- Removing a sync's other temporary files (`DeltaSync`): at the end of a sync attempt, its unpacked downloads and the
+  fold file kept as a full send's except-file (`syncAttempt`); at the end of a receive before leaving, its unpacked
+  downloads (`receiveBeforeLeaving`); a receive's fold file (`ks-receive.db`) when the receive did not finish (`receive`); a download's partial file
+  (`<name>.part`) and an unpacked file that was not valid (`downloadAndValidate`). Not a DB access, but the same choice:
+  a file that cannot be removed is logged and left, never thrown. Thrown from the cleanup, it would replace the failure
+  already unwinding — a DB failure recording a copy a download reached, say, which must reach the caller as itself — or
+  fail a sync that completed. A leftover is harmless for the reasons given for the trailing receive's above; a `.part`
+  is overwritten by the next download of its name and removed by the next attempt's pruning of the download cache (no
+  listed name ends in `.part`).
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported

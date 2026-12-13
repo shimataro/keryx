@@ -382,14 +382,9 @@ internal class DeltaSync(
             paths[name.fileName] = path
         }
 
-        fun deleteAll() {
-            for (path in paths.values) deleteDb(path)
-            paths.clear()
-        }
-
         /**
-         * [deleteAll], but best effort: every file is tried on its own, and a failure is logged, never thrown, so the
-         * rest are still removed and the caller's own outcome stands ([deleteDbBestEffort]).
+         * Removes every recorded file, best effort: each is tried on its own, and a failure is logged, never thrown, so
+         * the rest are still removed and the caller's own outcome stands ([deleteDbBestEffort]).
          */
         fun deleteAllBestEffort() {
             for (path in paths.values) deleteDbBestEffort(path)
@@ -644,8 +639,10 @@ internal class DeltaSync(
             if (listing.duplicatePointer) deleteDuplicatePointers(cloud)
             stale.collect(cloud, listing.doomed, state(SYNC_STATE_KS_POINTER_REV))
         } finally {
-            exceptPath?.let(::deleteDb)
-            downloads.deleteAll()
+            // Best effort ([downloadAndValidate]): a temporary file left behind must neither replace a failure unwinding
+            // through here (a failure to record a copy compaction reached, say) nor fail a sync that completed.
+            exceptPath?.let(::deleteDbBestEffort)
+            downloads.deleteAllBestEffort()
             pruneMergedFromCache(listing)
         }
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
@@ -774,7 +771,8 @@ internal class DeltaSync(
                 }
             }
         } finally {
-            downloads.deleteAll()
+            // Best effort, as in [syncAttempt].
+            downloads.deleteAllBestEffort()
             pruneMergedFromCache(listing)
         }
     }
@@ -2600,7 +2598,9 @@ internal class DeltaSync(
             succeeded = true
             return Result.Ok(Received.Done(if (accumulatorCreated) accumulator else null, settled))
         } finally {
-            if (!succeeded && accumulatorCreated) deleteDb(accumulator)
+            // Best effort, as in [syncAttempt]: a failure unwinding through here (a failure to record a copy a download
+            // reached, say) reaches the caller as itself. The next fold file's creation deletes what is left first.
+            if (!succeeded && accumulatorCreated) deleteDbBestEffort(accumulator)
         }
     }
 
@@ -2732,7 +2732,13 @@ internal class DeltaSync(
      * Downloads [name] to [plain] and validates it ("Validating Cloud Files"), touching nothing
      * shared, so several can run at once. A file failing check 3 is downloaded once more; failing
      * again, it is corrupt. Whatever it wrote is removed unless the outcome is [Fetched.Valid] —
-     * also when it is cancelled or throws.
+     * also when it is cancelled or throws. The removal is best effort ([deleteDbBestEffort]): a file
+     * that cannot be removed is logged and left, so a failure unwinding through here (a failure to record
+     * a copy the download reached, say) reaches the caller as itself. A leftover is harmless: the next
+     * download of the name overwrites `<name>.part`, and the next attempt's [pruneCache] removes it (no
+     * listed name ends in `.part`); the next unpack to [plain] overwrites it, and a `-journal` left beside
+     * it never reaches the new file, since validation opens it read-only, which SQLite refuses rather than
+     * rolling a hot journal back.
      *
      * The download itself (still gzipped) is kept in [syncCacheDir] under the file's name until it
      * is merged, and a later call — the next sync's, after this one failed or was cancelled — unpacks
@@ -2758,8 +2764,8 @@ internal class DeltaSync(
                 ?: downloadAndValidateUnchecked(cloud, name, listing, plain, part, setPhase, onCopiesFound)
             return outcome
         } finally {
-            FileIO.delete(part)
-            if (outcome !is Fetched.Valid) deleteDb(plain)
+            deleteBestEffort(part)
+            if (outcome !is Fetched.Valid) deleteDbBestEffort(plain)
         }
     }
 
@@ -3662,14 +3668,18 @@ internal class DeltaSync(
             FileIO.delete("$path-journal")
         }
 
-        /** [deleteDb], each file tried on its own, and a failure logged rather than thrown. */
+        /** [deleteDb], each file tried on its own ([deleteBestEffort]). */
         fun deleteDbBestEffort(path: String) {
-            for (file in listOf(path, "$path-journal")) {
-                try {
-                    FileIO.delete(file)
-                } catch (e: Exception) {
-                    Log.warn(TAG, "Sync: removing the temporary file $file failed: ${e.message}")
-                }
+            deleteBestEffort(path)
+            deleteBestEffort("$path-journal")
+        }
+
+        /** Removes the temporary file at [path], a failure logged rather than thrown. */
+        fun deleteBestEffort(path: String) {
+            try {
+                FileIO.delete(path)
+            } catch (e: Exception) {
+                Log.warn(TAG, "Sync: removing the temporary file $path failed: ${e.message}")
             }
         }
     }
