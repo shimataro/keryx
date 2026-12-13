@@ -26,7 +26,9 @@ import works.merc.keryx.app.core.Log
  * is seen or found gone by the same rule, so a delta whose surviving copy a lagging listing and name lookup miss is never
  * recorded as seen unmerged. A pending or known name is never a seen one and always of a recorded generation, and a
  * known name is never a pending one: [decodeRecord] and [encode] drop any other, so recording a name as seen, moving it
- * to pending, or removing a generation drops it from known too (and from pending, with its version and revisions).
+ * to pending, or removing a generation drops it from known too (and from pending, with its version and revisions). The
+ * join that removes a generation this device joins ([DeltaSync]) first moves the revisions of its known and pending files
+ * to [DepartureCopies], so a receive before leaving that generation asks after them.
  */
 internal object TrailingReceiveRecord {
     private const val TAG = "Sync"
@@ -187,7 +189,9 @@ internal object TrailingReceiveRecord {
      * `sync_state.ks_departure_copies` ([works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES]): the [generation]
      * the receive before leaving is leaving, and per file name of it the revisions of the copies that receive learned of
      * ([copies]; never empty): every listing entry of each listed file it had not merged (recorded before any download),
-     * and every copy its downloads reached by name or a failed download's lookup by name found.
+     * and every copy its downloads reached by name or a failed download's lookup by name found — and, when this device
+     * joined [generation] while [Record] held it, the revisions that record held for its unseen files ([Record.known],
+     * and [Record.pending]'s with a revision), moved here by that join.
      */
     data class DepartureCopies(val generation: String, val copies: Map<String, Set<String>>)
 

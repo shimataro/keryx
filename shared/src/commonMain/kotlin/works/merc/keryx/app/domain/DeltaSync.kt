@@ -746,8 +746,8 @@ internal class DeltaSync(
     /**
      * The revisions of the copies the receives before leaving [generation] learned of, per file name — every listing
      * entry of each listed file they had not merged, and every copy their downloads reached by name or a failed
-     * download's lookup by name found ([SYNC_STATE_KS_DEPARTURE_COPIES]); empty when it records another generation or
-     * none.
+     * download's lookup by name found ([SYNC_STATE_KS_DEPARTURE_COPIES]), and those the trailing-receive record held for
+     * [generation]'s unseen files when this device joined it ([join]); empty when it records another generation or none.
      */
     private fun departureCopies(generation: String): Map<String, Set<String>> =
         TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
@@ -755,23 +755,29 @@ internal class DeltaSync(
 
     /**
      * Adds [copies] — revisions per file name — to the copies recorded for [generation], the own generation a receive
-     * before leaving is leaving ([SYNC_STATE_KS_DEPARTURE_COPIES]), in one transaction that reads the record again: one
-     * naming another generation is replaced, an empty set of revisions is skipped, and nothing is written when nothing
-     * changes.
+     * before leaving is leaving ([SYNC_STATE_KS_DEPARTURE_COPIES]), in one transaction that reads the record again
+     * ([addDepartureCopiesInTransaction]).
      */
     private fun addDepartureCopies(generation: String, copies: Map<String, Set<String>>) {
+        if (copies.values.all { it.isEmpty() }) return
+        db.transaction { addDepartureCopiesInTransaction(generation, copies) }
+    }
+
+    /**
+     * [addDepartureCopies]' body, for a caller already inside a transaction ([join]): reads the record again, replaces
+     * one naming another generation, skips an empty set of revisions, and writes nothing when nothing changes.
+     */
+    private fun addDepartureCopiesInTransaction(generation: String, copies: Map<String, Set<String>>) {
         val adding = copies.filterValues { it.isNotEmpty() }
         if (adding.isEmpty()) return
-        db.transaction {
-            val stored = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
-                ?.takeIf { it.generation == generation }
-            val before = stored?.copies.orEmpty()
-            if (stored != null && adding.all { (name, revs) -> before[name].orEmpty().containsAll(revs) }) return@transaction
-            val after = before.toMutableMap()
-            for ((name, revs) in adding) after[name] = after[name].orEmpty() + revs
-            val record = TrailingReceiveRecord.DepartureCopies(generation, after)
-            setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(record))
-        }
+        val stored = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
+            ?.takeIf { it.generation == generation }
+        val before = stored?.copies.orEmpty()
+        if (stored != null && adding.all { (name, revs) -> before[name].orEmpty().containsAll(revs) }) return
+        val after = before.toMutableMap()
+        for ((name, revs) in adding) after[name] = after[name].orEmpty() + revs
+        val record = TrailingReceiveRecord.DepartureCopies(generation, after)
+        setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(record))
     }
 
     /**
@@ -2023,7 +2029,12 @@ internal class DeltaSync(
      * ([receiveTrailing]) happen together or not at all. [generation] itself leaves that record: once joined, the
      * ordinary receive takes it over. The copies the receives before leaving reached ([SYNC_STATE_KS_DEPARTURE_COPIES])
      * are kept when [generation] is the one they name — a rejoin of this device's own generation after a clone was
-     * detected — and cleared by any other join.
+     * detected — and cleared by any other join. The copies that record held for [generation]'s unseen files — the known
+     * ones' and the revisions of those awaiting an update ([TrailingReceiveRecord.Record.known],
+     * [TrailingReceiveRecord.Record.pending]) — move, in the same transaction, to the departure copies of [generation],
+     * so a receive before leaving it — the self-repair of a retired generation the pointer names again, say — asks after
+     * them before taking a file as gone ([leftFiles] hands them back to the record when it leaves). A file awaiting an
+     * update recorded without a revision has none to move.
      */
     private fun join(generation: String, pointerRev: String?, leaving: Pair<String, LeftFiles>? = null) {
         val device = newId()
@@ -2038,14 +2049,20 @@ internal class DeltaSync(
                 for ((name, revs) in files.unsettled) copies[name] = copies[name].orEmpty() + revs
                 known[left] = copies
             }
+            // The copies recorded for [generation]'s unseen files, which leave the record with it below.
+            val carried = mutableMapOf<String, Set<String>>()
+            for ((name, revs) in record.known[generation].orEmpty()) carried[name] = carried[name].orEmpty() + revs
+            for ((name, file) in record.pending[generation].orEmpty()) carried[name] = carried[name].orEmpty() + file.revs
             seen.remove(generation)
             saveTrailingRecord(record.copy(seen = seen, known = known))
-            // Only a receive before leaving this device's own generation writes the departure copies, so they name the
-            // generation it is in. A rejoin of that generation (a clone detected) keeps them: it is still being left, and
-            // its next receive before leaving asks after them. Any other join leaves it behind, [leaving]'s copies being
-            // in the record now (none when another device's reset retired it).
+            // Only a receive before leaving this device's own generation, or a join moving the copies above, writes the
+            // departure copies, so they name the generation it is in. A rejoin of that generation (a clone detected)
+            // keeps them: it is still being left, and its next receive before leaving asks after them. Any other join
+            // leaves it behind, [leaving]'s copies being in the record now (none when another device's reset retired
+            // it). The copies [generation]'s record held are added, so a receive before leaving it asks after them.
             val departure = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
             if (departure?.generation != generation) deleteState(SYNC_STATE_KS_DEPARTURE_COPIES)
+            addDepartureCopiesInTransaction(generation, carried)
             setState(SYNC_STATE_KS_DEVICE_ID, device)
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")
