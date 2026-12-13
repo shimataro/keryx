@@ -1698,7 +1698,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * receive does not fetch P, compaction does, and its download by A's id falls back by name to copy B, of the newer
      * schema, so the sync asks for the update. Compaction's download records B in the departure copies as the ordinary
      * receive's would: once A is gone and listings and name lookups miss B, the next sync finds P through B's recorded
-     * revision and still asks for the update.
+     * revision and still asks for the update. The first sync fails with compaction's own update request rather than
+     * completing (P, listed and awaiting an update, would make a completed sync ask for it too), so it records no sync
+     * time; the second completes, needing the update.
      */
     @Test
     fun aRejoinedGenerationsCompactionRecordsTheCopyItsDownloadOfABaseAwaitingAnUpdateReached() = slowTest {
@@ -1718,7 +1720,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             if (id == "idcopyB002" && bAskedAfterSend == null) bAskedAfterSend = sent
             false
         }
+        val syncedBefore = c.state(SYNC_STATE_LAST_SYNCED_AT)
         c.syncAsksForUpdate("compaction meets B")
+        assertEquals(
+            syncedBefore,
+            c.state(SYNC_STATE_LAST_SYNCED_AT),
+            "compaction's own update request failed the sync, not the pending base's completed-needing-update",
+        )
         assertTrue(c.db.hasFeed("fBig"), "the ordinary receive merged the delta")
         assertEquals(setOf("idcopyA001:1"), recordedBeforeCompaction, "the ordinary receive recorded the listed A alone, never reaching B")
         assertEquals(true, bAskedAfterSend, "B's contents were first asked for after the send, by compaction")
@@ -1732,6 +1740,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         c.repo.testHook = null
         now += 60_000
         c.syncAsksForUpdate("B is found through the revision compaction recorded")
+        assertEquals(now.toString(), c.state(SYNC_STATE_LAST_SYNCED_AT), "this sync completed, needing the update")
         assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
         assertEquals(g1, c.generation())
     }
