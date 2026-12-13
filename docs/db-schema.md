@@ -273,7 +273,7 @@ by a join of another generation (a rejoin of the same generation after a clone w
 moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions
 that record holds for its unseen files, and in `pendingVersions` the transport schema version of each file awaiting an update (one recorded
 without a revision included), so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an
-update again; one naming another generation is ignored; see "The
+update again — unless that receive settled them or `sync_applied` holds them; one naming another generation is ignored; see "The
 receive" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
