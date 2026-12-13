@@ -1395,9 +1395,10 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * c rejoins g1 (its marker not listed yet) and g1's base of a newer transport schema, awaiting an update, sits in the
      * departure copies with the revision of its copy A. Copy A is then deleted and copy B of the same name is listed. The
-     * next sync received recently, so its ordinary receive does not fetch B — an unknown base, with no gap to fill — while
-     * the lookup through A's revision finds nothing (as Google Drive's lookup by id answers for a deleted copy) and the
-     * name lookup lags. The listing shows the file all the same, so the sync still asks for the update.
+     * next sync received recently, so its ordinary receive does not fetch B — an unknown base, with no gap to fill — and
+     * neither does compaction (no download of the base at all), while every lookup by revision finds nothing (B's included,
+     * should it have been recorded) and the name lookup lags. Only the listing shows the file, so it alone accounts for the
+     * sync still asking for the update.
      */
     @Test
     fun aRejoinedGenerationsListedBaseAwaitingAnUpdateKeepsTheRequestWhenItsRecordedCopyIsGone() = runTest {
@@ -1411,10 +1412,15 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val bytes = cloud.files.getValue(setup.withRev).bytes
         cloud.files.remove(setup.withRev)
         cloud.put(setup.withRev, bytes)
-        cloud.answerOnlyTheCurrentCopy(setup.withRev)
+        cloud.metadataListedHook = { entry -> if (entry.name == setup.withRev) cloud.queueMetadataListed(Result.Ok(null)) }
         cloud.nameLookupLags(setup.withRev)
+        var downloads = 0
+        cloud.downloadHook = { name -> if (name == setup.withRev) downloads++ }
         now += 60_000
         c.syncAsksForUpdate("the base is listed")
+        cloud.downloadHook = null
+        cloud.metadataListedHook = null
+        assertEquals(0, downloads, "neither the ordinary receive nor compaction fetched the base")
         assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
         assertEquals(setup.g1, c.generation())
     }
