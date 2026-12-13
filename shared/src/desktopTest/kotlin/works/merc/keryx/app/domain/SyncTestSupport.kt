@@ -288,8 +288,12 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(store(path, data))
     }
 
+    /** Runs in every [create] once the source has been read, with the cloud path and the local source path. */
+    var createHook: (suspend (path: String, sourcePath: String) -> Unit)? = null
+
     override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
         val data = File(sourcePath).readBytes()
+        createHook?.invoke(path, sourcePath)
         createCount++
         createQueue.removeFirstOrNull()?.let { return it }
         createNamedQueue[base(path)]?.removeFirstOrNull()?.let { return it }

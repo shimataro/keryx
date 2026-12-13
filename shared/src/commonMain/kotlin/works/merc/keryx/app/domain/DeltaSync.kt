@@ -1963,7 +1963,9 @@ internal class DeltaSync(
             val parsed = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
             return Result.Ok(Pointer.Present(parsed.generation, downloaded.rev, parsed.created, parsed.replaced))
         } finally {
-            FileIO.delete(path)
+            // Best effort ([deleteBestEffort]): the download's own outcome stands. A leftover is never read: the next
+            // download to the path overwrites it before it is parsed.
+            deleteBestEffort(path)
         }
     }
 
@@ -2056,7 +2058,9 @@ internal class DeltaSync(
             FileIO.writeText(path, SyncPointer.encode(generation, created, replaced))
             return write(path)
         } finally {
-            FileIO.delete(path)
+            // Best effort ([deleteBestEffort]): the write's own outcome stands. A leftover is never read: the next
+            // write overwrites it before it is sent.
+            deleteBestEffort(path)
         }
     }
 
@@ -2307,7 +2311,9 @@ internal class DeltaSync(
             Log.warn(TAG, "Sync: the saved send cannot be read: ${e.message}")
             false
         } finally {
-            deleteDb(plain)
+            // Best effort ([deleteDbBestEffort]): the check's own outcome stands. A leftover is never read: the next
+            // check's unpacking overwrites it before it is hashed.
+            deleteDbBestEffort(plain)
         }
     }
 
@@ -2706,8 +2712,9 @@ internal class DeltaSync(
             }
         } catch (e: Throwable) {
             // Cancelled (or [mayStart] threw): nothing is recorded yet, so the valid files the
-            // finished downloads left go with the rest.
-            for (path in paths.values) deleteDb(path)
+            // finished downloads left go with the rest — best effort, so what is thrown stays [e] and every path
+            // is tried ([downloadAndValidate] says why a leftover is harmless).
+            for (path in paths.values) deleteDbBestEffort(path)
             throw e
         }
         for ((name, outcome) in outcomes) {
@@ -3163,10 +3170,13 @@ internal class DeltaSync(
             throw e
         } catch (e: Throwable) {
             Log.error(TAG, "Building the full send failed", e)
-            deleteDb(plain)
+            deleteDbBestEffort(plain)
             return Result.Err(CloudStorageException("Building the full send failed: ${e.message}"))
         } finally {
-            deleteDb(copy)
+            // Best effort ([deleteDbBestEffort]), as the removal above: the full send's own outcome stands. The next
+            // copy and export delete what is left at their paths first ([DeltaExporter.copyForFullSend],
+            // [TransportFiles.createEmpty]).
+            deleteDbBestEffort(copy)
         }
         return recordAndUpload(
             cloud, plain, meta, export.highWaterSeq, full = true,
@@ -3209,10 +3219,14 @@ internal class DeltaSync(
             throw e
         } catch (e: Throwable) {
             Log.error(TAG, "Preparing the send failed", e)
-            FileIO.delete(pending)
+            deleteBestEffort(pending)
             return Result.Err(CloudStorageException("Preparing the send failed: ${e.message}"))
         } finally {
-            deleteDb(plain)
+            // Best effort ([deleteDbBestEffort]), as the removal above: the send's own outcome stands. A saved file
+            // left behind is never uploaded, since only a recorded send is, and the next send of the same number
+            // overwrites it, or the next sync's sweep removes it ([sweepPendingFiles]); the next export deletes what
+            // is left at [plain] first ([TransportFiles.createEmpty]).
+            deleteDbBestEffort(plain)
         }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
         setState(SYNC_STATE_KS_ATTEMPT, attempt.encode())
@@ -3420,8 +3434,10 @@ internal class DeltaSync(
             Log.info(TAG, "Folded ${inputDeltas.size} deltas into base $name")
             return Result.Ok(coverage to CloudFileEntry(name.fileName, "", size))
         } finally {
-            deleteDb(accumulator)
-            FileIO.delete(gz)
+            // Best effort ([deleteDbBestEffort]): the fold's own outcome stands. The next fold's creation deletes what
+            // is left at [accumulator] first ([TransportFiles.createEmpty]), and its compression overwrites [gz].
+            deleteDbBestEffort(accumulator)
+            deleteBestEffort(gz)
         }
     }
 
