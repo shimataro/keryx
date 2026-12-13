@@ -257,7 +257,7 @@ none while no pointer was known to have named it (such a generation may have bee
 "Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left
-after receiving from it, with the names of its files already merged, covered, found gone, or found unusable there (every file a trailing receive fetched, when its merge found the data unusable),
+after receiving from it, with the names of its files already merged, covered, found gone, or found unusable there (a file shown unusable on its own),
 and the names of its files of a newer transport schema awaiting an update, each with the transport schema version it was
 met as and the revisions of every copy of it this device has learned of (one name can have several copies on Google Drive), so every sync asks the user to update the app while one newer than the build is still there,
 and, for every other file of it a listing showed this device and it has not seen, the revisions of every copy of it learned of — kept until that generation's files may be

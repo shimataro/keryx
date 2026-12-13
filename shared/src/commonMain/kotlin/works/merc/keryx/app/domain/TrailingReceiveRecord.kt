@@ -8,7 +8,8 @@ import works.merc.keryx.app.core.Log
  * `sync_state.ks_trailing_receive` ([works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE]): per generation this
  * device left after receiving from it ("Never pointed at again" in `docs/sync-architecture.md`), the names of that
  * generation's transport files it has already seen — merged, covered by a base merged, found gone, or found unusable by
- * a trailing receive (left behind; when the merge itself found the data unusable, every file it fetched). Nothing else is
+ * a trailing receive (left behind; only a file shown unusable on its own — a merge of several files that found the data
+ * unusable is retried one file at a time). Nothing else is
  * recorded as seen: a file the receive before leaving listed but did not settle is not (only its copies are, below), so a trailing receive ([DeltaSync])
  * — which merges every listed file of such a generation whose name is not here — takes it up. A transport file's name
  * carries its device and number, or its content's hash, and its content never changes, so the name alone tells whether
