@@ -1200,10 +1200,17 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         )
     }
 
-    /** A delta of [generation] by [device], of a newer transport schema, stored and kept out of every listing. */
-    private fun FakeCloudStorage.plantOmittedNewerDelta(generation: String, device: String): String {
+    /**
+     * A delta (or, with [kind], a base) of [generation] by [device], of a newer transport schema, stored and kept out of
+     * every listing.
+     */
+    private fun FakeCloudStorage.plantOmittedNewerDelta(
+        generation: String,
+        device: String,
+        kind: TransportFileKind = TransportFileKind.DELTA,
+    ): String {
         val (name, bytes) = SyncFiles.transportFile(
-            TransportMeta(generation, TransportFileKind.DELTA, device, 1, now),
+            TransportMeta(generation, kind, device, 1, now),
             "PRAGMA user_version = ${TransportSchema.VERSION + 1}",
         )
         put(name.fileName, bytes)
@@ -1216,13 +1223,15 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * deltas of g1 of a newer transport schema are in the cloud and kept out of every listing: [withRev], and — unless
      * [withRevisionless] is false — [revisionless]. c's trailing record holds g1 with both awaiting an update: [withRev]
      * with the revision of its copy, [revisionless] recorded without one (by a build before revisions were recorded) —
-     * or, with [asKnown], [withRev] alone as a known copy (a file the trailing receive never met as newer). Then the
-     * pointer is re-created naming g1, as an earlier build re-creating a removed pointer would.
+     * or, with [asKnown], [withRev] alone as a known copy (a file the trailing receive never met as newer). With
+     * [withRevAsBase], [withRev] is a base rather than a delta. Then the pointer is re-created naming g1, as an earlier
+     * build re-creating a removed pointer would.
      */
     private suspend fun TestScope.aRecordedRetiredGenerationPointedAtAgain(
         cloud: FakeCloudStorage,
         withRevisionless: Boolean = true,
         asKnown: Boolean = false,
+        withRevAsBase: Boolean = false,
     ): RetiredGenerationWithPendingFiles {
         val (a, _, g1) = twoDevicesInOneGeneration(cloud)
         now += 60_000
@@ -1231,7 +1240,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val c = device("c", cloud)
         c.syncOk()
         assertEquals(g2, c.generation())
-        val withRev = cloud.plantOmittedNewerDelta(g1, "55555555-5555-4555-8555-555555555555")
+        val withRev = cloud.plantOmittedNewerDelta(
+            g1,
+            "55555555-5555-4555-8555-555555555555",
+            if (withRevAsBase) TransportFileKind.BASE else TransportFileKind.DELTA,
+        )
         val revisionless = if (withRevisionless && !asKnown) cloud.plantOmittedNewerDelta(g1, "66666666-6666-4666-8666-666666666666") else null
         val newer = TransportSchema.VERSION + 1
         val rev = cloud.files.getValue(withRev).rev
@@ -1351,6 +1364,33 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val result = c.repo.sync()
         assertIs<Result.Ok<Unit>>(result, "the file is gone: $result")
         assertNull(c.repo.lastSyncError.value)
+        assertEquals(setup.g1, c.generation())
+    }
+
+    /**
+     * c rejoins g1 (its marker not listed yet) and g1's base of a newer transport schema, awaiting an update, sits in the
+     * departure copies with the revision of its copy A. Copy A is then deleted and copy B of the same name is listed. The
+     * next sync received recently, so its ordinary receive does not fetch B — an unknown base, with no gap to fill — while
+     * the lookup through A's revision finds nothing (as Google Drive's lookup by id answers for a deleted copy) and the
+     * name lookup lags. The listing shows the file all the same, so the sync still asks for the update.
+     */
+    @Test
+    fun aRejoinedGenerationsListedBaseAwaitingAnUpdateKeepsTheRequestWhenItsRecordedCopyIsGone() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false, withRevAsBase = true)
+        val c = setup.c
+        cloud.omitFromListings(StaleCloudFiles.markerName(setup.g1, setup.g2))
+        c.syncAsksForUpdate("the sync in the rejoined g1")
+        assertEquals(setup.g1, c.generation(), "c is back in g1")
+
+        val bytes = cloud.files.getValue(setup.withRev).bytes
+        cloud.files.remove(setup.withRev)
+        cloud.put(setup.withRev, bytes)
+        cloud.answerOnlyTheCurrentCopy(setup.withRev)
+        cloud.nameLookupLags(setup.withRev)
+        now += 60_000
+        c.syncAsksForUpdate("the base is listed")
+        assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
         assertEquals(setup.g1, c.generation())
     }
 

@@ -844,8 +844,9 @@ promise that nothing is deleted.
     a revision, asks too — so the request does not lapse with a lagging listing or name lookup; a file found gone, or one
     no newer than the build (the app updated since), asks for nothing. The request lasts through a rejoin of that
     generation: while this device is back in it — the pointer naming it again, its marker not listed yet — every sync asks
-    while such a file, moved to `ks_departure_copies` with its version, is still there by the same rule (a listed one fails
-    the ordinary receive with `SchemaVersionException` anyway; a lookup that finds it adds the copy found there); and
+    while such a file, moved to `ks_departure_copies` with its version, is still there by the same rule (a listed one counts
+    as there, since the ordinary receive does not always fetch a listed file — an unknown base, when that receive is not
+    stale and finds no gap; a lookup that finds it adds the copy found there); and
     the self-repair that leaves it again asks in its own completed sync, the join having recorded the file as awaiting
     an update once more. Asking never drops a file from the record; a lookup
     that finds it records the copy found by name and drops the revisions found absent before it. The receive after the update

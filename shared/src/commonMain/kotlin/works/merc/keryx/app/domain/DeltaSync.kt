@@ -862,7 +862,11 @@ internal class DeltaSync(
             val newer = receiveTrailingFrom(cloud, generation, files, bulkTransferAllowed)
             if (first == null) first = newer
         }
-        return first ?: pendingNeedingUpdate(cloud, listing.trailing.mapValues { it.value.names })
+        return first ?: pendingNeedingUpdate(
+            cloud,
+            listing.trailing.mapValues { it.value.names },
+            (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName },
+        )
     }
 
     /**
@@ -874,14 +878,20 @@ internal class DeltaSync(
      * logged and never failing the sync — or no revision recorded). Failing that, the same for a file of the current
      * generation the departure copies hold as awaiting an update ([TrailingReceiveRecord.DepartureCopies.pending]): this
      * device rejoined a generation it had left — the pointer naming it again, its retirement marker not listed yet — and
-     * the file is not listed (a listed one fails the ordinary receive with [SchemaVersionException] before this runs), so
-     * it is asked after by the same rule over the revisions recorded there. `null` when there is none — a file older
+     * the file is shown in [listedCurrent] (the names this sync's listing showed in the current generation: the ordinary
+     * receive does not always fetch a listed file — an unknown base, when that receive is not stale and finds no gap —
+     * so a listed one counts as there) or, when the listing omits it, is not gone by the same rule over the revisions
+     * recorded there. `null` when there is none — a file older
      * than or as new as this build (recorded before the app was updated) needs no update, and one gone needs none either.
      * A pending name is never dropped here (that stays [TrailingReceiveRecord]'s, [endTrailingIfDone]'s and [join]'s); a
      * lookup that finds the file only updates the revisions recorded for it ([recordLookup], or for the current
      * generation [addDepartureCopies], which adds the copy found and removes none).
      */
-    private suspend fun pendingNeedingUpdate(cloud: CloudStorage, listed: Map<String, Set<String>>): SchemaVersionException? {
+    private suspend fun pendingNeedingUpdate(
+        cloud: CloudStorage,
+        listed: Map<String, Set<String>>,
+        listedCurrent: Set<String>,
+    ): SchemaVersionException? {
         for ((generation, names) in trailingRecordFull().pending.entries.sortedBy { it.key }) {
             val listedThere = listed[generation].orEmpty()
             for ((fileName, file) in names.entries.sortedBy { it.key }) {
@@ -905,7 +915,7 @@ internal class DeltaSync(
         for ((fileName, version) in departure.pending.entries.sortedBy { it.key }) {
             if (version <= TransportSchema.VERSION) continue
             val file = TrailingReceiveRecord.PendingFile(version, departure.copies[fileName].orEmpty())
-            val stillThere = when (val lookup = pendingFileGone(cloud, current, fileName, file)) {
+            val stillThere = fileName in listedCurrent || when (val lookup = pendingFileGone(cloud, current, fileName, file)) {
                 CopyLookup.Gone -> false
                 CopyLookup.Unknown -> true
                 is CopyLookup.Present -> {
@@ -1468,8 +1478,9 @@ internal class DeltaSync(
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
-                // generations in this sync, so every such file is asked after by its recorded revisions and name).
-                val needsUpdate = pendingNeedingUpdate(cloud, emptyMap())
+                // generations in this sync, so every such file is asked after by its recorded revisions and name; the
+                // current generation is the replacement, whose departure copies are empty).
+                val needsUpdate = pendingNeedingUpdate(cloud, emptyMap(), emptySet())
                 Result.Ok(needsUpdate?.let(SyncOutcome::CompletedNeedingUpdate) ?: SyncOutcome.Completed)
             }
             Replaced.Lost -> null
