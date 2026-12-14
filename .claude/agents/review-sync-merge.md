@@ -80,6 +80,18 @@ See CLAUDE.md constraints #1–#2.
   order of feeds, folders and tags, numbering). Per-device status — the feed list's fetch-problem indicator, search
   results — and view preferences kept in `local_settings.json` (the article list's sort direction and mode, e.g.
   `lastNewestFirst`) are outside this.
+- Does the change make a property outside the cloud-storage baseline the sole ground of a guarantee — atomic
+  compare-and-set, exclusive create, name uniqueness, strong consistency (a listing or name lookup that never lags),
+  reservations / idempotency keys, or undocumented provider behavior? Such a capability may narrow a window or save
+  requests, but the guarantee must still hold without it and when it behaves other than expected; a new dependence
+  that cannot be removed belongs in `docs/known-issues.md`. (`docs/sync-architecture.md` "Design Philosophy", "Only
+  what every cloud storage offers")
+- Does the change trade a possible loss of data for something else — cloud storage, transfers or requests, speed,
+  how soon devices converge or old files are deleted, simpler code — or keep data by leaving a sync unable ever to move
+  on (convergence may be delayed, never given up)? Flag it: when a choice cannot have everything, no data lost comes
+  first, then every device ending with the same data, then the rest. A superseding rule, a logical deletion or a
+  confirmed reset is not a loss. (`docs/sync-architecture.md` "Design Philosophy", "When guarantees and costs pull
+  apart, no data lost comes first")
 
 ## Investigation
 

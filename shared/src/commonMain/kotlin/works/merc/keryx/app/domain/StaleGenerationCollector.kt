@@ -11,31 +11,29 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SyncConflictException
-import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.FileIO
 
 /**
  * The cloud side of "Stale Generations and Archives" in `docs/sync-architecture.md`: placing a
- * generation's retirement marker, finishing a reset's marker left unplaced, refusing to point at a
- * retired generation again, and deleting what [StaleCloudFiles] selects. [DeltaSync] calls in only
+ * generation's retirement marker, finishing a reset's marker left unplaced, and deleting what [StaleCloudFiles]
+ * selects. [DeltaSync] calls in only
  * under [SyncRepository]'s mutex, so nothing here runs concurrently with itself.
  *
  * A generation is marked only once it is known never to be pointed at again: the generation a reset
- * replaced (the pointer now names another), or a generation this device created that no pointer is known to have
+ * replaced (the pointer now names another), a generation this device created that no pointer is known to have
  * named and it is leaving — a first device's that lost the race to point at it, or whose pointer was never created or
  * written before another generation took over (a pointer write whose response was lost may have named it, but another
- * device's reset has then replaced it). The marker is an empty file ([StaleCloudFiles.markerName]) —
+ * device's reset has then replaced it) —, or this device's own generation that no pointer names any more, which it
+ * leaves for a new one rather than pointing at it again. The marker is an empty file ([StaleCloudFiles.markerName]) —
  * `ks-<gen>-retired.json` for a generation no pointer is known to have named, `ks-<gen>-<new>-retired.json` for one a
  * reset replaced by `<new>`, so each reset dates its own retirement — written with `create` and never deleted, so a
- * second write of the same name is merely "already there", and a device that finds one before pointing at its
- * own generation again ([isRetired]) never does — the files go only once the newest marker is 30 days old, by
- * which time it has long been visible. A marker the check does not see — placed just before it but hidden by Google
- * Drive's or OneDrive's listing lag, or placed after it but before the pointer's creation lands (no provider can make
- * the creation conditional on another file's absence) — does not stop it. The pointer then names a
- * retired generation, which the next listing that shows the marker — this device's own in the same sync, or any
- * later sync of this build — repairs by replacing the generation as a reset does ([DeltaSync]'s self-repair).
+ * second write of the same name is merely "already there". This build never points at a generation that already
+ * has files with no pointer in place — [DeltaSync] replaces it instead — so it never makes a retired generation
+ * current again, marker or not. A pointer that names one anyway (an earlier build re-creating a removed pointer,
+ * Google Drive's duplicate pointer) is repaired by the next listing that shows the marker, replacing the generation
+ * as a reset does ([DeltaSync]'s self-repair).
  */
 internal class StaleGenerationCollector(
     private val db: KeryxDatabase,
@@ -49,9 +47,9 @@ internal class StaleGenerationCollector(
     /**
      * Places [generation]'s retirement marker — the reset's form naming [replacedBy] when given, else the fixed
      * one. `Ok` once it is there — written now, or already there: a conflict on `create` counts only once
-     * `metadata` finds the marker, since a conflict does not prove it (Nextcloud also reports a locked folder or
-     * file — a 423 from its MKCOL, temporary PUT or MOVE — as one). A conflict with no marker found, a failed
-     * `metadata`, and any other failure are returned for the caller to log, so the caller's record stays and a later
+     * `metadata` finds the marker, since a conflict alone is not taken as proof (a storage may answer one having
+     * written nothing; see "Only what every cloud storage offers" in `docs/sync-architecture.md`). A conflict with
+     * no marker found, a failed `metadata`, and any other failure are returned for the caller to log, so the caller's record stays and a later
      * sync tries again. Writing the empty local file the upload reads can throw an [IOException]; failing to remove
      * it afterwards is only logged, so it never replaces the outcome.
      */
@@ -107,23 +105,6 @@ internal class StaleGenerationCollector(
                 false
             }
         }
-    }
-
-    /**
-     * Whether [generation] carries a retirement marker of either form — checked before this device points at
-     * its own generation again with no pointer in the cloud, so a generation whose marker the listing shows is not
-     * made current. One whose marker the listing does not show yet (its lag) or that is retired between the check and
-     * the pointer's creation can be, and is then repaired — see the class comment.
-     * A reset's marker names its replacement, which this device cannot know, so the markers are found by
-     * listing the generation's prefix rather than by one `metadata` call; every provider lists the whole
-     * folder anyway, and this runs only when the pointer is gone.
-     */
-    suspend fun isRetired(cloud: CloudStorage, generation: String): Result<Boolean> {
-        val listed = cloud.list(TransportFileName.prefixOf(generation)).valueOrElse {
-            Log.error(TAG, "Sync: checking whether generation $generation is retired failed: ${it.exception.message}")
-            return it
-        }
-        return Result.Ok(StaleCloudFiles.isRetiredIn(listed, generation))
     }
 
     // ---- A reset's retirement ----
@@ -227,14 +208,16 @@ internal class StaleGenerationCollector(
     /**
      * Marks [generation], which this device created and then lost the pointer write for (a first device's
      * creation, or a reset's replacement), or is leaving with no pointer known to have named it (`ks_pointer_rev`
-     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it).
-     * Recorded in
+     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it),
+     * or is leaving because no pointer names it any more (with no pointer in the cloud, this device's own generation
+     * is never pointed at again, whether or not a pointer once named it — [DeltaSync]'s step 1), or because a pointer
+     * created where none was in place (`"created":true`, [SyncPointer]), or one whose `"replaced"` names another
+     * generation or none, names another generation, so no reset retired this one (the same step). Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
      * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always
      * the one this device has just been in, so it is never forgotten here: a failed marker is retried by the next
-     * sync's [recoverRetireLost], and until then [isRecordedLost] keeps this device from pointing at the generation
-     * again — even with the marker placed, since a listing that lags can still hide a marker just placed from
-     * [isRetired].
+     * sync's [recoverRetireLost], and until then [isRecordedLost] tells a listing that has yet to show the marker
+     * that a pointer naming the generation (Google Drive's duplicate pointer, say) must be repaired.
      */
     suspend fun markLostGeneration(cloud: CloudStorage, generation: String) {
         writeRetireLost(retireLost() + generation)
@@ -297,9 +280,9 @@ internal class StaleGenerationCollector(
      * after it and comes back to a failed one only once it has gone round the rest.
      *
      * The re-read does not cover a pointer rewritten during the deletions: no provider offers a delete conditional
-     * on another file's revision. This build never points again at a generation whose marker is 30 days old (it
-     * re-creates a pointer only where none exists, and [isRetired] long sees so old a marker), so only an earlier
-     * build or a hand-made change can name one meanwhile — left to [DeltaSync]'s self-repair and `docs/known-issues.md`.
+     * on another file's revision. This build never points again at a generation that has files (with no pointer in
+     * place it replaces its own rather than pointing at it), so only an earlier build or a hand-made change can name
+     * one meanwhile — left to [DeltaSync]'s self-repair and `docs/known-issues.md`.
      */
     suspend fun collect(cloud: CloudStorage, doomed: List<String>, pointerRev: String?) {
         if (doomed.isEmpty() || !compactionAllowed()) return

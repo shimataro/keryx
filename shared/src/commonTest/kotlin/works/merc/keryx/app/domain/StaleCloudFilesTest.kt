@@ -382,4 +382,30 @@ class StaleCloudFilesTest {
             "the name tried was deleted",
         )
     }
+
+    // ---- generationMayGo and keep ----
+
+    @Test
+    fun aGenerationMayGoOnlyOnceItsMarkerAndThePointerAreOldEnough() {
+        val listed = entries(transport(old, TransportFileKind.BASE, 100)) + marker(old)
+        assertTrue(StaleCloudFiles.generationMayGo(listed + pointer(), old, current, pointerRev))
+        assertFalse(StaleCloudFiles.generationMayGo(entries(transport(old, TransportFileKind.BASE, 100)) + marker(old, age = grace - 1) + pointer(), old, current, pointerRev), "a young marker")
+        assertFalse(StaleCloudFiles.generationMayGo(listed + pointer(age = grace - 1), old, current, pointerRev), "a young pointer")
+        assertFalse(StaleCloudFiles.generationMayGo(entries(transport(old, TransportFileKind.BASE, 100)) + pointer(), old, current, pointerRev), "no marker listed (yet)")
+        assertFalse(StaleCloudFiles.generationMayGo(listed + pointer() + pointer(rev = "p2"), old, current, pointerRev), "two pointers")
+        assertFalse(StaleCloudFiles.generationMayGo(listed + marker(current) + pointer(), current, current, pointerRev), "the current generation")
+    }
+
+    @Test
+    fun aKeptGenerationKeepsItsTransportFilesWhileOthersAndArchivesGo() {
+        val oldBase = transport(old, TransportFileKind.BASE, 100)
+        val olderBase = transport(older, TransportFileKind.BASE, 100)
+        val backup = bak(1_786_444_200_000L)
+        val listed = entries(oldBase, olderBase, backup) + marker(old) + marker(older) + pointer()
+
+        val result = StaleCloudFiles.deletable(listed, current, pointerRev, keep = setOf(old))
+
+        assertEquals(listOf(backup, olderBase).sorted(), result)
+        assertTrue(StaleCloudFiles.generationMayGo(listed, old, current, pointerRev), "keep does not change whether it may go")
+    }
 }

@@ -239,14 +239,45 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 
 `key`(PK), `value`. Known keys: `last_synced_at` (Unix millis), `ks_device_id` (this device's sync identity in the
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
-being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_received_at`
+being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_pointer_pending` (`<reservation>|<1 or 0>|<replaced>`: the reservation a
+create-only pointer write was made under, whether that pointer carried `"created":true`, and what it carried as
+`"replaced"` — `-` for no such field, `null`, or a generation id —, kept until the write's
+outcome is known, so a creation whose response was lost is still found, or else settled by sending the same pointer
+again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
-`ks_retire_pending` (`<old>|<new>`: the generation a reset replaced, to be marked retired once the reset's pointer
-write is known to have won), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
+`ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
+write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
+pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
+`ks_retire_lost`), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
-or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — kept until the retirement marker is placed,
+or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
+generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true`, or a `"replaced"` naming
+another generation or none, named another generation, or because a reset replaced a pointer naming another generation or found
+none while no pointer was known to have named it (such a generation may have been named by a pointer, and this device need not have created it — see
+"Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
-last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
+last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left
+after receiving from it, with the names of its files already merged, covered, found gone, or found unusable there (a file shown unusable on its own),
+and the names of its files of a newer transport schema awaiting an update, each with the transport schema version it was
+met as and the revisions of every copy of it this device has learned of (one name can have several copies on Google Drive), so every sync asks the user to update the app while one newer than the build is still there,
+and, for every other file of it a listing showed this device and it has not seen, the revisions of every copy of it learned of — kept until that generation's files may be
+deleted, every file listed there has been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded
+revision absent, and not found by name — one listed before is then recorded as seen; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); see "Receiving afterwards" under
+"Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_departure_copies` (JSON
+`{"generation": …, "copies": {<file name>: [<rev>, …]}, "pendingVersions": {<file name>: <version>}}`, `copies` and `pendingVersions` each left out when
+empty (`copies` is empty when every file recorded awaits an update without a revision): this device's own generation it is leaving, and per file name of it the revisions
+of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it
+reached through a download's fallback by name, or a failed download's lookup by name found, on Google Drive — recorded as each is found, a
+fallback's before its contents are requested — so a failed or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
+by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation
+moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions
+that record holds for its unseen files, and in `pendingVersions` the transport schema version of each file awaiting an update (one recorded
+without a revision included), so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an
+update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — back in a
+generation it left, say — its ordinary receive records the copies of every file it holds (known copies and files awaiting an update alike)
+the same way — every listing entry before any download, and the copies its downloads, and compaction's, reach by name or a failed
+download's lookup by name finds — so the receive that leaves the generation again asks after them too; one naming another generation is ignored; see "The
+receive" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
 

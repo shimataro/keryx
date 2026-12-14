@@ -2,6 +2,7 @@ package works.merc.keryx.app.core
 
 import works.merc.keryx.app.tempFileWith
 import kotlin.test.Test
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -81,5 +82,30 @@ class SqliteFileTest {
         // A payload far bigger than any buffer the check uses: it must decide from the first 16
         // bytes rather than loading the file, which is the whole point of the path-based form.
         assertTrue(looksLikeSqliteFile(fileWith(validHeader + ByteArray(4 * 1024 * 1024))))
+    }
+    // --- hasSqliteHeader: the same check, but a file that cannot be read is a local failure, thrown
+    // rather than taken for a file whose content is not SQLite ---
+
+    @Test
+    fun hasSqliteHeaderThrowsForAMissingFile() {
+        assertFails { hasSqliteHeader("/definitely/not/a/real/path/keryx.db") }
+    }
+
+    @Test
+    fun hasSqliteHeaderRejectsAShortFile() {
+        assertFalse(hasSqliteHeader(fileWith(validHeader.copyOf(15))))
+        assertFalse(hasSqliteHeader(fileWith(byteArrayOf())))
+    }
+
+    @Test
+    fun hasSqliteHeaderRejectsAWrongHeader() {
+        val wrong = validHeader.copyOf()
+        wrong[0] = 0x00
+        assertFalse(hasSqliteHeader(fileWith(wrong)))
+    }
+
+    @Test
+    fun hasSqliteHeaderAcceptsAValidHeader() {
+        assertTrue(hasSqliteHeader(fileWith(validHeader + byteArrayOf(1, 2, 3))))
     }
 }

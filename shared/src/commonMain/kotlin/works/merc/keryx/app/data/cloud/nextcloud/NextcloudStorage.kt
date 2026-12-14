@@ -84,12 +84,12 @@ private val WRITE_REV_HEADERS = listOf("OC-ETag", HttpHeaders.ETag)
  * never confirmed.
  *
  * The revision is the file's ETag, compared byte for byte (quotes included) by the server:
- * [upload] sends it back as `If-Match`, and a mismatch (412) or a concurrent write holding the file's
- * lock (423) is a [SyncConflictException]. [create] cannot rely on `If-None-Match: *`, which
- * Nextcloud does not apply atomically, so it uploads to a temporary name and moves it into place with
- * `Overwrite: F` — an existing file then fails the move with 412 instead of being overwritten. A 423
- * at any step of [create] (another write holding a lock on `/Keryx` or the path) is likewise a
- * [SyncConflictException], left to the sync's retry.
+ * [upload] sends it back as `If-Match`, and a mismatch (412) is a [SyncConflictException]. [create] cannot
+ * rely on `If-None-Match: *`, which Nextcloud does not apply atomically, so it uploads to a temporary name and
+ * moves it into place with `Overwrite: F` — an existing file then fails the move with 412 instead of being
+ * overwritten. A 423 (Locked — another write holding a lock on `/Keryx` or the path) from any write is a plain
+ * storage error, never a conflict: nothing was written, so neither "another device wrote first" nor "the file
+ * is already there" holds, and the next sync tries again.
  */
 class NextcloudStorage(
     private val client: HttpClient,
@@ -133,8 +133,8 @@ class NextcloudStorage(
                 if (expectedRev != null) header(HttpHeaders.IfMatch, expectedRev)
                 setBody(FileUploadContent(sourcePath))
             }
-            // 412: the ETag no longer matches (another device wrote first). 423: another device's
-            // write holds the file's lock right now.
+            // 412: the ETag no longer matches (another device wrote first). A 423 (another write holds
+            // the file's lock right now) wrote nothing and is a storage error.
             response.headerRevOrConflictOr(PROVIDER_NAME, WRITE_REV_HEADERS, conflictStatuses = CONFLICT_STATUSES)
         }
 
@@ -142,16 +142,17 @@ class NextcloudStorage(
      * Creates [path] without ever overwriting it: makes sure `/Keryx` exists, uploads to a temporary
      * name in it, then moves that onto [path] with `Overwrite: F`. The temporary file is deleted again
      * (best effort) whenever the move does not happen; one whose delete also fails stays in `/Keryx`
-     * (its `.upload-` name matches no sync file's, so [list] callers ignore it). A 423 from any step is a
-     * [SyncConflictException] (see [createStepError]).
+     * (its `.upload-` name matches no sync file's, so [list] callers ignore it). Only a 412 from the move (the
+     * destination exists) is a [SyncConflictException]; a 423 from any step (a lock held on `/Keryx` or the path)
+     * is a storage error, since nothing was created.
      */
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> = withCredentials { credentials ->
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = withCredentials { credentials ->
         val folder = client.request(folderUrl(credentials)) {
             method = MKCOL
             authorize(credentials)
         }
         // 405: the folder already exists.
-        if (!folder.status.isSuccess() && folder.status.value != 405) return@withCredentials createStepError(folder)
+        if (!folder.status.isSuccess() && folder.status.value != 405) return@withCredentials mapError(folder)
 
         val tempUrl = "${folderUrl(credentials)}/${newTempName().encodeURLParameter()}"
         // One cleanup guard over both the PUT and the MOVE: a failure or cancellation anywhere
@@ -164,7 +165,7 @@ class NextcloudStorage(
             }
             if (!put.status.isSuccess()) {
                 deleteQuietly(credentials, tempUrl)
-                return@withCredentials createStepError(put)
+                return@withCredentials mapError(put)
             }
             val moved = client.request(tempUrl) {
                 method = MOVE
@@ -173,8 +174,8 @@ class NextcloudStorage(
                 header("Overwrite", "F")
             }
             if (!moved.status.isSuccess()) deleteQuietly(credentials, tempUrl)
-            // 412: the destination already exists — another device created it first. 423: another
-            // device's write holds the destination's lock right now.
+            // 412: the destination already exists — another device created it first. A 423 (another
+            // write holds the destination's lock right now) created nothing and is a storage error.
             moved.headerRevOrConflictOr(PROVIDER_NAME, WRITE_REV_HEADERS, conflictStatuses = CONFLICT_STATUSES)
         } catch (e: Throwable) {
             withContext(NonCancellable) {
@@ -276,14 +277,6 @@ class NextcloudStorage(
 
     private suspend fun mapError(response: HttpResponse): Result.Err = response.cloudError(PROVIDER_NAME)
 
-    /**
-     * A failed [create] step before the move (the `MKCOL` or the temporary `PUT`): 423 means another
-     * write holds a lock on `/Keryx` or the path right now, a conflict for the sync to retry, as in
-     * [upload]; anything else is a storage error.
-     */
-    private suspend fun createStepError(response: HttpResponse): Result.Err =
-        if (response.status.value == 423) Result.Err(SyncConflictException()) else mapError(response)
-
     private fun HttpRequestBuilder.authorize(credentials: AppPasswordCredentials) {
         basicAuth(credentials.loginName, credentials.appPassword)
         header(HttpHeaders.UserAgent, APP_NAME)
@@ -307,7 +300,8 @@ class NextcloudStorage(
         folderUrl(credentials) + path.split('/').filter { it.isNotEmpty() }.joinToString("") { "/" + it.encodeURLParameter() }
 
     private companion object {
-        val CONFLICT_STATUSES = setOf(412, 423)
+        /** A lost write guard: a stale `If-Match`, or an occupied `MOVE` destination with `Overwrite: F`. */
+        val CONFLICT_STATUSES = setOf(412)
     }
 }
 

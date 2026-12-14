@@ -13,6 +13,7 @@ import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -29,6 +30,9 @@ private const val PROVIDER_NAME = "Dropbox"
 
 /** The error tag Dropbox answers a write with when the account has no space left. */
 private const val INSUFFICIENT_SPACE = "insufficient_space"
+
+/** Dropbox's `WriteError.conflict` tag: the one upload error that is a lost write guard. */
+private const val CONFLICT = "conflict"
 
 /**
  * [CloudStorage] backed by the Dropbox v2 REST API. [accessTokenProvider]
@@ -85,8 +89,21 @@ class DropboxStorage(
      *
      * @param path The Dropbox path for the file.
      * @param sourcePath The path to the file to upload.
+     * A revision-checked write (non-null [expectedRev]) is sent with `strict_conflict: true`. Without it,
+     * Dropbox's `update` write mode writes the file when the path no longer refers to anything ("If the
+     * target path doesn't refer to anything, the file is always written; no conflict." — `WriteMode` in
+     * Dropbox's `files.stone`), so a file removed between the caller's read and this write would be
+     * created again, against [CloudStorage.upload]'s contract. `CommitInfo.strict_conflict` makes such a
+     * write a conflict even if the existing file has been deleted.
+     *
+     * It also makes a write of contents identical to the existing file's a conflict. That never applies
+     * here: every revision-checked caller writes contents that differ from what is there —
+     * `DeltaSync.writePointer` writes a freshly minted generation, and `LegacyCloudFile` writes the stub
+     * only over a file that is not already the stub.
+     *
      * @param expectedRev The revision that must currently exist for the update to succeed, or `null` to overwrite.
-     * @return A successful result, a conflict result when the expected revision is stale, or a mapped failure.
+     * @return A successful result, a conflict result when the expected revision is stale or the file is gone,
+     * or a mapped failure.
      */
     override suspend fun upload(
         path: String,
@@ -98,9 +115,9 @@ class DropboxStorage(
         } else {
             buildJsonObject { put(".tag", "overwrite") }
         }
-        val response = postUpload(token, path, mode, sourcePath)
-        // A rev-guarded update that loses the race returns 409 (conflict).
-        response.metaOrConflictOr(conflictStatus = 409)
+        val response = postUpload(token, path, mode, sourcePath, strictConflict = expectedRev != null)
+        // A rev-guarded update that loses the race, or finds the file gone, answers 409 path/conflict.
+        response.metaOrConflictOr()
     }
 
     /**
@@ -110,27 +127,37 @@ class DropboxStorage(
      * @param sourcePath The path to the file to upload.
      * @return A successful result when the file is created, or an error result for failures including an existing file conflict.
      */
-    override suspend fun create(path: String, sourcePath: String): Result<CloudFileMeta> = withToken { token ->
-        // WriteMode "add" is create-only: if the file already exists Dropbox returns 409
+    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = withToken { token ->
+        // WriteMode "add" is create-only: if the file already exists Dropbox answers 409 path/conflict
         // (with autorename=false it does not silently create a copy), which we surface as a
-        // conflict so the caller falls back to the merge path instead of overwriting.
+        // conflict rather than overwriting.
         val response = postUpload(token, path, buildJsonObject { put(".tag", "add") }, sourcePath)
-        response.metaOrConflictOr(conflictStatus = 409)
+        response.metaOrConflictOr()
     }
 
     /**
      * Uploads [sourcePath] to [path] through `files/upload` with the given write [mode].
      *
      * `autorename` is always false, so a create-only or rev-guarded write that loses answers 409
-     * instead of silently writing a renamed copy.
+     * `path/conflict` instead of silently writing a renamed copy.
      *
+     * @param strictConflict Whether to send `strict_conflict: true`, so an `update` write to a path
+     * that no longer refers to anything is a conflict instead of creating the file (see [upload]).
+     * Left out of the request otherwise, which is Dropbox's default (`false`).
      * @return The raw upload response.
      */
-    private suspend fun postUpload(token: String, path: String, mode: JsonObject, sourcePath: String): HttpResponse {
+    private suspend fun postUpload(
+        token: String,
+        path: String,
+        mode: JsonObject,
+        sourcePath: String,
+        strictConflict: Boolean = false,
+    ): HttpResponse {
         val arg = buildJsonObject {
             put("path", path)
             put("mode", mode)
             put("autorename", false)
+            if (strictConflict) put("strict_conflict", true)
         }.toString()
         return client.post("$contentBase/2/files/upload") {
             bearerAuth(token)
@@ -143,30 +170,41 @@ class DropboxStorage(
      * Maps a `files/upload` response to the `rev` it produced (read from the FileMetadata the
      * write answers with), a sync conflict, or a storage error.
      *
-     * Dropbox answers a full account with the same 409 as a lost write guard (`path/insufficient_space`
-     * rather than `path/conflict`). That one is [CloudStorageFullException], never a conflict: a send
-     * takes a conflict on `create` to mean the file is already there, and would drop changes that
-     * never reached the cloud.
-     *
-     * @param conflictStatus The HTTP status Dropbox uses to report a lost rev guard.
+     * Dropbox answers every `UploadError` with 409, so the status alone says nothing. Only
+     * `path/conflict` (`UploadError.path` → `WriteError.conflict`: a file is at the path, or a
+     * rev-guarded `strict_conflict` update finds another revision or none) is a lost write guard,
+     * [SyncConflictException]. `path/insufficient_space` is [CloudStorageFullException]. Every other
+     * 409 (`path/too_many_write_operations`, `path/disallowed_name`, `path/no_write_permission`,
+     * `payload_too_large`, …) wrote nothing and is a plain storage error: taken as a conflict, a send's
+     * `create` would count a file as there that never reached the cloud, and a pointer write would be
+     * taken as lost to another device's.
      */
-    private suspend fun HttpResponse.metaOrConflictOr(conflictStatus: Int): Result<CloudFileMeta> {
-        if (status.value == conflictStatus) {
+    private suspend fun HttpResponse.metaOrConflictOr(): Result<CloudFileMeta> {
+        if (status.value == 409) {
             val body = bodyAsText()
-            if (isInsufficientSpace(body)) {
-                return Result.Err(CloudStorageFullException("$PROVIDER_NAME has no space left (HTTP ${status.value})"))
+            return when (uploadErrorReason(body)) {
+                CONFLICT -> Result.Err(SyncConflictException())
+                INSUFFICIENT_SPACE -> Result.Err(CloudStorageFullException("$PROVIDER_NAME has no space left (HTTP 409)"))
+                else -> mapError(409, body)
             }
-            return Result.Err(SyncConflictException())
         }
-        return writtenMetaOrConflictOr(json, PROVIDER_NAME, "rev", conflictStatus)
+        return writtenMetaOrConflictOr(json, PROVIDER_NAME, "rev", conflictStatus = 409)
     }
 
-    /** Whether a Dropbox error [body] says the account is out of space (`insufficient_space`). */
-    private fun isInsufficientSpace(body: String): Boolean {
-        val obj = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return false
-        val reasonTag = ((obj["error"] as? JsonObject)?.get("reason") as? JsonObject)?.get(".tag")?.jsonPrimitive?.content
-        val summary = obj["error_summary"]?.jsonPrimitive?.content.orEmpty()
-        return reasonTag == INSUFFICIENT_SPACE || INSUFFICIENT_SPACE in summary
+    /**
+     * The `WriteError` tag of a Dropbox `files/upload` error [body] (`{"error":{".tag":"path","reason":{".tag":…}}}`):
+     * [CONFLICT], [INSUFFICIENT_SPACE], another tag, or `null` when the error is not a `path` one (or the body is not
+     * one). Falls back to the `error_summary` (`path/<tag>/…`) when the structured error is missing.
+     */
+    private fun uploadErrorReason(body: String): String? {
+        val obj = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
+        val error = obj["error"] as? JsonObject
+        if (error != null) {
+            if ((error[".tag"] as? JsonPrimitive)?.content != "path") return null
+            return ((error["reason"] as? JsonObject)?.get(".tag") as? JsonPrimitive)?.content
+        }
+        val summary = (obj["error_summary"] as? JsonPrimitive)?.content ?: return null
+        return summary.split('/').takeIf { it.size >= 2 && it[0] == "path" }?.get(1)
     }
 
     /**

@@ -13,13 +13,14 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_LEGACY_STUB_REV
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.cloudBackupPath
-import works.merc.keryx.app.core.looksLikeSqliteFile
+import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.DatabaseMerger
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.Gzip
+import works.merc.keryx.app.platform.GzipFormatException
 import works.merc.keryx.app.platform.TransportFiles
 import works.merc.keryx.app.platform.TransportValidation
 import works.merc.keryx.app.platform.ValidationTarget
@@ -111,14 +112,29 @@ internal class LegacyCloudFile(
                 setPhase(SyncPhase.MERGING)
                 problem = try {
                     Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
-                    if (looksLikeSqliteFile(plain)) "" else "not a SQLite file"
+                    if (hasSqliteHeader(plain)) "" else "not a SQLite file"
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: GzipFormatException) {
                     "not a valid gzip file (${e.message})"
+                } catch (e: Exception) {
+                    // A local failure (unpacking into [plain], or reading it back, failed), not the pre-delta file's: transient.
+                    Log.error(TAG, "Sync: unpacking the pre-delta file failed locally: ${e.message}")
+                    return Result.Err(CloudStorageException("Unpacking the pre-delta file failed: ${e.message}"))
                 }
                 if (problem.isEmpty()) {
-                    if (TransportFiles.isLegacyStub(plain)) {
+                    testHook()?.invoke(SyncHookPoint.BEFORE_STUB_CHECK, CLOUD_DB_GZ_PATH)
+                    val stub = try {
+                        TransportFiles.isLegacyStub(plain)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Reading the unpacked file failed locally (not its content, which would be `false`): transient,
+                        // as the unpacking is. Taken as "not the stub", the stub's user_version would read as too new.
+                        Log.error(TAG, "Sync: reading the pre-delta file failed locally: ${e.message}")
+                        return Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))
+                    }
+                    if (stub) {
                         db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                         return Result.Ok(Found.Stub)
                     }
@@ -282,7 +298,7 @@ internal class LegacyCloudFile(
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }
-                if (isStubFile(gz, plain)) {
+                if (isStubFile(gz, plain).valueOrElse { return it }) {
                     db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                     return Result.Ok(Unit)
                 }
@@ -336,16 +352,27 @@ internal class LegacyCloudFile(
     }
 
     /**
-     * Whether the downloaded [gz] holds the stub, decompressing it to [plain] (deleted again). Any
-     * failure to decompress or read it — a corrupt file — is "not the stub".
+     * Whether the downloaded [gz] holds the stub, decompressing it to [plain] (deleted again). A file
+     * that is not valid gzip ([GzipFormatException]), whose header is not SQLite's, or whose content
+     * SQLite reports corrupt ([TransportFiles.isLegacyStub]) is "not the stub" — a corrupt file, which
+     * the reset archives and replaces. Any other failure to decompress or read it is local, not the
+     * file's fault, and is a transient [CloudStorageException]: the reset fails before archiving or
+     * replacing anything, and is tried again.
      */
-    private fun isStubFile(gz: String, plain: String): Boolean = try {
-        Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
-        looksLikeSqliteFile(plain) && TransportFiles.isLegacyStub(plain)
+    private suspend fun isStubFile(gz: String, plain: String): Result<Boolean> = try {
+        try {
+            Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
+        } catch (e: GzipFormatException) {
+            return Result.Ok(false)
+        }
+        testHook()?.invoke(SyncHookPoint.AFTER_UNPACK, CLOUD_DB_GZ_PATH)
+        // A header that is not SQLite's, or content SQLite reports corrupt, is "not the stub"; failing to read [plain] throws.
+        Result.Ok(hasSqliteHeader(plain) && TransportFiles.isLegacyStub(plain))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        false
+        Log.error(TAG, "Reset: reading the downloaded pre-delta file failed locally: ${e.message}")
+        Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))
     } finally {
         deleteDb(plain)
     }

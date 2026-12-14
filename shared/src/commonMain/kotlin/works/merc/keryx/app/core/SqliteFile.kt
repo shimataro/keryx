@@ -25,16 +25,27 @@ fun looksLikeSqliteFile(bytes: ByteArray?): Boolean =
  *
  * The sync DB is streamed to disk rather than held in memory, so this is the form the sync flow
  * actually uses: it inspects the 16-byte header without loading a payload whose whole point was
- * never to be loaded. A missing or too-short file is rejected, like an unusable byte array.
+ * never to be loaded. A too-short file is rejected, like an unusable byte array.
+ *
+ * A file that cannot be read — missing, or an I/O error — **throws**: that is a local failure, not
+ * the file's content failing the check, and a caller judging a downloaded cloud file must not take
+ * it for a corrupt one. [looksLikeSqliteFile] is the form that folds it into `false`.
  */
-fun looksLikeSqliteFile(path: String): Boolean {
+fun hasSqliteHeader(path: String): Boolean {
     val header = ByteArray(SQLITE_FILE_HEADER.size)
-    val read = try {
-        SystemFileSystem.source(Path(path)).buffered().use { source ->
-            source.readAtMostTo(header, 0, header.size)
-        }
-    } catch (_: Exception) {
-        return false // absent or unreadable — not something we can merge either way
+    val read = SystemFileSystem.source(Path(path)).buffered().use { source ->
+        source.readAtMostTo(header, 0, header.size)
     }
     return read == header.size && header.contentEquals(SQLITE_FILE_HEADER)
 }
+
+/**
+ * [hasSqliteHeader], with a missing or unreadable file rejected rather than thrown — for a caller to
+ * which such a file is simply not something it can use either way.
+ */
+fun looksLikeSqliteFile(path: String): Boolean =
+    try {
+        hasSqliteHeader(path)
+    } catch (_: Exception) {
+        false // absent or unreadable — not something we can merge either way
+    }
