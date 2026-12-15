@@ -252,7 +252,7 @@ the crash's low frequency, so it was not taken.
 
 A fix upstream in Compose's lazy-list item reuse, so that a `LayoutNode` taken from the reuse pool is never
 already detached (the reports linked under "Cause"). "Re-checking after a library update" below shows when it
-has landed; the node-count mitigation, the harness's `@Ignore` and the "Gaps and node count" section can then go.
+has landed; the node-count mitigation, the harness's `@Ignore` and the "Gaps and node count" section of the `ui-guidelines` skill can then go.
 
 ### Re-checking after a library update
 
