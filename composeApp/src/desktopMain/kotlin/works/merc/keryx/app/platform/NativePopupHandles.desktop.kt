@@ -85,8 +85,9 @@ private fun invokeShownLeaf(shownItems: () -> List<NativeMenuEntry>, index: Int,
  * Windows used to share this backend — AWT does hand its items to a real Win32 `TrackPopupMenu`
  * there — but the JDK's Windows menu peer is not HiDPI-aware, so above 100% display scaling it
  * both mispositions the menu and paints its items on top of each other. See [SwingPopupHandle]
- * and `known-issues.md`. macOS is unaffected because AppKit is point-based, so the Dp-space
- * coordinates [nativeContextMenu] passes need no device-pixel conversion at all.
+ * and "Native context menus" in `docs/app-architecture.md`. macOS is unaffected because AppKit is
+ * point-based, so the Dp-space coordinates [nativeContextMenu] passes need no device-pixel
+ * conversion at all.
  *
  * Internal rather than private so tests can check what actually ended up in the menu (mirrors
  * [SwingPopupHandle]) — load-bearing since [defaultPopupHandle] only picks this backend on macOS,

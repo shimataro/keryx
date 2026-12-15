@@ -373,8 +373,7 @@ the row moves, and screen readers hear the row's state as "Refreshing".
 
 **Native menus, tray, file dialogs, and font.** The desktop app (Windows, Linux) uses Swing/AWT
 widgets for the menu bar, context menus, tray menu, and file dialogs — context menus and the Windows tray menu are
-Swing's `JPopupMenu`, not the OS's own; see [app-architecture.md](app-architecture.md) and
-[known-issues.md](known-issues.md).
+Swing's `JPopupMenu`, not the OS's own; see [app-architecture.md](app-architecture.md).
 
 ## 10. Privacy & Security
 
