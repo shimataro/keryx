@@ -1784,17 +1784,11 @@ Updating that device.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. It needs a delta that reaches a generation no pointer names, or first shows in its listing, only
-once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
-never syncs again afterwards; or a file of a newer transport schema that reaches such a generation in time, while every
-device still receiving from it is an older build that cannot merge it and is updated only after a device that does not
-receive from it has deleted the generation's files; or a file of such a generation that a device's listing showed and
-that device has not merged — awaiting an update, or any other — whose every copy that device recorded is deleted on
-Google Drive, while no listing or lookup by name of that device shows the copy that remains until the generation's files
-may go; or a file of the generation a device is in that its departure copies (`ks_departure_copies`) do not hold — a file
-of a generation it never left, or one new to a generation it rejoined — whose remaining copy only an ordinary receive
-listed or reached by name, left unmerged (its download failed), while the receive before leaving that generation sees
-only a copy deleted since, or none, and its lookup by name lags.
+**Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
+unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): it reaches the
+generation, or first shows in its listing, only then, from a device that never syncs again; it is of a newer transport
+schema than every device still receiving from the generation can merge, and those devices are updated only after the
+deletion; or a listing or lookup by name that lags (Google Drive) leaves the device unaware of a copy of it that remains.
 
 ### Symptom
 
@@ -1818,7 +1812,7 @@ The record can also end while a file of the generation that a listing showed the
 such a file awaiting an update, or any other — is still there. Whether it is still there rests on the copies of it the
 device has learned of — every listing entry of its name in a sync that receives from the generation as one being or
 having been left (a receive before leaving, the trailing receive, and the ordinary receive of the generation the departure
-copies name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
+copies (`ks_departure_copies`) name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
 and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
 create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
 or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as
