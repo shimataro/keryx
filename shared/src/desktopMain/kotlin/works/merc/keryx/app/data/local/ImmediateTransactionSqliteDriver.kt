@@ -39,8 +39,20 @@ class ImmediateTransactionSqliteDriver(url: String, properties: Properties = Pro
             inner.transaction = value
         }
 
+    /**
+     * Begins with `BEGIN IMMEDIATE`. [JdbcDriver.newTransaction] registers the new transaction on this
+     * thread before calling this, and nothing unregisters it when this throws (a busy database past
+     * `busy_timeout`), so the failure clears it here: left behind, every later transaction on the
+     * thread would run inside it without a `BEGIN`. It is only called for an outermost transaction,
+     * so `null` is the state to restore; clearing it also closes a file database's connection.
+     */
     override fun Connection.beginTransaction() {
-        prepareStatement("BEGIN IMMEDIATE TRANSACTION").use { it.execute() }
+        try {
+            prepareStatement("BEGIN IMMEDIATE TRANSACTION").use { it.execute() }
+        } catch (e: Throwable) {
+            runCatching { transaction = null }.exceptionOrNull()?.let(e::addSuppressed)
+            throw e
+        }
     }
 
     override fun Connection.endTransaction() = with(inner) { this@endTransaction.endTransaction() }

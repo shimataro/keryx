@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ImmediateTransactionSqliteDriverTest {
@@ -138,6 +139,55 @@ class ImmediateTransactionSqliteDriverTest {
             assertEquals(false, innerProbe)
             assertTrue(otherCanTakeWriteLock(file))
             assertEquals(2L, driver.count())
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A transaction whose `BEGIN IMMEDIATE` fails (the lock held past `busy_timeout`) must not stay
+     * registered on its thread: the next transaction there has to begin a real one of its own, rather
+     * than run inside the failed one in autocommit, with no rollback and no afterCommit.
+     */
+    @Test
+    fun aTransactionThatCannotBeginLeavesTheThreadFreeForTheNext() {
+        val file = tempDb()
+        val driver = ImmediateTransactionSqliteDriver(
+            url(file),
+            sqliteConnectionProperties().apply { setProperty("busy_timeout", "0") },
+        )
+        try {
+            driver.exec("CREATE TABLE t (x INTEGER)")
+            val t = transacter(driver)
+            DriverManager.getConnection(url(file)).use { holder ->
+                holder.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+                try {
+                    val e = assertFailsWith<SQLException> { t.transaction { driver.count() } }
+                    assertEquals(SQLITE_BUSY, e.errorCode and 0xFF)
+                    assertNull(driver.transaction, "the failed transaction was left on the thread")
+                } finally {
+                    holder.createStatement().use { it.execute("ROLLBACK") }
+                }
+            }
+
+            assertFailsWith<IllegalStateException> {
+                t.transaction {
+                    driver.exec("INSERT INTO t VALUES (1)")
+                    error("boom")
+                }
+            }
+            assertEquals(0L, driver.count(), "the next transaction did not roll back")
+
+            var probe: Boolean? = null
+            var committed = false
+            t.transaction {
+                afterCommit { committed = true }
+                driver.count()
+                probe = otherCanTakeWriteLock(file)
+            }
+            assertEquals(false, probe, "the next transaction did not take the write lock")
+            assertTrue(committed, "afterCommit did not run")
+            assertTrue(otherCanTakeWriteLock(file))
         } finally {
             driver.close()
         }
