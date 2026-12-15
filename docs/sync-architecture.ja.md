@@ -2025,6 +2025,13 @@ Keychain のアカウント名とフォールバックファイル名は `CloudS
 `Static`（Nextcloud）は、期限のない認証情報（アプリパスワード）を保存したまま渡し、切断時にプロバイダー自身の失効処理を呼ぶ
 ——Nextcloud ではサーバー上のアプリパスワードを削除する。「Nextcloud（Login Flow v2）」参照。
 
+リフレッシュ失敗も同様に分類する。一過性のトークンエンドポイント失敗（接続の途切れ、タイムアウト、408 / 429 / 5xx、
+利用可能なトークンにデコードできない応答）は `CloudStorageException` となり、次の同期がやり直す。保存済み資格情報そのものが
+拒否された失敗（`invalid_grant`、`invalid_client`、401 / 403）は `CloudAuthException` となり、ユーザーは再接続が必要になる。
+トークンストアの読み出しが完了できない場合も一過性として扱う：`CloudSession` はプロバイダーを接続済みのままにし、同期を
+実行させ、読み出し失敗を `CloudStorageException` として報告する。これにより、一時的なストアの読み出し失敗でユーザーに
+再接続を促すことがない。
+
 `KEYCHAIN_SERVICE`（`works.merc.keryx`、`data/cloud/KeychainCoordinates.kt`）はデスクトップの全 OS で共通。
 
 - Windows/Linux: OS セキュアストレージ（java-keyring — Credential Manager / Secret Service,
