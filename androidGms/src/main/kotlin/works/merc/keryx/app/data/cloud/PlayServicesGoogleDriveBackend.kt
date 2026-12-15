@@ -5,7 +5,6 @@ import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import io.ktor.client.HttpClient
 import works.merc.keryx.app.core.AndroidGoogleDriveBackend
-import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.domain.CloudSession
 
 /**
@@ -41,7 +40,7 @@ object PlayServicesGoogleDriveBackend : AndroidGoogleDriveBackend {
             tokenStorage = tokenStorage,
             connectFlow = PlayServicesConnectFlow(authorization),
             lifecycle = CloudSession.CredentialLifecycle.PlatformOwned(
-                accessTokenProvider = { authorization.accessToken(allowUserInteraction = false).valueOrNull },
+                accessTokenProvider = { authorization.accessToken(allowUserInteraction = false) },
                 authManager = PlayServicesGoogleDriveAuthManager(client, authorization),
             ),
             createStorage = { credentials -> GoogleDriveStorage(client, oauthAccessToken(credentials)) },
