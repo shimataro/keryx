@@ -33,7 +33,7 @@ class HomePaneLayoutTest {
         // Desktop's window can never narrow below WINDOW_MIN_WIDTH (see main.kt's
         // window.minimumSize), and TRIPLE_PANE_MIN_WIDTH's KDoc requires WINDOW_MIN_WIDTH to stay
         // `>=` it so the article reader's WebView (which must stay composed for the whole pane
-        // lifetime — see ArticleDetailPane's KDoc / known-issues.md) is never unmounted by
+        // lifetime — see ArticleDetailPane's KDoc) is never unmounted by
         // Single/Dual on desktop. This pins that relationship directly, standing in for a full
         // HomeScreen() render (which needs HomeViewModel's whole dependency graph to compose at
         // all — see FeedListPaneTest.kt for how much Koin scaffolding even one pane needs).

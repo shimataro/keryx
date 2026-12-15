@@ -43,7 +43,7 @@ private val PANE_TEST_SIZE = DpSize(400.dp, 500.dp)
 /**
  * `ArticleDetailPaneContent` composes its native reader unconditionally, regardless of whether an
  * article is selected — deliberately, since mounting/unmounting that heavyweight AWT surface is
- * what causes the whole-window flicker documented in `docs/known-issues.md`. These tests exercise
+ * what causes the whole-window flicker described in `ArticleDetailPane`'s KDoc. These tests exercise
  * the Compose-only shell around it with a stub [reader] slot, since the real reader is a genuine
  * native OS browser view a Compose UI test's offscreen renderer cannot host.
  */
