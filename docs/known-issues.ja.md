@@ -243,7 +243,8 @@ compose-multiplatform#3977 は 2024 年 4 月に close されたが、このア�
 
 上流の Compose のレイジーリスト項目再利用の修正——reuse pool から取り出した `LayoutNode` が既に detach
 されていることがないようにするもの（「原因」に挙げた報告）。修正が入ったかどうかは下記「ライブラリ更新後の
-再検証」で分かり、入っていればノード数の緩和策、ハーネスの `@Ignore`、`ui-guidelines` スキルの「Gaps and node count」節を取り除ける。
+再検証」で分かり、入っていればノード数の緩和策、ハーネスの `@Ignore`、`ui-guidelines` スキルの「Gaps and node count」節を
+取り除き、Android の行スワイプを `SwipeToDismissBox` に移す（上記「緩和策: 行あたりのノード数を減らす」参照）。
 
 ### ライブラリ更新後の再検証
 
