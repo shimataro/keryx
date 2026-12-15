@@ -1,8 +1,10 @@
 package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.platform.AppDirs
 import java.io.File
 import java.io.IOException
@@ -85,17 +87,27 @@ class FileTokenStorage(
         }
     }
 
-    override fun load(): CloudCredentials? =
-        file.takeIf { it.exists() }
-            ?.let {
-                runCatching { json.decodeFromString(CloudCredentialsSerializer, it.readText()) }
-                    // Logs only the exception's type, never the exception itself: kotlinx.serialization's
-                    // JsonDecodingException embeds the offending input (i.e. the token payload) in its
-                    // own message, which Log.warn(tag, message, throwable) would otherwise write
-                    // straight into the log file — same fix as SecretStoreTokenStorage.load().
-                    .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be decoded (${e::class.simpleName})") }
-                    .getOrNull()
-            }
+    override fun load(): Result<CloudCredentials?> {
+        if (!file.exists()) return Result.Ok(null)
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            // The file is there but cannot be read (an I/O fault, a permission problem): the
+            // credentials may still be inside, so this is "try again later", not "not connected".
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
+            return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
+        }
+        // A file whose JSON no longer decodes can never be used; it is the permanent "not connected"
+        // state. Logs only the exception's type, never the exception itself: kotlinx.serialization's
+        // JsonDecodingException embeds the offending input (i.e. the token payload) in its own
+        // message, which Log.warn(tag, message, throwable) would otherwise write straight into the
+        // log file — same fix as SecretStoreTokenStorage.load().
+        return Result.Ok(
+            runCatching { json.decodeFromString(CloudCredentialsSerializer, text) }
+                .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be decoded (${e::class.simpleName})") }
+                .getOrNull(),
+        )
+    }
 
     /**
      * Reports the postcondition that actually matters — whether the file is still on disk — rather

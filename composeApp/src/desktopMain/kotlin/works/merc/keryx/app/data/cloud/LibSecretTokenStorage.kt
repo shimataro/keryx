@@ -6,8 +6,10 @@ import com.sun.jna.Pointer
 import com.sun.jna.Structure
 import com.sun.jna.ptr.PointerByReference
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 
 /** `secret-1` soname; no `.so` dev symlink is guaranteed to exist, so this must be the exact soname. */
 private const val LIBSECRET_SONAME = "libsecret-1.so.0"
@@ -215,11 +217,20 @@ class LibSecretTokenStorage internal constructor(
             .getOrDefault(false)
     } ?: false
 
-    override fun loadSecret(): String? = libSecret?.let {
-        runCatching { it.lookup(account) }
-            .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret load failed; falling back to file storage", e) }
-            .getOrNull()
-    }
+    override fun loadSecret(): Result<String?> = libSecret?.let {
+        runCatching { it.lookup(account) }.fold(
+            onSuccess = { payload ->
+                // The lookup API reports "no such item" and a libsecret GError the same way (null),
+                // so this backend cannot tell a missing entry from a failure; report "nothing
+                // stored" as before. The plaintext fallback is still consulted.
+                Result.Ok(payload)
+            },
+            onFailure = { e ->
+                Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret load failed; falling back to file storage", e)
+                Result.Err(CloudStorageException("libsecret load failed (${e::class.simpleName})"))
+            },
+        )
+    } ?: Result.Ok(null)
 
     // Same conservative composition as KeyringTokenStorage.clearSecret: only a confirmed clear is
     // reported as true, so a secret possibly still readable in the portal's encrypted store is

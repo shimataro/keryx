@@ -24,7 +24,7 @@ internal class GoogleDriveRevisionCheckedWriteSyncTest : StaleCloudFilesSyncTest
     private val pointerName = SYNC_POINTER_PATH.removePrefix("/")
 
     private fun TestScope.driveDevice(label: String, drive: DriveEmulator): SyncDevice =
-        SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" }), clock, backgroundScope, ids)
+        SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }), clock, backgroundScope, ids)
             .also { devices += it }
 
     private fun generationOf(drive: DriveEmulator): String =

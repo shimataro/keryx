@@ -30,6 +30,7 @@ import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.map
 import works.merc.keryx.app.core.isKeryxSyncFileName
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.data.cloud.AppPasswordCredentials
@@ -77,11 +78,11 @@ private val WRITE_REV_HEADERS = listOf("OC-ETag", HttpHeaders.ETag)
  * `/Keryx/` under the user's own files (`{server}/remote.php/dav/files/{userId}/Keryx`). WebDAV has
  * no hidden app folder like the other providers' (see `docs/sync-architecture.md`'s "Nextcloud").
  *
- * [credentialsProvider] supplies the stored [AppPasswordCredentials]; anything else (or nothing) is
- * treated as not connected, as is a server URL that is not HTTPS — the app password travels on every
- * request as HTTP Basic authentication. Redirects are never followed (the shared client has
- * `followRedirects = false`), so a 3xx is a storage error rather than a hop to an address the user
- * never confirmed.
+ * [credentialsProvider] supplies the stored credentials: `Ok(null)` (or a non-[AppPasswordCredentials]
+ * value) is treated as not connected, and an `Err` is returned as that failure. A server URL that is
+ * not HTTPS is refused — the app password travels on every request as HTTP Basic authentication.
+ * Redirects are never followed (the shared client has `followRedirects = false`), so a 3xx is a
+ * storage error rather than a hop to an address the user never confirmed.
  *
  * The revision is the file's ETag, compared byte for byte (quotes included) by the server:
  * [upload] sends it back as `If-Match`, and a mismatch (412) is a [SyncConflictException]. [create] cannot
@@ -93,7 +94,7 @@ private val WRITE_REV_HEADERS = listOf("OC-ETag", HttpHeaders.ETag)
  */
 class NextcloudStorage(
     private val client: HttpClient,
-    private val credentialsProvider: suspend () -> CloudCredentials?,
+    private val credentialsProvider: suspend () -> Result<CloudCredentials?>,
     private val newTempName: () -> String = { ".upload-${Uuid.random()}.tmp" },
 ) : CloudStorage {
 
@@ -266,7 +267,7 @@ class NextcloudStorage(
         block: suspend (AppPasswordCredentials) -> Result<T>,
     ): Result<T> =
         withCloudCredential(
-            credentialProvider = { credentialsProvider() as? AppPasswordCredentials },
+            credentialProvider = { credentialsProvider().map { it as? AppPasswordCredentials } },
             providerName = PROVIDER_NAME,
             retryTransient = retryTransient,
         ) {

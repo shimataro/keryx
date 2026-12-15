@@ -15,7 +15,7 @@ class GoogleDriveDeleteDuplicatesTest {
 
     private val name = "keryx-sync.json"
 
-    private fun storage(drive: DriveEmulator) = GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" })
+    private fun storage(drive: DriveEmulator) = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
 
     private fun DriveEmulator.put(id: String, fileName: String) {
         files[id] = DriveEmulator.DriveFile(id, fileName, 1, "{}".encodeToByteArray())

@@ -2,6 +2,7 @@ package works.merc.keryx.app.data.cloud
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.testContext
 import java.io.File
 import java.security.KeyPairGenerator
@@ -87,7 +88,7 @@ class KeystoreTokenStorageDeviceTest {
         // existence *after* load() would be asserting a state load() just changed out from under it.
         assertTrue(encryptedFile.exists(), "the stale encrypted file must remain in place (zeroed out) right after save(), not be deleted")
         assertEquals(0L, encryptedFile.length(), "the stale encrypted file must be invalidated, not left holding decryptable old tokens")
-        assertEquals(newTokens, storage.load(), "load() must return the fresh fallback tokens, not the stale encrypted ones")
+        assertEquals(Result.Ok(newTokens), storage.load(), "load() must return the fresh fallback tokens, not the stale encrypted ones")
     }
 
     /** A [KeystoreTokenStorage] + [FileTokenStorage] fallback pair, with both backing files exposed. */
@@ -128,7 +129,7 @@ class KeystoreTokenStorageDeviceTest {
             "save() must have produced a real encrypted file rather than falling back",
         )
         assertTrue(!fixture.fallbackFile.exists(), "a successful encrypted save() must clear() the fallback file")
-        assertEquals(tokens, fixture.storage.load())
+        assertEquals(Result.Ok(tokens), fixture.storage.load())
     }
 
     @Test
@@ -145,7 +146,7 @@ class KeystoreTokenStorageDeviceTest {
         // As above: the encrypted file must exist, or load() could be reading the fallback instead.
         assertTrue(fixture.encryptedFile.exists() && fixture.encryptedFile.length() > 0)
         assertTrue(!fixture.fallbackFile.exists())
-        assertEquals(credentials, fixture.storage.load())
+        assertEquals(Result.Ok(credentials), fixture.storage.load())
     }
 
     /**
@@ -190,7 +191,7 @@ class KeystoreTokenStorageDeviceTest {
             return TokenSaveOutcome.PLAINTEXT_FILE
         }
 
-        override fun load(): CloudCredentials? = tokens
+        override fun load(): Result<CloudCredentials?> = Result.Ok(tokens)
 
         override fun clear(): TokenClearOutcome {
             clearCalls++ // deliberately keeps `tokens`: models a delete that failed
@@ -245,7 +246,7 @@ class KeystoreTokenStorageDeviceTest {
         override fun save(credentials: CloudCredentials): TokenSaveOutcome = TokenSaveOutcome.PLAINTEXT_FILE
 
         /** Undecodable content reads back as "nothing stored" — the blind spot this guards. */
-        override fun load(): CloudCredentials? = null
+        override fun load(): Result<CloudCredentials?> = Result.Ok(null)
 
         override fun clear(): TokenClearOutcome {
             clearCalls++ // models a delete that failed on a file load() cannot see
@@ -257,7 +258,7 @@ class KeystoreTokenStorageDeviceTest {
     fun loadReturnsNullWhenNothingWasEverSaved() {
         val fixture = newStorage()
 
-        assertEquals(null, fixture.storage.load())
+        assertEquals(Result.Ok(null), fixture.storage.load())
     }
 
     @Test
@@ -276,7 +277,7 @@ class KeystoreTokenStorageDeviceTest {
         storage.clear()
 
         assertTrue(!encryptedFile.exists(), "clear() must delete the encrypted file")
-        assertEquals(null, storage.load(), "load() must return null once cleared")
+        assertEquals(Result.Ok(null), storage.load(), "load() must return null once cleared")
     }
 
     /**
@@ -299,7 +300,7 @@ class KeystoreTokenStorageDeviceTest {
             writeBytes(ByteArray(4))
         }
 
-        assertEquals(null, storage.load(), "a truncated encrypted file must not be handed to the cipher")
+        assertEquals(Result.Ok(null), storage.load(), "a truncated encrypted file must not be handed to the cipher")
         assertTrue(!encryptedFile.exists(), "the truncated file must be discarded")
     }
 }

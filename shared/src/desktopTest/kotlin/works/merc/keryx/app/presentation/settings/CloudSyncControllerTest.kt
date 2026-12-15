@@ -41,6 +41,7 @@ import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.domain.AutoSyncScope
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.data.cloud.AppPasswordCredentials
 import works.merc.keryx.app.data.cloud.CloudCredentials
@@ -296,7 +297,7 @@ class CloudSyncControllerTest {
         assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
         assertNull(controller.connectingType.value)
         assertFalse(controller.canCancelConnect.value)
-        assertEquals("AT", (tokenStorage.load() as? OAuthTokens)?.accessToken)
+        assertEquals("AT", (tokenStorage.load().valueOrNull as? OAuthTokens)?.accessToken)
     }
 
     @Test
@@ -331,7 +332,7 @@ class CloudSyncControllerTest {
         assertFalse(controller.canCancelConnect.value)
         assertNull(controller.connectedType.value)
         assertNull(controller.connectFailedType.value)
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
     }
 
     /**
@@ -548,7 +549,7 @@ class CloudSyncControllerTest {
         awaitConditionBlocking { controller.connectedType.value == null }
 
         assertNull(controller.connectedType.value)
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
     }
 
     // Note: these tests deliberately avoid `runTest`'s virtual scheduler, same reason as
@@ -574,8 +575,8 @@ class CloudSyncControllerTest {
 
         assertEquals(CloudStorageType.GOOGLE_DRIVE, controller.connectedType.value)
         assertNull(controller.connectingType.value)
-        assertNull(dropboxTokenStorage.load())
-        assertEquals("AT2", (googleDriveTokenStorage.load() as? OAuthTokens)?.accessToken)
+        assertEquals(Result.Ok(null), dropboxTokenStorage.load())
+        assertEquals("AT2", (googleDriveTokenStorage.load().valueOrNull as? OAuthTokens)?.accessToken)
     }
 
     @Test
@@ -600,8 +601,8 @@ class CloudSyncControllerTest {
         assertNull(controller.connectingType.value)
         // The Dropbox disconnect already happened (and is irreversible) before the Google Drive
         // connect attempt was made and failed — this is intentional per switchTo's design, not a bug.
-        assertNull(dropboxTokenStorage.load())
-        assertNull(googleDriveTokenStorage.load())
+        assertEquals(Result.Ok(null), dropboxTokenStorage.load())
+        assertEquals(Result.Ok(null), googleDriveTokenStorage.load())
     }
 
     @Test
@@ -1178,7 +1179,7 @@ class CloudSyncControllerTest {
 
         assertEquals("https://cloud.example.com", controller.reconnectServerUrl())
         assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
-        assertEquals(nextcloudCredentials, tokenStorage.load())
+        assertEquals(Result.Ok(nextcloudCredentials), tokenStorage.load())
     }
 
     @Test
@@ -1199,7 +1200,7 @@ class CloudSyncControllerTest {
         awaitConditionBlocking { flow.requests.isNotEmpty() && controller.connectingType.value == null }
 
         assertSame(request, flow.requests.single())
-        assertEquals("pw2", (tokenStorage.load() as? AppPasswordCredentials)?.appPassword)
+        assertEquals("pw2", (tokenStorage.load().valueOrNull as? AppPasswordCredentials)?.appPassword)
     }
 
     /** Note: avoids `runTest`'s virtual scheduler, like switchToDisconnectsOldProviderAndConnectsNewProvider. */

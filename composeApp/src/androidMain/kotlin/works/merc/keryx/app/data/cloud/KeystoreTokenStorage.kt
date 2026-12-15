@@ -3,7 +3,9 @@ package works.merc.keryx.app.data.cloud
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.platform.AndroidAppContext
 import java.io.File
 import java.nio.file.Files
@@ -97,32 +99,44 @@ class KeystoreTokenStorage(
         }
     }
 
-    override fun loadSecret(): String? {
-        val bytes = file.takeIf { it.exists() }?.let {
-            runCatching { it.readBytes() }
-                .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file could not be read", e) }
-                .getOrNull()
-        } ?: return null
+    override fun loadSecret(): Result<String?> {
+        if (!file.exists()) return Result.Ok(null)
+        val bytes = try {
+            file.readBytes()
+        } catch (e: Exception) {
+            // The encrypted file is there but cannot be read: the credentials may still be inside,
+            // so this is "try again later", not "not connected".
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file could not be read", e)
+            return Result.Err(CloudStorageException("Encrypted token file could not be read (${e::class.simpleName})"))
+        }
         if (bytes.size <= GCM_IV_LENGTH_BYTES) {
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file is truncated, discarding")
             file.delete()
-            return null
+            return Result.Ok(null)
         }
-        return runCatching {
-            val key = getExistingKey() ?: return@runCatching null
+        val key = try {
+            getExistingKey()
+        } catch (e: Exception) {
+            // The Keystore itself could not be reached (not just a missing alias): a transient
+            // failure, worth retrying on the next read rather than asking the user to reconnect.
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Keystore key could not be read", e)
+            return Result.Err(CloudStorageException("Keystore key could not be read (${e::class.simpleName})"))
+        } ?: return Result.Ok(null)
+        return try {
             val iv = bytes.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val ciphertext = bytes.copyOfRange(GCM_IV_LENGTH_BYTES, bytes.size)
             val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
             }
-            cipher.doFinal(ciphertext).decodeToString()
-        }.onFailure { e ->
+            Result.Ok(cipher.doFinal(ciphertext).decodeToString())
+        } catch (e: Exception) {
             // Key invalidated (Keystore reset, restore to a different device, OS upgrade that
             // dropped hardware-backed keys) — treat exactly like "nothing saved" rather than
             // crashing; the unreadable file is cleaned up so it doesn't linger forever.
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Token decryption failed, treating as unauthenticated", e)
             file.delete()
-        }.getOrNull()
+            Result.Ok(null)
+        }
     }
 
     override fun clearSecret(): Boolean {

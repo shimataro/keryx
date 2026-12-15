@@ -64,7 +64,7 @@ class NextcloudStorageTest {
             followRedirects = false
         }
         val verify = { assertTrue(queue.isEmpty(), "Unconsumed mock response handlers remain") }
-        return Triple(NextcloudStorage(client, credentialsProvider = { creds }, newTempName = { ".upload-1.tmp" }), history, verify)
+        return Triple(NextcloudStorage(client, credentialsProvider = { Result.Ok(creds) }, newTempName = { ".upload-1.tmp" }), history, verify)
     }
 
     private fun multistatus(prefix: String, etag: String) = """

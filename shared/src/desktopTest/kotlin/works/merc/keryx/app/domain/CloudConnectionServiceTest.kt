@@ -21,6 +21,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
@@ -135,7 +136,7 @@ class CloudConnectionServiceTest {
 
         service.completeConnect(CloudStorageType.DROPBOX, OAuthTokens("AT", "RT"))
 
-        assertEquals(OAuthTokens("AT", "RT"), tokenStorage.load())
+        assertEquals(Result.Ok(OAuthTokens("AT", "RT")), tokenStorage.load())
         assertEquals("dropbox", settings.getLocalSettings().cloudStorageType)
         assertEquals("dropbox", store.load().cloudStorageType, "provider selection must be on disk on return")
         assertEquals(CloudStorageType.DROPBOX, session.connectedType())
@@ -158,7 +159,7 @@ class CloudConnectionServiceTest {
 
         service.tearDown(CloudStorageType.DROPBOX)
 
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
         assertNull(session.connectedType())
         assertFalse(sync.lastSyncAuthFailed.value)
         assertNull(sync.lastSyncError.value)
@@ -226,7 +227,7 @@ class CloudConnectionServiceTest {
         val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val teardown = teardownScope.launch { service.tearDown(CloudStorageType.DROPBOX) }
         // The teardown deletes the tokens first, then waits for the lock the parked sync holds.
-        withContext(Dispatchers.Default) { withTimeout(5_000) { while (tokenStorage.load() != null) delay(1) } }
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (tokenStorage.load().valueOrNull != null) delay(1) } }
         teardown.cancel()
         assertFalse(teardown.isCompleted, "the teardown cannot finish while the sync holds the lock")
 
@@ -239,7 +240,7 @@ class CloudConnectionServiceTest {
         }
         teardownScope.cancel()
 
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
         assertNull(db.sync_stateQueries.get(SYNC_STATE_KS_DEVICE_ID).executeAsOneOrNull())
         assertEquals(0L, db.sync_bookkeepingQueries.captureState().executeAsOne().enabled)
         assertNull(settings.getLocalSettings().cloudStorageType)

@@ -16,7 +16,7 @@ class DriveEmulatorTest {
         val drive = DriveEmulator()
         for (id in listOf("idcopy0001", "idcopy0002")) drive.files[id] = DriveEmulator.DriveFile(id, name, 1, byteArrayOf(1))
         drive.files["idother001"] = DriveEmulator.DriveFile("idother001", "other.db.gz", 1, byteArrayOf(2))
-        return drive to GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" })
+        return drive to GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
     }
 
     /** The revisions of the copies of [name] a full listing shows. */
