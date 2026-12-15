@@ -466,10 +466,8 @@ class FeedRepository(
      */
     suspend fun moveFeed(feedId: String, folderId: String?, targetFeedId: String? = null) {
         feedPlacementMutex.withLock {
-            // The group is read *outside* the transaction on purpose: a deferred transaction that
-            // reads and then writes has to upgrade its lock, which SQLite can refuse with an
-            // immediate SQLITE_BUSY (see docs/known-issues.md). The mutex serializes the read and
-            // the write against every other placement in this process instead.
+            // The group is read outside the transaction; the mutex serializes the read and the write
+            // against every other placement in this process.
             //
             // The feed ids may be held from before a merge that moved a feed onto another id: the group
             // read resolves them in the same statement (`groupForMove`), so the order is computed over
@@ -914,11 +912,9 @@ class FeedRepository(
     private data class RedirectMerge(val canonicalId: String, val recounted: ArticleRepository.PreparedArticles)
 
     /**
-     * The first statement of a redirected refresh's transaction — always a write. SQLite's deferred
-     * BEGIN takes the write lock only at the first write, and a transaction whose first statement is a
-     * read can then fail that upgrade with a non-retryable SQLITE_BUSY when another connection
-     * committed in between, without waiting out `busy_timeout`. Opening with a write makes every read
-     * after it (the holder, the merge) run under the write lock.
+     * The first statement of a redirected refresh's transaction — always a write, so every read after
+     * it (the holder, the merge) runs under the write lock whichever way the driver began the
+     * transaction (each of this app's drivers already takes the lock at `BEGIN`, see db-schema.md).
      *
      * - Same host: records the identity edge with the feed holding [target], if any
      *   (`recordRedirectEdge`); the merge follows once the rest of the apply phase has run.

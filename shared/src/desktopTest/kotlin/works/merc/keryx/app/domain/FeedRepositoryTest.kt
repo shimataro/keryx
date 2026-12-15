@@ -63,13 +63,10 @@ private const val RSS = """<?xml version="1.0"?><rss version="2.0"><channel>
 <item><title>Post</title><link>https://ex.com/1</link><guid>g1</guid></item>
 </channel></rss>"""
 
-/**
- * A feed with no items, so a subscribe performs no article or FTS writes after releasing
- * feedPlacementMutex. Used by the concurrent-subscribe test — see its own comment.
- */
 /** How long the race test's move waits for its concurrent subscribe — see its own comment. */
 private const val MOVE_WAIT_FOR_SUBSCRIBE_MS = 500L
 
+/** A feed with no items. */
 private const val RSS_NO_ITEMS = """<?xml version="1.0"?><rss version="2.0"><channel>
 <title>Feed</title><link>https://ex.com</link>
 </channel></rss>"""
@@ -511,19 +508,11 @@ class FeedRepositoryTest {
         // production, so genuinely overlapping transactions are resolved by SQLite's own locking
         // instead of colliding on one Connection object.
         //
-        // RSS_NO_ITEMS (not RSS) matters too: subscribeFeedWrite's db.transaction {} does a read
-        // (getByUrl / nextSortOrderInGroup) before its write (upsert), so SQLite's deferred BEGIN
-        // means that transaction only takes a SHARED lock up front and has to upgrade to RESERVED at
-        // the write. If a write of the first call is still holding RESERVED when the second call
-        // tries to upgrade, SQLite treats the upgrade as a potential deadlock and fails it with
-        // SQLITE_BUSY *without* invoking the busy handler at all — busy_timeout does not apply to a
-        // failed lock upgrade, only to acquiring a lock that has no other waiter ahead of it. (The
-        // articles are now written inside the feed's own transaction, under the mutex, rather than
-        // in a separate one after it — the overlap first observed — but the search index's catch-up
-        // still writes after it.) A feed with no items means no articles are written and
-        // indexMissing() is skipped (hadArticles == false), so nothing outside the mutex writes to
-        // the DB — the only thing left to overlap the second call's read is the first call's own
-        // read-only feeds.getById, which cannot block a SHARED-lock acquisition.
+        // The feeds carry an item, so each subscribe also writes an article and catches the search
+        // index up after releasing the placement lock — writes that overlap the other call's
+        // transaction, which reads before it writes. That transaction holds the write lock from its
+        // start (ImmediateTransactionSqliteDriver), so the overlap waits on busy_timeout rather than
+        // failing a lock upgrade with SQLITE_BUSY.
         val (_, rawDriver, _) = fileDb()
         val driver = GatedSortOrderDriver(rawDriver)
         val db = works.merc.keryx.app.data.local.db.KeryxDatabase(driver)
@@ -532,7 +521,7 @@ class FeedRepositoryTest {
             val secondFetchStarted = CountDownLatch(1)
             val fetcher = fetcherWith { request ->
                 if (request.url.toString().endsWith("/second")) secondFetchStarted.countDown()
-                respond(RSS_NO_ITEMS, HttpStatusCode.OK)
+                respond(RSS, HttpStatusCode.OK)
             }
             val placementMutex = CountingMutex()
             val repo = newRepo(db, driver, fetcher, feedPlacementMutex = placementMutex)
@@ -571,6 +560,8 @@ class FeedRepositoryTest {
                 firstFeed.sort_order != secondFeed.sort_order,
                 "both feeds got the same sort_order: ${firstFeed.sort_order}",
             )
+            assertEquals(1, db.articlesQueries.watchByFeed(firstFeed.id).executeAsList().size)
+            assertEquals(1, db.articlesQueries.watchByFeed(secondFeed.id).executeAsList().size)
         } finally {
             driver.close()
         }
@@ -2722,8 +2713,8 @@ class FeedRepositoryTest {
      * without it, both would read the same next order and collide.
      *
      * The move's clock read (taken after its group read, before its write) starts the subscribe on
-     * another thread and waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it to finish. A file-backed DB
-     * and a feed with no items, as in [subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls].
+     * another thread and waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it to finish. A file-backed DB,
+     * as in [subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls].
      */
     @Test
     fun aSubscribeCannotTakeTheSortOrderAConcurrentMoveIntoTheSameGroupIsAboutToWrite(): Unit = runBlocking {
@@ -3656,10 +3647,9 @@ class FeedRepositoryTest {
     /**
      * A redirected refresh's transaction opens with a write, so it holds the write lock before it reads
      * anything. Forced interleaving: right after the transaction's first statement, another connection
-     * tries to start a write. Had that first statement been a read (a 301 answered by a 304, with no error
-     * to clear: every other write of the apply phase is skipped), the other connection would get the
-     * write lock, and the refresh's own first write would then fail with SQLITE_BUSY — which
-     * `busy_timeout` does not cover, since the reader holding its snapshot cannot wait for that writer.
+     * tries to start a write, and that first statement is checked to be the write (`recordRedirectEdge`)
+     * even for a 301 answered by a 304 with no error to clear, where every other write of the apply
+     * phase is skipped.
      */
     @Test
     fun aRedirectedRefreshAnsweredNotModifiedTakesTheWriteLockWithItsFirstStatement(): Unit = runBlocking {

@@ -589,8 +589,8 @@ internal class DeltaSync(
                 .filter { it.fileName in recordedNames }
                 .associate { it.fileName to listing.revs[it].orEmpty() },
         )
-        // Serialised: [fetchDeltas]' downloads run concurrently, and two read-then-write transactions on connections of
-        // their own can fail with SQLITE_BUSY instead of waiting.
+        // Serialised: [fetchDeltas]' downloads run concurrently, and their recordings queue here rather than on the
+        // database's write lock.
         val recording = Mutex()
         val recordDepartureCopy: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
             if (name.fileName in recordedNames) recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
@@ -753,7 +753,7 @@ internal class DeltaSync(
         val downloads = Downloads(tempDir)
         // The copies this receive's downloads resolve by name are recorded as each is found, before its contents are
         // requested, so a failed or stopped attempt keeps them. Serialised: [fetchDeltas]' downloads run concurrently,
-        // and two read-then-write transactions on connections of their own can fail with SQLITE_BUSY instead of waiting.
+        // and their recordings queue here rather than on the database's write lock.
         val recording = Mutex()
         try {
             val outcome = when (

@@ -61,9 +61,7 @@ class FolderRepository(
      *
      * Under the feed placement lock, like every other feed placement. The feed is appended after the
      * feeds the folder already holds — none for a new folder, so it takes sort order 0; a reactivated
-     * folder may hold feeds a sync left pointing at it. Every read follows the transaction's first
-     * write, so the transaction never reads before it writes (the lock upgrade
-     * `docs/known-issues.md` describes).
+     * folder may hold feeds a sync left pointing at it.
      *
      * @param name The folder name.
      * @param feedId The feed to move into the folder.
@@ -128,8 +126,7 @@ class FolderRepository(
      * re-keyed either folder still moves the folder it became, before the one it became. The order
      * and both resolutions come from one statement (`orderForReorder`), so they always describe the
      * same folder state — a re-key can never leave the dragged or target id resolved against one
-     * state and missing from the order read from another. That read stays outside the transaction,
-     * so the transaction starts with a write (the lock upgrade `docs/known-issues.md` describes); a
+     * state and missing from the order read from another. That read stays outside the transaction; a
      * re-key landing between the read and the transaction is still applied correctly, since each
      * `updateSortOrder` resolves its id again. A dragged folder that is not live (deleted, or gone)
      * is not moved, and a target that is not live places the dragged folder at the end.

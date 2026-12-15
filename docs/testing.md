@@ -146,7 +146,7 @@ New tests are placed at the same relative path as the code under test.
   synchronization the test is about. Confirm the test fails without the fix — a race test that passes
   either way covers nothing. A window too narrow to occur "in practice" still gets this test (see
   "Error handling and race conditions" in `.claude/CLAUDE.md`).
-- A test that drives concurrent DB writes with real `Thread`s needs `fileDb()`, not `inMemoryDb()` — the latter pins every caller to one shared JDBC connection with no synchronization of its own, so two real threads can corrupt SQLDelight's transaction bookkeeping. Even with `fileDb()`, keep fixtures free of writes the test doesn't care about: SQLite's deferred `BEGIN` means a transaction that reads before it writes can fail an unrelated concurrent writer's lock upgrade with a non-retryable `SQLITE_BUSY` that `busy_timeout` does not cover — see "A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY" in `known-issues.md`.
+- A test that drives concurrent DB writes with real `Thread`s needs `fileDb()`, not `inMemoryDb()` — the latter pins every caller to one shared JDBC connection with no synchronization of its own, so two real threads can corrupt SQLDelight's transaction bookkeeping.
 - **Article visibility.** Whether an article is shown is `(deleted_at IS NULL OR is_starred = 1)` (see "articles"
   in [db-schema.md](db-schema.md)), and every check of it goes through the shared rule: the `articles.sq` queries spell
   out the predicate, raw SQL in Kotlin uses `articleVisibleSql` and Kotlin code uses `Articles.isVisible`
