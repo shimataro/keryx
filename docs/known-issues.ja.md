@@ -1196,11 +1196,8 @@ Chromium が同じ URL への 2 件目のリクエストを、処理中の 1 件
 **状態**: 回避済み（未修正） — WebView ライブラリがバイナリを同梱していないプラットフォーム／
 アーキテクチャの組み合わせでは、リーダーが Compose 描画の簡易表示にフォールバックする
 （`platform/NativeWebViewSupport.kt` と `ui/article/ArticleContentView.kt`）。本当の修正は arm64
-Linux バイナリを持つバックエンドへの移行だが、規模がまったく違う（後述）。**Linux arm64 は今では
-サポート対象の出荷ターゲット**になっている（`build.md` の「リリース（CD）」に x86_64 と並んで
-記載され、CI も `-linux-arm64.{zip,deb,rpm,snap}` 成果物を公開している）— そのため、この
-回避策はもはや開発機だけの話ではなく、Linux arm64 の全ユーザーが出荷ビルドで簡易リーダーを
-使うことになる（ソースからビルドする一部のユーザーだけではない）。
+Linux バイナリを持つバックエンドへの移行だが、規模がまったく違う（後述）。Linux arm64 は出荷
+ターゲット（`build.md` の「リリース（CD）」）なので、Linux arm64 の全ユーザーが簡易リーダーを使う。
 
 ### 症状
 
@@ -1289,17 +1286,17 @@ Reader (native WebView)」を参照。
 
 ### 本当の修正に必要なこと
 
-上流のライブラリは `dev.nucleusframework:composewebview` に移行しており、現行リリースには
-`nucleus/native/linux-aarch64/libcompose_webview_linux.so` が**同梱されている**。ただし採用は
+上流のライブラリは `dev.nucleusframework:composewebview` に移行しており、この項目を書いた時点で確認した
+リリースには `nucleus/native/linux-aarch64/libcompose_webview_linux.so` が同梱されていた（当てにする前に、
+公開されている成果物の `nucleus/native/` ディレクトリを確認し直すこと）。ただし採用は
 バージョン上げでは済まない。Wry のデスクトップバックエンドは削除され、README はデスクトップの
 WebView に Nucleus Tao バックエンドが必須だと明記している — *"Desktop is Tao-only … Swing/Compose
 Desktop without Tao will not host the WebView"* — アプリのエントリポイントは
 `nucleusApplication(backend = NucleusBackend.Tao)` になる。これは Compose Desktop 自身の
 `application` / `Window` を置き換えるものであり、`main.kt` はその上に SNI トレイ、AWT メニューバー、
 `WindowChrome`、`FilePicker`、macOS の `Desktop` ハンドラを積み上げている。独立した案件としてのみ
-着手する価値がある — Linux arm64 が出荷ターゲットになった今（上記「状態」参照）は簡易リーダーの
-UX ギャップがより多くのユーザーの目に触れるようになるが、それだけでアプリのエントリポイント
-置き換えが正当化されるわけではない。
+着手する価値がある: 出荷ターゲットで簡易リーダーとの差があることだけでは、アプリのエントリポイントの
+置き換えは正当化されない。
 
 ## CI限定: macOS の `packageDmg` が `hdiutil detach` の「リソースがビジー」で失敗する
 
