@@ -1923,6 +1923,27 @@ class FeedRepositoryTest {
         }
     }
 
+    /**
+     * A refresh whose feed was unsubscribed after the refresh's snapshot (during the fetch) announces no
+     * new articles: the feed is no longer one the user follows.
+     */
+    @Test
+    fun aRefreshOfAFeedUnsubscribedDuringItsFetchCountsNoArticleAsNew(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1", url = "https://ex.com/feed")
+            val snapshot = db.feedsQueries.getById("f1").executeAsOne()
+            db.feedsQueries.softDelete(500L, 500L, 500L, "f1")
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) })
+
+            val result = repo.refreshFeed(snapshot)
+
+            assertEquals(0, assertIs<Result.Ok<Int>>(result).value)
+        } finally {
+            driver.close()
+        }
+    }
+
     /** The guard `refreshFeed(feedId)` relies on: no fetch for a feed that is gone or was never there. */
     @Test
     fun refreshFeedByIdOfAnUnsubscribedOrUnknownFeedReturnsNullWithoutFetching(): Unit = runBlocking {

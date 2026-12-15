@@ -878,8 +878,14 @@ class FeedRepository(
                     etag = fetched.etag, last_modified = fetched.lastModified, feed_id = feed.id, url = validatorsUrl,
                 )
             }
+            val inserted = articleRepository.insertPrepared(redirect?.merge?.recounted ?: prepared)
+            // A feed unsubscribed since the snapshot (by the user or a sync merge, during the fetch)
+            // announces no new articles: the user no longer follows it. Its articles are still stored,
+            // hidden with it. Read under the same write lock as the insert, so an unsubscribe commits
+            // wholly before this check or after the commit; a feed a redirect merge revived counts.
+            val landedIn = feeds.getByIdResolved(redirect?.merge?.canonicalId ?: feed.id).executeAsOneOrNull()
             AppliedFetch(
-                newCount = articleRepository.insertPrepared(redirect?.merge?.recounted ?: prepared),
+                newCount = if (landedIn != null && landedIn.deleted_at == null) inserted else 0,
                 mergedInto = redirect?.merge?.canonicalId,
                 urlMoved = redirect?.urlMoved == true,
             )
