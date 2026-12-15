@@ -186,8 +186,7 @@ private val KERYX_TAB_DIALOG_WIDTH = 640.dp
  * is the tab labels visibly jumping up and back. Forcing the layout pass early instead
  * (`validate()` + `renderImmediately()` right after `setBounds`) makes it *permanent* rather than
  * fixing it: the frame is then computed against the pre-resize view, and CALayer autoresizing adds the
- * delta a second time when the native resize lands. Both directions are recorded in
- * `docs/known-issues.md`; removing the resize is the only fix available here.
+ * delta a second time when the native resize lands. Removing the resize is the only fix available here.
  *
  * The value fits the tallest tab's natural content height at `fontScale = 1.0` — currently `general`
  * at 399dp (32dp of padding + three 101dp sections + an 8dp spacer + a 40dp card, plus this area's own
@@ -542,10 +541,8 @@ private fun DesktopModalWindow(
                                 // clamps to the incoming max (see placeholderSize's KDoc). Bounded by
                                 // the window, that max is whatever size the native window happens to
                                 // report at measure time; a DialogWindow that has not yet reached its
-                                // requested size measures narrower (see fitWindowSize's doc and
-                                // "Dialogs occasionally opened at an unexpected size" in
-                                // docs/known-issues.md for how a narrower measurement can otherwise
-                                // feed back into the next requested width). This modifier still
+                                // requested size measures narrower, and a narrower measurement must
+                                // not feed back into the next requested width. This modifier still
                                 // matters here for a plainer reason: without it, a transiently narrow
                                 // window would visibly clip the tab bar (a plain non-wrapping Row,
                                 // ~530dp for the Japanese labels) for however long that transient
