@@ -12,8 +12,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.IOException
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -120,12 +122,28 @@ class OneDriveAuthManagerTest {
     }
 
     @Test
+    fun exchangeCodeReturnsErrOnServerError() = runTest {
+        val m = manager { respond("upstream unavailable", HttpStatusCode.InternalServerError) }
+        val r = m.exchangeCode("CID", "code", "verifier", "keryx://oauth2/callback")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+    }
+
+    @Test
+    fun exchangeCodeReturnsErrOnIOException() = runTest {
+        val m = manager { throw IOException("connection reset") }
+        val r = m.exchangeCode("CID", "code", "verifier", "keryx://oauth2/callback")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+    }
+
+    @Test
     fun exchangeCodeReturnsErrWhenAccessTokenMissing() = runTest {
         val body = """{"refresh_token":"RT","expires_in":3600}"""
         val m = manager { respond(body, HttpStatusCode.OK, jsonHeaders) }
         val r = m.exchangeCode("CID", "code", "verifier", "keryx://oauth2/callback")
         assertIs<Result.Err>(r)
-        assertIs<CloudAuthException>(r.exception)
+        assertIs<CloudStorageException>(r.exception)
         assertEquals("Token response had no access_token", r.exception.message)
     }
 

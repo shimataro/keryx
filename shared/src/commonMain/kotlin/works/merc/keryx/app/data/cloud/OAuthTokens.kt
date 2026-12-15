@@ -9,12 +9,14 @@ import io.ktor.http.ParametersBuilder
 import io.ktor.http.URLBuilder
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.io.IOException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.CLOUD_ERROR_BODY_PREVIEW_LENGTH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MILLIS_PER_SECOND
 import works.merc.keryx.app.core.Result
@@ -95,6 +97,10 @@ internal fun tokenRequestFailureLogger(tag: String, providerLabel: String): (sta
  * @param keepRefreshToken The refresh token to retain when the response omits one.
  * @param onFailure An optional callback invoked for non-2xx responses with the status code and body.
  * @return A successful result containing the tokens, or an error result when the request or response fails.
+ *   A transient failure — a dropped connection or timeout, a 408, a 429, a 5xx, or a 2xx response
+ *   that does not decode into usable tokens — is a [CloudStorageException] (worth retrying later);
+ *   only a 4xx that rejects the credentials themselves (`invalid_grant`, `invalid_client`, …) is a
+ *   [CloudAuthException] (the account has to be connected again).
  */
 internal suspend fun requestOAuthTokens(
     client: HttpClient,
@@ -107,13 +113,22 @@ internal suspend fun requestOAuthTokens(
 ): Result<OAuthTokens> = try {
     val response = client.submitForm(tokenEndpoint, form)
     if (!response.status.isSuccess()) {
-        onFailure?.invoke(response.status.value, response.bodyAsText())
-        Result.Err(CloudAuthException("Token request failed (HTTP ${response.status.value})"))
+        val status = response.status.value
+        onFailure?.invoke(status, response.bodyAsText())
+        // Only a 4xx that rejects the credentials themselves (invalid_grant, invalid_client, …) is
+        // an authentication failure. Everything else — 408, 429, a 5xx, and an unexpected 1xx/3xx —
+        // is a server-side or transient failure worth retrying with the next sync.
+        val credentialRejected = status in 400..499 && status != 408 && status != 429
+        if (credentialRejected) {
+            Result.Err(CloudAuthException("Token request failed (HTTP $status)"))
+        } else {
+            Result.Err(CloudStorageException("Token request failed (HTTP $status)"))
+        }
     } else {
         val dto = json.decodeFromString<OAuthTokenResponseDto>(response.bodyAsText())
         val access = dto.accessToken
         if (access == null) {
-            Result.Err(CloudAuthException("Token response had no access_token"))
+            Result.Err(CloudStorageException("Token response had no access_token"))
         } else {
             Result.Ok(
                 OAuthTokens(
@@ -126,13 +141,18 @@ internal suspend fun requestOAuthTokens(
     }
 } catch (e: CancellationException) {
     throw e
+} catch (e: IOException) {
+    // A dropped connection or a timeout. A transient failure, not a rejected credential: the next
+    // sync tries again rather than asking the user to reconnect.
+    Result.Err(CloudStorageException("Token request failed (${e::class.simpleName})"))
 } catch (e: Throwable) {
     // Never interpolate e.message here: on a malformed/unexpected token response,
     // kotlinx.serialization's JsonDecodingException embeds the offending input — the token
-    // payload itself — in its own message, and that message ends up in CloudAuthException's
-    // messageText, which reaches the notification center and the log file (see SyncRepository's
+    // payload itself — in its own message, and that message ends up in the exception's messageText,
+    // which reaches the notification center and the log file (see SyncRepository's
     // `exception.message` logging). Only the exception's type name is safe to surface.
-    Result.Err(CloudAuthException("Token request failed (${e::class.simpleName})"))
+    // A response that cannot be decoded is a server-side failure, so it is a storage error.
+    Result.Err(CloudStorageException("Token request failed (${e::class.simpleName})"))
 }
 
 /**
