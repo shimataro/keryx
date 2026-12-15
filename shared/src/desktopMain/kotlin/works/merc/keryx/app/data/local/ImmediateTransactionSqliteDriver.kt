@@ -16,7 +16,7 @@ import java.util.Properties
  * returns `SQLITE_BUSY` at once without calling the busy handler (waiting could deadlock), so
  * `busy_timeout` never applies and the failure escapes the transaction. Taking the write lock up
  * front turns every such conflict into an ordinary wait that `busy_timeout` covers. Android's
- * driver begins its transactions this way too (`beginTransactionNonExclusive`).
+ * `ImmediateTransactionAndroidDriver` begins its transactions this way too.
  *
  * `JdbcSqliteDriver` is final and its connection manager is private, so this driver wraps one and
  * forwards everything to it except [beginTransaction], which [JdbcDriver.newTransaction] calls on

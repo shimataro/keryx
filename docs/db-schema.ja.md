@@ -39,9 +39,10 @@
   前に読み取りが増えず、振り直しが割り込む隙もない。行も要る読み取りは、同じ文の中で解決する。解決するクエリは
   下の各テーブルに挙げる。
 - **トランザクションは、どのプラットフォームでも始めた時点で書き込みロックを取る。** desktop
-  （`ImmediateTransactionSqliteDriver`）と Android（`beginTransactionNonExclusive`）は `BEGIN IMMEDIATE` で始め、Apple は
-  SQLiter 自身の `BEGIN` の直後に何も変えない書き込みを実行する（`ImmediateTransactionDatabaseManager`）。同期マージの
-  トランザクションも同じ（`DatabaseMerger.beginMergeTransaction`）。deferred なトランザクションが書く前に読むと、書く時点で
+  （`ImmediateTransactionSqliteDriver`）と Android（`ImmediateTransactionAndroidDriver` が呼ぶ
+  `beginTransactionNonExclusive`）は `BEGIN IMMEDIATE` で始め、Apple は SQLiter 自身の `BEGIN` の直後に何も変えない書き込みを
+  実行する（`ImmediateTransactionDatabaseManager`）。同期マージのトランザクションも同じ（`DatabaseMerger.beginMergeTransaction`）。
+  開始に失敗したトランザクションが、そのスレッドに登録されたまま残ることはない。deferred なトランザクションが書く前に読むと、書く時点で
   ロックを昇格させる必要があり、別の接続が書き込み中だと SQLite はその昇格を `busy_timeout` を待たずに即座に
   `SQLITE_BUSY` で失敗させる。最初にロックを取っておけば、競合はすべて `busy_timeout` までの待ちになる。
 - 真偽値・タイムスタンプは **INTEGER（`Long`）**。真偽値は 0/1、時刻は Unix ミリ秒。
