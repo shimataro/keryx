@@ -572,6 +572,13 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   starts from a pre-delta cloud that the first device migrates, while an older build now and then writes a full
   database over the stub (Google Drive's case); at the end the stub must be back, every device must hold the pre-delta
   rows and have recorded the stub's revision.
+- the app's own work during a sync merge (`WritesDuringSyncMergeTest`): device B's receive merge is held right
+  after it has taken the write lock (`DatabaseMerger.afterMergeLockTaken`, desktop only), and the operations start
+  while it is held. The writes the UI makes — read/unread, star, mark all read, moving a feed, reordering and renaming
+  folders, creating a tag, unsubscribing, a global setting — wait for the lock and all land once the merge commits,
+  with no `LocalWriteFailed`, next to the rows the merge brought; a search answers while the merge is still held, and
+  a refresh started then stores its article afterwards; a write that would wait past its `busy_timeout` is reported
+  once as `LocalWriteFailed(BUSY)`, changes nothing, and succeeds when made again after the sync.
 - the pure rules (`TransportCoverageTest`, commonTest): what a base covers by vector or by name (a clone's duplicate
   not implied), when a covered delta is old enough to collect, domination as a strict order that a vector alone cannot
   satisfy for listed clone copies, the base cache, the pointer's parsing (`SchemaVersionException` for a newer format,

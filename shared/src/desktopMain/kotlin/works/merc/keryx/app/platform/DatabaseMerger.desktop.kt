@@ -27,6 +27,14 @@ import java.util.Properties
 
 actual object DatabaseMerger {
     /**
+     * For tests only; always `null` in the app. Called on the merging thread right after a merge
+     * transaction has taken the write lock and before its first merge statement, so a test can hold
+     * a real merge there and run the app's own writes, searches and refreshes against it.
+     */
+    @Volatile
+    internal var afterMergeLockTaken: (() -> Unit)? = null
+
+    /**
      * Merges cloud database changes into a local SQLite database.
      *
      * @param localDbPath The path to the local database.
@@ -166,6 +174,7 @@ actual object DatabaseMerger {
             }
 
             beginMergeTransaction(connection)
+            afterMergeLockTaken?.invoke()
             // JDBC's autoCommit flag only says what was asked for: SQLite can end the transaction
             // by itself (an implicit rollback after certain errors, or a statement's own
             // ON CONFLICT ROLLBACK). Its rollback hook fires for those too, so this records whether
