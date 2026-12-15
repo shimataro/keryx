@@ -21,6 +21,7 @@ import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
 import works.merc.keryx.app.SameNameInsertingDriver
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFolder
@@ -179,6 +180,43 @@ class FolderRepositoryTest {
             assertEquals("Renamed", row.name)
             assertTrue(row.updated_at > recreated)
         } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A folder another connection adds while a reorder is under way — a sync merge — is ordered
+     * against, not over: the reorder reads the folder order in the same write transaction it writes
+     * in, so the added folder never shares a sort_order with one the reorder renumbered.
+     *
+     * The reorder's clock read, taken before its transaction, commits the other connection's write.
+     */
+    @Test
+    fun reorderFoldersOrdersAgainstAFolderAddedBeforeItsWrite() = runTest {
+        val (file, driver, db) = fileDb()
+        val otherDriver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver("jdbc:sqlite:${file.absolutePath}")
+        try {
+            db.insertFolder("p", "P", sortOrder = 0L)
+            db.insertFolder("q", "Q", sortOrder = 1L)
+            db.insertFolder("r", "R", sortOrder = 2L)
+            val other = KeryxDatabase(otherDriver)
+            var armed = true
+            val repo = newRepo(db, driver, clock = Clock {
+                if (armed) {
+                    armed = false
+                    other.insertFolder("s", "S", sortOrder = 2L)
+                }
+                1000L
+            })
+
+            repo.reorderFolders("r", "q")
+
+            assertTrue(!armed, "the reorder never read the clock")
+            val order = db.foldersQueries.watchAll().executeAsList()
+            assertEquals(listOf("p", "r", "q", "s"), order.map { it.id })
+            assertEquals(listOf(0L, 1L, 2L, 3L), order.map { it.sort_order })
+        } finally {
+            otherDriver.close()
             driver.close()
         }
     }
@@ -354,8 +392,9 @@ class FolderRepositoryTest {
 
     /**
      * Re-keys the folder [oldId] onto [newId] (as a merge does, [rekeyFolderForTest]) right after the
-     * first query that reads the reorder state (`orderForReorder`) has run — the interval between
-     * [FolderRepository.reorderFolders]'s read and its transaction, where a merge can commit.
+     * first query that reads the reorder state (`orderForReorder`) has run. A merge can no longer commit
+     * there — [FolderRepository.reorderFolders] reads inside its write transaction — so this pins that
+     * each `updateSortOrder` still resolves its id on its own rather than relying on the read.
      */
     private class RekeyAfterReorderReadDriver(
         private val delegate: SqlDriver,

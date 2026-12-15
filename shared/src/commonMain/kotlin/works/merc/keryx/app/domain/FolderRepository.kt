@@ -126,22 +126,23 @@ class FolderRepository(
      * re-keyed either folder still moves the folder it became, before the one it became. The order
      * and both resolutions come from one statement (`orderForReorder`), so they always describe the
      * same folder state — a re-key can never leave the dragged or target id resolved against one
-     * state and missing from the order read from another. That read stays outside the transaction; a
-     * re-key landing between the read and the transaction is still applied correctly, since each
-     * `updateSortOrder` resolves its id again. A dragged folder that is not live (deleted, or gone)
+     * state and missing from the order read from another. That read is made in the same write
+     * transaction that writes the new order, so a sync merge — a re-key, an added or renumbered
+     * folder — commits wholly before the read or wholly after the write, never between them, where
+     * the writes skipped from a stale read would leave two folders sharing a sort_order. A dragged folder that is not live (deleted, or gone)
      * is not moved, and a target that is not live places the dragged folder at the end.
      *
      * @param draggedFolderId The ID of the folder to move.
      * @param targetFolderId The ID of the folder to place the dragged folder before, or `null` to place it at the end.
      */
     fun reorderFolders(draggedFolderId: String, targetFolderId: String?) {
-        val current = folders.orderForReorder(dragged = draggedFolderId, target = targetFolderId).executeAsList()
-        val dragged = current.firstOrNull { it.is_dragged != 0L }?.id ?: draggedFolderId
-        val target = current.firstOrNull { it.is_target != 0L }?.id
-        val sortOrders = current.associate { it.id to it.sort_order }
-        val newOrder = reorderIds(current.map { it.id }, dragged, target)
         val now = clock.nowMillis()
         db.transaction {
+            val current = folders.orderForReorder(dragged = draggedFolderId, target = targetFolderId).executeAsList()
+            val dragged = current.firstOrNull { it.is_dragged != 0L }?.id ?: draggedFolderId
+            val target = current.firstOrNull { it.is_target != 0L }?.id
+            val sortOrders = current.associate { it.id to it.sort_order }
+            val newOrder = reorderIds(current.map { it.id }, dragged, target)
             var index = 0L
             for (id in newOrder) {
                 // An id the order does not hold (a dragged folder that is not live) is skipped.

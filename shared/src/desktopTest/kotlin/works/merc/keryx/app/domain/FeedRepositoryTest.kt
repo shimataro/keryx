@@ -2712,7 +2712,7 @@ class FeedRepositoryTest {
      * move writes. With the lock the subscribe cannot get in, so the two take different sort_orders;
      * without it, both would read the same next order and collide.
      *
-     * The move's clock read (taken after its group read, before its write) starts the subscribe on
+     * The move's clock read (taken under the lock, before its transaction) starts the subscribe on
      * another thread and waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it to finish. A file-backed DB,
      * as in [subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls].
      */
@@ -2752,6 +2752,43 @@ class FeedRepositoryTest {
             assertEquals(4, orders.size)
             assertEquals(orders.size, orders.toSet().size, "duplicate sort_orders in the group: $orders")
         } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A write another connection commits while a move is under way — a sync merge, which does not take
+     * the feed placement lock — is ordered against, not over: the move reads its group in the same
+     * write transaction it writes in, so a feed the merge added to the group keeps its own place
+     * instead of sharing a sort_order with a feed the move renumbered.
+     *
+     * The move's clock read, taken before its transaction, commits the other connection's write.
+     */
+    @Test
+    fun moveFeedOrdersAgainstAFeedAddedBeforeItsWrite(): Unit = runBlocking {
+        val (file, driver, db) = fileDb()
+        val otherDriver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver("jdbc:sqlite:${file.absolutePath}")
+        try {
+            db.insertFolder("d1", "Kotlin")
+            db.insertFeed("a", folderId = "d1", sortOrder = 0L)
+            db.insertFeed("t", folderId = "d1", sortOrder = 1L)
+            db.insertFeed("m", sortOrder = 0L)
+            val other = works.merc.keryx.app.data.local.db.KeryxDatabase(otherDriver)
+            val armed = AtomicBoolean(true)
+            val clock = Clock {
+                if (armed.compareAndSet(true, false)) other.insertFeed("b", folderId = "d1", sortOrder = 2L)
+                1000L
+            }
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS_NO_ITEMS, HttpStatusCode.OK) }, clock = clock)
+
+            repo.moveFeed("m", folderId = "d1", targetFeedId = "t")
+
+            assertFalse(armed.get(), "the move never read the clock")
+            val group = db.feedsQueries.getByFolder("d1").executeAsList()
+            assertEquals(listOf("a", "m", "t", "b"), group.map { it.id })
+            assertEquals(listOf(0L, 1L, 2L, 3L), group.map { it.sort_order })
+        } finally {
+            otherDriver.close()
             driver.close()
         }
     }

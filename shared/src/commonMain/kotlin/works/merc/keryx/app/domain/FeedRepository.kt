@@ -98,13 +98,13 @@ class FeedRepository(
     // [feedPlacementMutex] guards every read-then-write of `feeds.sort_order` within a group:
     // subscribeFeedWrite's sort-order allocation + upsert + folder assignment, moveFeed's renumbering
     // of its target group, and moveFeedsOutOfFolderLocked's append to the no-folder group (reached
-    // through FolderRepository.deleteFolder, via withFeedPlacementLock). A db.transaction alone isn't
-    // enough: SQLite's deferred BEGIN means the nextSortOrderInGroup / getByFolder SELECT doesn't take
-    // a write lock, so two overlapping writers could still both read the same stale order before
-    // either writes, leaving duplicate sort_orders. This mutex is the piece that actually serializes
-    // that read-then-write within this process — OpmlImporter's own mutex only serializes import()
-    // runs against each other, not against the "Add Feed" dialog (AddFeedPreviewResolver) or a feed-
-    // list move, so they need this shared guard here where they converge. The sync merge runs on its
+    // through FolderRepository.deleteFolder, via withFeedPlacementLock). Every transaction takes the
+    // write lock as it begins, so a read made inside one is already safe from every other writer; this
+    // mutex keeps the placements serialized within this process whichever way each one reads, so two
+    // of them can never both read the same next order and leave duplicate sort_orders. OpmlImporter's
+    // own mutex only serializes import() runs against each other, not against the "Add Feed" dialog
+    // (AddFeedPreviewResolver) or a feed-list move, so they need this shared guard here where they
+    // converge. The sync merge runs on its
     // own connection outside it; its sort_order changes resolve by last-write-wins. (Injected — see
     // the constructor's feedPlacementMutex parameter.)
 
@@ -457,8 +457,8 @@ class FeedRepository(
      * [folderId] is resolved by every statement that takes it (`getByFolder`,
      * `updateFolderAndSortOrder`; see feeds.sq / folders.sq): a folder a merge has re-keyed since the
      * caller read the id (a queued write, a drag) is the one the feed lands in, ordered among that
-     * folder's feeds. Each statement resolves on its own, so the group is still read outside the
-     * transaction (below) and the transaction still starts with a write.
+     * folder's feeds. The group is read inside the write transaction that writes the new order, so a
+     * sync merge cannot commit between the two.
      *
      * @param feedId The ID of the feed to move.
      * @param folderId The destination folder ID, or `null` for no folder.
@@ -466,21 +466,25 @@ class FeedRepository(
      */
     suspend fun moveFeed(feedId: String, folderId: String?, targetFeedId: String? = null) {
         feedPlacementMutex.withLock {
-            // The group is read outside the transaction; the mutex serializes the read and the write
-            // against every other placement in this process.
+            val now = clock.nowMillis()
+            // The group is read in the same write transaction that writes the new order: a sync merge
+            // (which does not take the mutex) can then commit only wholly before the read or wholly
+            // after the write, never between them, where the writes skipped from the stale read would
+            // leave a feed it added or renumbered sharing a sort_order. The transaction takes the write
+            // lock as it begins, so the read cannot turn the first write into a lock upgrade. The mutex
+            // still serializes this against every other placement in this process.
             //
             // The feed ids may be held from before a merge that moved a feed onto another id: the group
             // read resolves them in the same statement (`groupForMove`), so the order is computed over
             // the surviving rows — never with a stale id inserted beside the row it became, or a stale
             // target not found. With no group there is nothing to order among, and the writes resolve
             // the moved id themselves.
-            val current = feeds.groupForMove(folderId = folderId, moved = feedId, target = targetFeedId).executeAsList()
-            val movedId = current.firstOrNull()?.moved_id ?: feedId
-            val resolvedTargetId = current.firstOrNull()?.target_id
-            val sortOrderOf = current.associate { it.id to it.sort_order }
-            val newOrder = reorderIds(current.map { it.id }, movedId, resolvedTargetId)
-            val now = clock.nowMillis()
             db.transaction {
+                val current = feeds.groupForMove(folderId = folderId, moved = feedId, target = targetFeedId).executeAsList()
+                val movedId = current.firstOrNull()?.moved_id ?: feedId
+                val resolvedTargetId = current.firstOrNull()?.target_id
+                val sortOrderOf = current.associate { it.id to it.sort_order }
+                val newOrder = reorderIds(current.map { it.id }, movedId, resolvedTargetId)
                 applyReorderUpdates(newOrder, sortOrderOf, movedId, now, feeds) { index ->
                     feeds.updateFolderAndSortOrder(folderId = folderId, sortOrder = index.toLong(), updatedAt = now, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = movedId)
                 }
