@@ -832,7 +832,10 @@ class FeedRepository(
             // the same articles (same deterministic ids) commits wholly before the count or wholly after
             // the insert, and an article it stored is never announced as new. After the redirect's first
             // write, which touches no article; with the refresh's `now`, so no clock read happens here.
-            val prepared = articleRepository.countPrepared(feed.id, ok.rows, now)
+            // Against the id the feed has now: a merge that committed since the snapshot (during the
+            // fetch) may have moved the feed and its articles onto another id, where the insert lands
+            // them too, and counting under the snapshot's id would find none and call every one new.
+            val prepared = articleRepository.countPrepared(feeds.resolveId(feed.id).executeAsOne(), ok.rows, now)
 
             if (state != null && (state.error_count != 0L || state.last_error != null)) {
                 fetchStates.resetErrorCount(feed.id)

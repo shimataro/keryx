@@ -1894,6 +1894,35 @@ class FeedRepositoryTest {
         }
     }
 
+    /**
+     * A refresh whose feed a merge moved onto another id after the refresh's snapshot (a sync merge
+     * committing during the fetch) counts its articles against the feed it became: an article that feed
+     * already holds is not new, though no row is left under the snapshot's id.
+     */
+    @Test
+    fun aRefreshOfAFeedAMergeMovedCountsNoStoredArticleAsNew(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("fa", url = "https://ex.com/a")
+            db.insertFeed("fb", url = "https://ex.com/b")
+            db.articlesQueries.insertIfAbsent(
+                IdGenerator.articleId("fb", "g1"), "fb", "g1", "https://ex.com/1", "Post", null, null,
+                null, null, null, 0L, null, 0L, null, 0L, "", 0L, 0L,
+            )
+            val snapshot = db.feedsQueries.getById("fb").executeAsOne()
+            db.transaction { FeedIdentitySql.mergeLocally(driver, "fb", "fa") }
+            assertNull(db.feedsQueries.getById("fb").executeAsOneOrNull(), "precondition: fb was merged into fa")
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) })
+
+            val result = repo.refreshFeed(snapshot)
+
+            assertEquals(0, assertIs<Result.Ok<Int>>(result).value)
+            assertEquals(listOf("g1"), db.articlesQueries.getGuidsByFeed("fa").executeAsList())
+        } finally {
+            driver.close()
+        }
+    }
+
     /** The guard `refreshFeed(feedId)` relies on: no fetch for a feed that is gone or was never there. */
     @Test
     fun refreshFeedByIdOfAnUnsubscribedOrUnknownFeedReturnsNullWithoutFetching(): Unit = runBlocking {
