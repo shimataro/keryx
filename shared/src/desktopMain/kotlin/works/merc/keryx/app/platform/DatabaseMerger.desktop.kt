@@ -10,6 +10,7 @@ import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
 import works.merc.keryx.app.core.SchemaVersionException
+import works.merc.keryx.app.data.local.TAKE_WRITE_LOCK_SQL
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.DeferredRerunOutcome
 import works.merc.keryx.app.domain.ForeignKeyViolation
@@ -164,7 +165,7 @@ actual object DatabaseMerger {
                 throw SchemaVersionException(localVersion = localSchemaVersion, cloudVersion = cloudVersion)
             }
 
-            connection.autoCommit = false
+            beginMergeTransaction(connection)
             // JDBC's autoCommit flag only says what was asked for: SQLite can end the transaction
             // by itself (an implicit rollback after certain errors, or a statement's own
             // ON CONFLICT ROLLBACK). Its rollback hook fires for those too, so this records whether
@@ -265,6 +266,22 @@ actual object DatabaseMerger {
             "${classified.message} (category=$category, code=${sqliteCause.resultCode.name}): ${e.message}",
         )
         return classified
+    }
+
+    /**
+     * Begins the merge transaction on [connection] holding main's write lock from the start.
+     *
+     * sqlite-jdbc begins a deferred transaction (`begin;`) when `autoCommit` goes off; a merge that
+     * reads main before writing it (the identity steps fill TEMP tables from main first) would then
+     * have to upgrade its lock, which SQLite fails with `SQLITE_BUSY` at once, without waiting out
+     * `busy_timeout`, when another connection is writing. [TAKE_WRITE_LOCK_SQL] takes the lock before
+     * anything is read, waiting for it as `BEGIN IMMEDIATE` would. (sqlite-jdbc's
+     * `transaction_mode=IMMEDIATE` is not used: its `commit()` begins the next transaction at once, so
+     * a committed merge would request the lock again and could fail after its commit.)
+     */
+    internal fun beginMergeTransaction(connection: Connection) {
+        connection.autoCommit = false
+        connection.createStatement().use { it.execute(TAKE_WRITE_LOCK_SQL) }
     }
 
     /** Reduces this JDBC exception's SQLite *primary* result code to a platform-independent category. */

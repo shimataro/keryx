@@ -18,7 +18,8 @@ import kotlin.test.assertTrue
  * reads before it writes never has to upgrade its lock — the upgrade that fails with `SQLITE_BUSY`
  * without waiting when a sync merge holds the lock (see `ImmediateTransactionDatabaseManager`).
  * The interleaving is forced: a second connection that never waits tries to take the write lock
- * while the transaction has only read.
+ * while the transaction has only read. The sync merge's own transaction
+ * ([DatabaseMerger.beginMergeTransaction]) is checked the same way.
  */
 @OptIn(ExperimentalForeignApi::class)
 class AppleTransactionLockTest {
@@ -116,6 +117,18 @@ class AppleTransactionLockTest {
             t.transaction { probe = otherCanTakeWriteLock() }
         }
         assertEquals(false, probe)
+        assertTrue(otherCanTakeWriteLock())
+    }
+
+    @Test
+    fun theMergeTransactionHoldsTheWriteLockBeforeItsFirstWrite() {
+        open()
+        RawSqliteConnection.open(FileIO.join(dir, name)).use { merge ->
+            DatabaseMerger.beginMergeTransaction(merge)
+            merge.queryLong("SELECT COUNT(*) FROM main.feeds")
+            assertEquals(false, otherCanTakeWriteLock())
+            merge.exec("ROLLBACK")
+        }
         assertTrue(otherCanTakeWriteLock())
     }
 
