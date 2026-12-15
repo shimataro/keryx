@@ -2757,6 +2757,65 @@ class FeedRepositoryTest {
     }
 
     /**
+     * A refresh counts as new only the articles it stores itself: it reads the stored guids in the same
+     * write transaction that inserts the articles, so a sync merge storing the same article (same
+     * deterministic id) commits wholly before the count or wholly after the insert — never between
+     * them, where the article would be announced as new though the merge had already stored it.
+     *
+     * Right after the refresh's guid read, another connection stores the article on another thread,
+     * and the refresh waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it. The article's `created_at` (which
+     * the refresh's upsert never rewrites) tells which side stored it, and the count must agree.
+     */
+    @Test
+    fun aRefreshCountsAsNewOnlyTheArticlesItStores(): Unit = runBlocking {
+        val (file, rawDriver, _) = fileDb()
+        val driver = StatementHookDriver(rawDriver)
+        val otherDriver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver(
+            "jdbc:sqlite:${file.absolutePath}",
+            works.merc.keryx.app.data.local.sqliteConnectionProperties(),
+        )
+        try {
+            val db = works.merc.keryx.app.data.local.db.KeryxDatabase(driver)
+            val other = works.merc.keryx.app.data.local.db.KeryxDatabase(otherDriver)
+            db.insertFeed("f1", url = "https://ex.com/feed")
+            val stored = CountDownLatch(1)
+            val storeFailure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+            var storer: Thread? = null
+            driver.after = { sql ->
+                if (storer == null && sql.contains("SELECT guid FROM articles WHERE feed_id")) {
+                    storer = Thread {
+                        try {
+                            other.articlesQueries.insertIfAbsent(
+                                IdGenerator.articleId("f1", "g1"), "f1", "g1", "https://ex.com/1", "Post", null, null,
+                                null, null, null, 0L, null, 0L, null, 1L, "", 1L, 1L,
+                            )
+                        } catch (e: Throwable) {
+                            storeFailure.set(e)
+                        }
+                        stored.countDown()
+                    }.apply { start() }
+                    stored.await(MOVE_WAIT_FOR_SUBSCRIBE_MS, TimeUnit.MILLISECONDS)
+                }
+            }
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) }, clock = Clock { 1000L })
+
+            val result = repo.refreshFeed(db.feedsQueries.getById("f1").executeAsOne())
+
+            val thread = assertNotNull(storer, "the refresh never read the stored guids")
+            thread.join(10_000)
+            assertFalse(thread.isAlive, "the other connection's insert did not finish within 10s")
+            assertNull(storeFailure.get(), "the other connection's insert failed")
+            val newCount = assertIs<Result.Ok<Int>>(result).value
+            val storedByRefresh = db.articlesQueries.getGuidsByFeed("f1").executeAsList().size
+                .takeIf { db.articlesQueries.getById(IdGenerator.articleId("f1", "g1")).executeAsOne().created_at == 1000L } ?: 0
+            assertEquals(storedByRefresh, newCount, "the count disagrees with the articles the refresh stored itself")
+        } finally {
+            otherDriver.close()
+            driver.close()
+        }
+    }
+
+    /**
      * A write another connection commits while a move is under way — a sync merge, which does not take
      * the feed placement lock — is ordered against, not over: the move reads its group in the same
      * write transaction it writes in, so a feed the merge added to the group keeps its own place

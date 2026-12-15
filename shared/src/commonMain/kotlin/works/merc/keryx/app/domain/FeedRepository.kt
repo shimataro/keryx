@@ -800,10 +800,9 @@ class FeedRepository(
 
         // The CPU-heavy half of the preparation already ran on the fetch's own coroutine (see
         // launchFetches), so it neither holds the write lock nor queues behind other feeds' writes.
-        // Only the half that reads the DB runs here, outside the transaction below (the same reason
-        // upsertParsed precomputes before opening its own transaction), so the new-article count
-        // compares against what is stored now, not when the fetch finished.
-        val prepared = articleRepository.countPrepared(feed.id, ok.rows)
+        // Only the half that reads the DB runs on the writer, inside the transaction below (see
+        // `prepared` there), so the new-article count compares against what is stored when the rows
+        // are applied.
         // The target itself rather than a boolean: the write below and the notification after the
         // commit both need the value, and carrying it keeps its non-nullness with it at both sites.
         // Non-null exactly when the fetch reported a permanent redirect somewhere we are not already.
@@ -828,6 +827,12 @@ class FeedRepository(
         val sameHostRedirect = redirectTarget != null && isSameHost(feed.url, redirectTarget)
         val applied = db.transactionWithResult {
             if (redirectTarget != null) redirectFirstWrite(feed.id, redirectTarget, sameHostRedirect, now)
+
+            // Counted in the same write transaction that inserts the articles, so a sync merge storing
+            // the same articles (same deterministic ids) commits wholly before the count or wholly after
+            // the insert, and an article it stored is never announced as new. After the redirect's first
+            // write, which touches no article; with the refresh's `now`, so no clock read happens here.
+            val prepared = articleRepository.countPrepared(feed.id, ok.rows, now)
 
             if (state != null && (state.error_count != 0L || state.last_error != null)) {
                 fetchStates.resetErrorCount(feed.id)
