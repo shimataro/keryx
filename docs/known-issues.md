@@ -1785,10 +1785,13 @@ Updating that device.
 **Triage**: `Fixable with a redesign`
 
 **Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
-unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): it reaches the
-generation, or first shows in its listing, only then, from a device that never syncs again; it is of a newer transport
-schema than every device still receiving from the generation can merge, and those devices are updated only after the
-deletion; or a listing or lookup by name that lags (Google Drive) leaves the device unaware of a copy of it that remains.
+unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
+the generation, or first shows in its listing, only then, from a device that never syncs again; (2) it is of a newer
+transport schema than every device still receiving from the generation can merge, and those devices are updated only
+after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
+name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
+receive's download of it failed so nothing of its copy was recorded, and the receive before leaving sees only a copy
+deleted since, or none, while its lookup by name lags.
 
 ### Symptom
 
