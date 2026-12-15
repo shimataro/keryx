@@ -213,7 +213,7 @@ fun ArticleDetailPane(
  * whether an article is selected. Compose Desktop's `SwingInteropContainer` runs a
  * `validate()` + `repaint()` on the *whole window* whenever that surface is added, removed, or
  * moved, so unmounting it for the "no article selected" state (as this pane used to do) flickers
- * every pane, not just this one. See `docs/known-issues.md` for the full investigation.
+ * every pane, not just this one. See "Article Reader (native WebView)" in `docs/app-architecture.md`.
  *
  * The corollary is that nothing Compose draws can appear over the reader's content area (the same
  * heavyweight/lightweight interop limitation that makes the app's dialogs real `DialogWindow`s —

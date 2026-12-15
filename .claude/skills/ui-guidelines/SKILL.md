@@ -1102,7 +1102,8 @@ which AWT maps onto a genuine `NSMenu`. Windows and Linux use
 AWT's `PopupMenu` is a heavyweight XAWT widget that ignores the Swing Look & Feel
 entirely and keeps a Motif-era appearance no matter how the app is themed, and on
 Windows the JDK's menu peer ignores display scaling, so above 100% it opens away
-from the cursor and paints its labels on top of each other (see `known-issues.md`).
+from the cursor and paints its labels on top of each other (see "Native context menus"
+in `docs/app-architecture.md`).
 Swing popups are forced heavyweight (`isLightWeightPopupEnabled = false`) so
 they get their own window and paint *above* the article reader's native WebView
 rather than behind it.

@@ -355,7 +355,7 @@ Return）と Delete が反応するのは、フィード一覧がキーボード
 **ネイティブメニュー、トレイ、ファイルダイアログ、フォント。** デスクトップアプリ（Windows、Linux）は
 メニューバー、コンテキストメニュー、トレイメニュー、ファイルダイアログに Swing/AWT ウィジェットを使う——
 コンテキストメニューと Windows のトレイメニューは OS 自身のものではなく Swing の `JPopupMenu` である。
-[app-architecture.ja.md](app-architecture.ja.md) と [known-issues.ja.md](known-issues.ja.md) を参照。
+[app-architecture.ja.md](app-architecture.ja.md) を参照。
 
 ## 10. プライバシー・セキュリティ
 

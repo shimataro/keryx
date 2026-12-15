@@ -248,6 +248,13 @@ The only thing that prevents it is removing the scroll-into-view behaviour entir
 mean the selected article can sit off-screen during keyboard navigation. That is a worse trade than
 the crash's low frequency, so it was not taken.
 
+### What a real fix would need
+
+A fix upstream in Compose's lazy-list item reuse, so that a `LayoutNode` taken from the reuse pool is never
+already detached (the reports linked under "Cause"). "Re-checking after a library update" below shows when it
+has landed; the node-count mitigation, the harness's `@Ignore` and the "Gaps and node count" section of the
+`ui-guidelines` skill can then go, and the Android row swipe moves to `SwipeToDismissBox` (see "Mitigation: fewer nodes per row" above).
+
 ### Re-checking after a library update
 
 A disabled regression harness is kept at
@@ -301,11 +308,6 @@ cursor visibly overlaps the selection highlight — and click: the row *below* i
 Since rows are separated by a 4dp gap, the newly selected row's highlight then begins a visible
 distance below where the click appeared to land, which reads as the selection jumping past the
 click. Reported repeatedly as "clicking inside the highlight selects the item underneath".
-
-That distance grew when the gap went from 2dp to 4dp (a drag insertion marker no longer fills the
-gap, so `LIST_ROW_GUIDE_CLEARANCE` now holds it clear of both highlights — see the `ui-guidelines`
-skill). The cause below is unchanged and lives in the OS, so this is a slightly more visible
-symptom of the same thing, not a new defect.
 
 ### Diagnosis
 
@@ -371,6 +373,11 @@ What remains is only the edge case above.
 Compensating would mean biasing each row's hit area upwards relative to its highlight. That trades
 one edge for the other: clicking near the *top* of a highlight would then select the row above.
 There is no bias that fixes both edges, and the platform's own apps do not apply one.
+
+### What a real fix would need
+
+Nothing on this side: the rows' geometry is exact, and the click lands where macOS puts the cursor's
+hotspot. Only macOS drawing the cursor so that its visible tip is the hotspot would remove it.
 
 ## A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY
 
@@ -595,7 +602,10 @@ and are numbered by the UI — one logical tag or folder split in two.
   verify; a version that drops the column should, for example, first ship a release that keeps the edges for a long
   enough period, or reset the cloud data once (a new generation, which every device rejoins with a full send from its
   converged state).
-- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml` (desktop sqlite-jdbc) and `.claude/rules/android-sqlite-bundling.md` (Android) rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device of the oldest supported OS before relying on it.
+- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml`
+  (`sqlite-jdbc` on desktop, `requery-sqlite-android` on Android — see `.claude/rules/android-sqlite-bundling.md`)
+  rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device
+  of the oldest supported OS before relying on it.
 
 The removal must be performed by a schema migration after version 3 (i.e., version 4 or later) and must follow this order:
 
@@ -1253,11 +1263,8 @@ right after an article is opened shows a little later.
 **Status**: worked around, not fixed — the reader falls back to a Compose-drawn simplified view on
 any platform/architecture pair the web-view library ships no binary for
 (`platform/NativeWebViewSupport.kt` + `ui/article/ArticleContentView.kt`). The real fix is a
-backend that has an arm64 Linux binary, which is a much larger change (see below). **Linux arm64 is
-now a supported, released target** (`build.md`'s "Release (CD)" lists it alongside x86_64, and CI
-publishes `-linux-arm64.{zip,deb,rpm,snap}` artifacts) — so this workaround is no longer only about
-a development machine; every Linux arm64 user gets the simplified reader in the shipped build, not
-just whoever happens to build from source.
+backend that has an arm64 Linux binary, which is a much larger change (see below). Linux arm64 is a
+released target (`build.md`'s "Release (CD)"), so every Linux arm64 user gets the simplified reader.
 
 ### Symptom
 
@@ -1343,16 +1350,16 @@ comes from the OS itself — so neither property has any effect there.
 
 ### What a real fix would need
 
-The upstream library has moved to `dev.nucleusframework:composewebview`, and its current release
-**does** bundle `nucleus/native/linux-aarch64/libcompose_webview_linux.so`. Adopting it is not a
+The upstream library has moved to `dev.nucleusframework:composewebview`, whose release checked when
+this entry was written bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` (re-check the
+published artifact's `nucleus/native/` directory before relying on it). Adopting it is not a
 version bump: the Wry desktop backend is gone, and its README states that the desktop web view now
 requires the Nucleus Tao backend — *"Desktop is Tao-only … Swing/Compose Desktop without Tao will
 not host the WebView"*, with the app's entry point becoming
 `nucleusApplication(backend = NucleusBackend.Tao)`. That replaces Compose Desktop's own
 `application`/`Window`, which `main.kt` builds the SNI tray, the AWT menu bar, `WindowChrome`,
-`FilePicker` and the macOS `Desktop` handlers on top of. Worth doing only as its own project —
-Linux arm64 being a released target now (see "Status" above) makes the simplified reader's UX gap
-more visible, but doesn't by itself justify replacing the app's entry point.
+`FilePicker` and the macOS `Desktop` handlers on top of. Worth doing only as its own project: the
+simplified reader's gap on a released target does not by itself justify replacing the app's entry point.
 
 ## CI-only: macOS `packageDmg` fails with `hdiutil detach` "Resource busy"
 
@@ -1778,17 +1785,14 @@ Updating that device.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. It needs a delta that reaches a generation no pointer names, or first shows in its listing, only
-once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
-never syncs again afterwards; or a file of a newer transport schema that reaches such a generation in time, while every
-device still receiving from it is an older build that cannot merge it and is updated only after a device that does not
-receive from it has deleted the generation's files; or a file of such a generation that a device's listing showed and
-that device has not merged — awaiting an update, or any other — whose every copy that device recorded is deleted on
-Google Drive, while no listing or lookup by name of that device shows the copy that remains until the generation's files
-may go; or a file of the generation a device is in that its departure copies (`ks_departure_copies`) do not hold — a file
-of a generation it never left, or one new to a generation it rejoined — whose remaining copy only an ordinary receive
-listed or reached by name, left unmerged (its download failed), while the receive before leaving that generation sees
-only a copy deleted since, or none, and its lookup by name lags.
+**Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
+unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
+the generation, or first shows in its listing, only then, from a device that never syncs again; (2) it is of a newer
+transport schema than every device still receiving from the generation can merge, and those devices are updated only
+after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
+name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
+receive's download of it failed so nothing of its copy was recorded, and the receive before leaving sees only a copy
+deleted since, or none, while its lookup by name lags.
 
 ### Symptom
 
@@ -1812,7 +1816,7 @@ The record can also end while a file of the generation that a listing showed the
 such a file awaiting an update, or any other — is still there. Whether it is still there rests on the copies of it the
 device has learned of — every listing entry of its name in a sync that receives from the generation as one being or
 having been left (a receive before leaving, the trailing receive, and the ordinary receive of the generation the departure
-copies name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
+copies (`ks_departure_copies`) name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
 and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
 create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
 or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as

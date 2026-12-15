@@ -213,7 +213,8 @@ private fun ReaderWebViewHost(
     // Without an explicit data directory, WebView2 tries to create its own data folder next to
     // the host executable, which fails with HRESULT(0x80070005) Access Denied when that
     // location isn't user-writable (e.g. java.exe under Program Files during `gradlew run`, or
-    // a per-machine install under Program Files) — see docs/known-issues.md. The failed creation
+    // a per-machine install under Program Files; see "Article Reader (native WebView)" in
+    // docs/app-architecture.md). The failed creation
     // throws WebViewException, which extends Exception rather than RuntimeException, so the
     // library's own `catch (e: RuntimeException)` around the native call doesn't catch it; it
     // propagates uncaught and the library's creation retry timer never gets a chance to stop
