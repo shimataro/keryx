@@ -248,6 +248,12 @@ The only thing that prevents it is removing the scroll-into-view behaviour entir
 mean the selected article can sit off-screen during keyboard navigation. That is a worse trade than
 the crash's low frequency, so it was not taken.
 
+### What a real fix would need
+
+A fix upstream in Compose's lazy-list item reuse, so that a `LayoutNode` taken from the reuse pool is never
+already detached (the reports linked under "Cause"). "Re-checking after a library update" below shows when it
+has landed; the node-count mitigation, the harness's `@Ignore` and the "Gaps and node count" section can then go.
+
 ### Re-checking after a library update
 
 A disabled regression harness is kept at
