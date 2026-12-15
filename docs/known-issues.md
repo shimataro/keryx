@@ -308,11 +308,6 @@ Since rows are separated by a 4dp gap, the newly selected row's highlight then b
 distance below where the click appeared to land, which reads as the selection jumping past the
 click. Reported repeatedly as "clicking inside the highlight selects the item underneath".
 
-That distance grew when the gap went from 2dp to 4dp (a drag insertion marker no longer fills the
-gap, so `LIST_ROW_GUIDE_CLEARANCE` now holds it clear of both highlights — see the `ui-guidelines`
-skill). The cause below is unchanged and lives in the OS, so this is a slightly more visible
-symptom of the same thing, not a new defect.
-
 ### Diagnosis
 
 Both halves of the obvious explanation — "the highlight and the hit area disagree" and "the
@@ -377,6 +372,11 @@ What remains is only the edge case above.
 Compensating would mean biasing each row's hit area upwards relative to its highlight. That trades
 one edge for the other: clicking near the *top* of a highlight would then select the row above.
 There is no bias that fixes both edges, and the platform's own apps do not apply one.
+
+### What a real fix would need
+
+Nothing on this side: the rows' geometry is exact, and the click lands where macOS puts the cursor's
+hotspot. Only macOS drawing the cursor so that its visible tip is the hotspot would remove it.
 
 ## A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY
 
