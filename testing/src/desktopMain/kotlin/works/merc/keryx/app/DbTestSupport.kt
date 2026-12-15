@@ -4,6 +4,7 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.runBlocking
 import works.merc.keryx.app.data.local.FtsManager
+import works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver
 import works.merc.keryx.app.data.local.sqliteConnectionProperties
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import java.io.File
@@ -118,7 +119,7 @@ override fun notifyListeners(vararg queryKeys: String) = delegate.notifyListener
 
 /** An in-memory KeryxDatabase for tests, with the schema applied. */
 fun inMemoryDb(): Pair<SqlDriver, KeryxDatabase> {
-    val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, sqliteConnectionProperties())
+    val driver = ImmediateTransactionSqliteDriver(JdbcSqliteDriver.IN_MEMORY, sqliteConnectionProperties())
     KeryxDatabase.Schema.create(driver)
     return driver to KeryxDatabase(driver)
 }
@@ -142,7 +143,7 @@ fun inMemoryDb(): Pair<SqlDriver, KeryxDatabase> {
 fun fileDb(foreignKeys: Boolean = false): Triple<File, SqlDriver, KeryxDatabase> {
     val file = File.createTempFile("keryx-test-", ".db").apply { deleteOnExit() }
     val properties = sqliteConnectionProperties().apply { if (!foreignKeys) remove("foreign_keys") }
-    val driver = JdbcSqliteDriver("jdbc:sqlite:${file.absolutePath}", properties)
+    val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${file.absolutePath}", properties)
     KeryxDatabase.Schema.create(driver)
     return Triple(file, driver, KeryxDatabase(driver))
 }
