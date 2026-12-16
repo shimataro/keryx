@@ -91,6 +91,16 @@ class CloudSyncController(
     private val _connectedType = MutableStateFlow(cloudSession.connectedType())
     val connectedType = _connectedType.asStateFlow()
 
+    /**
+     * Counts every write of [_connectedType] ([setConnectedType]), so a read of the connection that
+     * was in flight across one can tell its result is stale (see [readSettledConnectedType]). Read
+     * and written on the Main dispatcher only, like [tearDownRevision].
+     */
+    private var connectionRevision = 0
+
+    /** Counts teardowns, so a last-synced read in flight across one is dropped (see [refreshLastSyncedAt]). */
+    private var tearDownRevision = 0
+
     /** The provider whose connect flow is currently running, or null. */
     private val _connectingType = MutableStateFlow<CloudStorageType?>(null)
     val connectingType: StateFlow<CloudStorageType?> = _connectingType.asStateFlow()
@@ -242,7 +252,7 @@ class CloudSyncController(
                 // emission re-reads, and this result may predate a connect/disconnect that already
                 // wrote the newer state. collectLatest normally cancels such a read first; this
                 // keeps it from landing regardless of the dispatcher's threading.
-                if (settingsRepository.localSettings.value.cloudStorageType == id) _connectedType.value = type
+                if (settingsRepository.localSettings.value.cloudStorageType == id) setConnectedType(type)
             }
         }
         viewModelScope.launch {
@@ -274,9 +284,7 @@ class CloudSyncController(
                     // A sync may have discovered the credentials are permanently gone (e.g.
                     // invalid_grant) or that a previously-unreadable store is now empty. Re-read the
                     // connection so the row does not stay stale until the next setting change.
-                    runCatchingUnlessCancelled {
-                        withContext(dispatcher) { cloudSession.connectedType() }
-                    }.onSuccess { type -> _connectedType.value = type }
+                    runCatchingUnlessCancelled { setConnectedType(readSettledConnectedType()) }
                         .onFailure { e -> Log.warn(TAG, "Failed to reconcile connection state after sync", e) }
                 }
             }
@@ -376,7 +384,7 @@ class CloudSyncController(
                 // Saves the tokens and flushes the provider selection to disk before [connect]
                 // starts the initial sync — see CloudConnectionService.completeConnect.
                 withContext(dispatcher) { cloudConnectionService.completeConnect(type, result.value) }
-                _connectedType.value = type
+                setConnectedType(type)
                 true
             }
             is Result.Err -> {
@@ -399,8 +407,32 @@ class CloudSyncController(
      */
     private suspend fun tearDownConnection(type: CloudStorageType) {
         withContext(dispatcher) { cloudConnectionService.tearDown(type) }
-        _connectedType.value = null
+        tearDownRevision++
+        setConnectedType(null)
         _lastSyncedAtText.value = null
+    }
+
+    /** The one writer of [_connectedType] after construction: every write moves [connectionRevision]. */
+    private fun setConnectedType(type: CloudStorageType?) {
+        connectionRevision++
+        _connectedType.value = type
+    }
+
+    /**
+     * Reads [CloudSession.connectedType] on [dispatcher], reading again for as long as the connection
+     * changed while the read ran: a connect or disconnect by this controller ([connectionRevision]),
+     * or a provider selection persisted by other code. A result read before such a change would
+     * otherwise land after it and put the old state back — a disconnected provider shown as
+     * connected, or a freshly connected one as not. The caller applies the result without suspending
+     * in between, so nothing on Main can change the connection after the check.
+     */
+    private suspend fun readSettledConnectedType(): CloudStorageType? {
+        while (true) {
+            val revision = connectionRevision
+            val selection = settingsRepository.localSettings.value.cloudStorageType
+            val type = withContext(dispatcher) { cloudSession.connectedType() }
+            if (revision == connectionRevision && selection == settingsRepository.localSettings.value.cloudStorageType) return type
+        }
     }
 
     /**
@@ -493,9 +525,16 @@ class CloudSyncController(
         }
     }
 
-    /** Re-reads the last successful sync time (a DB read, so on [dispatcher]) into [lastSyncedAtText]. */
+    /**
+     * Re-reads the last successful sync time (a DB read, so on [dispatcher]) into [lastSyncedAtText].
+     * Dropped when the connection was torn down while the read ran: the time belongs to the old
+     * connection, and [tearDownConnection] has already cleared it. Not read again either — the stored
+     * time outlives a disconnect, so a second read would only bring it back.
+     */
     private suspend fun refreshLastSyncedAt() {
-        _lastSyncedAtText.value = withContext(dispatcher) { syncRepository.lastSyncedAt() }?.let { formatTimestamp(it) }
+        val revision = tearDownRevision
+        val lastSyncedAt = withContext(dispatcher) { syncRepository.lastSyncedAt() }
+        if (revision == tearDownRevision) _lastSyncedAtText.value = lastSyncedAt?.let { formatTimestamp(it) }
     }
 
     private companion object {

@@ -1,11 +1,18 @@
 package works.merc.keryx.app.presentation.settings
 
 import androidx.lifecycle.viewModelScope
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
@@ -33,6 +40,7 @@ import kotlinx.coroutines.test.setMain
 import works.merc.keryx.app.FakeCloudConnectFlow
 import works.merc.keryx.app.FakeTokenStorage
 import works.merc.keryx.app.SuspendingCloudConnectFlow
+import works.merc.keryx.app.awaitCondition
 import works.merc.keryx.app.awaitConditionBlocking
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
@@ -151,6 +159,49 @@ private class HoldingDispatcher : CoroutineDispatcher() {
             held.toList().also { held.clear() }
         }
         pending.forEach { it.run() }
+    }
+}
+
+/**
+ * Once armed, stops the next [pass] after its value was read and before it is returned, until
+ * [open] — so a test can change the connection while that read is in flight with a now-stale value.
+ */
+private class ReadGate {
+    private val armed = AtomicBoolean(false)
+    private val entered = CountDownLatch(1)
+    private val opened = CountDownLatch(1)
+
+    fun arm() = armed.set(true)
+
+    fun awaitEntered() = assertTrue(entered.await(10, TimeUnit.SECONDS), "the gated read never started")
+
+    fun open() = opened.countDown()
+
+    fun <T> pass(value: T): T {
+        if (armed.compareAndSet(true, false)) {
+            entered.countDown()
+            check(opened.await(10, TimeUnit.SECONDS)) { "the gate was never opened" }
+        }
+        return value
+    }
+}
+
+/** A [TokenStorage] whose [load] goes through [gate]. */
+private class GatedTokenStorage(private val delegate: TokenStorage, private val gate: ReadGate) : TokenStorage by delegate {
+    override fun load(): Result<CloudCredentials?> = gate.pass(delegate.load())
+}
+
+/** A [SqlDriver] whose reads of `sync_state` go through [gate]. */
+private class GatedSyncStateDriver(private val delegate: SqlDriver, private val gate: ReadGate) : SqlDriver by delegate {
+    override fun <R> executeQuery(
+        identifier: Int?,
+        sql: String,
+        mapper: (SqlCursor) -> QueryResult<R>,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<R> {
+        val result = delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+        return if ("sync_state" in sql) gate.pass(result) else result
     }
 }
 
@@ -450,6 +501,113 @@ class CloudSyncControllerTest {
         runBlocking { activityCenter.trackSync { } }
 
         assertNull(controller.connectedType.value)
+    }
+
+    /**
+     * Reports a sync to [activityCenter] that ends only once [controller]'s collector saw it start, and
+     * so has finished the reads of the sync before it. [onObserved] runs at that point: arming a
+     * [ReadGate] there gates this sync's own reads, never a leftover one.
+     */
+    private fun trackObservedSync(activityCenter: ActivityCenter, controller: CloudSyncController, onObserved: () -> Unit = {}) =
+        runBlocking {
+            activityCenter.trackSync {
+                awaitCondition { controller.syncing.value }
+                onObserved()
+            }
+        }
+
+    /**
+     * The post-sync read of the connection found Dropbox, then a disconnect completed before the read
+     * returned: its stale result must not bring the disconnected provider back.
+     */
+    @Test
+    fun postSyncReadInFlightAcrossADisconnectDoesNotRestoreTheProvider() {
+        val gate = ReadGate()
+        val activityCenter = ActivityCenter()
+        val controller = newController(
+            tokenStorage = GatedTokenStorage(FakeTokenStorage(OAuthTokens("AT")), gate),
+            activityCenter = activityCenter,
+            dispatcher = Dispatchers.IO,
+        )
+        val history = CopyOnWriteArrayList<CloudStorageType?>()
+        val recorder = CoroutineScope(Dispatchers.Unconfined).launch { controller.connectedType.collect { history += it } }
+        try {
+            trackObservedSync(activityCenter, controller) { gate.arm() }
+            gate.awaitEntered()
+
+            controller.disconnect()
+            awaitConditionBlocking { controller.connectedType.value == null && !controller.disconnecting.value }
+            gate.open()
+            // The collector takes one sync at a time, so it has handled the gated read once it sees
+            // another start.
+            trackObservedSync(activityCenter, controller)
+
+            assertEquals(listOf(CloudStorageType.DROPBOX, null), history.toList())
+        } finally {
+            gate.open()
+            recorder.cancel()
+        }
+    }
+
+    /** The other direction: a read that found nothing stored must not undo a connect that completed meanwhile. */
+    @Test
+    fun postSyncReadInFlightAcrossAConnectDoesNotDropTheProvider() {
+        val gate = ReadGate()
+        val activityCenter = ActivityCenter()
+        val controller = newController(
+            tokenStorage = GatedTokenStorage(FakeTokenStorage(), gate),
+            activityCenter = activityCenter,
+            dispatcher = Dispatchers.IO,
+        )
+        val history = CopyOnWriteArrayList<CloudStorageType?>()
+        val recorder = CoroutineScope(Dispatchers.Unconfined).launch { controller.connectedType.collect { history += it } }
+        try {
+            trackObservedSync(activityCenter, controller) { gate.arm() }
+            gate.awaitEntered()
+
+            controller.connect(CloudStorageType.DROPBOX)
+            awaitConditionBlocking { controller.connectedType.value == CloudStorageType.DROPBOX }
+            gate.open()
+            trackObservedSync(activityCenter, controller)
+
+            assertEquals(listOf(null, CloudStorageType.DROPBOX), history.toList())
+        } finally {
+            gate.open()
+            recorder.cancel()
+        }
+    }
+
+    /** Likewise for the last-synced time, which is stored across a disconnect but no longer shown after one. */
+    @Test
+    fun lastSyncedReadInFlightAcrossADisconnectIsNotShown() {
+        val gate = ReadGate()
+        driver = GatedSyncStateDriver(driver, gate)
+        db = KeryxDatabase(driver)
+        db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, "1234567890123")
+        val activityCenter = ActivityCenter()
+        val controller = newController(
+            tokenStorage = FakeTokenStorage(OAuthTokens("AT")),
+            activityCenter = activityCenter,
+            dispatcher = Dispatchers.IO,
+        )
+        val history = CopyOnWriteArrayList<String?>()
+        try {
+            awaitConditionBlocking { controller.lastSyncedAtText.value != null }
+            trackObservedSync(activityCenter, controller) { gate.arm() }
+            gate.awaitEntered()
+
+            controller.disconnect()
+            awaitConditionBlocking { controller.connectedType.value == null && !controller.disconnecting.value }
+            val recorder = CoroutineScope(Dispatchers.Unconfined).launch { controller.lastSyncedAtText.collect { history += it } }
+            gate.open()
+            // As above: seeing the next sync start means the gated read was handled. Read the history
+            // inside that sync, since its end reads the stored time again.
+            trackObservedSync(activityCenter, controller) { recorder.cancel() }
+
+            assertEquals(listOf<String?>(null), history.toList())
+        } finally {
+            gate.open()
+        }
     }
 
     // Note: this test deliberately avoids `runTest`'s virtual scheduler, same reason as
