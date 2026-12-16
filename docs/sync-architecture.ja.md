@@ -2035,7 +2035,9 @@ Keychain のアカウント名とフォールバックファイル名は `CloudS
 拒否された失敗（`invalid_grant`、`invalid_client`、401 / 403）は `CloudAuthException` となり、ユーザーは再接続が必要になる。
 トークンストアの読み出しが完了できない場合も一過性として扱う：`CloudSession` はプロバイダーを接続済みのままにし、同期を
 実行させ、読み出し失敗を `CloudStorageException` として報告する。これにより、一時的なストアの読み出し失敗でユーザーに
-再接続を促すことがない。
+再接続を促すことがない。例外は、読み出し失敗と項目の不在を区別できないバックエンドである。Windows では java-keyring が
+どちらにも同じ `PasswordAccessException` を投げるので、`KeyringTokenStorage` はどちらも「保存なし」と読み、一時的な失敗で
+プロバイダーが未接続と表示されることがある（[error-design.ja.md](error-design.ja.md) の「トークンストアの読み出し」を参照）。
 
 `KEYCHAIN_SERVICE`（`works.merc.keryx`、`data/cloud/KeychainCoordinates.kt`）はデスクトップの全 OS で共通。
 
