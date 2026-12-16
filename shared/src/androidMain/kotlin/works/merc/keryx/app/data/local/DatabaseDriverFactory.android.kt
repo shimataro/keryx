@@ -1,6 +1,7 @@
 package works.merc.keryx.app.data.local
 
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.requery.android.database.sqlite.RequerySQLiteOpenHelperFactory
@@ -44,12 +45,15 @@ actual class DatabaseDriverFactory {
                 db.query("PRAGMA busy_timeout=$SQLITE_BUSY_TIMEOUT_MS;").use { }
             }
         }
-        return AndroidSqliteDriver(
-            schema = KeryxDatabase.Schema,
-            context = AndroidAppContext.application,
-            name = DB_FILE_NAME,
-            factory = RequerySQLiteOpenHelperFactory(),
-            callback = callback,
+        // The helper AndroidSqliteDriver's schema constructor would build, built here so the driver
+        // can keep its own transaction bookkeeping (see ImmediateTransactionAndroidDriver).
+        val openHelper = RequerySQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(AndroidAppContext.application)
+                .callback(callback)
+                .name(DB_FILE_NAME)
+                .noBackupDirectory(false)
+                .build(),
         )
+        return ImmediateTransactionAndroidDriver(openHelper)
     }
 }

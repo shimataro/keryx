@@ -146,7 +146,7 @@ New tests are placed at the same relative path as the code under test.
   synchronization the test is about. Confirm the test fails without the fix — a race test that passes
   either way covers nothing. A window too narrow to occur "in practice" still gets this test (see
   "Error handling and race conditions" in `.claude/CLAUDE.md`).
-- A test that drives concurrent DB writes with real `Thread`s needs `fileDb()`, not `inMemoryDb()` — the latter pins every caller to one shared JDBC connection with no synchronization of its own, so two real threads can corrupt SQLDelight's transaction bookkeeping. Even with `fileDb()`, keep fixtures free of writes the test doesn't care about: SQLite's deferred `BEGIN` means a transaction that reads before it writes can fail an unrelated concurrent writer's lock upgrade with a non-retryable `SQLITE_BUSY` that `busy_timeout` does not cover — see "A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY" in `known-issues.md`.
+- A test that drives concurrent DB writes with real `Thread`s needs `fileDb()`, not `inMemoryDb()` — the latter pins every caller to one shared JDBC connection with no synchronization of its own, so two real threads can corrupt SQLDelight's transaction bookkeeping.
 - **Article visibility.** Whether an article is shown is `(deleted_at IS NULL OR is_starred = 1)` (see "articles"
   in [db-schema.md](db-schema.md)), and every check of it goes through the shared rule: the `articles.sq` queries spell
   out the predicate, raw SQL in Kotlin uses `articleVisibleSql` and Kotlin code uses `Articles.isVisible`
@@ -572,6 +572,13 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   starts from a pre-delta cloud that the first device migrates, while an older build now and then writes a full
   database over the stub (Google Drive's case); at the end the stub must be back, every device must hold the pre-delta
   rows and have recorded the stub's revision.
+- the app's own work during a sync merge (`WritesDuringSyncMergeTest`): device B's receive merge is held right
+  after it has taken the write lock (`DatabaseMerger.afterMergeLockTaken`, desktop only), and the operations start
+  while it is held. The writes the UI makes — read/unread, star, mark all read, moving a feed, reordering and renaming
+  folders, creating a tag, unsubscribing, a global setting — wait for the lock and all land once the merge commits,
+  with no `LocalWriteFailed`, next to the rows the merge brought; a search answers while the merge is still held, and
+  a refresh started then stores its article afterwards; a write that would wait past its `busy_timeout` is reported
+  once as `LocalWriteFailed(BUSY)`, changes nothing, and succeeds when made again after the sync.
 - the pure rules (`TransportCoverageTest`, commonTest): what a base covers by vector or by name (a clone's duplicate
   not implied), when a covered delta is old enough to collect, domination as a strict order that a vector alone cannot
   satisfy for listed clone copies, the base cache, the pointer's parsing (`SchemaVersionException` for a newer format,

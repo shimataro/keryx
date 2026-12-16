@@ -491,8 +491,8 @@ const val PANE_DIVIDER_WIDTH = 8
  * KDoc), so the default widths *are* the widths the panes get, with no way to widen them.
  *
  * [WINDOW_MIN_WIDTH] is deliberately `>=` this value: the article reader's WebView must stay
- * composed for the pane's whole lifetime (see `ArticleDetailPane`'s KDoc and `known-issues.md`),
- * so the desktop window — which can never narrow below [WINDOW_MIN_WIDTH] — must never resolve to
+ * composed for the pane's whole lifetime (see `ArticleDetailPane`'s KDoc and "Article Reader
+ * (native WebView)" in `docs/app-architecture.md`), so the desktop window — which can never narrow below [WINDOW_MIN_WIDTH] — must never resolve to
  * anything but [works.merc.keryx.app.ui.home.PaneLayout.Triple]. `HomePaneLayoutTest`
  * pins this at [WINDOW_MIN_WIDTH].
  */

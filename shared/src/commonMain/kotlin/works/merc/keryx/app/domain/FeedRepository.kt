@@ -98,13 +98,13 @@ class FeedRepository(
     // [feedPlacementMutex] guards every read-then-write of `feeds.sort_order` within a group:
     // subscribeFeedWrite's sort-order allocation + upsert + folder assignment, moveFeed's renumbering
     // of its target group, and moveFeedsOutOfFolderLocked's append to the no-folder group (reached
-    // through FolderRepository.deleteFolder, via withFeedPlacementLock). A db.transaction alone isn't
-    // enough: SQLite's deferred BEGIN means the nextSortOrderInGroup / getByFolder SELECT doesn't take
-    // a write lock, so two overlapping writers could still both read the same stale order before
-    // either writes, leaving duplicate sort_orders. This mutex is the piece that actually serializes
-    // that read-then-write within this process — OpmlImporter's own mutex only serializes import()
-    // runs against each other, not against the "Add Feed" dialog (AddFeedPreviewResolver) or a feed-
-    // list move, so they need this shared guard here where they converge. The sync merge runs on its
+    // through FolderRepository.deleteFolder, via withFeedPlacementLock). Every transaction takes the
+    // write lock as it begins, so a read made inside one is already safe from every other writer; this
+    // mutex keeps the placements serialized within this process whichever way each one reads, so two
+    // of them can never both read the same next order and leave duplicate sort_orders. OpmlImporter's
+    // own mutex only serializes import() runs against each other, not against the "Add Feed" dialog
+    // (AddFeedPreviewResolver) or a feed-list move, so they need this shared guard here where they
+    // converge. The sync merge runs on its
     // own connection outside it; its sort_order changes resolve by last-write-wins. (Injected — see
     // the constructor's feedPlacementMutex parameter.)
 
@@ -457,8 +457,8 @@ class FeedRepository(
      * [folderId] is resolved by every statement that takes it (`getByFolder`,
      * `updateFolderAndSortOrder`; see feeds.sq / folders.sq): a folder a merge has re-keyed since the
      * caller read the id (a queued write, a drag) is the one the feed lands in, ordered among that
-     * folder's feeds. Each statement resolves on its own, so the group is still read outside the
-     * transaction (below) and the transaction still starts with a write.
+     * folder's feeds. The group is read inside the write transaction that writes the new order, so a
+     * sync merge cannot commit between the two.
      *
      * @param feedId The ID of the feed to move.
      * @param folderId The destination folder ID, or `null` for no folder.
@@ -466,23 +466,25 @@ class FeedRepository(
      */
     suspend fun moveFeed(feedId: String, folderId: String?, targetFeedId: String? = null) {
         feedPlacementMutex.withLock {
-            // The group is read *outside* the transaction on purpose: a deferred transaction that
-            // reads and then writes has to upgrade its lock, which SQLite can refuse with an
-            // immediate SQLITE_BUSY (see docs/known-issues.md). The mutex serializes the read and
-            // the write against every other placement in this process instead.
+            val now = clock.nowMillis()
+            // The group is read in the same write transaction that writes the new order: a sync merge
+            // (which does not take the mutex) can then commit only wholly before the read or wholly
+            // after the write, never between them, where the writes skipped from the stale read would
+            // leave a feed it added or renumbered sharing a sort_order. The transaction takes the write
+            // lock as it begins, so the read cannot turn the first write into a lock upgrade. The mutex
+            // still serializes this against every other placement in this process.
             //
             // The feed ids may be held from before a merge that moved a feed onto another id: the group
             // read resolves them in the same statement (`groupForMove`), so the order is computed over
             // the surviving rows — never with a stale id inserted beside the row it became, or a stale
             // target not found. With no group there is nothing to order among, and the writes resolve
             // the moved id themselves.
-            val current = feeds.groupForMove(folderId = folderId, moved = feedId, target = targetFeedId).executeAsList()
-            val movedId = current.firstOrNull()?.moved_id ?: feedId
-            val resolvedTargetId = current.firstOrNull()?.target_id
-            val sortOrderOf = current.associate { it.id to it.sort_order }
-            val newOrder = reorderIds(current.map { it.id }, movedId, resolvedTargetId)
-            val now = clock.nowMillis()
             db.transaction {
+                val current = feeds.groupForMove(folderId = folderId, moved = feedId, target = targetFeedId).executeAsList()
+                val movedId = current.firstOrNull()?.moved_id ?: feedId
+                val resolvedTargetId = current.firstOrNull()?.target_id
+                val sortOrderOf = current.associate { it.id to it.sort_order }
+                val newOrder = reorderIds(current.map { it.id }, movedId, resolvedTargetId)
                 applyReorderUpdates(newOrder, sortOrderOf, movedId, now, feeds) { index ->
                     feeds.updateFolderAndSortOrder(folderId = folderId, sortOrder = index.toLong(), updatedAt = now, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = movedId)
                 }
@@ -798,10 +800,9 @@ class FeedRepository(
 
         // The CPU-heavy half of the preparation already ran on the fetch's own coroutine (see
         // launchFetches), so it neither holds the write lock nor queues behind other feeds' writes.
-        // Only the half that reads the DB runs here, outside the transaction below (the same reason
-        // upsertParsed precomputes before opening its own transaction), so the new-article count
-        // compares against what is stored now, not when the fetch finished.
-        val prepared = articleRepository.countPrepared(feed.id, ok.rows)
+        // Only the half that reads the DB runs on the writer, inside the transaction below (see
+        // `prepared` there), so the new-article count compares against what is stored when the rows
+        // are applied.
         // The target itself rather than a boolean: the write below and the notification after the
         // commit both need the value, and carrying it keeps its non-nullness with it at both sites.
         // Non-null exactly when the fetch reported a permanent redirect somewhere we are not already.
@@ -826,6 +827,15 @@ class FeedRepository(
         val sameHostRedirect = redirectTarget != null && isSameHost(feed.url, redirectTarget)
         val applied = db.transactionWithResult {
             if (redirectTarget != null) redirectFirstWrite(feed.id, redirectTarget, sameHostRedirect, now)
+
+            // Counted in the same write transaction that inserts the articles, so a sync merge storing
+            // the same articles (same deterministic ids) commits wholly before the count or wholly after
+            // the insert, and an article it stored is never announced as new. After the redirect's first
+            // write, which touches no article; with the refresh's `now`, so no clock read happens here.
+            // Against the id the feed has now: a merge that committed since the snapshot (during the
+            // fetch) may have moved the feed and its articles onto another id, where the insert lands
+            // them too, and counting under the snapshot's id would find none and call every one new.
+            val prepared = articleRepository.countPrepared(feeds.resolveId(feed.id).executeAsOne(), ok.rows, now)
 
             if (state != null && (state.error_count != 0L || state.last_error != null)) {
                 fetchStates.resetErrorCount(feed.id)
@@ -868,8 +878,14 @@ class FeedRepository(
                     etag = fetched.etag, last_modified = fetched.lastModified, feed_id = feed.id, url = validatorsUrl,
                 )
             }
+            val inserted = articleRepository.insertPrepared(redirect?.merge?.recounted ?: prepared)
+            // A feed unsubscribed since the snapshot (by the user or a sync merge, during the fetch)
+            // announces no new articles: the user no longer follows it. Its articles are still stored,
+            // hidden with it. Read under the same write lock as the insert, so an unsubscribe commits
+            // wholly before this check or after the commit; a feed a redirect merge revived counts.
+            val landedIn = feeds.getByIdResolved(redirect?.merge?.canonicalId ?: feed.id).executeAsOneOrNull()
             AppliedFetch(
-                newCount = articleRepository.insertPrepared(redirect?.merge?.recounted ?: prepared),
+                newCount = if (landedIn != null && landedIn.deleted_at == null) inserted else 0,
                 mergedInto = redirect?.merge?.canonicalId,
                 urlMoved = redirect?.urlMoved == true,
             )
@@ -914,11 +930,9 @@ class FeedRepository(
     private data class RedirectMerge(val canonicalId: String, val recounted: ArticleRepository.PreparedArticles)
 
     /**
-     * The first statement of a redirected refresh's transaction — always a write. SQLite's deferred
-     * BEGIN takes the write lock only at the first write, and a transaction whose first statement is a
-     * read can then fail that upgrade with a non-retryable SQLITE_BUSY when another connection
-     * committed in between, without waiting out `busy_timeout`. Opening with a write makes every read
-     * after it (the holder, the merge) run under the write lock.
+     * The first statement of a redirected refresh's transaction — always a write, so every read after
+     * it (the holder, the merge) runs under the write lock whichever way the driver began the
+     * transaction (each of this app's drivers already takes the lock at `BEGIN`, see db-schema.md).
      *
      * - Same host: records the identity edge with the feed holding [target], if any
      *   (`recordRedirectEdge`); the merge follows once the rest of the apply phase has run.

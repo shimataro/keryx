@@ -372,8 +372,8 @@ class ArticleRepository(
      * @return The number of articles that were not previously stored for the feed.
      */
     fun upsertParsed(feedId: String, parsed: List<ParsedArticle>, overwriteExisting: Boolean = true): Int {
-        val prepared = prepareParsed(feedId, parsed)
-        return db.transactionWithResult { insertPrepared(prepared, overwriteExisting) }
+        val rows = prepareRows(feedId, parsed)
+        return db.transactionWithResult { insertPrepared(countPrepared(feedId, rows), overwriteExisting) }
     }
 
     /**
@@ -388,18 +388,21 @@ class ArticleRepository(
 
     /**
      * The DB-reading half of [prepareParsed]: counts the rows not previously stored for the feed and
-     * takes the shared timestamp. Called by the writer right before its transaction, so the count
-     * and the timestamp reflect the moment the rows are applied rather than when they were prepared.
+     * takes the shared timestamp. Called by the writer inside its write transaction, right before the
+     * insert, so the count reflects what is stored when the rows are applied: a sync merge storing the
+     * same articles commits wholly before the count or wholly after the insert, never between them.
      *
      * @param feedId The identifier of the feed containing the articles.
      * @param rows The rows built by [prepareRows] for the feed.
+     * @param now The timestamp the rows are stored with. A caller that took its reading before the
+     *   transaction passes it, so the wall clock is not read under the write lock.
      * @return The prepared article rows, their count of newly encountered articles, and a shared timestamp.
      */
-    internal fun countPrepared(feedId: String, rows: List<PreparedInsert>): PreparedArticles {
-        if (rows.isEmpty()) return PreparedArticles(feedId, emptyList(), newCount = 0, now = clock.nowMillis())
+    internal fun countPrepared(feedId: String, rows: List<PreparedInsert>, now: Long = clock.nowMillis()): PreparedArticles {
+        if (rows.isEmpty()) return PreparedArticles(feedId, emptyList(), newCount = 0, now = now)
         val seenGuids = HashSet(articles.getGuidsByFeed(feedId).executeAsList())
         val newCount = rows.count { seenGuids.add(it.parsed.guid) }
-        return PreparedArticles(feedId, rows, newCount, clock.nowMillis())
+        return PreparedArticles(feedId, rows, newCount, now)
     }
 
     /**

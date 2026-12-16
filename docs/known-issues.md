@@ -248,6 +248,13 @@ The only thing that prevents it is removing the scroll-into-view behaviour entir
 mean the selected article can sit off-screen during keyboard navigation. That is a worse trade than
 the crash's low frequency, so it was not taken.
 
+### What a real fix would need
+
+A fix upstream in Compose's lazy-list item reuse, so that a `LayoutNode` taken from the reuse pool is never
+already detached (the reports linked under "Cause"). "Re-checking after a library update" below shows when it
+has landed; the node-count mitigation, the harness's `@Ignore` and the "Gaps and node count" section of the
+`ui-guidelines` skill can then go, and the Android row swipe moves to `SwipeToDismissBox` (see "Mitigation: fewer nodes per row" above).
+
 ### Re-checking after a library update
 
 A disabled regression harness is kept at
@@ -288,8 +295,8 @@ and the node-count mitigation (revert the temporary change).
 **Triage**: `Accepted as spec`, `Non-shipping build only`
 
 **Status**: not fixed — it is macOS's own behaviour, reproduced with the same aim in Apple's Notes
-app. The app-side geometry it was first blamed on was measured and found exact. The genuine
-hit-area defects the investigation *did* uncover are fixed — see "What was actually fixed" below.
+app. The app-side geometry it was first blamed on was measured and found exact (`ListRowHitAreaTest`,
+in `composeApp/src/desktopTest/.../ui/home/`, pins it).
 This entry concerns the **Compose desktop build on macOS** (kept for internal verification; the
 shipped macOS app is the native SwiftUI app, `external-spec.md` §2) — the list rows, test and
 measurements below are all the Compose ones.
@@ -301,11 +308,6 @@ cursor visibly overlaps the selection highlight — and click: the row *below* i
 Since rows are separated by a 4dp gap, the newly selected row's highlight then begins a visible
 distance below where the click appeared to land, which reads as the selection jumping past the
 click. Reported repeatedly as "clicking inside the highlight selects the item underneath".
-
-That distance grew when the gap went from 2dp to 4dp (a drag insertion marker no longer fills the
-gap, so `LIST_ROW_GUIDE_CLEARANCE` now holds it clear of both highlights — see the `ui-guidelines`
-skill). The cause below is unchanged and lives in the OS, so this is a slightly more visible
-symptom of the same thing, not a new defect.
 
 ### Diagnosis
 
@@ -330,22 +332,6 @@ it is independent of scroll position, and the size of the effect does not change
 
 **It reproduces in a native app.** The same aim in Apple's Notes app selects the neighbouring note
 the same way. Whatever the exact per-pixel cause, matching it is not a defect in this app.
-
-### What was actually fixed
-
-The hit-area defects found while investigating this are fixed, and `ListRowHitAreaTest`
-(`composeApp/src/desktopTest/.../ui/home/`) pins the current geometry:
-
-- **A row's hit area is its whole band**, margin and rounded corners included, while the painted
-  highlight is inset and clipped — `listRowClickable` / `listRowSurface`
-  (`ui/home/ListRowChrome.kt`) keep the two apart, so no point inside a row selects nothing.
-- **The hit boundary between two rows is the gap's midpoint.** The drag insertion marker is painted
-  into the rows' own margins (`insertionMarkers`) rather than laid out, so it takes no space from
-  either row.
-- **A row's band height does not depend on its state** (a folder header collapsed or last, a feed
-  row last in its group).
-
-What remains is only the edge case above.
 
 ### Ruled out
 
@@ -372,105 +358,10 @@ Compensating would mean biasing each row's hit area upwards relative to its high
 one edge for the other: clicking near the *top* of a highlight would then select the row above.
 There is no bias that fixes both edges, and the platform's own apps do not apply one.
 
-## A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY
-
-**Triage**: `Should fix before release`, `Fixable with a redesign`
-
-**Status**: not fixed — a real fix needs a purpose-built JDBC driver that issues `BEGIN IMMEDIATE`
-(see "What a real fix would need" below), a change to the core data-access layer outside the scope of
-the change that found it. Worked around in the one test it made flaky.
-
-### Symptom
-
-Under concurrent writers, a subscribe's `feeds.upsert` (`FeedRepository.doSubscribeFeedWrite`, the
-write phase of `subscribeFeedWrite`) can throw
-`org.sqlite.SQLiteException: [SQLITE_BUSY] The database file is locked`. This is an *uncaught*
-exception on the calling thread, not a `Result.Err` — there is no `try`/`catch` around that
-`db.transactionWithResult {}` block, so the exception propagates past `FeedRepository` entirely.
-
-First observed via a CI-only flake in
-`FeedRepositoryTest.subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls` (two real
-`Thread`s calling `subscribeFeed` concurrently against a file-backed DB), then reproduced locally
-(1 failure in 30 runs) with the same stack trace.
-
-### Diagnosis
-
-A subscribe's write transaction (`doSubscribeFeedWrite`'s `db.transactionWithResult {}`) reads before
-it writes (`feeds.getByUrl`, and for a new or resubscribed row `insertionSortOrderForNewFeed` /
-`feeds.nextSortOrderInGroup`, then `feeds.upsert`). SQLDelight's `JdbcSqliteDriver` always issues a
-plain `BEGIN TRANSACTION` (SQLite's default *deferred* mode), so the transaction starts by taking
-only a SHARED lock at the read and has to **upgrade** to RESERVED at the write.
-
-SQLite's own lock-upgrade rule (documented behavior of `sqlite3_busy_handler`) is: if granting the
-upgrade could deadlock against another connection that is itself waiting to upgrade, SQLite returns
-`SQLITE_BUSY` **immediately, without invoking the busy handler**. `busy_timeout` (this app's
-`SQLITE_BUSY_TIMEOUT_MS`, applied via `sqliteConnectionProperties()`) only governs waiting to
-*acquire* a lock that has no conflicting upgrade in progress — it does not apply here.
-
-The two overlapping writers in the failing test, as the code stood when it was observed: the first
-`subscribeFeedWrite` call held RESERVED inside `feedPlacementMutex.withLock { db.transaction { ... } }`,
-but the *next* thing that call did after releasing the mutex — `articleRepository.upsertParsed(feedId, fetched.articles)`, a
-separate per-feed `db.transaction {}` — could still be mid-flight, still holding a lock, when the
-second call's own transaction tried to upgrade its SHARED read lock to RESERVED for its write.
-
-That particular overlap is gone: a subscribe now writes its articles inside the same transaction as its
-feed row, under the mutex (`writePrefetchedSubscription` → `doSubscribeFeedWrite`). The search index's
-catch-up (`indexMissing()`) still writes after the mutex is released. The transaction still reads before
-it writes, so another writer — a refresh, or an earlier subscribe's catch-up — can still make its upgrade
-fail the same way, and the conclusion below stands: the real fix is `BEGIN IMMEDIATE`.
-
-### Ruled out
-
-- **`busy_timeout` does not help.** It is set (`SQLITE_BUSY_TIMEOUT_MS = 5_000`), yet the failing
-  test run completed in well under a second — no waiting occurred, consistent with a failed lock
-  *upgrade* bypassing the busy handler rather than a slow acquisition timing out.
-- **Switching to WAL mode would not remove this**, only narrow the window: WAL still serializes
-  writers, and a writer that needs to upgrade past another writer's held lock fails with
-  `SQLITE_BUSY_SNAPSHOT` for the same underlying reason.
-
 ### What a real fix would need
 
-A `ConnectionManager`/`JdbcDriver` that issues `BEGIN IMMEDIATE TRANSACTION` instead of a plain
-`BEGIN`, so a transaction that is going to write takes its write lock up front instead of upgrading
-into it later — turning the failure mode into an ordinary, retryable "wait for the lock" case that
-`busy_timeout` already covers. `app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver` is a
-`class` (not `open`), and its transaction begin/end/rollback come from a private
-`connectionManager(url, properties)` factory, so this cannot be done by subclassing — it needs a
-purpose-built `JdbcDriver` implementation in `desktopMain`, reimplementing
-`ThreadedConnectionManager`'s per-thread connection handling and the listener bookkeeping
-`JdbcSqliteDriver` itself does. Because every transaction would become a writer up front, this needs
-separate evaluation of its interaction with FTS incremental indexing and the sync merge before it
-could be applied — out of scope for a CI-flake fix.
-
-### Where this can happen
-
-Confirmed by inspection (not by triggering each one) — a transaction reads before it writes:
-
-- `FeedRepository.doSubscribeFeedWrite` (`FeedRepository.kt`, the `db.transactionWithResult {}`
-  covering `getByUrl` and `insertionSortOrderForNewFeed`/`nextSortOrderInGroup`, then `upsert` and the
-  articles' insert) — the one this was observed against, back when it was `subscribeFeedWrite`'s own
-  `db.transaction {}`.
-- `FolderRepository.deleteFolder`'s transaction. `FeedRepository.moveFeedsOutOfFolderLocked` reads
-  `getByFolder`/`nextSortOrderInGroup` before opening its own `db.transaction {}`, but `deleteFolder`
-  calls it inside its transaction, so those reads still come first in that outer transaction, ahead of
-  the per-feed writes and the folder's soft delete.
-
-`FeedRepository.moveFeed` and `FolderRepository.reorderFolders` read their ordering *before*
-opening `db.transaction {}`, so they don't have this shape. (`moveFeed` holds `feedPlacementMutex`
-across that read and its transaction, so it cannot interleave with a subscribe placing a feed in the
-same group, while keeping the read outside the transaction.) Neither does the feed-refresh apply
-transaction (`FeedRepository.kt`, around `applyFetch`), which only writes — its first statement is
-a write even for a redirect (the redirect's own reads come after it).
-`TagRepository.createTagAndAttach` and `FolderRepository.createFolderAndMoveFeed` write first (`reactivateByName`,
-then `insertIfNameAbsent`) and read only after it, so their transactions hold the write lock from their
-first statement.
-
-### How the test was worked around
-
-`FeedRepositoryTest.subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls` now subscribes
-a feed with no `<item>`s. With no articles to write and no search-index catch-up, the first
-call's post-mutex work is read-only, so there is no longer a second writer left to race the upgrade.
-See `testing.md`'s note on concurrent-write tests for the general pattern.
+Nothing on this side: the rows' geometry is exact, and the click lands where macOS puts the cursor's
+hotspot. Only macOS drawing the cursor so that its visible tip is the hotspot would remove it.
 
 ## A sync merge holds the database's write lock for its whole length
 
@@ -595,7 +486,10 @@ and are numbered by the UI — one logical tag or folder split in two.
   verify; a version that drops the column should, for example, first ship a release that keeps the edges for a long
   enough period, or reset the cloud data once (a new generation, which every device rejoins with a full send from its
   converged state).
-- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml` (desktop sqlite-jdbc) and `.claude/rules/android-sqlite-bundling.md` (Android) rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device of the oldest supported OS before relying on it.
+- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml`
+  (`sqlite-jdbc` on desktop, `requery-sqlite-android` on Android — see `.claude/rules/android-sqlite-bundling.md`)
+  rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device
+  of the oldest supported OS before relying on it.
 
 The removal must be performed by a schema migration after version 3 (i.e., version 4 or later) and must follow this order:
 
@@ -897,11 +791,10 @@ the validation, folding, garbage-collection and domination rules.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: partly fixed. The case that left an article unsearchable by its body on one device — the one
-`SyncSimulationTest`'s seed 37 found — is closed by `ks_search_awaiting_body`. The underlying cause remains:
-an indexed row's tokens are never replaced on a hot path, so one narrow case of the same failure is still
-reachable (below). Fixing that needs a change to how `articles_fts` is maintained, outside the scope of the
-pre-delta migration change that exposed it. No synced data is affected.
+**Status**: partly fixed. An article merged without its body is kept out of the index until the body arrives
+or the next daily rebuild runs (`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
+path, so one narrow case of an article unsearchable by its body on one device is still reachable (below). Fixing
+that needs a change to how `articles_fts` is maintained. No synced data is affected.
 
 ### Cause
 
@@ -914,18 +807,16 @@ still found by its earlier text.
 
 It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
 change) can reach a device before the file carrying the article's body, since an eventually consistent listing
-can show a later delta first. The merge then inserts the article with no body, it was indexed at once with its
-title and `''`, and once the body arrived, the article could not be found by its body on that device until the
-daily rebuild — while every other device found it. Seed 37 indexed exactly 12 articles that way, the 12 its
-diverging device was missing; it surfaced only when the pre-delta migration's extra crash points changed the
-simulation's random sequence.
+can show a later delta first. The merge then inserts the article with no body. If it were indexed at once, with
+its title and `''`, it could not be found by its body on that device until the daily rebuild, even after the
+body arrived, while every other device found it.
 
 ### What is fixed
 
 The merge records an article it inserts without a body in `ks_search_awaiting_body`, in the merge transaction,
 and `indexMissing()` skips it while it still has no body; once a body arrives (a later merge, or this device's
 own refresh) it is indexed like any new row. See "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
-Tested by `SearchIndexAfterMergeTest`, and `SyncSimulationTest` converges again on seed 37.
+Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
 
 ### What remains
 
@@ -941,10 +832,10 @@ A way to replace an indexed row's tokens when its text changes, on the hot path 
 the rows whose text it just recomputed, or that a refresh changed), without a full `'rebuild'`. Candidates,
 to be chosen when this is taken up:
 
-- **B1. A contentless FTS5 table with `contentless_delete=1`.** Deletes by rowid without the indexed values and
-  stores no copy of the text. Keryx highlights matches in Kotlin and never reads FTS5 columns back, so nothing
-  is lost. Needs SQLite 3.43 or later: desktop (sqlite-jdbc 3.53) and Android (bundled 3.49) have it; whether
-  the system SQLite of iOS 17 / macOS 14 does was not checked, and if not, this option is out.
+- **B1. A contentless FTS5 table with `contentless_delete=1`** — out while iOS 17 is supported. It deletes by
+  rowid without the indexed values and stores no copy of the text, and Keryx never reads FTS5 columns back, so
+  nothing would be lost; but it needs SQLite 3.43, and the Apple app uses the system SQLite, which is 3.39.5 on
+  iOS 17.0 (checked in the simulator runtime; iOS 18.0 has 3.43.2).
 - **B2. Keep the indexed `title` / `search_text` in a device-local table**, so the exact `'delete'` is always
   possible. Works on every platform, at the cost of storing the plain text of every body twice.
 - **B3. A regular (non-external-content) FTS5 table**, which keeps its own copy and deletes by rowid. About the
@@ -1087,53 +978,18 @@ fallback, and that is not worth trading away.
 
 **Triage**: `Accepted as spec`
 
-**Status**: half fixed — the stylesheet half is closed (the reader's document declares a
-`style-src 'unsafe-inline'` CSP, so an external stylesheet a feed body reaches for is never
-fetched). The script half is deliberately left open: script-based SNS embeds need it, and
-`ArticleWebView`'s link interception exists precisely to keep those embeds working.
+**Status**: not fixed, deliberately — script-based SNS embeds need the body's scripts, and
+`ArticleWebView`'s link interception exists precisely to keep those embeds working. External
+stylesheets are closed off: the reader's document declares a `style-src 'unsafe-inline'` CSP, so none
+a feed body reaches for is ever fetched (see "Article Reader" in
+[app-architecture.md](app-architecture.md)).
 
-### Symptom
-
-On Android, opening `https://alfalfalfa.com/articles/11110022.html` rendered correctly for one to
-two seconds and then restyled itself: the document padding disappeared, the title turned brownish
-red and moved up, the font shrank, headings grew a thick brown left bar, and a "続きを読む" link
-became a blue-violet button. Desktop did not reproduce it.
-
-### Diagnosis
+### Cause
 
 `presentation/article/ArticleWebViewHtml.kt` (`:shared`) embeds the feed body raw beneath a `<base href>` at the
 article's own origin, and the reader's WebView has JavaScript enabled (`composewebview`'s
 `WebSettings.isJavaScriptEnabled` defaults to `true`; the app overrides only
 `desktopWebSettings.dataDirectory`).
-
-That article's `content:encoded` carries a script that appends `/css/smartphone.css` to
-`document.head` when the user agent matches `/iPhone|iPod|Android.*Mobile|Windows Phone/i`, plus a
-`<link rel="stylesheet">` for the same file inside `<noscript>`, another for
-`https://blogroll.livedoor.net/css/default2.css`, and four ad `<script>` tags. On Android the user
-agent matches, `<base>` resolves the path to `https://alfalfalfa.com/css/smartphone.css`, and the
-sheet applies once fetched — later in the cascade than the reader's own `<style>`, so it wins.
-Every symptom maps to a rule in that sheet:
-
-| Symptom | Rule |
-| --- | --- |
-| padding gone, lines tighten | `html, body, h1, … {margin:0; padding:0}` / `body {line-height:1}` |
-| font shrinks | the same reset's `font-size:100%`, cancelling `html {font-size:N%}` |
-| title turns brownish red | `a:link {color:#a52a2a}` — same specificity as `.article-title a {color:inherit}`, declared later |
-| brown left bar on headings | `div.daily_popular_title {border-left:12px solid #8D4225; color:#532E0C}` |
-| "続きを読む" button | `.article_bodyfooter .readmore a {background:#444499; color:#fff}` |
-
-Desktop is spared only because its user agent fails that script's test, so `smartphone.css` is
-never injected there. The code path itself is shared `commonMain`.
-
-### What was fixed
-
-`articleDocument` now emits `<meta http-equiv="Content-Security-Policy" content="style-src
-'unsafe-inline'">`. With no URL source named for `style-src`, no external stylesheet is fetched —
-statically linked, `@import`ed, or appended by script alike — while `'unsafe-inline'` keeps the
-app's own `<style>` block and the body's `style=""` attributes working. The reader's chrome rules
-additionally carry `!important`, which hardens the declarations they actually list against a
-lower-specificity override — hardening, not isolation (see "Article Reader" in
-[app-architecture.md](app-architecture.md)).
 
 ### What is deliberately left
 
@@ -1164,18 +1020,12 @@ readers (desktop, Android) keep their own link interception and do not have this
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
 
-A script's top-level navigation can also cost the *next* article its load. WebKit stops a document
-load still in flight as soon as another top-level navigation starts, even one the gate then refuses,
-and often reports nothing about the dropped load — so an article whose script keeps setting
-`location` (measured: one doing so every millisecond lost the next article's load in 12 of 150 quick
-switches) left itself on screen while the list showed the newly selected article. The SwiftUI
-reader therefore tracks its own load until it commits and loads the document again when a
-top-level navigation is refused or its load fails while it is still in flight, up to
-`READER_DOCUMENT_RELOAD_LIMIT` times per document (`:shared`'s
-`presentation/article/ReaderDocumentLoad.kt`; 0 of 150 after the change). The Compose readers, which
-let such a navigation through rather than refusing it, lost loads the same way (4 of 150 on desktop)
-and follow the same rule, checking a tag the document carries — see "A pushed document is pushed as
-soon as the view is ready" in [app-architecture.md](app-architecture.md).
+A script's top-level navigation can also cost the *next* article its load, since a web view drops a
+document load still in flight when another top-level navigation starts. Every reader detects this and
+loads the document again, up to `READER_DOCUMENT_RELOAD_LIMIT` times (`:shared`'s
+`presentation/article/ReaderDocumentLoad.kt`) — see "A pushed document is pushed as soon as the view is
+ready" (Compose) and "The SwiftUI reader never navigates the page itself" in
+[app-architecture.md](app-architecture.md).
 
 ### What a real fix would need
 
@@ -1253,11 +1103,8 @@ right after an article is opened shows a little later.
 **Status**: worked around, not fixed — the reader falls back to a Compose-drawn simplified view on
 any platform/architecture pair the web-view library ships no binary for
 (`platform/NativeWebViewSupport.kt` + `ui/article/ArticleContentView.kt`). The real fix is a
-backend that has an arm64 Linux binary, which is a much larger change (see below). **Linux arm64 is
-now a supported, released target** (`build.md`'s "Release (CD)" lists it alongside x86_64, and CI
-publishes `-linux-arm64.{zip,deb,rpm,snap}` artifacts) — so this workaround is no longer only about
-a development machine; every Linux arm64 user gets the simplified reader in the shipped build, not
-just whoever happens to build from source.
+backend that has an arm64 Linux binary, which is a much larger change (see below). Linux arm64 is a
+released target (`build.md`'s "Release (CD)"), so every Linux arm64 user gets the simplified reader.
 
 ### Symptom
 
@@ -1343,16 +1190,16 @@ comes from the OS itself — so neither property has any effect there.
 
 ### What a real fix would need
 
-The upstream library has moved to `dev.nucleusframework:composewebview`, and its current release
-**does** bundle `nucleus/native/linux-aarch64/libcompose_webview_linux.so`. Adopting it is not a
+The upstream library has moved to `dev.nucleusframework:composewebview`, whose release checked when
+this entry was written bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` (re-check the
+published artifact's `nucleus/native/` directory before relying on it). Adopting it is not a
 version bump: the Wry desktop backend is gone, and its README states that the desktop web view now
 requires the Nucleus Tao backend — *"Desktop is Tao-only … Swing/Compose Desktop without Tao will
 not host the WebView"*, with the app's entry point becoming
 `nucleusApplication(backend = NucleusBackend.Tao)`. That replaces Compose Desktop's own
 `application`/`Window`, which `main.kt` builds the SNI tray, the AWT menu bar, `WindowChrome`,
-`FilePicker` and the macOS `Desktop` handlers on top of. Worth doing only as its own project —
-Linux arm64 being a released target now (see "Status" above) makes the simplified reader's UX gap
-more visible, but doesn't by itself justify replacing the app's entry point.
+`FilePicker` and the macOS `Desktop` handlers on top of. Worth doing only as its own project: the
+simplified reader's gap on a released target does not by itself justify replacing the app's entry point.
 
 ## CI-only: macOS `packageDmg` fails with `hdiutil detach` "Resource busy"
 
@@ -1633,12 +1480,22 @@ On each new iOS release, check on a simulator whether the workaround is still ne
 1. Take out the highlight and dismissal previews: remove `highlightPreviewForItemAt` /
    `dismissalPreviewForItemAt` from both collection views (`ArticleCollectionView`,
    `SidebarCollectionView`).
-2. Swipe a row slowly, starting the move about half a second after touching it. Or record it with
+2. Swipe a row slowly, so that the swipe is recognized late (see "Diagnosis"): by hand, pause briefly after
+   touching the row before moving; with an XCUITest drag, hold 0.1–0.15 s and then drag at 60 pt/s (with
+   XCUITest, a hold of 0.2 s or more started no swipe, or opened the menu). Record it with
    `xcrun simctl io <device> recordVideo` and step through the frames.
 3. If the row follows the finger from the start, with no part of its leading edge cut away first, the
    defect is fixed for that version.
 
 Once it is fixed on every supported iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the article list: the defect is still there and the
+workaround still needed. The row's first move at the start of the swipe:
+
+| Simulator | Without the workaround | With it |
+| --- | --- | --- |
+| iOS 27.0 (iPhone 18 Pro, four swipes each) | 6–8 pt | 1–2 pt |
+| iOS 27.1 (iPhone Duo, two swipes each) | 6–7 pt | 1 pt |
 
 ## iOS: the pull-to-refresh spinner disappears after navigating
 
@@ -1655,7 +1512,7 @@ At a phone width, pulling the article list showed the spinner right after launch
 and forth between the sidebar, the article list and the reader a few times, a pull showed no spinner at
 all. The refresh still ran (the bottom bar's "Checking for new articles…" and the feed rows' spinners
 showed it); only the pull's own indicator was missing, and it stayed missing for every later pull.
-Seen on the iOS 27.0 simulator; not reproduced on iOS 17.0.
+Seen on the iOS 27.0 and 27.1 simulators; not reproduced on iOS 17.0.
 
 ### Cause
 
@@ -1701,6 +1558,10 @@ and forth between the sidebar, the article list and the reader on a phone-width 
 article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the iOS 27.0 (iPhone 18 Pro) and 27.1 (iPhone Duo)
+simulators: the defect is still there and the workaround still needed. Without it, the pull right after
+launch showed the spinner and each of the three pulls made after navigating did not; with it, every pull did.
 
 ## Cloud sync: a retired generation can be made current again
 
@@ -1778,17 +1639,14 @@ Updating that device.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. It needs a delta that reaches a generation no pointer names, or first shows in its listing, only
-once that generation's files may be deleted — 30 days after its newest marker and the pointer — sent by a device that
-never syncs again afterwards; or a file of a newer transport schema that reaches such a generation in time, while every
-device still receiving from it is an older build that cannot merge it and is updated only after a device that does not
-receive from it has deleted the generation's files; or a file of such a generation that a device's listing showed and
-that device has not merged — awaiting an update, or any other — whose every copy that device recorded is deleted on
-Google Drive, while no listing or lookup by name of that device shows the copy that remains until the generation's files
-may go; or a file of the generation a device is in that its departure copies (`ks_departure_copies`) do not hold — a file
-of a generation it never left, or one new to a generation it rejoined — whose remaining copy only an ordinary receive
-listed or reached by name, left unmerged (its download failed), while the receive before leaving that generation sees
-only a copy deleted since, or none, and its lookup by name lags.
+**Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
+unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
+the generation, or first shows in its listing, only then, from a device that never syncs again; (2) it is of a newer
+transport schema than every device still receiving from the generation can merge, and those devices are updated only
+after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
+name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
+receive's download of it failed so nothing of its copy was recorded, and the receive before leaving sees only a copy
+deleted since, or none, while its lookup by name lags.
 
 ### Symptom
 
@@ -1812,7 +1670,7 @@ The record can also end while a file of the generation that a listing showed the
 such a file awaiting an update, or any other — is still there. Whether it is still there rests on the copies of it the
 device has learned of — every listing entry of its name in a sync that receives from the generation as one being or
 having been left (a receive before leaving, the trailing receive, and the ordinary receive of the generation the departure
-copies name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
+copies (`ks_departure_copies`) name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
 and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
 create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
 or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as

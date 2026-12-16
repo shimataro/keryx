@@ -96,8 +96,8 @@ internal object AwtFilePickerBackend : FilePickerBackend {
  * `javax.swing.JFileChooser` backend, used on Linux. AWT's `FileDialog` there routes through
  * `sun.awt.X11.GtkFileDialogPeer`, whose native GTK callbacks dereference a NULL `JNU_GetEnv`
  * result once WebKitGTK (the article reader's WebView) is a second GTK consumer sharing the
- * process's default `GMainContext` — a JVM-crashing SIGSEGV in `libawt_xawt.so` (see
- * `docs/known-issues.md`). `JFileChooser` is pure Swing on every Look & Feel, including the
+ * process's default `GMainContext` — a JVM-crashing SIGSEGV in `libawt_xawt.so` (see "Native file
+ * dialogs" in `docs/app-architecture.md`). `JFileChooser` is pure Swing on every Look & Feel, including the
  * FlatLaf-failed system-L&F fallback (`GTKLookAndFeel`'s `GTKFileChooserUI` is itself pure Swing),
  * so it never reaches that native code, and it picks up FlatLaf like the rest of this app's Linux UI.
  */

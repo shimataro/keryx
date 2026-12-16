@@ -221,7 +221,7 @@ compose-multiplatform#3977 は 2024 年 4 月に close されたが、このア�
   クラスパス上の `org.jetbrains.compose.*` と `androidx.compose.*` の desktop 成果物は
   **クラスを含まないエイリアス jar** なので重複クラス衝突は起きない。`compose-material3` のピン
   （現在 `1.9.0`、`gradle/libs.versions.toml`）も要因ではない——将来バンプする際は、この判断を
-  再確認せずに信用せず、下記「ライブラリ更新後の再確認」に従って最新安定版を確認し直すこと。
+  再確認せずに信用せず、下記「ライブラリ更新後の再検証」に従って最新安定版を確認し直すこと。
 
 ### 効果が無かった回避策
 
@@ -234,10 +234,17 @@ compose-multiplatform#3977 は 2024 年 4 月に close されたが、このア�
 - 次の measure パスまでスクロールを遅延させる `requestScrollToItem`。
 - より新しい Compose Multiplatform のプレリリース版への更新（依存グラフに実際に解決されたことを
   確認済み。検証時点のバージョンでもそれでも 5 / 5 で再現——このバージョン番号を永続的に信用せず、
-  下記「ライブラリ更新後の再確認」に従って再確認すること）。
+  下記「ライブラリ更新後の再検証」に従って再確認すること）。
 
 唯一有効だったのは scroll-into-view 自体を取り除くことだが、それではキーボード操作時に選択記事が
 画面外に留まってしまう。発生頻度の低さに対して割に合わないため採用しなかった。
+
+### 本当の修正に必要なこと
+
+上流の Compose のレイジーリスト項目再利用の修正——reuse pool から取り出した `LayoutNode` が既に detach
+されていることがないようにするもの（「原因」に挙げた報告）。修正が入ったかどうかは下記「ライブラリ更新後の
+再検証」で分かり、入っていればノード数の緩和策、ハーネスの `@Ignore`、`ui-guidelines` スキルの「Gaps and node count」節を
+取り除き、Android の行スワイプを `SwipeToDismissBox` に移す（上記「緩和策: 行あたりのノード数を減らす」参照）。
 
 ### ライブラリ更新後の再検証
 
@@ -277,8 +284,8 @@ compose-multiplatform#3977 は 2024 年 4 月に close されたが、このア�
 **区分**: `仕様扱い`, `非出荷ビルドのみ`
 
 **状態**: 未修正 — macOS 自身の挙動であり、Apple 純正のメモアプリでも同じ狙いで再現する。当初原因と
-疑ったアプリ側のジオメトリは実測の結果すべて正確だった。ただし、この調査で**実際に見つかった当たり
-判定の不具合は修正済み**（下記「実際に修正したもの」を参照）。この項目が扱うのは **macOS 上の
+疑ったアプリ側のジオメトリは実測の結果すべて正確だった（`composeApp/src/desktopTest/.../ui/home/` の
+`ListRowHitAreaTest` が固定している）。この項目が扱うのは **macOS 上の
 Compose 版デスクトップビルド**（内部の確認用。出荷している macOS アプリはネイティブの SwiftUI アプリ、
 `external-spec.md` §2）であり、以下の行・テスト・計測はすべて Compose 版のものである。
 
@@ -289,11 +296,6 @@ Compose 版デスクトップビルド**（内部の確認用。出荷してい�
 いるため、新たに選択された行のハイライトはクリックしたように見えた位置よりはっきり下から始まり、
 選択がクリック位置を飛び越えたように見える。「ハイライトの内側をクリックしたのに下の項目が選ばれる」
 として繰り返し報告された。
-
-この「飛び越えて見える」距離は、隙間が 2dp から 4dp に広がったぶん大きくなった（ドラッグ中の挿入
-マーカーが隙間を埋めるのをやめ、`LIST_ROW_GUIDE_CLEARANCE` が両ハイライトとの間を空けるようになった
-—— 詳細は `ui-guidelines` skill）。下記の原因は OS 側のままで変わっていないので、同じ現象が少し
-見えやすくなっただけであり、新たな不具合ではない。
 
 ### 診断
 
@@ -317,21 +319,6 @@ Compose 版デスクトップビルド**（内部の確認用。出荷してい�
 
 **ネイティブアプリでも再現する。** Apple 純正のメモアプリで同じ狙い方をすると、同様に隣のメモが
 選択される。ピクセル単位の厳密な原因がどうであれ、これに合わせることはこのアプリの不具合ではない。
-
-### 実際に修正したもの
-
-この調査で見つかった当たり判定の不具合は修正済みで、`ListRowHitAreaTest`
-（`composeApp/src/desktopTest/.../ui/home/`）が現在のジオメトリを固定している:
-
-- **行の当たり判定はバンド全体**で、マージンも角丸の隅も含む。描画されるハイライトはインセットして
-  クリップしてある — `listRowClickable` / `listRowSurface`（`ui/home/ListRowChrome.kt`）がこの 2 つを
-  分けているため、行の内側に何も選択されない点はない。
-- **2 行間の当たり判定の境界は隙間の中点。** ドラッグの挿入マーカーはレイアウトせず行自身のマージンに
-  描画する（`insertionMarkers`）ので、どちらの行の領域も奪わない。
-- **行のバンドの高さは状態に依存しない**（フォルダー見出しが折りたたまれているか最後か、フィード行が
-  グループ内で最後か）。
-
-残っているのは上記の端のケースだけである。
 
 ### 除外した仮説
 
@@ -359,107 +346,10 @@ Compose 版デスクトップビルド**（内部の確認用。出荷してい�
 交換するだけである: 今度はハイライトの**上端**付近をクリックすると上の行が選ばれる。両端を同時に
 成立させるずらし方は存在せず、プラットフォーム純正のアプリもそのような補正を入れていない。
 
-## 並行書き込みにより read→write トランザクションがリトライ不能な SQLITE_BUSY で失敗する
-
-**区分**: `リリース前に推奨`, `再設計で修正可能`
-
-**状態**: 未修正 — 本当の修正には `BEGIN IMMEDIATE` を発行する専用の JDBC ドライバーが要る（後述の「本当の修正に必要なこと」を参照）。
-これはデータアクセス層の中核への変更で、見つけた変更の範囲を超える。これが flaky にしていたテスト側では回避済み。
-
-### 症状
-
-並行する書き込みの下で、購読の `feeds.upsert`（`subscribeFeedWrite` の書き込み段階である
-`FeedRepository.doSubscribeFeedWrite`）が
-`org.sqlite.SQLiteException: [SQLITE_BUSY] The database file is locked` を投げることがある。
-これは `Result.Err` ではなく呼び出し元スレッドの**捕捉されない例外**である —
-その `db.transactionWithResult {}` は `try`/`catch` で囲まれておらず、例外は
-`FeedRepository` の外まで伝播する。
-
-CI でのみ発生する `FeedRepositoryTest.subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls`
-の flaky（実スレッド 2 本で `subscribeFeed` をファイルバック DB に対して並行実行するテスト）として
-最初に見つかり、その後ローカルでも同じスタックトレースで再現した（30 回中 1 回）。
-
-### 診断
-
-購読の書き込みトランザクション（`doSubscribeFeedWrite` の `db.transactionWithResult {}`）は write の前に
-read を行う（`feeds.getByUrl`、新規または再購読の行なら `insertionSortOrderForNewFeed` /
-`feeds.nextSortOrderInGroup`、その後に `feeds.upsert`）。SQLDelight の
-`JdbcSqliteDriver` は常に素の `BEGIN TRANSACTION`（SQLite のデフォルトである deferred モード）を
-発行するため、トランザクションは read の時点では SHARED ロックしか取らず、write の際に
-RESERVED へ**昇格**する必要がある。
-
-SQLite 自身のロック昇格ルール（`sqlite3_busy_handler` の公式ドキュメントに記載された挙動）は次のとおり:
-その昇格を許可すると、別の接続が自分自身の昇格待ちでデッドロックし得る場合、SQLite は
-**busy handler を呼び出すことなく即座に** `SQLITE_BUSY` を返す。`busy_timeout`（このアプリの
-`SQLITE_BUSY_TIMEOUT_MS`。`sqliteConnectionProperties()` 経由で適用）は、他の昇格と衝突していない
-ロックの**取得**を待つ場合にのみ効き、この経路には効かない。
-
-観測した当時のコードで、失敗したテストにおける並行書き込み元は次の 2 つだった: 1 本目の
-`subscribeFeedWrite` は `feedPlacementMutex.withLock { db.transaction { ... } }` の中で RESERVED を保持していたが、
-mutex を解放した**直後**にその呼び出しが行う次の処理 —
-`articleRepository.upsertParsed(feedId, fetched.articles)`（フィードごとの別トランザクション）—
-がまだ進行中でロックを保持している間に、2 本目の呼び出しが自分の SHARED read ロックを RESERVED へ
-昇格させようとする、という重なりである。
-
-この重なり自体はもう無い。購読は今、記事をフィード行と同じトランザクションの中で、mutex を保持したまま書く
-（`writePrefetchedSubscription` → `doSubscribeFeedWrite`）。検索インデックスの追いつき処理（`indexMissing()`）は、
-今も mutex の解放後に書く。また、このトランザクションは今も書く前に読むので、別の書き込み元（更新や、先に
-行われた購読の追いつき処理）によって同じように昇格が失敗することはありうる。そのため、本当の直し方は
-`BEGIN IMMEDIATE` だという下の結論は変わらない。
-
-### 除外した仮説
-
-- **`busy_timeout` では解決しない。** 設定はされている（`SQLITE_BUSY_TIMEOUT_MS = 5_000`）が、
-  失敗したテスト実行は 1 秒未満で完了しており、待機は一切発生していない。これは「取得が遅れて
-  タイムアウトした」のではなく「ロック**昇格**が busy handler を経由せず即座に失敗した」ことと
-  整合する。
-- **WAL モードへの切り替えでも解消しない。** 窓が狭まるだけである。WAL でも書き込み側同士は
-  直列化され、他の書き込み側が保持するロックを追い越して昇格しようとする書き込み側は同じ理由で
-  `SQLITE_BUSY_SNAPSHOT` になる。
-
 ### 本当の修正に必要なこと
 
-素の `BEGIN` の代わりに `BEGIN IMMEDIATE TRANSACTION` を発行する `ConnectionManager`/`JdbcDriver`
-が必要になる。書き込みを行うことが分かっているトランザクションが、後から昇格するのではなく
-最初から書き込みロックを取ることで、失敗モードが `busy_timeout` で既にカバーされている
-通常のリトライ可能な「ロック待ち」に変わる。
-`app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver` は（`open` でない）`class` であり、
-トランザクションの begin/end/rollback は private な `connectionManager(url, properties)`
-ファクトリに由来するため、サブクラス化では実現できない —
-`desktopMain` に独自の `JdbcDriver` 実装を書き、`JdbcSqliteDriver` 自身が行っている
-`ThreadedConnectionManager` 相当のスレッドごとのコネクション管理とリスナー管理を再実装する
-必要がある。すべてのトランザクションが最初から書き込み側になる副作用があるため、FTS の
-差分インデックスや同期マージとの相互作用を別途評価する必要がある — CI の flaky 修正の
-スコープを超える。
-
-### どこで起こり得るか
-
-コード上の確認による（実際に発生させて確認したものではない）— トランザクションが write の前に
-read を行っている箇所:
-
-- `FeedRepository.doSubscribeFeedWrite`（`FeedRepository.kt`。`getByUrl` と
-  `insertionSortOrderForNewFeed`/`nextSortOrderInGroup` の後に、`upsert` と記事の挿入を行う
-  `db.transactionWithResult {}`）— 今回観測された箇所（当時は `subscribeFeedWrite` 自身の `db.transaction {}`）。
-- `FolderRepository.deleteFolder` のトランザクション。`FeedRepository.moveFeedsOutOfFolderLocked` は
-  `getByFolder`/`nextSortOrderInGroup` を自分の `db.transaction {}` を開く前に読むが、`deleteFolder` が
-  自分のトランザクションの中で呼ぶので、その外側のトランザクションでは、フィードごとの書き込みと
-  フォルダーの論理削除より先にこの read が来る。
-
-`FeedRepository.moveFeed` と `FolderRepository.reorderFolders` は並び順の read を
-`db.transaction {}` を開く**前**に済ませているため、この形状には当てはまらない。（`moveFeed` は
-その read からトランザクションまでの間 `feedPlacementMutex` を保持するので、同じグループへフィードを
-配置する購読と交互に実行されることはない。read はトランザクションの外に置いたままである。）
-フィード更新の反映トランザクション（`FeedRepository.kt` の `applyFetch` 周辺）も write のみで
-該当しない。最初の文は、リダイレクトのときも書き込みである（リダイレクト自身の読み取りはその後に来る）。`TagRepository.createTagAndAttach` と `FolderRepository.createFolderAndMoveFeed` は先に書き
-（`reactivateByName`、続いて `insertIfNameAbsent`）、その後で読むので、最初の文から書き込みロックを持つ。
-
-### テスト側でどう回避したか
-
-`FeedRepositoryTest.subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls` は、
-`<item>` を持たないフィードを購読するようにした。書き込む記事も検索インデックスの追いつき処理も
-無くなるため、1 本目の呼び出しが mutex 解放後に行う処理は読み取りのみになり、
-昇格と競合し得る 2 本目の書き込み側が存在しなくなる。並行書き込みテストの一般的な指針は
-`testing.ja.md` の該当箇所を参照。
+こちら側で直すものはない: 行のジオメトリは正確で、クリックは macOS がカーソルのホットスポットを置いた
+位置に着地している。なくせるのは、見た目の先端がホットスポットと一致するよう macOS がカーソルを描く場合だけである。
 
 ## 同期のマージが、その間ずっとデータベースの書き込みロックを持つ
 
@@ -571,7 +461,9 @@ UI で番号を振られ、1 つの論理的なタグやフォルダーが 2 つ
   データがどれだけ古いかについての運用上の仮定であり、1 台の端末が検証できるものではない。列を削除する版は、たとえば
   先に辺を十分な期間保つリリースを出すか、クラウドデータを一度リセットする（新しい世代になり、各端末が収束した状態
   から全量送信で参加し直す）べきである。
-- **対象とするすべてのプラットフォームで SQLite の `DROP COLUMN` が使えること。** `ALTER TABLE … DROP COLUMN` には SQLite 3.35 以上が必要。同梱バージョンは、ここに書かれた数字を当てにせず、`gradle/libs.versions.toml`（desktop の sqlite-jdbc）と `.claude/rules/android-sqlite-bundling.md`（Android）で確認すること。Apple は OS 標準の SQLite を使うので、サポートする最も古い OS の実機で確認してから依存すること。
+- **対象とするすべてのプラットフォームで SQLite の `DROP COLUMN` が使えること。** `ALTER TABLE … DROP COLUMN` には SQLite 3.35 以上が必要。同梱バージョンは、ここに書かれた数字を当てにせず、
+  `gradle/libs.versions.toml`（desktop は `sqlite-jdbc`、Android は `requery-sqlite-android`——
+  `.claude/rules/android-sqlite-bundling.md` 参照）で確認すること。Apple は OS 標準の SQLite を使うので、サポートする最も古い OS の実機で確認してから依存すること。
 
 削除は、v3 より後のマイグレーション（つまり v4 以降）で行い、以下の順序で実施する必要がある。
 
@@ -856,10 +748,9 @@ Microsoft がこの挙動をドキュメントに書くこと。見直すとき�
 
 **区分**: `再設計で修正可能`
 
-**状態**: 一部修正済み。1 台で記事が本文で検索できなくなるケース——`SyncSimulationTest` の seed 37 が見つけたもの——は
-`ks_search_awaiting_body` で塞いだ。根本の原因は残っている: 日常の処理では索引済みの行のトークンを差し替えないので、同じ
-失敗の狭いケースが 1 つまだ起こりうる（後述）。それを直すには `articles_fts` の維持方法を変える必要があり、この問題を表面化
-させた変更（差分同期以前の形式からの移行）の範囲外である。同期データには影響しない。
+**状態**: 一部修正済み。本文なしでマージされた記事は、本文が届くか次の日次 rebuild が走るまで索引しない（`ks_search_awaiting_body`）。根本の原因は
+残っている: 日常の処理では索引済みの行のトークンを差し替えないので、1 台で記事が本文で検索できなくなる狭いケースが 1 つ
+まだ起こりうる（後述）。それを直すには `articles_fts` の維持方法を変える必要がある。同期データには影響しない。
 
 ### 原因
 
@@ -870,17 +761,16 @@ external-content の `'delete'` が必要だが、その値はどこにも残し
 の「FTS5 の扱い」）——古いが、以前のテキストではまだ見つかる。
 
 本当の失敗になるのは、索引したときのテキストが `''` だった場合である。結果整合の一覧では後の差分が先に並びうるので、軽量行
-（既読・スター・削除の変更）がその記事の本文を運ぶファイルより先に端末へ届くことがある。マージは本文のない記事を挿入し、それが
-すぐにタイトルと `''` で索引され、本文が届いた後も、その端末でだけ日次の rebuild まで本文で見つからなかった——ほかの端末では
-見つかるのに。seed 37 ではちょうど 12 件がそうして索引され、食い違う端末で欠けていた 12 件と一致した。移行が加えたクラッシュ点で
-シミュレーションの乱数列が変わったことで表に出た。
+（既読・スター・削除の変更）がその記事の本文を運ぶファイルより先に端末へ届くことがある。マージは本文のない記事を挿入する。
+それをすぐにタイトルと `''` で索引すると、本文が届いた後も、その端末でだけ日次の rebuild まで本文で見つからない——ほかの端末
+では見つかるのに。
 
 ### 修正したこと
 
 マージは本文なしで挿入した記事をマージのトランザクションの中で `ks_search_awaiting_body` に記録し、`indexMissing()` はまだ
 本文のない間それを飛ばす。本文が届けば（後のマージでも、この端末自身のフィード更新でも）、ほかの新しい行と同じく索引する。
-[sync-architecture.ja.md](sync-architecture.ja.md) の「FTS5 の扱い」を参照。`SearchIndexAfterMergeTest` で検証し、
-`SyncSimulationTest` は seed 37 でも再び収束する。
+[sync-architecture.ja.md](sync-architecture.ja.md) の「FTS5 の扱い」を参照。`SearchIndexAfterMergeTest` と
+`SyncSimulationTest` で検証している。
 
 ### 残っていること
 
@@ -894,10 +784,9 @@ external-content の `'delete'` が必要だが、その値はどこにも残し
 テキストが変わったときに索引済みの行のトークンを、全体の `'rebuild'` なしに日常の処理で差し替える手段（`indexMissing()` が、
 再計算したばかりの行やフィード更新が変えた行を索引し直す）。候補は以下で、どれにするかはこの問題に取り組むときに決める:
 
-- **B1. `contentless_delete=1` の contentless 方式の FTS5 表。** 索引した値なしに rowid で消せ、テキストの複製も持たない。
-  Keryx は一致箇所の強調を Kotlin で行い、FTS5 の列を読み返さないので、失う機能はない。SQLite 3.43 以上が必要: desktop
-  （sqlite-jdbc 3.53）と Android（同梱の 3.49）は満たす。iOS 17 / macOS 14 のシステム SQLite が満たすかは未確認で、満たさなければ
-  この方式は使えない。
+- **B1. `contentless_delete=1` の contentless 方式の FTS5 表** — iOS 17 をサポートする間は使えない。索引した値なしに rowid で
+  消せ、テキストの複製も持たず、Keryx は FTS5 の列を読み返さないので失う機能もない。ただし SQLite 3.43 が必要で、Apple 版が使う
+  システムの SQLite は iOS 17.0 で 3.39.5 である（シミュレータのランタイムで確認。iOS 18.0 は 3.43.2）。
 - **B2. 索引した `title` / `search_text` を端末内の表に控える。** 正確な `'delete'` が常にできる。どのプラットフォームでも動くが、
   全記事の本文のプレーンテキストを二重に持つことになる。
 - **B3. 通常の（external-content でない）FTS5 表。** 自前の複製を持ち、rowid で消せる。サイズの増え方は B2 と同程度で、移行は
@@ -1036,52 +925,17 @@ macOS・Windows・KDE Plasma・AWT フォールバックでは正しく即座に
 
 **区分**: `仕様扱い`
 
-**状態**: 半分修正 — スタイルシート側は塞いだ（リーダーの文書が
-`style-src 'unsafe-inline'` の CSP を宣言しているため、本文が引き込もうとする外部スタイルシートは
-一切取得されない）。スクリプト側は意図的に残している。script 型の SNS 埋め込みがそれを必要として
-おり、`ArticleWebView` のリンク横取りもまさにその埋め込みを壊さないために存在するため。
+**状態**: 意図的に未修正 — script 型の SNS 埋め込みが本文のスクリプトを必要としており、`ArticleWebView` の
+リンク横取りもまさにその埋め込みを壊さないために存在する。外部スタイルシートは塞いである。リーダーの文書が
+`style-src 'unsafe-inline'` の CSP を宣言しているため、本文が引き込もうとするものは一切取得されない
+（[app-architecture.ja.md](app-architecture.ja.md) の「記事リーダー」を参照）。
 
-### 症状
-
-Android で `https://alfalfalfa.com/articles/11110022.html` を開くと、1〜2 秒は正常に描画された
-のち表示が作り替わる。文書の余白が消え、タイトルが赤茶色になって上に移動し、フォントが小さくなり、
-見出しに太い茶色の左バーが付き、「続きを読む」のリンクが青紫のボタンになる。デスクトップでは
-再現しない。
-
-### 診断
+### 原因
 
 `presentation/article/ArticleWebViewHtml.kt` (`:shared`) はフィード本文を、記事自身のオリジンを指す `<base href>` の下に
 無加工で埋め込んでおり、リーダーの WebView は JavaScript が有効（`composewebview` の
 `WebSettings.isJavaScriptEnabled` の既定が `true`。アプリは `desktopWebSettings.dataDirectory`
 しか上書きしていない）。
-
-当該記事の `content:encoded` には、UA が `/iPhone|iPod|Android.*Mobile|Windows Phone/i` に一致する
-とき `/css/smartphone.css` を `document.head` に追加するスクリプトに加え、`<noscript>` 内の同ファイル
-への `<link rel="stylesheet">`、`https://blogroll.livedoor.net/css/default2.css` への `<link>`、
-広告 `<script>` 4 個が含まれる。Android では UA が一致し、`<base>` によって
-`https://alfalfalfa.com/css/smartphone.css` に解決され、取得完了後に適用される — カスケード上は
-リーダー自身の `<style>` より後ろなので後勝ちになる。症状はすべてこのスタイルシートのルールに対応する:
-
-| 症状 | 該当ルール |
-| --- | --- |
-| 余白が消える・行間が詰まる | `html, body, h1, … {margin:0; padding:0}` / `body {line-height:1}` |
-| フォントが小さくなる | 同じリセットの `font-size:100%`（`html {font-size:N%}` を打ち消す） |
-| タイトルが赤茶色になる | `a:link {color:#a52a2a}` — `.article-title a {color:inherit}` と同詳細度で、後に宣言されている |
-| 見出しの茶色の左バー | `div.daily_popular_title {border-left:12px solid #8D4225; color:#532E0C}` |
-| 「続きを読む」ボタン | `.article_bodyfooter .readmore a {background:#444499; color:#fff}` |
-
-デスクトップで再現しないのは、UA がそのスクリプトの判定に一致せず `smartphone.css` が注入されない
-というだけの理由で、コードパス自体は commonMain 共通である。
-
-### 修正した内容
-
-`articleDocument` が `<meta http-equiv="Content-Security-Policy" content="style-src
-'unsafe-inline'">` を出力するようにした。`style-src` に URL ソースを一切書かないため、静的な
-リンク・`@import`・スクリプトによる追加のいずれであっても外部スタイルシートは取得されない。一方
-`'unsafe-inline'` によってアプリ自身の `<style>` ブロックと本文の `style=""` 属性は従来どおり効く。
-加えて、リーダーのクロームのルールには `!important` を付けており、そこに列挙した宣言を、より低い
-詳細度からの上書きに対して硬くしている（硬化であって隔離ではない。
-[app-architecture.ja.md](app-architecture.ja.md) の「記事リーダー」参照）。
 
 ### 意図的に残している範囲
 
@@ -1107,16 +961,10 @@ SwiftUI アプリのリーダー（`ReaderNavigationGate`）は、さらにブ�
 年齢制限は、任意のページをアプリ内で閲覧できることを「無制限の Web アクセス」（16+）とみなすので、
 これで SwiftUI アプリはその対象外になる。
 
-スクリプトによる最上位の遷移は、*次の*記事の読み込みを失わせることもある。WebKit は、別の最上位の遷移が
-始まった時点で（その遷移をゲートが拒否する場合でも）進行中の文書の読み込みを止め、止めた読み込みについては多くの場合
-何も通知しない。そのため、`location` を設定し続けるスクリプトを含む記事（実測では、1 ミリ秒ごとに設定する記事で、
-素早い切り替え 150 回中 12 回、次の記事の読み込みが失われた）は、一覧が新しく選んだ記事を示しているのに、
-自分を表示したまま残っていた。SwiftUI のリーダーはそこで、自分の読み込みをコミットまで追跡し、読み込み中に
-最上位の遷移を拒否したとき、または読み込みが失敗したときに、文書を読み直す。読み直しは文書 1 つにつき
-`READER_DOCUMENT_RELOAD_LIMIT` 回まで（`:shared` の `presentation/article/ReaderDocumentLoad.kt`。修正後は 150 回中 0 回）。
-Compose のリーダーは、こうした遷移を拒否せず通すが、同じように読み込みを失っていた（デスクトップで 150 回中 4 回）。
-こちらも同じ規則に従い、文書に付けた目印を確かめる——[app-architecture.ja.md](app-architecture.ja.md) の
-「文書はビューの準備ができしだい読み込ませ」を参照。
+スクリプトによる最上位の遷移は、*次の*記事の読み込みを失わせることもある。Web ビューは、別の最上位の遷移が
+始まると進行中の文書の読み込みを捨てるためである。どのリーダーもこれを検出し、`READER_DOCUMENT_RELOAD_LIMIT` 回まで
+文書を読み直す（`:shared` の `presentation/article/ReaderDocumentLoad.kt`）——[app-architecture.ja.md](app-architecture.ja.md) の
+「文書はビューの準備ができしだい読み込ませ」（Compose）と「SwiftUI のリーダーはページ自身を遷移させない」を参照。
 
 ### 本当の修正に必要なこと
 
@@ -1188,11 +1036,8 @@ Chromium が同じ URL への 2 件目のリクエストを、処理中の 1 件
 **状態**: 回避済み（未修正） — WebView ライブラリがバイナリを同梱していないプラットフォーム／
 アーキテクチャの組み合わせでは、リーダーが Compose 描画の簡易表示にフォールバックする
 （`platform/NativeWebViewSupport.kt` と `ui/article/ArticleContentView.kt`）。本当の修正は arm64
-Linux バイナリを持つバックエンドへの移行だが、規模がまったく違う（後述）。**Linux arm64 は今では
-サポート対象の出荷ターゲット**になっている（`build.md` の「リリース（CD）」に x86_64 と並んで
-記載され、CI も `-linux-arm64.{zip,deb,rpm,snap}` 成果物を公開している）— そのため、この
-回避策はもはや開発機だけの話ではなく、Linux arm64 の全ユーザーが出荷ビルドで簡易リーダーを
-使うことになる（ソースからビルドする一部のユーザーだけではない）。
+Linux バイナリを持つバックエンドへの移行だが、規模がまったく違う（後述）。Linux arm64 は出荷
+ターゲット（`build.md` の「リリース（CD）」）なので、Linux arm64 の全ユーザーが簡易リーダーを使う。
 
 ### 症状
 
@@ -1281,17 +1126,17 @@ Reader (native WebView)」を参照。
 
 ### 本当の修正に必要なこと
 
-上流のライブラリは `dev.nucleusframework:composewebview` に移行しており、現行リリースには
-`nucleus/native/linux-aarch64/libcompose_webview_linux.so` が**同梱されている**。ただし採用は
+上流のライブラリは `dev.nucleusframework:composewebview` に移行しており、この項目を書いた時点で確認した
+リリースには `nucleus/native/linux-aarch64/libcompose_webview_linux.so` が同梱されていた（当てにする前に、
+公開されている成果物の `nucleus/native/` ディレクトリを確認し直すこと）。ただし採用は
 バージョン上げでは済まない。Wry のデスクトップバックエンドは削除され、README はデスクトップの
 WebView に Nucleus Tao バックエンドが必須だと明記している — *"Desktop is Tao-only … Swing/Compose
 Desktop without Tao will not host the WebView"* — アプリのエントリポイントは
 `nucleusApplication(backend = NucleusBackend.Tao)` になる。これは Compose Desktop 自身の
 `application` / `Window` を置き換えるものであり、`main.kt` はその上に SNI トレイ、AWT メニューバー、
 `WindowChrome`、`FilePicker`、macOS の `Desktop` ハンドラを積み上げている。独立した案件としてのみ
-着手する価値がある — Linux arm64 が出荷ターゲットになった今（上記「状態」参照）は簡易リーダーの
-UX ギャップがより多くのユーザーの目に触れるようになるが、それだけでアプリのエントリポイント
-置き換えが正当化されるわけではない。
+着手する価値がある: 出荷ターゲットで簡易リーダーとの差があることだけでは、アプリのエントリポイントの
+置き換えは正当化されない。
 
 ## CI限定: macOS の `packageDmg` が `hdiutil detach` の「リソースがビジー」で失敗する
 
@@ -1552,11 +1397,20 @@ iOS 26.5 で 15〜16 pt（4 回すべて）。メニューなしでは、どち�
 
 1. ハイライト用と閉じるときのプレビューの指定を外す。両方のコレクションビュー（`ArticleCollectionView`、
    `SidebarCollectionView`）から `highlightPreviewForItemAt` / `dismissalPreviewForItemAt` を消す。
-2. 行に触れてから 0.5 秒ほどたってから、ゆっくりスワイプする。または
-   `xcrun simctl io <device> recordVideo` で録画してコマ送りする。
+2. スワイプが遅めに認識されるように、ゆっくりスワイプする（「診断」を参照）。手で行うときは、行に触れてから少し間を置いて
+   動かす。XCUITest では 0.1〜0.15 秒押してから 60 pt/s でドラッグする（XCUITest で 0.2 秒以上押すと、スワイプが
+   始まらないか、メニューが開いた）。`xcrun simctl io <device> recordVideo` で録画してコマ送りする。
 3. 先頭側が先に削られることなく、行が最初から指に追従すれば、その版では直っている。
 
 サポートするすべての iOS で直ったら、回避策を外し、この項目を削除する。
+
+最後の再確認は 2026-12-16、Xcode 27.2、対象は記事一覧。不具合は残っており、回避策はまだ必要である。スワイプ開始時に
+行が最初に動いた量：
+
+| シミュレータ | 回避策なし | 回避策あり |
+| --- | --- | --- |
+| iOS 27.0（iPhone 18 Pro、各 4 回） | 6〜8 pt | 1〜2 pt |
+| iOS 27.1（iPhone Duo、各 2 回） | 6〜7 pt | 1 pt |
 
 ## iOS: 画面遷移のあと pull-to-refresh のスピナーが出なくなる
 
@@ -1572,7 +1426,7 @@ iOS 26.5 で 15〜16 pt（4 回すべて）。メニューなしでは、どち�
 iPhone 幅で、起動直後は記事リストを引っ張るとスピナーが出るが、サイドバー・記事リスト・リーダーを何度か
 行き来すると、引っ張ってもスピナーがまったく出なくなった。更新自体は走っており（下部バーの「新着を確認中…」
 とフィード行のスピナーが示す）、欠けているのは引っ張りのインジケーターだけで、以後の引っ張りでもずっと出ない。
-iOS 27.0 シミュレータで発生し、iOS 17.0 では再現しなかった。
+iOS 27.0 と 27.1 のシミュレータで発生し、iOS 17.0 では再現しなかった。
 
 ### 原因
 
@@ -1615,6 +1469,10 @@ iOS 26 以降、ナビゲーションバーは自分が追跡するスクロー�
 シミュレータでサイドバー・記事リスト・リーダーを行き来しながら毎回記事リストを引っ張る。スピナーが出続けるなら、
 lldb で `collectionView.refreshControl?.window` も確認し、サポートするすべての iOS で `nil` にならなくなったら、
 回避策を外してこの項目を削除する。
+
+最後の再確認は 2026-12-16、Xcode 27.2、iOS 27.0（iPhone 18 Pro）と 27.1（iPhone Duo）のシミュレータ。不具合は
+残っており、回避策はまだ必要である。回避策なしでは、起動直後の引っ張りではスピナーが出たが、画面を行き来した後の
+3 回の引っ張りではいずれも出なかった。回避策ありでは毎回出た。
 
 ## クラウド同期: 引退した世代が現在の世代に戻ることがある
 
@@ -1688,17 +1546,13 @@ lldb で `collectionView.refreshControl?.window` も確認し、サポートす�
 
 **区分**: `再設計で修正可能`
 
-**状態**: 未修正。起こるには、どのポインタも指さない世代に、その世代のファイルを消してよくなった後——最新のマーカーと
-ポインタから 30 日——になって初めて届く（または初めて一覧に見える）差分が要り、それを送った端末がその後二度と同期しない
-ことが要る。あるいは、そうした世代に間に合って届いた新しい転送スキーマのファイルで、その世代からまだ受信している端末が
-すべてそれをマージできない古いビルドであり、その世代から受信していない端末がその世代のファイルを削除した後になって
-初めてアップデートされることが要る。あるいは、そうした世代の、ある端末の一覧に見えたがその端末がまだマージしていない
-ファイル（更新待ちのものでも、それ以外のものでも）について、その端末が記録したコピーが Google Drive ですべて消え、その世代の
-ファイルを消してよくなるまで、その端末の一覧にも名前の問い合わせにも残ったコピーが見えないことが要る。あるいは、端末がいる
-世代の、その端末の離れるときのコピー（`ks_departure_copies`）が持たないファイル——離れたことのない世代のファイルや、
-再参加した世代に新しく現れたファイル——について、残ったコピーを通常の受信だけが一覧に見た、または名前でたどり着いたが
-マージしないまま（そのダウンロードが失敗した）で、その世代を離れる受信には後に消えたコピーしか見えないか何も見えず、
-名前の問い合わせも遅れていることが要る。
+**状態**: 未修正。下記「症状」の 4 つのケースで起こる。いずれも、端末が離れた世代のファイルが、その世代のファイルを
+消してよくなった時点（最新のマーカーとポインタから 30 日）でまだマージされていない: (1) そのファイルがその時点になって
+初めて届く（または初めて一覧に見える）うえ、送った端末が二度と同期しない。(2) その世代からまだ受信しているどの端末も
+マージできない新しい転送スキーマのファイルで、それらの端末が削除の後になって初めてアップデートされる。(3) Google Drive で、
+端末が記録したそのファイルのコピーがすべて消え、残ったコピーがその端末の一覧にも名前の問い合わせにも見えない。(4) 端末の
+離れるときのコピーがそのファイルを持たず、通常の受信でのダウンロードが失敗してそのコピーが何も記録されず、その世代を離れる
+受信には後に消えたコピーしか見えないか何も見えず、名前の問い合わせも遅れている。
 
 ### 症状
 
@@ -1719,7 +1573,7 @@ lldb で `collectionView.refreshControl?.window` も確認し、サポートす�
 
 記録は、一覧に見えたがまだマージしていないその世代のファイル（そうした更新待ちのファイルでも、それ以外のものでも）が
 まだあるうちに終わることもある。まだあるかどうかは、端末が知ったそのコピー——その世代を離れようとしている、または離れた世代として
-受信する同期（離れる前の受信、離れた後の受信、そして離れるときのコピーが示す世代の通常の受信のうち、それが持つファイルについて）
+受信する同期（離れる前の受信、離れた後の受信、そして離れるときのコピー（`ks_departure_copies`）が示す世代の通常の受信のうち、それが持つファイルについて）
 が見たその名前の一覧のすべての項目、そうした受信のダウンロードが得たコピー、名前の問い合わせが見つけたコピー——によるが、Google Drive では
 1 つの名前に複数のコピーがありうる: 名前の問い合わせが遅れた再送が 2 つ目を作り、Drive の作成競合の解決がその一方を
 残して他方を消す。端末が記録したコピーがすべて消え、その世代のファイルを消してよくなるまで、その端末の一覧にも名前の

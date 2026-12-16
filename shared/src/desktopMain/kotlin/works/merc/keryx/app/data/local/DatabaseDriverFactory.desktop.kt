@@ -2,7 +2,6 @@ package works.merc.keryx.app.data.local
 
 import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.SqlDriver
-import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import works.merc.keryx.app.core.DB_FILE_NAME
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -43,7 +42,7 @@ actual class DatabaseDriverFactory {
      *   closed before throwing and nothing is written to the file.
      */
     internal fun createDriver(dbFile: File): SqlDriver {
-        val driver = JdbcSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}", sqliteConnectionProperties())
+        val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}", sqliteConnectionProperties())
         try {
             migrateIfNeeded(driver)
         } catch (e: DatabaseTooNewException) {

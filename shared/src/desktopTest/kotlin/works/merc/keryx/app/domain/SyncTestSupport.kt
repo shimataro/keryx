@@ -412,7 +412,7 @@ internal class SyncDevice(
             file = f; driver = d; db = database
         } else {
             file = existingDbFile
-            driver = app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver(
+            driver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver(
                 "jdbc:sqlite:${existingDbFile.absolutePath}",
                 works.merc.keryx.app.data.local.sqliteConnectionProperties().apply { remove("foreign_keys") },
             )
