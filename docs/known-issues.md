@@ -792,7 +792,7 @@ the validation, folding, garbage-collection and domination rules.
 **Triage**: `Fixable with a redesign`
 
 **Status**: partly fixed. An article merged without its body is kept out of the index until the body arrives
-(`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
+or the next daily rebuild runs (`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
 path, so one narrow case of an article unsearchable by its body on one device is still reachable (below). Fixing
 that needs a change to how `articles_fts` is maintained. No synced data is affected.
 
