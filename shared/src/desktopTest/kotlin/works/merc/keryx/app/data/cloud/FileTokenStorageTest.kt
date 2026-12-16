@@ -153,6 +153,31 @@ class FileTokenStorageTest {
     }
 
     @Test
+    fun loadReportsAnErrorWhenParentDirectoryIsInaccessible() {
+        // When the parent directory cannot be traversed, File.exists() returns false even though the
+        // file is present. That used to be treated as "no credentials stored". Removing execute
+        // permission makes the open itself fail with an access error, which must be reported as a
+        // transient read failure so the next sync retries.
+        storage.save(OAuthTokens(accessToken = "access-123"))
+        val path = Paths.get(dir)
+        val original = try {
+            Files.getPosixFilePermissions(path)
+        } catch (_: UnsupportedOperationException) {
+            return // non-POSIX filesystem: cannot reproduce this failure mode.
+        }
+        try {
+            Files.setPosixFilePermissions(
+                path,
+                setOf(PosixFilePermission.OWNER_WRITE),
+            )
+            val error = assertIs<Result.Err>(storage.load()).exception
+            assertIs<CloudStorageException>(error)
+        } finally {
+            Files.setPosixFilePermissions(path, original)
+        }
+    }
+
+    @Test
     fun saveDoesNotThrowWhenFileCannotBeWritten() {
         // dirOverride points at an existing regular FILE, so the token path's parent is not a
         // directory and writeText fails. save() must swallow the failure rather than propagate it

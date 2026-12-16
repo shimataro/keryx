@@ -265,12 +265,19 @@ class CloudSyncController(
             // replayed `false` triggers the initial (off-UI-thread) read.
             activityCenter.activity.map { it.syncing }.distinctUntilChanged().collect { isSyncing ->
                 _syncing.value = isSyncing
-                // Guarded: a transient read failure must not kill this long-lived collector (which
-                // would silently stop all future last-synced refreshes) or leak as an uncaught
-                // exception. Best-effort UI state — log and carry on. Cancellation still propagates.
                 if (!isSyncing) {
+                    // Guarded: a transient read failure must not kill this long-lived collector (which
+                    // would silently stop all future last-synced refreshes) or leak as an uncaught
+                    // exception. Best-effort UI state — log and carry on. Cancellation still propagates.
                     runCatchingUnlessCancelled { refreshLastSyncedAt() }
                         .onFailure { e -> Log.warn(TAG, "Failed to refresh last-synced time", e) }
+                    // A sync may have discovered the credentials are permanently gone (e.g.
+                    // invalid_grant) or that a previously-unreadable store is now empty. Re-read the
+                    // connection so the row does not stay stale until the next setting change.
+                    runCatchingUnlessCancelled {
+                        withContext(dispatcher) { cloudSession.connectedType() }
+                    }.onSuccess { type -> _connectedType.value = type }
+                        .onFailure { e -> Log.warn(TAG, "Failed to reconcile connection state after sync", e) }
                 }
             }
         }

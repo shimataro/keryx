@@ -39,7 +39,7 @@ private const val SECRET_ATTRIBUTE_ACCOUNT = "account"
  * same role (and reason) as [KeyringAccess] in `KeyringTokenStorage`.
  */
 internal interface LibSecretAccess {
-    fun lookup(account: String): String?
+    fun lookup(account: String): Result<String?>
     fun store(account: String, payload: String): Boolean
     fun clear(account: String): Boolean
 }
@@ -107,16 +107,25 @@ private class RealLibSecretAccess(
     private val schema: Pointer,
 ) : LibSecretAccess {
 
-    override fun lookup(account: String): String? {
+    override fun lookup(account: String): Result<String?> {
         val error = PointerByReference()
         val result = native.secret_password_lookup_sync(schema, null, error, SECRET_ATTRIBUTE_ACCOUNT, account, null)
-        reportError(error, "lookup")
-        return result?.let { ptr ->
-            try {
-                ptr.getString(0)
-            } finally {
-                native.secret_password_free(ptr)
-            }
+        val errorPointer = error.value
+        return if (errorPointer != null) {
+            // A NULL return with a GError is a genuine lookup failure, not "no such item".
+            val message = runCatching { GErrorStruct(errorPointer).apply { read() }.message?.getString(0) }.getOrNull()
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret lookup failed: ${message ?: "unknown error"}")
+            glib?.let { runCatching { it.g_error_free(errorPointer) } }
+            Result.Err(CloudStorageException("libsecret lookup failed (${message ?: "unknown error"})"))
+        } else {
+            // A NULL return without a GError means the item is absent; a non-NULL return is the secret.
+            Result.Ok(result?.let { ptr ->
+                try {
+                    ptr.getString(0)
+                } finally {
+                    native.secret_password_free(ptr)
+                }
+            })
         }
     }
 
@@ -219,12 +228,7 @@ class LibSecretTokenStorage internal constructor(
 
     override fun loadSecret(): Result<String?> = libSecret?.let {
         runCatching { it.lookup(account) }.fold(
-            onSuccess = { payload ->
-                // The lookup API reports "no such item" and a libsecret GError the same way (null),
-                // so this backend cannot tell a missing entry from a failure; report "nothing
-                // stored" as before. The plaintext fallback is still consulted.
-                Result.Ok(payload)
-            },
+            onSuccess = { lookupResult -> lookupResult },
             onFailure = { e ->
                 Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret load failed; falling back to file storage", e)
                 Result.Err(CloudStorageException("libsecret load failed (${e::class.simpleName})"))

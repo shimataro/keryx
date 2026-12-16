@@ -15,13 +15,23 @@ class PlayServicesAuthFailureTest {
     }
 
     @Test
+    fun internalErrorIsAStorageError() {
+        assertIs<CloudStorageException>(playServicesAuthFailure(8, "internal").exception)
+    }
+
+    @Test
     fun timeoutIsAStorageError() {
         assertIs<CloudStorageException>(playServicesAuthFailure(15, "timed out").exception)
     }
 
     @Test
+    fun connectionSuspendedDuringCallIsAStorageError() {
+        assertIs<CloudStorageException>(playServicesAuthFailure(20, "suspended").exception)
+    }
+
+    @Test
     fun everyOtherStatusIsAnAuthError() {
-        listOf(0, 1, 4, 8, 10, 16, 12500).forEach { status ->
+        listOf(0, 1, 4, 10, 16, 12500).forEach { status ->
             assertIs<CloudAuthException>(playServicesAuthFailure(status, "failed").exception)
         }
     }

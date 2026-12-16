@@ -238,7 +238,9 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
   - **Token-store reads** (`data/cloud/TokenStorage.kt`, `domain/CloudSession.kt`). A read failure (Keychain locked,
     Keystore temporarily unreachable, file I/O error, …) is not "not connected". It is reported as `CloudStorageException`,
     and the provider stays connected so the next sync can retry. Only a store that is actually empty or holds permanently
-    unreadable credentials returns null and is treated as disconnected.
+    unreadable credentials returns null and is treated as disconnected. Some backends cannot distinguish a missing entry
+    from a read failure (e.g. java-keyring on Windows raises the same `PasswordAccessException` for both): on those
+    platforms a transient failure may be reported as disconnected.
 - **Repository layer**: Receives `Result` and applies business logic (retries, etc.).
 - **ViewModel layer**: Converts `Result` into UI state.
 - **UI layer**: `ui/i18n/ErrorMessages.kt`'s `userMessage(KeryxException)` only localizes a `KeryxException` into a message `String` for inline display (e.g. the add-feed error text); it does not dispatch to the notification center. It goes through `core/NotificationText.kt`'s `ErrorKind` — `KeryxException.errorKind` is the single exception-type → category mapping, shared with the Apple app — and `errorMessage(ErrorKind)` localizes the category. Notification-center entries are populated separately, from the Repository layer (see below).

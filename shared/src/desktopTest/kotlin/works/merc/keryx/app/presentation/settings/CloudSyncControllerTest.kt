@@ -36,6 +36,7 @@ import works.merc.keryx.app.SuspendingCloudConnectFlow
 import works.merc.keryx.app.awaitConditionBlocking
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.domain.AutoSyncScope
@@ -432,6 +433,23 @@ class CloudSyncControllerTest {
         syncJob.join()
 
         assertEquals(SyncPhase.IDLE, controller.syncPhase.value)
+    }
+
+    @Test
+    fun connectedTypeIsReconciledAfterSyncWhenTokenStoreRecovers() {
+        val tokenStorage = FakeTokenStorage(loadFailure = CloudStorageException("locked"))
+        val activityCenter = ActivityCenter()
+        val controller = newController(tokenStorage = tokenStorage, activityCenter = activityCenter)
+
+        // A token-store read failure is treated as "connected" so sync can retry; the row shows Dropbox.
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+
+        // The store recovers but is empty. After a sync completes, the controller must reflect the
+        // now-definitive disconnected state instead of keeping the stale connected value.
+        tokenStorage.loadFailure = null
+        runBlocking { activityCenter.trackSync { } }
+
+        assertNull(controller.connectedType.value)
     }
 
     // Note: this test deliberately avoids `runTest`'s virtual scheduler, same reason as

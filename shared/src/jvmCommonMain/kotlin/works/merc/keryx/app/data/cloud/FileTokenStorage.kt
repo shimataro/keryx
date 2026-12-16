@@ -8,7 +8,11 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.platform.AppDirs
 import java.io.File
 import java.io.IOException
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.StandardCopyOption
 
 /**
@@ -88,12 +92,31 @@ class FileTokenStorage(
     }
 
     override fun load(): Result<CloudCredentials?> {
-        if (!file.exists()) return Result.Ok(null)
         val text = try {
-            file.readText()
+            Files.readString(file.toPath())
+        } catch (e: NoSuchFileException) {
+            // The file is absent. Do this by attempting the read rather than by `File.exists()`,
+            // because `exists()` returns false when the parent directory is inaccessible even though
+            // the file is there.
+            return Result.Ok(null)
+        } catch (e: NotDirectoryException) {
+            // A path component that must be a directory is a file: treat as absent.
+            return Result.Ok(null)
+        } catch (e: FileSystemException) {
+            // Some JDKs report ENOTDIR as a generic FileSystemException whose message says
+            // "Not a directory"; that is still "nothing to load". Anything else is a real read
+            // failure where the credentials may still be present.
+            if (e.message?.contains("Not a directory", ignoreCase = true) == true) {
+                return Result.Ok(null)
+            }
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
+            return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
+        } catch (e: AccessDeniedException) {
+            // The file (or a parent) is present but cannot be read: report a transient failure so
+            // the next sync retries rather than treating this as "not connected".
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
+            return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
         } catch (e: Exception) {
-            // The file is there but cannot be read (an I/O fault, a permission problem): the
-            // credentials may still be inside, so this is "try again later", not "not connected".
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
             return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
         }
