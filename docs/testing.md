@@ -1881,6 +1881,7 @@ holding a `keryx.db` of an older schema version with a few hundred thousand arti
 - "Preparing your data…" appears and the window stays responsive; Home then opens on the saved filter and article.
 - The saved theme and "start minimized" apply from the first moment, also while waiting.
 - An `.opml` opened while waiting is imported once Home shows.
+- The menu bar has its File menu while waiting (its items disabled), after any start, and once Home shows (enabled).
 - With `PRAGMA user_version` set above the build's, the screen asks to update and offers no retry; with a database that
   cannot be read, "Try again" opens Home once the file has been repaired.
 
