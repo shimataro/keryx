@@ -1,15 +1,10 @@
 One reader. Every device.
 
-Keryx はローカルファースト・クロスプラットフォームな RSS リーダーです。既定では、データは
-すべて端末上に保存されます。スマートフォンとパソコンで同じ購読フィード・既読/スター状態・
-記事を共有したい場合だけ、クラウド同期を有効にしてください。
+Keryx はローカルファースト・クロスプラットフォームな RSS リーダーです。既定では、データはすべて端末上に保存されます。スマートフォンとパソコンで同じ購読フィード・既読/スター状態・記事を共有したい場合だけ、クラウド同期を有効にしてください。
 
 特徴
 
-• マルチデバイス同期は自分のクラウドストレージ（Dropbox / Google Drive / Microsoft OneDrive）
-  か自分の Nextcloud サーバー経由 — Keryx 自体のアカウント登録は一切不要。Android で Google
-  Drive を使うには Google Play 開発者サービスが必要ですが、それが無い端末でも Dropbox・
-  OneDrive・Nextcloud で同期できます
+• マルチデバイス同期は自分のクラウドストレージ（Dropbox / Google Drive / Microsoft OneDrive）か自分の Nextcloud サーバー経由 — Keryx 自体のアカウント登録は一切不要。Android で Google Drive を使うには Google Play 開発者サービスが必要ですが、それが無い端末でも Dropbox・OneDrive・Nextcloud で同期できます
 • 軽量な同期: 通常は変更分だけを送るので速く、通信量もわずか
 • ローカルファースト: 同期機能を使わなくても完全にオフラインで動作
 • 高速なローカル全文検索: 記事のタイトル・本文をキーワードで瞬時に検索
@@ -21,12 +16,10 @@ Keryx はローカルファースト・クロスプラットフォームな RSS 
 
 プライバシー
 
-Keryx にはユーザーアカウントも、開発者が運用するサーバーもありません。登録するものは何も無く、
-開発者自身のインフラが受け取るデータもありません。アクセス解析・テレメトリ・クラッシュ
-レポート・広告・トラッキングは一切含まれていません。
+Keryx にはユーザーアカウントも、開発者が運用するサーバーもありません。登録するものは何も無く、開発者自身のインフラが受け取るデータもありません。アクセス解析・テレメトリ・クラッシュレポート・広告・トラッキングは一切含まれていません。
 
-Keryx が通信する先は、その機能に直接関係するサーバーだけです: 購読しているフィード（と
-その favicon）、更新確認のための GitHub、そして同期を有効にした場合のみ Dropbox / Google
-Drive / OneDrive / Nextcloud サーバー。それ以外とは通信しません。
+Keryx が通信する先は、その機能に直接関係するサーバーだけです: 購読しているフィード（とその favicon）、そして同期を有効にした場合のみ Dropbox / Google Drive / OneDrive / Nextcloud サーバー。例外は記事自体のコンテンツで、記事が参照する画像・動画・埋め込みは元のホストから読み込まれます。それ以外とは通信しません。
+
+Dropbox、OneDrive、Google Drive、Nextcloud はそれぞれの所有者の商標です。Keryx はこれらの企業と提携しておらず、承認も受けていません。Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions.
 
 プライバシーポリシーの全文など、詳しくは https://keryx.merc.works/ja/ をご覧ください。

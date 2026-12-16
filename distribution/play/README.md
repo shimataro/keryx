@@ -1,8 +1,9 @@
-# Google Play store listing drafts
+# Google Play store listing
 
-This directory holds **draft copy for the Google Play Console store listing** —
-nothing here is read by any build or workflow. Every value has to be copy-pasted
-into Play Console by hand (App content → Store listing / Main store listing);
+This directory holds the **source copy of the Google Play store listing**
+(<https://play.google.com/store/apps/details?id=works.merc.keryx>) — nothing here is
+read by any build or workflow. After changing a file, copy-paste it into Play Console
+by hand (Main store listing), or the live listing falls behind;
 `.github/scripts/publish-play.sh`, the script `release.yml` and `publish-play.yml`
 use to publish the AAB (see [`docs/build.md`](../../docs/build.md)'s "Publishing to
 Google Play"), only uploads the binary and release notes, never store-listing
@@ -30,4 +31,5 @@ rule, since it lives outside `docs/`, but the same discipline applies: update
 `en-US` and `ja-JP` together).
 
 Play strips Markdown — these files are plain text. A `•` bullet and blank lines
-for paragraph breaks are as much formatting as the full description gets.
+for paragraph breaks are as much formatting as the full description gets. Line
+breaks are shown as they are, so keep each paragraph and each bullet on one line.
