@@ -1837,8 +1837,8 @@ Google Drive.
   with a `ShowSettingsTab("cloud_sync")` action — the same treatment an expired Dropbox refresh
   token gets. Recovering from it needs more than pressing connect again, because a withdrawn grant
   leaves the stored tokens untouched: `connectedType()` still reports the account as connected, so
-  the row has no connect button in the first place. What repairs it is a disconnect — that is what
-  clears Play services' cached token (see **Disconnect** below) — followed by a connect.
+  the row has no connect button in the first place. What repairs it is a disconnect followed by a
+  connect, which drops Play services' cached token and asks for consent again (see below).
   `CloudSyncTab` offers exactly that as one action: while `SyncRepository.lastSyncAuthFailed` holds,
   the connected row's first action becomes **reconnect** (`SettingsViewModel.reconnect`, a teardown
   plus a fresh connect to the same provider) in place of *reset sync data*. The two swap rather than
@@ -1864,11 +1864,11 @@ Google Drive.
   disconnect; `CloudSession.disconnect` clears the local tokens either way. A Play services task that
   ends cancelled counts as a failure of that call, never as a cancellation of the disconnect (or of a
   sync), which would stop it before the provider is deselected.
-  **It then calls `AuthorizationClient.clearToken` on that same token, and this step is required
-  rather than tidy-up.** The revoke above travels over plain HTTPS, outside Play services, so Play
-  services never learns the authorization it caches has died; it keeps answering `authorize()` from
-  that cache, successfully and with `hasResolution()` clear. Reconnecting then completes with no
-  consent screen and every Drive request afterwards fails with 401, with no in-app way back.
+  **It then calls `AuthorizationClient.clearToken` on that same token, best-effort.** The revoke
+  above travels over plain HTTPS, outside Play services, so Play services never learns the authorization it caches has died; it keeps answering `authorize()` from
+  that cache, successfully and with `hasResolution()` clear. A failure here does not leave the next connect
+  with that dead token: the connect drops the cached token itself before it accepts one (see **Re-consent**
+  above), and fails, for the user to try again, when it cannot.
   `AuthorizationClient.revokeAccess`
   looks like it should replace the HTTPS revoke outright, but it requires an `Account` this flow
   does not otherwise track and fails inside Play services without one

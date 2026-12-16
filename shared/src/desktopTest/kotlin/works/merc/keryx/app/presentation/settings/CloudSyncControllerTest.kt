@@ -1142,8 +1142,7 @@ class CloudSyncControllerTest {
     }
 
     /**
-     * `reconnect()` must not stop at the teardown half. On Android's Google Drive the disconnect is
-     * the only thing that clears Play services' cached token, but a disconnect that never connects
+     * `reconnect()` must not stop at the teardown half: a disconnect that never connects
      * back would leave the user staring at an unconfigured provider after pressing a button labelled
      * "reconnect".
      *

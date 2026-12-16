@@ -114,13 +114,13 @@ class PlayServicesAuthorization internal constructor(
     /**
      * Drops [token] from Play services' own token cache.
      *
-     * **This is what keeps a disconnect from breaking the next connect.** Revoking the grant at
+     * **This is what keeps a revoked grant from looking alive to the next connect.** Revoking it at
      * Google (see [PlayServicesGrantRevoker.revoke]) happens over plain HTTPS, outside
      * Play services, so Play services never learns that the authorization it is holding has died.
      * Without this call it keeps answering [accessToken] from that cache — successfully, with
-     * `hasResolution()` clear — so the next connect completes with no consent screen and every
-     * Drive request afterwards fails with 401, out of the app's reach to fix. Confirmed on-device:
-     * clearing the token here is what brings the consent screen back.
+     * `hasResolution()` clear — and a connect that accepted that answer would complete with no consent
+     * screen and have every Drive request fail with 401. Confirmed on-device: clearing the token is what
+     * brings the consent screen back. A disconnect calls it best-effort; [freshAccessToken] insists on it.
      *
      * `AuthorizationClient.revokeAccess` looks like it should replace the HTTPS revoke and make
      * this unnecessary, but it requires an `Account` that nothing else in this flow tracks — called
@@ -225,9 +225,9 @@ class PlayServicesGrantRevoker(
      * consent screen mid-disconnect. `CloudSession.disconnect` clears the local tokens regardless of
      * what this returns, and calls it even when it could not read them.
      *
-     * [PlayServicesAuthorization.clearToken] afterwards is not optional bookkeeping — without it
-     * Play services keeps serving this now-dead token and the next connect silently succeeds with
-     * it. See that method's KDoc for the failure it prevents.
+     * [PlayServicesAuthorization.clearToken] afterwards stops Play services from serving this now-dead
+     * token. Its failure is ignored too: the next connect drops the cached token itself before accepting
+     * one ([PlayServicesAuthorization.freshAccessToken]).
      */
     suspend fun revoke(): Result<Unit> {
         val fresh = authorization.accessToken().valueOrNull
