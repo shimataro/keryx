@@ -236,7 +236,9 @@ sealed class KeryxException(message: String) : Exception(message) {
   - **トークンストアの読み出し**（`data/cloud/TokenStorage.kt`、`domain/CloudSession.kt`）。
     読み出し失敗（Keychain がロックされている、Keystore に一時的に到達できない、ファイル I/O エラーなど）は「未接続」とは
     区別する。これは `CloudStorageException` として報告され、プロバイダーは接続済みのまま次の同期がやり直せるようにする。
-    ストアが実際に空か、恒久的に読めない資格情報しか持たない場合だけが null を返し、未接続として扱う。
+    ストアが実際に空か、恒久的に読めない資格情報しか持たない場合だけが null を返し、未接続として扱う。一部のバックエンドは
+    項目の不在と読み出し失敗を区別できない（例：Windows 版 java-keyring は両方とも同じ `PasswordAccessException` を投げる）。
+    そのようなプラットフォームでは、一時的な失敗が未接続として報告されることがある。
 - **Repository 層**: `Result` を受けてビジネスロジック（リトライ等）を適用。
 - **ViewModel 層**: `Result` を UI 状態へ変換。
 - **UI 層**: `ui/i18n/ErrorMessages.kt` の `userMessage(KeryxException)` は `KeryxException` を

@@ -171,6 +171,18 @@ class LibSecretTokenStorageTest {
         assertIs<CloudStorageException>(error)
     }
 
+    /** With no fallback copy either, a lookup failure returned by libsecret is reported so the next attempt retries. */
+    @Test
+    fun loadReportsAnErrorWhenLibSecretLookupReturnsErrorAndFallbackIsEmpty() {
+        val storage = LibSecretTokenStorage(
+            RecordingTokenStorage(), CloudStorageType.DROPBOX.id, Json,
+            FakeLibSecret(lookupResult = Result.Err(CloudStorageException("portal unreachable"))),
+        )
+
+        val error = assertIs<Result.Err>(storage.load()).exception
+        assertIs<CloudStorageException>(error)
+    }
+
     /**
      * Both stores must be confirmed empty before reporting [TokenClearOutcome.CLEARED] — a
      * libsecret entry that fails to clear must not be masked by a fallback that did clear.
@@ -233,12 +245,13 @@ class LibSecretTokenStorageTest {
         private val clearSucceeds: Boolean = true,
         private val storeThrows: Throwable? = null,
         private val lookupThrows: Throwable? = null,
+        private val lookupResult: Result<String?>? = null,
     ) : LibSecretAccess {
         var storedPassword: String? = null
 
-        override fun lookup(account: String): String? {
+        override fun lookup(account: String): Result<String?> {
             lookupThrows?.let { throw it }
-            return storedPassword
+            return lookupResult ?: Result.Ok(storedPassword)
         }
 
         override fun store(account: String, payload: String): Boolean {
