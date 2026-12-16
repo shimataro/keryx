@@ -791,11 +791,10 @@ the validation, folding, garbage-collection and domination rules.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: partly fixed. The case that left an article unsearchable by its body on one device — the one
-`SyncSimulationTest`'s seed 37 found — is closed by `ks_search_awaiting_body`. The underlying cause remains:
-an indexed row's tokens are never replaced on a hot path, so one narrow case of the same failure is still
-reachable (below). Fixing that needs a change to how `articles_fts` is maintained, outside the scope of the
-pre-delta migration change that exposed it. No synced data is affected.
+**Status**: partly fixed. An article merged without its body is kept out of the index until the body arrives
+(`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
+path, so one narrow case of an article unsearchable by its body on one device is still reachable (below). Fixing
+that needs a change to how `articles_fts` is maintained. No synced data is affected.
 
 ### Cause
 
@@ -808,18 +807,16 @@ still found by its earlier text.
 
 It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
 change) can reach a device before the file carrying the article's body, since an eventually consistent listing
-can show a later delta first. The merge then inserts the article with no body, it was indexed at once with its
-title and `''`, and once the body arrived, the article could not be found by its body on that device until the
-daily rebuild — while every other device found it. Seed 37 indexed exactly 12 articles that way, the 12 its
-diverging device was missing; it surfaced only when the pre-delta migration's extra crash points changed the
-simulation's random sequence.
+can show a later delta first. The merge then inserts the article with no body; indexed at once, with its title
+and `''`, it could not be found by its body on that device until the daily rebuild, while every other device
+found it.
 
 ### What is fixed
 
 The merge records an article it inserts without a body in `ks_search_awaiting_body`, in the merge transaction,
 and `indexMissing()` skips it while it still has no body; once a body arrives (a later merge, or this device's
 own refresh) it is indexed like any new row. See "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
-Tested by `SearchIndexAfterMergeTest`, and `SyncSimulationTest` converges again on seed 37.
+Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
 
 ### What remains
 
@@ -835,10 +832,10 @@ A way to replace an indexed row's tokens when its text changes, on the hot path 
 the rows whose text it just recomputed, or that a refresh changed), without a full `'rebuild'`. Candidates,
 to be chosen when this is taken up:
 
-- **B1. A contentless FTS5 table with `contentless_delete=1`.** Deletes by rowid without the indexed values and
-  stores no copy of the text. Keryx highlights matches in Kotlin and never reads FTS5 columns back, so nothing
-  is lost. Needs SQLite 3.43 or later: desktop (sqlite-jdbc 3.53) and Android (bundled 3.49) have it; whether
-  the system SQLite of iOS 17 / macOS 14 does was not checked, and if not, this option is out.
+- **B1. A contentless FTS5 table with `contentless_delete=1`** — out while iOS 17 is supported. It deletes by
+  rowid without the indexed values and stores no copy of the text, and Keryx never reads FTS5 columns back, so
+  nothing would be lost; but it needs SQLite 3.43, and the Apple app uses the system SQLite, which is 3.39.5 on
+  iOS 17.0 (checked in the simulator runtime; iOS 18.0 has 3.43.2).
 - **B2. Keep the indexed `title` / `search_text` in a device-local table**, so the exact `'delete'` is always
   possible. Works on every platform, at the cost of storing the plain text of every body twice.
 - **B3. A regular (non-external-content) FTS5 table**, which keeps its own copy and deletes by rowid. About the

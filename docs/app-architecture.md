@@ -1989,8 +1989,8 @@ bytes, Keychain), zlib (gzip), Foundation/POSIX (files), AppKit/UIKit (open a UR
 sqlite3 — through SQLDelight's `NativeSqliteDriver` for the app database, and
 `platform/RawSqliteConnection.kt` (SQLiter's sqlite3 bindings) for the ATTACH merge and the
 transport files (including the full send's `VACUUM INTO` copy), which need one dedicated connection. **No bundled SQLite**: FTS5 with the
-trigram tokenizer and `VACUUM INTO` are present in the system SQLite from macOS 14 / iOS 17
-(3.43), verified by `appleTest` on macOS and the iOS simulator. Tokens go to the Data
+trigram tokenizer and `VACUUM INTO` are present in the system SQLite of every supported OS version
+(the oldest checked is iOS 17.0's 3.39.5, so nothing newer can be relied on), verified by `appleTest` on macOS and the iOS simulator. Tokens go to the Data
 Protection Keychain (`data/cloud/KeychainTokenStorage.kt`; readable after first unlock, no
 plaintext fallback — see "Token Storage" in [sync-architecture.md](sync-architecture.md) for the
 service/account and how it stays apart from the Compose build's items, and "Distribution and coexistence" above). Google Drive is offered once an Apple-type
