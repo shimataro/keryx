@@ -9,6 +9,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -624,6 +625,46 @@ class CloudSessionTest {
 
         assertIs<CloudAuthException>(assertIs<Result.Err>(cloudStorage.authenticate()).exception)
         assertEquals(0, minted)
+    }
+
+    /**
+     * A disconnect landing while the platform mints a token waits for it: otherwise the grant could be
+     * revoked between the connected check and the mint, which would then take out a new one.
+     */
+    @Test
+    fun platformOwnedDisconnectWaitsForATokenBeingMinted(): Unit = runBlocking {
+        val events = mutableListOf<String>()
+        val mintStarted = CompletableDeferred<Unit>()
+        val mintGate = CompletableDeferred<Unit>()
+        val storage = FakeTokenStorage(OAuthTokens("STORED"))
+        val s = session(
+            storage,
+            accessTokenProvider = {
+                mintStarted.complete(Unit)
+                mintGate.await()
+                events += "minted"
+                Result.Ok("MINTED")
+            },
+            platformRevoke = {
+                events += "revoked"
+                Result.Ok(Unit)
+            },
+        )
+        val request = launch { assertNotNull(s.current()).authenticate() }
+        mintStarted.await()
+
+        // Undispatched: runs up to where it has to wait, so it has reached the mutex once launch returns.
+        val disconnect = launch(start = CoroutineStart.UNDISPATCHED) { s.disconnect(CloudStorageType.DROPBOX) }
+
+        assertEquals(emptyList(), events)
+        assertNotNull(storage.stored)
+
+        mintGate.complete(Unit)
+        request.join()
+        disconnect.join()
+
+        assertEquals(listOf("minted", "revoked"), events)
+        assertNull(storage.stored)
     }
 
     @Test
