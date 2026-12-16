@@ -295,8 +295,8 @@ and the node-count mitigation (revert the temporary change).
 **Triage**: `Accepted as spec`, `Non-shipping build only`
 
 **Status**: not fixed — it is macOS's own behaviour, reproduced with the same aim in Apple's Notes
-app. The app-side geometry it was first blamed on was measured and found exact. The genuine
-hit-area defects the investigation *did* uncover are fixed — see "What was actually fixed" below.
+app. The app-side geometry it was first blamed on was measured and found exact (`ListRowHitAreaTest`,
+in `composeApp/src/desktopTest/.../ui/home/`, pins it).
 This entry concerns the **Compose desktop build on macOS** (kept for internal verification; the
 shipped macOS app is the native SwiftUI app, `external-spec.md` §2) — the list rows, test and
 measurements below are all the Compose ones.
@@ -332,22 +332,6 @@ it is independent of scroll position, and the size of the effect does not change
 
 **It reproduces in a native app.** The same aim in Apple's Notes app selects the neighbouring note
 the same way. Whatever the exact per-pixel cause, matching it is not a defect in this app.
-
-### What was actually fixed
-
-The hit-area defects found while investigating this are fixed, and `ListRowHitAreaTest`
-(`composeApp/src/desktopTest/.../ui/home/`) pins the current geometry:
-
-- **A row's hit area is its whole band**, margin and rounded corners included, while the painted
-  highlight is inset and clipped — `listRowClickable` / `listRowSurface`
-  (`ui/home/ListRowChrome.kt`) keep the two apart, so no point inside a row selects nothing.
-- **The hit boundary between two rows is the gap's midpoint.** The drag insertion marker is painted
-  into the rows' own margins (`insertionMarkers`) rather than laid out, so it takes no space from
-  either row.
-- **A row's band height does not depend on its state** (a folder header collapsed or last, a feed
-  row last in its group).
-
-What remains is only the edge case above.
 
 ### Ruled out
 
