@@ -961,10 +961,10 @@ SwiftUI アプリのリーダー（`ReaderNavigationGate`）は、さらにブ�
 年齢制限は、任意のページをアプリ内で閲覧できることを「無制限の Web アクセス」（16+）とみなすので、
 これで SwiftUI アプリはその対象外になる。
 
-スクリプトによる最上位の遷移は、*次の*記事の読み込みを失わせることもある。WebKit は、別の最上位の遷移が
+スクリプトによる最上位の遷移は、*次の*記事の読み込みを失わせることもある。Web ビューは、別の最上位の遷移が
 始まると進行中の文書の読み込みを捨てるためである。どのリーダーもこれを検出し、`READER_DOCUMENT_RELOAD_LIMIT` 回まで
 文書を読み直す（`:shared` の `presentation/article/ReaderDocumentLoad.kt`）——[app-architecture.ja.md](app-architecture.ja.md) の
-「文書はビューの準備ができしだい読み込ませ」を参照。
+「文書はビューの準備ができしだい読み込ませ」（Compose）と「SwiftUI のリーダーはページ自身を遷移させない」を参照。
 
 ### 本当の修正に必要なこと
 

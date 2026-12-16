@@ -1020,11 +1020,12 @@ readers (desktop, Android) keep their own link interception and do not have this
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
 
-A script's top-level navigation can also cost the *next* article its load, since WebKit drops a
+A script's top-level navigation can also cost the *next* article its load, since a web view drops a
 document load still in flight when another top-level navigation starts. Every reader detects this and
 loads the document again, up to `READER_DOCUMENT_RELOAD_LIMIT` times (`:shared`'s
 `presentation/article/ReaderDocumentLoad.kt`) — see "A pushed document is pushed as soon as the view is
-ready" in [app-architecture.md](app-architecture.md).
+ready" (Compose) and "The SwiftUI reader never navigates the page itself" in
+[app-architecture.md](app-architecture.md).
 
 ### What a real fix would need
 
