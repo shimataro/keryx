@@ -600,8 +600,8 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
 付く。このため本文は配信元サイトのスタイルシートにも到達できてしまう — 本文が持つ
 `<link rel="stylesheet">` からでも、本文中のスクリプトが `<head>` に追加したものからでも。この種の
 スタイルシートは初回描画の一拍あとに届き、カスケード上は後ろに来るため、共有の `<style>` ブロックに
-勝ってリーダーの体裁（余白・タイトル色・フォントスケール）を作り替えてしまう
-（[known-issues.ja.md](known-issues.ja.md) 参照）。そこで `articleDocument` は
+勝ってリーダーの体裁（余白・タイトル色・フォントスケール）を作り替えてしまう。
+そこで `articleDocument` は
 `<meta http-equiv="Content-Security-Policy" content="style-src 'unsafe-inline'">` を出力する。
 `style-src` に URL ソースを一切書かないので外部スタイルシートは決して取得されず、一方
 `'unsafe-inline'` によってアプリ自身の `<style>` ブロックと本文の `style=""` 属性は従来どおり効く。

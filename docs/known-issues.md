@@ -978,53 +978,18 @@ fallback, and that is not worth trading away.
 
 **Triage**: `Accepted as spec`
 
-**Status**: half fixed — the stylesheet half is closed (the reader's document declares a
-`style-src 'unsafe-inline'` CSP, so an external stylesheet a feed body reaches for is never
-fetched). The script half is deliberately left open: script-based SNS embeds need it, and
-`ArticleWebView`'s link interception exists precisely to keep those embeds working.
+**Status**: not fixed, deliberately — script-based SNS embeds need the body's scripts, and
+`ArticleWebView`'s link interception exists precisely to keep those embeds working. External
+stylesheets are closed off: the reader's document declares a `style-src 'unsafe-inline'` CSP, so none
+a feed body reaches for is ever fetched (see "Article Reader" in
+[app-architecture.md](app-architecture.md)).
 
-### Symptom
-
-On Android, opening `https://alfalfalfa.com/articles/11110022.html` rendered correctly for one to
-two seconds and then restyled itself: the document padding disappeared, the title turned brownish
-red and moved up, the font shrank, headings grew a thick brown left bar, and a "続きを読む" link
-became a blue-violet button. Desktop did not reproduce it.
-
-### Diagnosis
+### Cause
 
 `presentation/article/ArticleWebViewHtml.kt` (`:shared`) embeds the feed body raw beneath a `<base href>` at the
 article's own origin, and the reader's WebView has JavaScript enabled (`composewebview`'s
 `WebSettings.isJavaScriptEnabled` defaults to `true`; the app overrides only
 `desktopWebSettings.dataDirectory`).
-
-That article's `content:encoded` carries a script that appends `/css/smartphone.css` to
-`document.head` when the user agent matches `/iPhone|iPod|Android.*Mobile|Windows Phone/i`, plus a
-`<link rel="stylesheet">` for the same file inside `<noscript>`, another for
-`https://blogroll.livedoor.net/css/default2.css`, and four ad `<script>` tags. On Android the user
-agent matches, `<base>` resolves the path to `https://alfalfalfa.com/css/smartphone.css`, and the
-sheet applies once fetched — later in the cascade than the reader's own `<style>`, so it wins.
-Every symptom maps to a rule in that sheet:
-
-| Symptom | Rule |
-| --- | --- |
-| padding gone, lines tighten | `html, body, h1, … {margin:0; padding:0}` / `body {line-height:1}` |
-| font shrinks | the same reset's `font-size:100%`, cancelling `html {font-size:N%}` |
-| title turns brownish red | `a:link {color:#a52a2a}` — same specificity as `.article-title a {color:inherit}`, declared later |
-| brown left bar on headings | `div.daily_popular_title {border-left:12px solid #8D4225; color:#532E0C}` |
-| "続きを読む" button | `.article_bodyfooter .readmore a {background:#444499; color:#fff}` |
-
-Desktop is spared only because its user agent fails that script's test, so `smartphone.css` is
-never injected there. The code path itself is shared `commonMain`.
-
-### What was fixed
-
-`articleDocument` now emits `<meta http-equiv="Content-Security-Policy" content="style-src
-'unsafe-inline'">`. With no URL source named for `style-src`, no external stylesheet is fetched —
-statically linked, `@import`ed, or appended by script alike — while `'unsafe-inline'` keeps the
-app's own `<style>` block and the body's `style=""` attributes working. The reader's chrome rules
-additionally carry `!important`, which hardens the declarations they actually list against a
-lower-specificity override — hardening, not isolation (see "Article Reader" in
-[app-architecture.md](app-architecture.md)).
 
 ### What is deliberately left
 
@@ -1055,18 +1020,11 @@ readers (desktop, Android) keep their own link interception and do not have this
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
 
-A script's top-level navigation can also cost the *next* article its load. WebKit stops a document
-load still in flight as soon as another top-level navigation starts, even one the gate then refuses,
-and often reports nothing about the dropped load — so an article whose script keeps setting
-`location` (measured: one doing so every millisecond lost the next article's load in 12 of 150 quick
-switches) left itself on screen while the list showed the newly selected article. The SwiftUI
-reader therefore tracks its own load until it commits and loads the document again when a
-top-level navigation is refused or its load fails while it is still in flight, up to
-`READER_DOCUMENT_RELOAD_LIMIT` times per document (`:shared`'s
-`presentation/article/ReaderDocumentLoad.kt`; 0 of 150 after the change). The Compose readers, which
-let such a navigation through rather than refusing it, lost loads the same way (4 of 150 on desktop)
-and follow the same rule, checking a tag the document carries — see "A pushed document is pushed as
-soon as the view is ready" in [app-architecture.md](app-architecture.md).
+A script's top-level navigation can also cost the *next* article its load, since WebKit drops a
+document load still in flight when another top-level navigation starts. Every reader detects this and
+loads the document again, up to `READER_DOCUMENT_RELOAD_LIMIT` times (`:shared`'s
+`presentation/article/ReaderDocumentLoad.kt`) — see "A pushed document is pushed as soon as the view is
+ready" in [app-architecture.md](app-architecture.md).
 
 ### What a real fix would need
 

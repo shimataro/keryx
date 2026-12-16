@@ -611,8 +611,7 @@ embedded raw (so its rich markup renders) beneath a `<base href>` at the article
 which also lets it reach the source site's own stylesheets — either a `<link rel="stylesheet">` it
 carries, or one its own script appends to `<head>`. Such a sheet arrives a beat after the first
 paint and, being later in the cascade, would otherwise win over the shared `<style>` block and
-restyle the reader around the article (padding, title color, font scale — see
-[known-issues.md](known-issues.md)). `articleDocument` therefore emits
+restyle the reader around the article (padding, title color, font scale). `articleDocument` therefore emits
 `<meta http-equiv="Content-Security-Policy" content="style-src 'unsafe-inline'">`: naming no URL
 source for `style-src` means no external stylesheet is ever fetched, while `'unsafe-inline'` keeps
 the app's own `<style>` block and the body's `style=""` attributes working. No `script-src` and no

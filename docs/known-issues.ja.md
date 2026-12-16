@@ -925,52 +925,17 @@ macOS・Windows・KDE Plasma・AWT フォールバックでは正しく即座に
 
 **区分**: `仕様扱い`
 
-**状態**: 半分修正 — スタイルシート側は塞いだ（リーダーの文書が
-`style-src 'unsafe-inline'` の CSP を宣言しているため、本文が引き込もうとする外部スタイルシートは
-一切取得されない）。スクリプト側は意図的に残している。script 型の SNS 埋め込みがそれを必要として
-おり、`ArticleWebView` のリンク横取りもまさにその埋め込みを壊さないために存在するため。
+**状態**: 意図的に未修正 — script 型の SNS 埋め込みが本文のスクリプトを必要としており、`ArticleWebView` の
+リンク横取りもまさにその埋め込みを壊さないために存在する。外部スタイルシートは塞いである。リーダーの文書が
+`style-src 'unsafe-inline'` の CSP を宣言しているため、本文が引き込もうとするものは一切取得されない
+（[app-architecture.ja.md](app-architecture.ja.md) の「記事リーダー」を参照）。
 
-### 症状
-
-Android で `https://alfalfalfa.com/articles/11110022.html` を開くと、1〜2 秒は正常に描画された
-のち表示が作り替わる。文書の余白が消え、タイトルが赤茶色になって上に移動し、フォントが小さくなり、
-見出しに太い茶色の左バーが付き、「続きを読む」のリンクが青紫のボタンになる。デスクトップでは
-再現しない。
-
-### 診断
+### 原因
 
 `presentation/article/ArticleWebViewHtml.kt` (`:shared`) はフィード本文を、記事自身のオリジンを指す `<base href>` の下に
 無加工で埋め込んでおり、リーダーの WebView は JavaScript が有効（`composewebview` の
 `WebSettings.isJavaScriptEnabled` の既定が `true`。アプリは `desktopWebSettings.dataDirectory`
 しか上書きしていない）。
-
-当該記事の `content:encoded` には、UA が `/iPhone|iPod|Android.*Mobile|Windows Phone/i` に一致する
-とき `/css/smartphone.css` を `document.head` に追加するスクリプトに加え、`<noscript>` 内の同ファイル
-への `<link rel="stylesheet">`、`https://blogroll.livedoor.net/css/default2.css` への `<link>`、
-広告 `<script>` 4 個が含まれる。Android では UA が一致し、`<base>` によって
-`https://alfalfalfa.com/css/smartphone.css` に解決され、取得完了後に適用される — カスケード上は
-リーダー自身の `<style>` より後ろなので後勝ちになる。症状はすべてこのスタイルシートのルールに対応する:
-
-| 症状 | 該当ルール |
-| --- | --- |
-| 余白が消える・行間が詰まる | `html, body, h1, … {margin:0; padding:0}` / `body {line-height:1}` |
-| フォントが小さくなる | 同じリセットの `font-size:100%`（`html {font-size:N%}` を打ち消す） |
-| タイトルが赤茶色になる | `a:link {color:#a52a2a}` — `.article-title a {color:inherit}` と同詳細度で、後に宣言されている |
-| 見出しの茶色の左バー | `div.daily_popular_title {border-left:12px solid #8D4225; color:#532E0C}` |
-| 「続きを読む」ボタン | `.article_bodyfooter .readmore a {background:#444499; color:#fff}` |
-
-デスクトップで再現しないのは、UA がそのスクリプトの判定に一致せず `smartphone.css` が注入されない
-というだけの理由で、コードパス自体は commonMain 共通である。
-
-### 修正した内容
-
-`articleDocument` が `<meta http-equiv="Content-Security-Policy" content="style-src
-'unsafe-inline'">` を出力するようにした。`style-src` に URL ソースを一切書かないため、静的な
-リンク・`@import`・スクリプトによる追加のいずれであっても外部スタイルシートは取得されない。一方
-`'unsafe-inline'` によってアプリ自身の `<style>` ブロックと本文の `style=""` 属性は従来どおり効く。
-加えて、リーダーのクロームのルールには `!important` を付けており、そこに列挙した宣言を、より低い
-詳細度からの上書きに対して硬くしている（硬化であって隔離ではない。
-[app-architecture.ja.md](app-architecture.ja.md) の「記事リーダー」参照）。
 
 ### 意図的に残している範囲
 
@@ -997,14 +962,8 @@ SwiftUI アプリのリーダー（`ReaderNavigationGate`）は、さらにブ�
 これで SwiftUI アプリはその対象外になる。
 
 スクリプトによる最上位の遷移は、*次の*記事の読み込みを失わせることもある。WebKit は、別の最上位の遷移が
-始まった時点で（その遷移をゲートが拒否する場合でも）進行中の文書の読み込みを止め、止めた読み込みについては多くの場合
-何も通知しない。そのため、`location` を設定し続けるスクリプトを含む記事（実測では、1 ミリ秒ごとに設定する記事で、
-素早い切り替え 150 回中 12 回、次の記事の読み込みが失われた）は、一覧が新しく選んだ記事を示しているのに、
-自分を表示したまま残っていた。SwiftUI のリーダーはそこで、自分の読み込みをコミットまで追跡し、読み込み中に
-最上位の遷移を拒否したとき、または読み込みが失敗したときに、文書を読み直す。読み直しは文書 1 つにつき
-`READER_DOCUMENT_RELOAD_LIMIT` 回まで（`:shared` の `presentation/article/ReaderDocumentLoad.kt`。修正後は 150 回中 0 回）。
-Compose のリーダーは、こうした遷移を拒否せず通すが、同じように読み込みを失っていた（デスクトップで 150 回中 4 回）。
-こちらも同じ規則に従い、文書に付けた目印を確かめる——[app-architecture.ja.md](app-architecture.ja.md) の
+始まると進行中の文書の読み込みを捨てるためである。どのリーダーもこれを検出し、`READER_DOCUMENT_RELOAD_LIMIT` 回まで
+文書を読み直す（`:shared` の `presentation/article/ReaderDocumentLoad.kt`）——[app-architecture.ja.md](app-architecture.ja.md) の
 「文書はビューの準備ができしだい読み込ませ」を参照。
 
 ### 本当の修正に必要なこと
