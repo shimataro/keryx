@@ -104,24 +104,39 @@ class WritesDuringSyncMergeTest {
 
     /**
      * Holds B's next merge right after it has taken the write lock: [lockHeld] opens once it is held, and
-     * the merge goes on once [release] opens (or after [HOLD_LIMIT_SECONDS], so a failing test never
+     * the merge goes on once [release] is called (or after [HOLD_LIMIT_SECONDS], so a failing test never
      * leaves it held). Only the first merge after arming is held.
      */
     private class MergeHold {
-        val lockHeld = CountDownLatch(1)
-        val release = CountDownLatch(1)
+        private val lockHeld = CountDownLatch(1)
+        private val released = CountDownLatch(1)
         private val armed = AtomicBoolean(true)
+
+        /** Set, before the merge goes on, once the hold has run out; never cleared. */
+        private val expired = AtomicBoolean(false)
 
         fun arm() {
             DatabaseMerger.afterMergeLockTaken = {
                 if (armed.compareAndSet(true, false)) {
                     lockHeld.countDown()
-                    release.await(HOLD_LIMIT_SECONDS, TimeUnit.SECONDS)
+                    if (!released.await(HOLD_LIMIT_SECONDS, TimeUnit.SECONDS)) expired.set(true)
                 }
             }
         }
 
         fun awaitHeld() = assertTrue(lockHeld.await(HOLD_LIMIT_SECONDS, TimeUnit.SECONDS), "the merge never took the lock")
+
+        /**
+         * Fails if the hold has run out. [expired] is set before the merge goes on and never cleared, so a
+         * pass means the merge has held the lock from [awaitHeld] until this call.
+         */
+        fun assertStillHeld() = assertFalse(expired.get(), "the merge's hold ran out before the test released it")
+
+        /** Lets the merge go on, after checking it was still held up to now. */
+        fun release() {
+            assertStillHeld()
+            released.countDown()
+        }
     }
 
     /** Starts B's sync on its own thread; the returned reference holds its result once [Thread.join] returns. */
@@ -190,6 +205,8 @@ class WritesDuringSyncMergeTest {
         val driver = WriteReachedDriver(b.driver)
         val repos = Repos(driver, b)
         repos.articles.markAsRead(article("f1", 2))
+        // Only the writes below count as having reached the database, not the setup write above.
+        driver.threads.clear()
         val hold = MergeHold().apply { arm() }
         val (syncThread, syncResult) = b.syncInBackground()
         hold.awaitHeld()
@@ -215,7 +232,7 @@ class WritesDuringSyncMergeTest {
         // Every write has reached the database (the settings writer is one more thread) before the merge goes on.
         awaitConditionBlocking { driver.threads.size >= writes.size + 1 }
         assertTrue(outcomes.isEmpty(), "a write completed while the merge held the lock: $outcomes")
-        hold.release.countDown()
+        hold.release()
 
         writers.forEach { it.join(JOIN_LIMIT_MS) }
         syncThread.join(JOIN_LIMIT_MS)
@@ -244,7 +261,8 @@ class WritesDuringSyncMergeTest {
         val rss = """<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title><link>https://ex.com</link>
             <item><title>Fresh</title><link>https://ex.com/fresh</link><guid>fresh-1</guid></item>
             </channel></rss>"""
-        val repos = Repos(b.driver, b, HttpClient(MockEngine { respond(rss, HttpStatusCode.OK) }) {
+        val driver = WriteReachedDriver(b.driver)
+        val repos = Repos(driver, b, HttpClient(MockEngine { respond(rss, HttpStatusCode.OK) }) {
             followRedirects = false
             expectSuccess = false
             install(HttpTimeout)
@@ -256,11 +274,17 @@ class WritesDuringSyncMergeTest {
 
         // A read does not wait for the merge's lock: the search answers while the merge is still held.
         val hits = repos.articles.search("Kotlin", ArticleFilter.All)
+        hold.assertStillHeld()
         assertTrue(hits.isNotEmpty(), "the search found nothing while a merge held the lock")
 
+        // The refresh's write may run on a thread other than the refresher (the fetch resumes it on the
+        // engine's), so any write reaching the database counts, whichever thread sends it.
+        driver.threads.clear()
         val refreshResult = AtomicReference<Map<String, Result<Int>>>()
         val refresher = Thread { refreshResult.set(runBlocking { repos.feeds.refreshFeeds(listOf(feed)) }) }.apply { start() }
-        hold.release.countDown()
+        awaitConditionBlocking { driver.threads.isNotEmpty() }
+        assertNull(refreshResult.get(), "the refresh completed while the merge held the lock")
+        hold.release()
 
         refresher.join(JOIN_LIMIT_MS)
         syncThread.join(JOIN_LIMIT_MS)
@@ -293,7 +317,7 @@ class WritesDuringSyncMergeTest {
             repos.localWriteFailures().map { it.text },
         )
         assertEquals(0L, b.db.articlesQueries.getById(target).executeAsOne().is_read)
-        hold.release.countDown()
+        hold.release()
 
         syncThread.join(JOIN_LIMIT_MS)
         assertIs<Result.Ok<Unit>>(syncResult.get(), "B's sync: ${syncResult.get()}")
