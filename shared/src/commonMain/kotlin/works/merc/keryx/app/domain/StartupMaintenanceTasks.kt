@@ -43,13 +43,9 @@ suspend fun runMaintenanceStep(name: String, step: suspend () -> Unit) {
  * macOS translocation warning and stale-self-replace-artifact cleanup run before this; Android's
  * [MaintenanceGate] wraps around the call instead).
  *
- * Every step below eventually calls [SettingsRepository.mutateLocalSettings] (to record its own
- * "last ran at" timestamp), which persists `local_settings.json` in the background — the same file
- * whose mere *existence* is `isSetupComplete()`'s signal that setup finished (`SetupViewModel`
- * calls `flush()` at that point deliberately). Running any of this before setup completes could
- * race that check and make a fresh install skip the Setup screen entirely. None of it is useful
- * pre-setup anyway (no feeds to refresh, no sync configured) — hence the gate below, checked before
- * anything else runs. It is deliberately not itself a [runMaintenanceStep]: it is control flow for
+ * None of it is useful before Setup completes (no feeds to refresh, no sync configured), and what a step
+ * records ("last ran at") is not persisted until then — hence the gate below, checked before anything
+ * else runs. It is deliberately not itself a [runMaintenanceStep]: it is control flow for
  * the whole sequence, not a step that can independently fail.
  */
 suspend fun runStartupMaintenance(koin: Koin) {

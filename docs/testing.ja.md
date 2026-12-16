@@ -569,6 +569,10 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
   は、畳み込みが覆った差分ごとに既知で最も早い作成時刻を保つことと、`finalizeBase` が古い差分だけでベクトルを伸ばし
   複製のコピーを列挙したまま残すことを検証する。
 - 読書状態の遅延同期（`SyncRepositoryTest.kt`）：`scheduleDeferredSync` は長い窓を待ち、`scheduleSync` は短い窓を使い満了後に短い窓へ戻ること、構成の変更が保留中の遅延窓を縮めて 1 回の同期にまとめること、`flushPendingSync` は保留があるときだけ同期し実行中の同期を待つこと、キューに残るローカル書き込み（`PendingLocalWrites`。成功・失敗・破棄のいずれでも数え終わることを `SettingsRepositoryTest`・`SerialWriteQueueTest` で確認。既読・スターの書き込みは `HomeViewModelTest`）を上限付きで待つこと、`flushOnLeavingForeground` がアプリ自身の起動の印をスキップすること（`ExternalAppLaunchTest`）、未同期フラグがエラー結果・例外・キャンセルを越えて残り同期中の変更で立て直されること。`SyncSchedulerTest` は既定の `scheduleDeferredSync` の委譲。`ArticleRepositoryTest` は状態が変わらない既読・スターの書き込みが打刻も同期予約もしないこと。`RefreshCycleRunnerTest` は起動時サイクルの更新後の `scheduleSync`
+- セットアップが完了するまで設定ファイルを作らないこと：`SettingsRepositoryTest`（変更・id の振り直し・`flush`・`close` は
+  `completeSetup` まで何も書かず、`completeSetup` はそれまでの変更も書くこと。先に待っていた保存。失敗したらセットアップは
+  未完了のままであること）、`LocalSettingsStoreTest`（保存に失敗しても以前のファイルが残る、無かったなら無いまま）、`KeryxSdkTest`
+  （セットアップ中に終了すると、次もセットアップが出る）。設定の保存が要るテストは `SetUpSettingsStore`（`testing/`）から始める。
 - ローカル書き込みの失敗（`error-design.ja.md` の「ローカル書き込みの失敗」参照）：`LocalWriteFailureDesktopTest`（実際の JDBC ドライバの例外——書き込みロックの取り合いに負けた、`max_page_count` を使い切った、読み取り専用の接続——から BUSY / DISK_FULL / OTHER に分類されること。包まれた原因と SQLite 以外の失敗も）、`LocalWriteFailureAppleTest`（拡張コードを含むリザルトコードの対応）、`LocalWriteFailureDeviceTest`（androidDeviceTest。`MergeFailureClassificationDeviceTest` と同じく `android.database.sqlite` の例外を直接作って確認）。`LocalWriteFailureReporterTest`（分類ごとの通知のレベル・文言・`ShowInfoDialog` のアクション、同じ分類は 1 件にまとまること、`runLocalWrite` の戻り値と、キャンセルは通知せずに伝わること）。`NotificationTextsTest`（行の文言とダイアログ本文の解決）。`SerialWriteQueueTest`（失敗した書き込みは `onFailure` だけを実行し、次の書き込みは実行され、uncaught 例外が出ず、保留数が 0 に戻ること）。`HomeViewModelWriteFailureTest`（未読にする・選択・本文読み込み中の選択・Starred でのスター解除・すべて既読のそれぞれで、ピン・選択・intent が DB の値に戻り、通知が 1 件出ること。元に戻す前にした新しいスター操作が上書きされないこと。取り消し処理が読み直してから適用するまでの間に完了した、絞り込み全体の「すべて既読」も上書きされないこと）。`FeedListActionsTest`・`HomeViewModelTest`（フォルダ・タグの削除は、書き込みが成功してから絞り込み・選択している行・折りたたみ・展開の状態を変えること。失敗したときはどれも変えず、通知されること。購読解除も同様で、失敗したときは開いている記事もそのまま残ること）。`TagRepositoryTest`・`FolderRepositoryTest`（`createTagAndAttach`・`createFolderAndMoveFeed` は割り当てに失敗すると何も残さないこと、新しいフォルダではフィードが先頭に、再有効化したフォルダでは残っていたフィードの後ろに置かれること）。`SettingsRepositoryTest`・`PreferencesControllerTest`（グローバル設定の書き込みの失敗が通知され `onFailed` だけが実行されること、表示が保存済みの値に戻ること——読み直しも失敗したときは、読めるようになった時点で戻ること——、同じ設定へのより新しい変更は上書きされず、繰り返し中の読み直しもそこで止まること）
 - 名前によるフォルダ・タグの作成（`FolderRepositoryTest` / `TagRepositoryTest`）：呼び出しの途中で別の書き込み元——同期マージや、同時に走る別の作成——が入れた同名の行（`testing/` の `SameNameInsertingDriver`。名前による最初の検索の直後に、既に同名の行がなければ挿入する）を、重複して作らずに再利用すること。`createFolder` / `createTag` と、作成と割り当てをまとめた版のそれぞれで確認する。同名の行が複数あるときにどの行を再利用するか——正規の行（生きている行を優先し、次に `created_at`、最後に `id`）であること。生きている行でも削除済みの行でも、その名前へのリネームが成功すること（もう `UNIQUE(name)` は阻まない）。あわせて作成が保つ値：新しいフォルダは末尾に追加されること、生きているフォルダと同じ名前で作ると末尾に移ること、有効化したタグは並び順と `created_at` を保つこと、色を指定すれば置き換わり、指定しなければ元の色のままであること
 - 1 ミリ秒の中での削除と、それを打ち消す操作（時刻を固定し、`TagRepositoryTest` / `FolderRepositoryTest` ではタグ・フォルダの削除と作り直し、`FeedRepositoryTest` では購読解除と再購読）：時刻（`updated_at`、`deleted_updated_at`）がそれでも必ず増えること。`DeletedItemFallbackTest` / `HomeViewModelTest` では、削除の保留中の切り替え要求が、要求した時点と新しい一覧の値が届くたびに生存を確かめ、同じミリ秒の中で作り直されたときや、要求した時点ですでに作り直しが表示されていたときに破棄されること。そのため、後から別の経路で削除されても選択が動かないこと
@@ -1943,6 +1947,12 @@ SwiftUI のファイルメニューのインポート／エクスポートは要
   結果テキスト（一部のフィードが失敗した場合は両方の件数）がデータタブに出る。エクスポート（⌘E）も同様に、
   結果テキストがデータタブに出て終わる。
 - インポート中はファイル ▸ インポート／エクスポートが無効になる。
+
+### セットアップ中の終了
+
+仮のデータディレクトリ（macOS は `KERYX_DATA_DIR`、デスクトップは別のホームディレクトリ）で起動し、セットアップ画面で何も選ばずに
+終了する。設定でテーマを変えてから（macOS）、ウィンドウの大きさを変えてから（デスクトップ）も試す。次の起動でもセットアップが出て、
+`local_settings.json` は存在しない。「ローカルのみで使う」を選んだあとは、ホーム画面が開く。
 
 ### （SwiftUI）小さな画面でのセットアップ
 

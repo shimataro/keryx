@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -79,6 +80,7 @@ class BackgroundUpdateLoopTest {
     /** Completes setup (persists local_settings.json) with the given refresh interval. */
     private fun Koin.completeSetup(intervalMinutes: Int) {
         get<SettingsRepository>().mutateLocalSettings { it.copy(refreshIntervalMinutes = intervalMinutes) }
+        runBlocking { get<SettingsRepository>().completeSetup() }
     }
 
     private fun Koin.ftsRebuiltAt() = get<SettingsRepository>().getLocalSettings().lastFtsRebuiltAt

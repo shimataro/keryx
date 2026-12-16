@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.local
 
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import works.merc.keryx.app.core.LOCAL_SETTINGS_FILE_NAME
@@ -45,8 +47,14 @@ open class LocalSettingsStore(
         return settings.copy(meteredSyncMode = MeteredSyncMode.resolve(null, settings.syncOnMeteredNetwork).id)
     }
 
+    /**
+     * Replaces the file in one step, so a write that fails or is cut short partway leaves the previous
+     * settings — or, before the first save, no file, whose existence would mark Setup as complete.
+     */
     open fun save(settings: LocalSettings) {
-        FileIO.writeText(path, json.encodeToString(settings))
+        val partPath = "$path.part"
+        FileIO.writeText(partPath, json.encodeToString(settings))
+        SystemFileSystem.atomicMove(Path(partPath), Path(path))
     }
 
     fun isSetupComplete(): Boolean = FileIO.exists(path)

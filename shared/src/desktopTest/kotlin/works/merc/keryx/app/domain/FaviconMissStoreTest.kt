@@ -3,7 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.Dispatchers
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.FAVICON_RETRY_INTERVAL_MS
-import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
@@ -22,7 +22,7 @@ class FaviconMissStoreTest {
     }
 
     private fun newSettings(db: works.merc.keryx.app.data.local.db.KeryxDatabase) =
-        SettingsRepository(db, LocalSettingsStore(dirOverride = dir), SyncScheduler {}, Clock { 0L }, writeDispatcher = Dispatchers.Unconfined)
+        SettingsRepository(db, SetUpSettingsStore(dir), SyncScheduler {}, Clock { 0L }, writeDispatcher = Dispatchers.Unconfined)
 
     @Test
     fun theSettingsBackedStoreRemembersAMissAndForgetsIt() {

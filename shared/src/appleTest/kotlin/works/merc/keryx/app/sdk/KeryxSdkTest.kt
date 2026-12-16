@@ -461,11 +461,27 @@ class KeryxSdkTest {
         }
     }
 
+    /** Quitting macOS flushes the settings; during Setup that must not make the next launch skip it. */
+    @Test
+    fun quittingDuringSetupShowsSetupAgain() = runTest {
+        val sdk = start()
+        sdk.preferences.setThemeMode("dark")
+        sdk.settingsRepository.flush()
+        sdk.close()
+
+        val again = start()
+        try {
+            assertFalse(again.settingsRepository.isSetupComplete())
+        } finally {
+            again.close()
+        }
+    }
+
     @Test
     fun backgroundRefreshAfterSetupRunsACycleAndReturnsTheUnreadCount() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             assertTrue(sdk.settingsRepository.isSetupComplete())
             // The app creates the search index at launch; subscribing indexes into it.
             sdk.prepareSearchIndex()
@@ -484,7 +500,7 @@ class KeryxSdkTest {
     fun cancellingBackgroundRefreshReturnsOnlyAfterTheWorkHasStopped() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             sdk.prepareSearchIndex()
             assertTrue(sdk.feedRepository.subscribeFeed(FEED_URL) is Result.Ok)
 
@@ -537,7 +553,7 @@ class KeryxSdkTest {
     fun anInterruptedStartupSequenceRerunsOnTheNextStartMaintenance() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             sdk.prepareSearchIndex()
             assertTrue(sdk.feedRepository.subscribeFeed(FEED_URL) is Result.Ok)
 
@@ -570,7 +586,7 @@ class KeryxSdkTest {
     fun aCompletedStartupSequenceIsNotRerunAfterTheLoopRestarts() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             sdk.prepareSearchIndex()
             assertTrue(sdk.feedRepository.subscribeFeed(FEED_URL) is Result.Ok)
 

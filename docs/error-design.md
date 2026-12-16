@@ -71,8 +71,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - Saving `local_settings.json` (`SettingsRepository.saveLoggingFailure`, the background writer behind
   `saveLocalSettings` / `mutateLocalSettings` and a re-key's rewrite). The in-memory value the UI and `getLocalSettings`
   read is already updated and the next save writes the latest again, so a failure is logged and the writer carries on
-  — escaping would end its loop and no save would reach the disk again. `SettingsRepository.flush` (setup completion,
-  the shutdown hook) is not best-effort: its failure reaches its caller.
+  — escaping would end its loop and no save would reach the disk again. `SettingsRepository.completeSetup` (setup
+  completion) and `flush` (quitting) are not best-effort: their failure reaches their caller.
 - The "last synced" read behind the long-deferral warning (`SyncRepository.warnIfDeferredLong`'s
   `lastSyncedAt()`). It runs inside the deferral lock while a deferral is recorded, and only decides whether
   `NotificationText.SyncDeferredLong` is posted. A failure is logged and skips the warning, and the next deferral

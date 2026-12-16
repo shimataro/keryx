@@ -25,8 +25,8 @@ enum class SetupPhase { IDLE, CONNECTING, ERROR }
 /**
  * The setup/onboarding screen's shared state holder: choosing local-only vs. a cloud provider, and
  * running the interactive connect flow through to the initial sync. Shared with the SwiftUI app
- * (via `KeryxSdk.setupController`) so both UIs follow the same "flush settings before completing
- * setup" and "sync before opening Home" ordering — see `docs/app-architecture.md`'s "Apple Native
+ * (via `KeryxSdk.setupController`) so both UIs follow the same "persist the choice before
+ * leaving Setup" and "sync before opening Home" ordering — see `docs/app-architecture.md`'s "Apple Native
  * Apps (SwiftUI)".
  */
 class SetupController(
@@ -67,9 +67,8 @@ class SetupController(
     fun chooseLocalOnly(onDone: () -> Unit) {
         viewModelScope.launch {
             settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = null) }
-            // Setup completion = local_settings.json exists, so make it durable before we navigate
-            // away (survives an immediate quit before the coalesced write would have flushed).
-            settingsRepository.flush()
+            // On disk before we navigate away, so an immediate quit does not bring Setup back.
+            settingsRepository.completeSetup()
             onDone()
         }
     }

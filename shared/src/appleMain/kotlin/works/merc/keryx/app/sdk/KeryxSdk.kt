@@ -270,8 +270,7 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
      * cycle). Unlike [startMaintenance] it neither runs the startup sequence nor rebuilds the FTS
      * index — a background slot is far too short for either.
      *
-     * Does nothing before setup completes (like `FeedRefreshWorker`), and then does not flush
-     * either: the settings file's existence *is* the setup-complete marker. Cancelling the caller
+     * Does nothing before setup completes (like `FeedRefreshWorker`). Cancelling the caller
      * cancels the work and waits for it to finish, so an expired background slot stops it before
      * this throws.
      *
@@ -435,8 +434,8 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
         /**
          * Stops the app scope's work, then closes the settings writer, the database and the HTTP client.
          *
-         * @param saveSettings Whether to persist the device-local settings. Never for a failed start: the
-         *   user has changed nothing yet, and the file's existence is what marks Setup as complete.
+         * @param saveSettings Whether to persist the device-local settings. Never for a failed start: see
+         *   [SettingsRepository.close].
          */
         private suspend fun closeGraph(koin: Koin, saveSettings: Boolean) {
             koin.get<CoroutineScope>().coroutineContext.job.cancelAndJoin()

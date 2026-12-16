@@ -24,7 +24,7 @@ import works.merc.keryx.app.data.cloud.TokenSaveOutcome
 import works.merc.keryx.app.data.cloud.TokenStorage
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
-import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
@@ -214,7 +214,7 @@ fun newHomeViewModel(
         val tagRepository = TagRepository(db, syncScheduler, clock, repositoryDispatcher)
         val folderRepository = FolderRepository(db, feedRepository, syncScheduler, clock, repositoryDispatcher)
         val settingsRepository = SettingsRepository(
-            db, LocalSettingsStore(dirOverride = dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined,
+            db, SetUpSettingsStore(dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined,
             idRemaps = idRemaps,
         )
         cleanupOnFailure += { syncScope.cancel() }

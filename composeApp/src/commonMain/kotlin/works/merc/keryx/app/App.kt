@@ -62,7 +62,7 @@ fun App(onContentShown: () -> Unit = {}) {
             // also skips setup, then land directly on Home.
             LaunchedEffect(Unit) {
                 settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = null) }
-                settingsRepository.flush()
+                settingsRepository.completeSetup()
             }
         }
 

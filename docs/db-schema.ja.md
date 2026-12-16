@@ -386,7 +386,9 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 ## local_settings.json（keryx.db 外・非同期）
 
 保存先: アプリデータディレクトリ直下（`AppDirs.appDataDir()`。macOS: `~/Library/Application Support/Keryx`）。
-セットアップ完了判定 = ファイル存在。
+セットアップ完了判定 = ファイル存在。そのため、セットアップが完了するまでは何も書かない。それまでの変更（テーマやウィンドウの大きさなど）は
+メモリに置き、このファイルを作る唯一の呼び出しである `SettingsRepository.completeSetup()` がまとめて書く。保存はそのつど
+`local_settings.json.part` に書いてからファイルへ置き換えるので、途中で失敗しても以前の設定が残る（ファイルが無かったなら、無いまま）。
 
 | キー | 型 | デフォルト |
 | --- | --- | --- |

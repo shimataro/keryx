@@ -37,6 +37,37 @@ class LocalSettingsStoreTest {
         assertEquals("dropbox", s.cloudStorageType)
     }
 
+    /** A save replaces the file in one step, so one that fails leaves what was there. */
+    @Test
+    fun aFailedSaveKeepsThePreviousSettings() {
+        store.save(LocalSettings(themeMode = "dark"))
+        val blocker = FileIO.join(dir, "local_settings.json.part")
+        FileIO.writeText(FileIO.join(blocker, "x"), "") // a directory where the new content would go
+        try {
+            assertTrue(runCatching { store.save(LocalSettings(themeMode = "light")) }.isFailure)
+            assertEquals("dark", store.load().themeMode)
+        } finally {
+            FileIO.delete(FileIO.join(blocker, "x"))
+            FileIO.delete(blocker)
+        }
+        store.save(LocalSettings(themeMode = "light"))
+        assertEquals("light", store.load().themeMode)
+    }
+
+    /** Before the first save there must be no file at all: its existence marks Setup as complete. */
+    @Test
+    fun aFailedFirstSaveLeavesNoSettingsFile() {
+        val blocker = FileIO.join(dir, "local_settings.json.part")
+        FileIO.writeText(FileIO.join(blocker, "x"), "")
+        try {
+            assertTrue(runCatching { store.save(LocalSettings()) }.isFailure)
+            assertFalse(store.isSetupComplete())
+        } finally {
+            FileIO.delete(FileIO.join(blocker, "x"))
+            FileIO.delete(blocker)
+        }
+    }
+
     @Test
     fun corruptFileFallsBackToDefaults() {
         FileIO.writeText(FileIO.join(dir, "local_settings.json"), "{ not valid json")

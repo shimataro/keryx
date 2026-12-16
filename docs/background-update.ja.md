@@ -70,8 +70,7 @@ SwiftUI の `.backgroundTask(.appRefresh(…))` ハンドラが `AppModel.runBac
 `KeryxSdk.runBackgroundRefresh` を呼ぶ。中身は `RefreshCycleRunner.runIfIdle` の 1 サイクル（更新、
 同じ `OsNotificationPoster` 経由の新着記事 OS 通知、接続中なら同期）。他の自動のサイクルと同じく、
 アプリが前面にある間は通知を出さない。iOS で前面にあるとはシーンフェーズが `active` の間のこと
-（上の `AppForeground` を参照）で、バックグラウンド実行中は決してそうならない。セットアップ完了前は何もしない——
-設定ファイルの存在がセットアップ完了の目印なので、設定の flush もしない。起動時シーケンス、アップデート確認、
+（上の `AppForeground` を参照）で、バックグラウンド実行中は決してそうならない。セットアップ完了前は何もしない。起動時シーケンス、アップデート確認、
 FTS の full rebuild は省く（バックグラウンドの実行枠は約 30 秒）。実行するのは
 `ensureIndexedIfTableAbsent` だけで、`KeryxSdk.start` がテーブルを作っていれば何もしない。フォアグラウンドでサイクルが走っている間は `runIfIdle` により何もしない。
 逆に、この自動のサイクルの実行中に引っ張るかすべて更新を実行すると、それに相乗りしてその結果を表示する

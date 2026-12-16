@@ -108,8 +108,8 @@ class SetupControllerTest {
         dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     ): SetupController {
         val syncScheduler = SyncScheduler {}
-        // Unconfined write dispatcher so SettingsRepository.flush() (called on setup completion)
-        // runs its disk write inline, keeping the store.load() assertions deterministic under runTest.
+        // Unconfined write dispatcher so SettingsRepository.completeSetup() runs its disk write
+        // inline, keeping the store.load() assertions deterministic under runTest.
         val settingsRepository =
             SettingsRepository(db, LocalSettingsStore(dirOverride = dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined)
         val syncRepository = SyncRepository(
@@ -150,6 +150,7 @@ class SetupControllerTest {
 
         assertTrue(onDoneCalled)
         assertEquals(SetupPhase.IDLE, vm.phase.value)
+        assertTrue(LocalSettingsStore(dirOverride = dir).isSetupComplete())
     }
 
     @Test
@@ -182,6 +183,7 @@ class SetupControllerTest {
         assertTrue(onDoneCalled)
         assertEquals("AT", (tokenStorage.load() as? OAuthTokens)?.accessToken)
         assertEquals("dropbox", store.load().cloudStorageType)
+        assertTrue(store.isSetupComplete())
     }
 
     @Test
@@ -197,6 +199,7 @@ class SetupControllerTest {
         assertEquals(SetupPhase.ERROR, vm.phase.value)
         assertFalse(vm.canCancelConnect.value)
         assertFalse(onDoneCalled)
+        assertFalse(LocalSettingsStore(dirOverride = dir).isSetupComplete())
     }
 
     @Test
@@ -218,7 +221,7 @@ class SetupControllerTest {
         assertFalse(vm.canCancelConnect.value)
         assertFalse(onDoneCalled)
         assertNull(tokenStorage.load())
-        assertNull(store.load().cloudStorageType)
+        assertFalse(store.isSetupComplete())
     }
 
     @Test

@@ -67,8 +67,8 @@
 - `local_settings.json` の保存（`SettingsRepository.saveLoggingFailure`。`saveLocalSettings` / `mutateLocalSettings`
   の裏で動くバックグラウンドの書き込み側と、id の振り直しの書き換え）。UI と `getLocalSettings` が読むメモリ上の値はすでに
   更新済みで、次の保存が最新の値をもう一度書くので、失敗はログに残して書き込み側は続行する——例外を外へ出すと書き込みの
-  ループが終わり、以後どの保存もディスクに届かなくなる。`SettingsRepository.flush`（セットアップ完了とシャットダウンフック）
-  はベストエフォートではなく、失敗は呼び出し元に届く。
+  ループが終わり、以後どの保存もディスクに届かなくなる。`SettingsRepository.completeSetup`（セットアップ完了）と
+  `flush`（終了時）はベストエフォートではなく、失敗は呼び出し元に届く。
 - 長い保留の警告のための「最終同期」の読み取り（`SyncRepository.warnIfDeferredLong` の `lastSyncedAt()`）。保留を
   記録している間、保留のロックの内側で実行され、`NotificationText.SyncDeferredLong` を出すかどうかを決めるだけである。
   失敗はログに残して警告を出さずに続行し、次の保留で再判定される。例外を伝播させると、保留の記録と、同期を再開する

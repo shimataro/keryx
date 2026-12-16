@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.SyncScheduler
@@ -34,6 +35,7 @@ class HomeLayoutViewModelTest {
 
     @BeforeTest
     fun setUp() {
+        SetUpSettingsStore(dir) // Home only exists once Setup is complete
         Dispatchers.setMain(StandardTestDispatcher())
         val (d, database) = inMemoryDb()
         driver = d

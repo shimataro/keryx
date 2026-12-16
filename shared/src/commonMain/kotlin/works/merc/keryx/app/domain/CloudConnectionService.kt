@@ -27,7 +27,8 @@ class CloudConnectionService(
     /**
      * Records a successful authorization for [type]: clears the previous connection's sync state,
      * saves [credentials], selects [type] as the active provider in the device-local settings, and
-     * flushes those settings to disk.
+     * writes those settings to disk — which, during Setup, also completes it
+     * ([SettingsRepository.completeSetup]).
      *
      * A new authorization never inherits the previous connection's sync state
      * ([SyncRepository.clearSyncFailureState], which waits out a sync in flight). [tearDown] clears it
@@ -37,7 +38,7 @@ class CloudConnectionService(
      * to that old generation and never send a full base, so this device's data would never reach it.
      * Cleared here, the first sync joins a fresh generation and makes the full send.
      *
-     * The flush is load-bearing and must complete before the caller starts any sync. The tokens
+     * That write is load-bearing and must complete before the caller starts any sync. The tokens
      * are written durably to the secure store first, but the provider selection would otherwise
      * sit in [SettingsRepository]'s coalesced write; a crash in that window would leave tokens
      * present but `cloudStorageType` null, so [CloudSession.current] reports local-only and every
@@ -47,7 +48,7 @@ class CloudConnectionService(
         syncRepository.clearSyncFailureState()
         cloudSession.saveCredentials(type, credentials)
         settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = type.id) }
-        settingsRepository.flush()
+        settingsRepository.completeSetup()
     }
 
     /**

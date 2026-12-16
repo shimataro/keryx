@@ -21,6 +21,7 @@ import works.merc.keryx.app.core.LocalWriteFailureKind
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.insertGlobalSetting
@@ -28,6 +29,7 @@ import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import kotlin.random.Random
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -65,6 +67,12 @@ private class FailFirstGlobalWriteDriver(private val delegate: SqlDriver) : SqlD
 
 class SettingsRepositoryTest {
     private val dir = FileIO.join(AppDirs.tempDir(), "settings-repo-test-${Random.nextInt()}")
+
+    /** Every test but those of "Before Setup is complete" runs over a finished Setup. */
+    @BeforeTest
+    fun setUp() {
+        SetUpSettingsStore(dir)
+    }
 
     @AfterTest
     fun cleanup() {
@@ -221,7 +229,7 @@ class SettingsRepositoryTest {
                 writeDispatcher = StandardTestDispatcher(testScheduler),
             )
             repo.saveLocalSettings(LocalSettings(themeMode = "dark"))
-            assertFalse(store.isSetupComplete())
+            assertEquals("system", store.load().themeMode)
 
             repo.close()
             assertEquals("dark", store.load().themeMode)
@@ -236,21 +244,98 @@ class SettingsRepositoryTest {
         }
     }
 
+    // --- Before Setup is complete: the settings file's existence is what marks it so ---
+
+    private fun undoSetup() = FileIO.delete(FileIO.join(dir, "local_settings.json"))
+
+    /** Quitting, moving the window, changing the theme or a re-key must not make the next launch skip Setup. */
     @Test
-    fun isSetupCompleteDelegatesToStore() {
+    fun nothingIsWrittenBeforeSetupIsComplete() {
+        undoSetup()
+        val (driver, db) = inMemoryDb()
+        try {
+            val store = RecordingLocalSettingsStore(dir, LocalSettings(lastFilter = "tag:t-old"))
+            IdRemapSql.record(driver, ID_REMAP_KIND_TAG, "t-old", "t-new")
+            val repo = newRepo(db, store = store)
+            assertEquals("tag:t-new", repo.getLocalSettings().lastFilter, "the re-key still applies in memory")
+
+            repo.mutateLocalSettings { it.copy(themeMode = "dark") }
+            repo.saveLocalSettings(repo.getLocalSettings().copy(windowWidth = 900.0))
+            runBlocking {
+                repo.flush()
+                repo.close()
+            }
+
+            assertEquals(0, store.saveCount)
+            assertFalse(repo.isSetupComplete())
+            assertFalse(LocalSettingsStore(dirOverride = dir).isSetupComplete())
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun completeSetupWritesWhatWasChangedBeforeItAndLaterChangesAreSavedAsUsual() {
+        undoSetup()
         val (driver, db) = inMemoryDb()
         try {
             val store = LocalSettingsStore(dirOverride = dir)
             val repo = newRepo(db, store = store)
+            repo.mutateLocalSettings { it.copy(themeMode = "dark") }
 
-            assertFalse(repo.isSetupComplete())
-
-            repo.saveLocalSettings(LocalSettings())
-            // Setup completion is file existence; flush makes the write durable (as setup does).
-            runBlocking { repo.flush() }
-
+            runBlocking { repo.completeSetup() }
             assertTrue(repo.isSetupComplete())
-            assertEquals(store.isSetupComplete(), repo.isSetupComplete())
+            assertEquals("dark", store.load().themeMode)
+
+            repo.mutateLocalSettings { it.copy(themeMode = "light") }
+            assertEquals("light", store.load().themeMode)
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** A save already queued when Setup completes neither creates the file early nor undoes the completion. */
+    @Test
+    fun aSaveQueuedBeforeCompleteSetupWritesNothingAheadOfIt() = runTest {
+        undoSetup()
+        val (driver, db) = inMemoryDb()
+        try {
+            val writer = StandardTestDispatcher(testScheduler)
+            val store = RecordingLocalSettingsStore(dir, LocalSettings())
+            val repo = SettingsRepository(db, store, SyncScheduler {}, Clock { 0L }, writeDispatcher = writer)
+            repo.mutateLocalSettings { it.copy(themeMode = "dark") }
+            val completion = launch { repo.completeSetup() }
+            repo.mutateLocalSettings { it.copy(themeMode = "light") }
+            assertEquals(0, store.saveCount)
+
+            advanceUntilIdle()
+
+            assertTrue(completion.isCompleted)
+            assertTrue(repo.isSetupComplete())
+            assertEquals("light", LocalSettingsStore(dirOverride = dir).load().themeMode)
+            repo.close()
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aFailedCompleteSetupLeavesSetupIncompleteAndCanBeTriedAgain() {
+        undoSetup()
+        val (driver, db) = inMemoryDb()
+        try {
+            val store = RecordingLocalSettingsStore(dir, LocalSettings()).apply { error = IllegalStateException("disk full") }
+            val repo = newRepo(db, store = store)
+
+            assertFailsWith<IllegalStateException> { runBlocking { repo.completeSetup() } }
+            assertFalse(repo.isSetupComplete())
+            store.error = null
+            repo.mutateLocalSettings { it.copy(themeMode = "dark") }
+            assertFalse(repo.isSetupComplete(), "a later ordinary save must not complete it either")
+
+            runBlocking { repo.completeSetup() }
+            assertTrue(repo.isSetupComplete())
+            assertEquals("dark", LocalSettingsStore(dirOverride = dir).load().themeMode)
         } finally {
             driver.close()
         }

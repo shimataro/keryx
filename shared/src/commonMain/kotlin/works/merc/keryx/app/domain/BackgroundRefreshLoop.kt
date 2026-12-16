@@ -22,8 +22,7 @@ suspend fun backgroundUpdateLoop(koin: Koin) {
     while (true) {
         val minutes = settingsRepository.getLocalSettings().refreshIntervalMinutes
         delay(if (minutes <= 0) MILLIS_PER_MINUTE else minutes * MILLIS_PER_MINUTE)
-        // See runStartupMaintenance's own comment: nothing here should touch local_settings.json
-        // before setup completes.
+        // Nothing to do before Setup completes, as in runStartupMaintenance.
         if (!settingsRepository.isSetupComplete()) continue
         if (minutes > 0) {
             // One RefreshCycleRunner cycle (refresh, notify, then sync if connected), so the gap

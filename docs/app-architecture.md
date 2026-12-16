@@ -1313,7 +1313,7 @@ writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads 
   failure or when its slot ends. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
   exists. The theme and "start minimized" are needed sooner, so they come from `local_settings.json` alone
   (`KeryxSdk.savedLocalSettings`). A failed start stops its own work before closing the database, and never writes
-  that file: its existence marks Setup as complete.
+  that file: an older build that cannot open a newer one's database would drop the settings it does not know.
 
 ### Id re-keys
 
@@ -2611,8 +2611,8 @@ so waiting for that download never freezes the UI; the text is handed over once 
 `completeConnect(type, credentials)` and `tearDownConnection(type)` are
 `suspend` wrappers around `domain/CloudConnectionService.kt` — the ordering every UI's
 connect/disconnect must follow, shared with the Compose settings and setup screens:
-`completeConnect` saves the credentials, selects the provider and flushes the local settings before any
-sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
+`completeConnect` saves the credentials, selects the provider and writes the local settings (completing Setup, if it
+is under way) before any sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
 per-provider sync markers, and clears the provider selection. Awaiting the interactive OAuth flow
 and starting the initial sync stay with each UI. `CloudConnectionService`'s own calls may block on
 the Keychain, so — like `prepareSearchIndex()` below — `KeryxSdk` runs them on the SDK's own

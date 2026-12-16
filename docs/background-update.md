@@ -75,8 +75,7 @@ The SwiftUI `.backgroundTask(.appRefresh(…))` handler calls `AppModel.runBackg
 calls `KeryxSdk.runBackgroundRefresh`: one `RefreshCycleRunner.runIfIdle` cycle (refresh, the
 new-article OS notification through the same `OsNotificationPoster`, then sync if a provider is
 connected). Like every automatic cycle, it holds the notification back while the app is in front —
-on iOS, while the scene phase is `active` (see `AppForeground` above), which a background run never is. It does nothing before setup completes — without even flushing settings, since the
-settings file's existence is the setup-complete marker. It skips the startup sequence, the update
+on iOS, while the scene phase is `active` (see `AppForeground` above), which a background run never is. It does nothing before setup completes. It skips the startup sequence, the update
 check and the FTS full rebuild (a background slot lasts about 30 seconds); only
 `ensureIndexedIfTableAbsent` runs, which does nothing once `KeryxSdk.start` has created the table. `runIfIdle` makes it a no-op while a foreground cycle is running;
 conversely, a pull or Refresh All made while this automatic cycle runs joins it and shows its outcome

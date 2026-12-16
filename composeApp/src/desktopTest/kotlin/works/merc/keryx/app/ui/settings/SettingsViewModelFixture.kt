@@ -39,7 +39,7 @@ import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
-import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.opml.OpmlCodec
 import works.merc.keryx.app.data.remote.FaviconResolver
@@ -280,7 +280,7 @@ class SettingsViewModelFixture {
         val opmlController = OpmlTransferController(opmlTransfer, opmlScope, opmlImportDispatcher).also { lastOpmlController = it }
         // Unconfined write dispatcher so saveLocalSettings persists inline.
         val settingsRepository =
-            SettingsRepository(db, LocalSettingsStore(dirOverride = dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined)
+            SettingsRepository(db, SetUpSettingsStore(dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined)
         val preferencesController = PreferencesController(settingsRepository)
         val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         createdSyncScopes += syncScope
