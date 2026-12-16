@@ -447,7 +447,7 @@ ATTACH DATABASE マージは**専用の JDBC コネクション 1 本**で行う
 `CloudSession.CredentialLifecycle.PlatformOwned` で供給し、リフレッシュは一切行わない — sync-architecture.ja.md の「Android での Google Drive」参照。
 各プロバイダーの `CloudSession.CredentialLifecycle` は次の 3 つのいずれか。`OAuth` は期限切れのアクセストークンを
 保存済みのリフレッシュトークンで更新し、切断時にアクセストークンを失効させる。`PlatformOwned` はリクエストのたびに
-プラットフォームから新しいアクセストークンをもらい、何もリフレッシュしない。`Static`（Nextcloud）は期限のない認証情報
+プラットフォームから新しいアクセストークンをもらい、何もリフレッシュせず、切断時は保存済みの認証情報を使わずにプラットフォーム側の許可を取り消す。`Static`（Nextcloud）は期限のない認証情報
 （アプリパスワード）を保存したまま渡し、切断時にプロバイダー自身の失効処理を呼ぶ。`CloudSession.serverUrlOf` はアプリパスワード
 方式のプロバイダーの接続先サーバーを読み、Nextcloud の再接続はそれを初期値として示す。
 sync-architecture.ja.md の「認証情報のライフサイクル」参照。

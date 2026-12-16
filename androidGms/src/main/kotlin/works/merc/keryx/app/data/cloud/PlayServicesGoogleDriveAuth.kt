@@ -103,7 +103,7 @@ class PlayServicesAuthorization(
      * Drops [token] from Play services' own token cache.
      *
      * **This is what keeps a disconnect from breaking the next connect.** Revoking the grant at
-     * Google (see [PlayServicesGoogleDriveAuthManager.revoke]) happens over plain HTTPS, outside
+     * Google (see [PlayServicesGrantRevoker.revoke]) happens over plain HTTPS, outside
      * Play services, so Play services never learns that the authorization it is holding has died.
      * Without this call it keeps answering [accessToken] from that cache — successfully, with
      * `hasResolution()` clear — so the next connect completes with no consent screen and every
@@ -195,48 +195,29 @@ class PlayServicesConnectFlow(
 }
 
 /**
- * The [CloudAuthManager] slot for Android's Google Drive. Only [revoke] does anything: this
- * provider supplies both its own [CloudConnectFlow] and its own access tokens
- * (`CloudSession.CredentialLifecycle.PlatformOwned`), so the browser-PKCE members below are never
- * reached.
+ * Ends Android's Google Drive grant on disconnect — `CloudSession.CredentialLifecycle.PlatformOwned`'s
+ * `revoke`. Not a [CloudAuthManager]: this provider supplies both its own [CloudConnectFlow] and its
+ * own access tokens, so there is no browser-PKCE flow or refresh for one to run.
  */
-class PlayServicesGoogleDriveAuthManager(
+class PlayServicesGrantRevoker(
     private val httpClient: HttpClient,
     private val authorization: PlayServicesAuthorization,
-) : CloudAuthManager {
-
-    override fun buildAuthorizeUrl(
-        clientId: String,
-        redirectUri: String,
-        codeChallenge: String,
-        state: String,
-    ): String = error(UNREACHABLE)
-
-    override suspend fun exchangeCode(
-        clientId: String,
-        code: String,
-        codeVerifier: String,
-        redirectUri: String,
-    ): Result<OAuthTokens> = Result.Err(CloudAuthException(UNREACHABLE))
-
-    override suspend fun refresh(clientId: String, refreshToken: String): Result<OAuthTokens> =
-        Result.Err(CloudAuthException(UNREACHABLE))
-
+) {
     /**
-     * Revokes the grant, best-effort as [CloudAuthManager.revoke] specifies.
+     * Revokes the grant, best-effort.
      *
-     * [accessToken] — the copy `CloudSession` kept from the connect — is deliberately ignored: it
-     * expires after an hour, so by disconnect time it is usually dead and Google's revoke endpoint
-     * would simply reject it. A fresh one is fetched instead, without user interaction, and when
-     * even that is unavailable (the user already withdrew the grant in their Google account) this
-     * reports success rather than opening a consent screen mid-disconnect. `CloudSession.disconnect`
-     * clears the local tokens regardless of what this returns.
+     * Takes no token: the copy `CloudSession` kept from the connect expires after an hour, so by
+     * disconnect time it is usually dead and Google's revoke endpoint would simply reject it. A fresh
+     * one is fetched instead, without user interaction, and when even that is unavailable (the user
+     * already withdrew the grant in their Google account) this reports success rather than opening a
+     * consent screen mid-disconnect. `CloudSession.disconnect` clears the local tokens regardless of
+     * what this returns, and calls it even when it could not read them.
      *
      * [PlayServicesAuthorization.clearToken] afterwards is not optional bookkeeping — without it
      * Play services keeps serving this now-dead token and the next connect silently succeeds with
      * it. See that method's KDoc for the failure it prevents.
      */
-    override suspend fun revoke(accessToken: String): Result<Unit> {
+    suspend fun revoke(): Result<Unit> {
         val fresh = authorization.accessToken(allowUserInteraction = false).valueOrNull
             ?: return Result.Ok(Unit)
         val revoked = revokeOAuthToken {
@@ -244,11 +225,6 @@ class PlayServicesGoogleDriveAuthManager(
         }
         authorization.clearToken(fresh)
         return revoked
-    }
-
-    private companion object {
-        const val UNREACHABLE =
-            "Google Drive on Android does not use the browser PKCE flow (see PlayServicesGoogleDriveAuthManager)"
     }
 }
 

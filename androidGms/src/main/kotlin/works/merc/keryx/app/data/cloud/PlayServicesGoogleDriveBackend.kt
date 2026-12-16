@@ -41,7 +41,7 @@ object PlayServicesGoogleDriveBackend : AndroidGoogleDriveBackend {
             connectFlow = PlayServicesConnectFlow(authorization),
             lifecycle = CloudSession.CredentialLifecycle.PlatformOwned(
                 accessTokenProvider = { authorization.accessToken(allowUserInteraction = false) },
-                authManager = PlayServicesGoogleDriveAuthManager(client, authorization),
+                revoke = PlayServicesGrantRevoker(client, authorization)::revoke,
             ),
             createStorage = { credentials -> GoogleDriveStorage(client, oauthAccessToken(credentials)) },
         )

@@ -61,6 +61,7 @@ class CloudSessionTest {
         selectedType: () -> CloudStorageType? = { CloudStorageType.DROPBOX },
         notificationCenter: NotificationCenter = NotificationCenter(),
         accessTokenProvider: (suspend () -> Result<String?>)? = null,
+        platformRevoke: suspend () -> Result<Unit> = { Result.Ok(Unit) },
     ) = singleProviderCloudSession(
         client = client(authHandler),
         tokenStorage = tokenStorage,
@@ -68,6 +69,7 @@ class CloudSessionTest {
         clientId = clientId,
         clock = clock,
         accessTokenProvider = accessTokenProvider,
+        platformRevoke = platformRevoke,
         selectedType = selectedType,
         notificationCenter = notificationCenter,
     )
@@ -820,57 +822,105 @@ class CloudSessionTest {
         assertTrue(!revokeCalled)
     }
 
-    @Test
-    fun platformOwnedDisconnectRevokesTheStoredAccessTokenThenClears() = runBlocking {
-        var revokeAuthHeader: String? = null
-        val storage = FakeTokenStorage(OAuthTokens("STORED"))
-        val s = session(
-            storage,
-            authHandler = { request ->
-                if (request.url.encodedPath.contains("token/revoke")) revokeAuthHeader = request.headers["Authorization"]
-                respond("", HttpStatusCode.OK)
-            },
-            // The platform would mint a different token; disconnect revokes the stored one.
-            accessTokenProvider = { Result.Ok("MINTED") },
-        )
-
-        s.disconnect(CloudStorageType.DROPBOX)
-
-        assertEquals("Bearer STORED", revokeAuthHeader)
-        assertNull(storage.stored)
-        assertTrue(!s.isConnected())
-    }
-
     /**
-     * An OAuth-revocable lifecycle can only revoke an access token. Credentials of another kind in
-     * its store (an app password) send no revoke request, but disconnect still clears them.
+     * Disconnects a platform-owned provider over [storage] and asserts the platform's grant was revoked
+     * exactly once — before the store was cleared, with no request of `CloudSession`'s own — and that
+     * the store is empty afterwards.
      */
-    private fun assertDisconnectClearsAppPasswordWithoutRevoking(accessTokenProvider: (suspend () -> Result<String?>)?) = runBlocking {
+    private fun assertPlatformOwnedDisconnectRevokesAndClears(
+        storage: FakeTokenStorage,
+        revokeResult: Result<Unit> = Result.Ok(Unit),
+    ) = runBlocking {
+        val storedBefore = storage.stored
+        val storedAtRevoke = mutableListOf<CloudCredentials?>()
         var httpCalls = 0
-        val storage = FakeTokenStorage(appPassword)
         val s = session(
             storage,
             authHandler = {
                 httpCalls++
                 respond("", HttpStatusCode.OK)
             },
-            accessTokenProvider = accessTokenProvider,
+            accessTokenProvider = { Result.Ok("MINTED") },
+            platformRevoke = {
+                storedAtRevoke += storage.stored
+                revokeResult
+            },
         )
+
+        s.disconnect(CloudStorageType.DROPBOX)
+
+        assertEquals(listOf(storedBefore), storedAtRevoke)
+        assertEquals(0, httpCalls)
+        assertNull(storage.stored)
+    }
+
+    @Test
+    fun platformOwnedDisconnectRevokesTheGrantThenClears() =
+        assertPlatformOwnedDisconnectRevokesAndClears(FakeTokenStorage(OAuthTokens("STORED")))
+
+    /** The grant is the platform's: a stored token that cannot be read must not leave it behind. */
+    @Test
+    fun platformOwnedDisconnectRevokesTheGrantWhenTheStoreCannotBeRead() =
+        assertPlatformOwnedDisconnectRevokesAndClears(
+            FakeTokenStorage(OAuthTokens("STORED"), loadFailure = CloudStorageException("Keystore unavailable")),
+        )
+
+    @Test
+    fun platformOwnedDisconnectRevokesTheGrantWhenNothingIsStored() =
+        assertPlatformOwnedDisconnectRevokesAndClears(FakeTokenStorage(null))
+
+    @Test
+    fun platformOwnedDisconnectClearsEvenWhenTheRevokeFails() =
+        assertPlatformOwnedDisconnectRevokesAndClears(
+            FakeTokenStorage(OAuthTokens("STORED")),
+            revokeResult = Result.Err(CloudAuthException("revoke failed")),
+        )
+
+    @Test
+    fun platformOwnedDisconnectCancelledDuringRevokeStillClears() = runBlocking {
+        val revokeStarted = CompletableDeferred<Unit>()
+        val storage = FakeTokenStorage(OAuthTokens("STORED"))
+        val s = session(
+            storage,
+            accessTokenProvider = { Result.Ok("MINTED") },
+            platformRevoke = {
+                revokeStarted.complete(Unit)
+                awaitCancellation()
+            },
+        )
+
+        val disconnect = launch { s.disconnect(CloudStorageType.DROPBOX) }
+        revokeStarted.await()
+        disconnect.cancelAndJoin()
+
+        assertNull(storage.stored)
+    }
+
+    /** Disconnects an OAuth provider over [storage]: no revoke request is sent, and the store is cleared. */
+    private fun assertOAuthDisconnectClearsWithoutRevoking(storage: FakeTokenStorage) = runBlocking {
+        var httpCalls = 0
+        val s = session(storage, authHandler = {
+            httpCalls++
+            respond("", HttpStatusCode.OK)
+        })
 
         s.disconnect(CloudStorageType.DROPBOX)
 
         assertEquals(0, httpCalls)
         assertNull(storage.stored)
-        assertTrue(!s.isConnected())
     }
 
+    /** The OAuth lifecycle can only revoke an access token, not another kind of credentials (an app password). */
     @Test
     fun oauthDisconnectClearsAppPasswordCredentialsWithoutRevoking() =
-        assertDisconnectClearsAppPasswordWithoutRevoking(accessTokenProvider = null)
+        assertOAuthDisconnectClearsWithoutRevoking(FakeTokenStorage(appPassword))
 
+    /** Nor can it revoke a token it cannot read; the store is still cleared. */
     @Test
-    fun platformOwnedDisconnectClearsAppPasswordCredentialsWithoutRevoking() =
-        assertDisconnectClearsAppPasswordWithoutRevoking(accessTokenProvider = { Result.Ok("MINTED") })
+    fun oauthDisconnectClearsWithoutRevokingWhenTheStoreCannotBeRead() =
+        assertOAuthDisconnectClearsWithoutRevoking(
+            FakeTokenStorage(OAuthTokens("STORED"), loadFailure = CloudStorageException("Keychain is locked")),
+        )
 
     @Test
     fun oauthLifecycleSuppliesNoCredentialsWhenTheStoreHoldsAnAppPassword() = runBlocking {

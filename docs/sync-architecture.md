@@ -1853,8 +1853,9 @@ Google Drive.
   succeeds with a dead token. It costs one extra Play services round trip on an explicit user
   action and changes nothing when the grant is healthy: a fresh token is minted and no consent
   screen appears.
-- **Disconnect.** `PlayServicesGoogleDriveAuthManager.revoke` ignores the stored access token (an
-  hour old by then, so Google's revoke endpoint would reject it), fetches a fresh one without user
+- **Disconnect.** `PlayServicesGrantRevoker.revoke` does not use the stored access token (an
+  hour old by then, so Google's revoke endpoint would reject it), so `CloudSession.disconnect` calls it
+  even when the token store cannot be read; skipping it would leave the grant in place. It fetches a fresh one without user
   interaction, and POSTs it to `GOOGLE_REVOKE_ENDPOINT` — the same endpoint desktop uses. If even
   that is unavailable it reports success rather than opening a consent screen in the middle of a
   disconnect; `CloudSession.disconnect` clears the local tokens either way.
@@ -2033,7 +2034,7 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
 
 **Stored format.** Every store holds the provider's `CloudCredentials` (`data/cloud/CloudCredentials.kt`) as JSON through `CloudCredentialsSerializer`, which picks the shape from the keys (an `appPassword` key means `AppPasswordCredentials`, anything else `OAuthTokens`) and writes no class discriminator. `OAuthTokens` is therefore stored exactly as it was before `CloudCredentials` existed, and tokens saved by an older build keep loading. Do not switch to the default sealed-class serializer: it requires a `"type"` key, so every stored token would fail to decode and the user would silently find the provider disconnected.
 
-**Credential lifecycles.** Each `CloudSession.Provider` says how its stored credentials stay valid and are revoked through a `CloudSession.CredentialLifecycle`. `OAuth` (Dropbox, OneDrive, and Google Drive on desktop and Apple) renews an expired access token with the stored refresh token, saves the renewed tokens, and revokes the access token on disconnect. `PlatformOwned` (Google Drive on Android) asks the platform for a fresh access token on every request, never refreshes or saves anything, and revokes the stored access token on disconnect — see "Google Drive on Android". `Static` (Nextcloud) hands out credentials that never expire (an app password) exactly as stored and calls the provider's own revoke on disconnect — for Nextcloud, deleting the app password on the server; see "Nextcloud (Login Flow v2)".
+**Credential lifecycles.** Each `CloudSession.Provider` says how its stored credentials stay valid and are revoked through a `CloudSession.CredentialLifecycle`. `OAuth` (Dropbox, OneDrive, and Google Drive on desktop and Apple) renews an expired access token with the stored refresh token, saves the renewed tokens, and revokes the access token on disconnect. `PlatformOwned` (Google Drive on Android) asks the platform for a fresh access token on every request, never refreshes or saves anything, and on disconnect ends the platform's own grant without using the stored credentials, so it does so even when they cannot be read — see "Google Drive on Android". `Static` (Nextcloud) hands out credentials that never expire (an app password) exactly as stored and calls the provider's own revoke on disconnect — for Nextcloud, deleting the app password on the server; see "Nextcloud (Login Flow v2)".
 
 A refresh failure is classified the same way: a transient token-endpoint failure (a dropped connection, a timeout, a 408 / 429 / 5xx, or a response that does not decode into usable tokens) becomes a `CloudStorageException` (the next sync retries), while a failure that rejects the stored credentials themselves (`invalid_grant`, `invalid_client`, a 401 / 403) becomes a `CloudAuthException` (the user has to reconnect). A token-store read that cannot complete is also treated as transient: `CloudSession` keeps the provider connected, lets a sync run, and reports the read failure as a `CloudStorageException` rather than telling the user to reconnect.
 

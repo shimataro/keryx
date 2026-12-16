@@ -70,7 +70,7 @@ class SuspendingCloudConnectFlow : CloudConnectFlow {
  * Builds a [CloudSession] with a single provider ([type], default Dropbox) selected, for tests.
  * Pass an empty [clientId] to model a provider not configured in the build. The provider's
  * [CloudSession.CredentialLifecycle] is [CloudSession.CredentialLifecycle.OAuth] over [authManager]
- * unless [lifecycle] (or, for a platform-owned token, [accessTokenProvider]) says otherwise.
+ * unless [lifecycle] (or, for a platform-owned token, [accessTokenProvider] and [platformRevoke]) says otherwise.
  */
 fun singleProviderCloudSession(
     client: HttpClient,
@@ -83,8 +83,9 @@ fun singleProviderCloudSession(
     createStorage: (suspend () -> Result<CloudCredentials?>) -> CloudStorage =
         { credentials -> DropboxStorage(client, oauthAccessToken(credentials)) },
     accessTokenProvider: (suspend () -> Result<String?>)? = null,
+    platformRevoke: suspend () -> Result<Unit> = { Result.Ok(Unit) },
     lifecycle: CloudSession.CredentialLifecycle = accessTokenProvider
-        ?.let { CloudSession.CredentialLifecycle.PlatformOwned(it, authManager) }
+        ?.let { CloudSession.CredentialLifecycle.PlatformOwned(it, platformRevoke) }
         ?: CloudSession.CredentialLifecycle.OAuth(clientId, authManager),
     selectedType: () -> CloudStorageType? = { type },
     notificationCenter: NotificationCenter = NotificationCenter(),

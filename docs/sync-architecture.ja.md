@@ -1840,8 +1840,9 @@ Google Drive も提供しない。
   その状態での接続が死んだトークンで黙って成功してしまう。コストは明示的なユーザー操作 1 回につき
   Play 開発者サービスへの往復が 1 回増えるだけで、付与が健全なら新しいトークンが黙って発行され、
   同意画面は出ない。
-- **切断。** `PlayServicesGoogleDriveAuthManager.revoke` は保存済みのアクセストークンを無視し
-  （その時点では 1 時間以上経っており、Google の revoke エンドポイントに拒否される）、
+- **切断。** `PlayServicesGrantRevoker.revoke` は保存済みのアクセストークンを使わない
+  （その時点では 1 時間以上経っており、Google の revoke エンドポイントに拒否される）。そのため
+  `CloudSession.disconnect` は、トークンストアを読み出せないときもこれを呼ぶ。飛ばすと許可が残ってしまう。
   ユーザー操作なしで新しいものを取得して、デスクトップと同じ `GOOGLE_REVOKE_ENDPOINT` へ POST する。
   それも取得できない場合は、切断の途中で同意画面を開くのではなく成功として報告する。いずれにせよ
   `CloudSession.disconnect` はローカルのトークンを削除する。
@@ -2021,7 +2022,8 @@ Keychain のアカウント名とフォールバックファイル名は `CloudS
 `CloudSession.CredentialLifecycle` で示す。`OAuth`（Dropbox、OneDrive、デスクトップと Apple の Google Drive）は、
 期限切れのアクセストークンを保存済みのリフレッシュトークンで更新して保存し直し、切断時にアクセストークンを失効させる。
 `PlatformOwned`（Android の Google Drive）は、リクエストのたびにプラットフォームから新しいアクセストークンをもらい、
-リフレッシュも保存も行わず、切断時に保存済みのアクセストークンを失効させる（「Android での Google Drive」参照）。
+リフレッシュも保存も行わない。切断時は、保存済みの認証情報を使わずにプラットフォーム側の許可そのものを取り消すので、
+認証情報を読み出せないときでも取り消す（「Android での Google Drive」参照）。
 `Static`（Nextcloud）は、期限のない認証情報（アプリパスワード）を保存したまま渡し、切断時にプロバイダー自身の失効処理を呼ぶ
 ——Nextcloud ではサーバー上のアプリパスワードを削除する。「Nextcloud（Login Flow v2）」参照。
 

@@ -3,6 +3,7 @@ package works.merc.keryx.app.data.cloud
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.testContext
 import java.io.File
@@ -19,6 +20,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -344,7 +346,8 @@ class KeystoreTokenStorageDeviceTest {
         val encrypted = fixture.encryptedFile.readBytes()
         replaceKey("keryx_token_$account", KeyProperties.PURPOSE_ENCRYPT)
 
-        assertTrue(fixture.storage.load() is Result.Err, "a failure that may pass must not read as \"not connected\"")
+        // The subtype matters: a CloudAuthException would tell the user to reconnect.
+        assertIs<CloudStorageException>(assertIs<Result.Err>(fixture.storage.load()).exception)
         assertContentEquals(encrypted, fixture.encryptedFile.readBytes(), "the encrypted file must be left as it was")
     }
 

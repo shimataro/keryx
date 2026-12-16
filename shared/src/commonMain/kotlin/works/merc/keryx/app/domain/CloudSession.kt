@@ -74,23 +74,19 @@ class CloudSession(
 
     /** How a [Provider]'s credentials are kept valid while connected, and revoked on disconnect. */
     sealed interface CredentialLifecycle {
-        /** A lifecycle whose credentials are OAuth tokens, revoked on disconnect through [authManager]. */
-        sealed interface OAuthRevocable : CredentialLifecycle {
-            val authManager: CloudAuthManager
-        }
-
         /**
          * OAuth tokens this app owns: an expired access token is renewed with the stored refresh
          * token through [authManager] (as [clientId]) and the renewed tokens saved; the access token
          * is revoked on disconnect.
          */
-        class OAuth(val clientId: String, override val authManager: CloudAuthManager) : OAuthRevocable
+        class OAuth(val clientId: String, val authManager: CloudAuthManager) : CredentialLifecycle
 
         /**
          * An access token the platform owns and mints on demand through [accessTokenProvider],
          * replacing the stored-token + refresh-token path. Nothing is refreshed or saved; the stored
-         * credentials only mark the account connected, and their access token is what disconnect
-         * revokes through [authManager].
+         * credentials only mark the account connected. The platform owns the grant too, so
+         * [revoke] takes no credentials and disconnect calls it whatever the store holds — also when
+         * the store cannot be read, which must not leave the grant behind.
          *
          * Android's Google Drive is the one user: Play services owns the authorization grant and
          * mints a fresh one-hour access token on demand, so there is no refresh token to store and
@@ -100,8 +96,9 @@ class CloudSession(
         class PlatformOwned(
             /** `Ok(token)`, `Ok(null)` when no token is available, or `Err` when the platform failed to mint one. */
             val accessTokenProvider: suspend () -> Result<String?>,
-            override val authManager: CloudAuthManager,
-        ) : OAuthRevocable
+            /** Ends the platform's grant. Best-effort; called on disconnect. */
+            val revoke: suspend () -> Result<Unit>,
+        ) : CredentialLifecycle
 
         /**
          * Credentials that do not expire (an app password): handed out as stored, never refreshed.
@@ -194,7 +191,7 @@ class CloudSession(
         val provider = providers[type] ?: return
         credentialLifecycleMutex.withLock {
             try {
-                credentialsOf(provider).valueOrNull?.let { revoke(provider.lifecycle, it) }
+                revoke(provider)
             } finally {
                 provider.tokenStorage.clear()
                 unpersisted.update { it - provider }
@@ -202,13 +199,18 @@ class CloudSession(
         }
     }
 
-    /** Revokes [credentials] the way [lifecycle] says to; best-effort, so the outcome is not inspected. */
-    private suspend fun revoke(lifecycle: CredentialLifecycle, credentials: CloudCredentials) {
-        when (lifecycle) {
+    /**
+     * Revokes [provider]'s authorization the way its lifecycle says to; best-effort, so the outcome is
+     * not inspected. Only a platform-owned grant can be revoked without the stored credentials: for the
+     * others they are what is revoked, so with none to read there is nothing to send.
+     */
+    private suspend fun revoke(provider: Provider) {
+        when (val lifecycle = provider.lifecycle) {
             // Nothing to revoke through the auth manager unless the stored credentials are OAuth tokens.
-            is CredentialLifecycle.OAuthRevocable ->
-                (credentials as? OAuthTokens)?.let { lifecycle.authManager.revoke(it.accessToken) }
-            is CredentialLifecycle.Static -> lifecycle.revoke(credentials)
+            is CredentialLifecycle.OAuth ->
+                (credentialsOf(provider).valueOrNull as? OAuthTokens)?.let { lifecycle.authManager.revoke(it.accessToken) }
+            is CredentialLifecycle.PlatformOwned -> lifecycle.revoke()
+            is CredentialLifecycle.Static -> credentialsOf(provider).valueOrNull?.let { lifecycle.revoke(it) }
         }
     }
 
