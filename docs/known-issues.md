@@ -807,9 +807,9 @@ still found by its earlier text.
 
 It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
 change) can reach a device before the file carrying the article's body, since an eventually consistent listing
-can show a later delta first. The merge then inserts the article with no body; indexed at once, with its title
-and `''`, it could not be found by its body on that device until the daily rebuild, while every other device
-found it.
+can show a later delta first. The merge then inserts the article with no body. If it were indexed at once, with
+its title and `''`, it could not be found by its body on that device until the daily rebuild, even after the
+body arrived, while every other device found it.
 
 ### What is fixed
 
