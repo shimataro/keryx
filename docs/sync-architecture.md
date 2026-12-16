@@ -1825,7 +1825,7 @@ Google Drive.
   no refresh token" branch and hand out a token that is already dead. The provider's
   `CloudSession.CredentialLifecycle.PlatformOwned` lifecycle replaces the token supply for exactly
   this case: each cloud request asks Play services again
-  (with `allowUserInteraction = false`, since a request — least of all the `WorkManager` background
+  (through `PlayServicesAuthorization.accessToken`, which never shows the consent screen, since a request — least of all the `WorkManager` background
   sync — must never open a consent screen on its own). The connect's token is still written to
   `KeystoreTokenStorage`, but only so `connectedType()` reports the account as connected after a
   restart — and Play services is asked only while that record is there and can be read, so a failed
@@ -1848,13 +1848,14 @@ Google Drive.
   recovery to offer while authorization is what broke. *Disconnect* stays beside it either way, so
   leaving is never gated on repairing first.
 
-  `PlayServicesConnectFlow` clears the cached token before requesting one for the same reason,
+  `PlayServicesConnectFlow` drops the cached token and asks again (`freshAccessToken`) for the same reason,
   covering the cases where the app is *not* connected but Play services' cache has outlived the
   grant anyway — a `clearToken` that failed during an earlier disconnect, a reinstall, or app data
   cleared while the Play services cache survived. Without it, connecting in that state silently
   succeeds with a dead token. It costs one extra Play services round trip on an explicit user
   action and changes nothing when the grant is healthy: a fresh token is minted and no consent
-  screen appears.
+  screen appears. A connect only accepts a token the user has just consented to, or one issued after the
+  cached one was dropped; when the cached token cannot be dropped, the connect fails and the user tries again.
 - **Disconnect.** `PlayServicesGrantRevoker.revoke` does not use the stored access token (an
   hour old by then, so Google's revoke endpoint would reject it), so `CloudSession.disconnect` calls it
   even when the token store cannot be read; skipping it would leave the grant in place. It fetches a fresh one without user

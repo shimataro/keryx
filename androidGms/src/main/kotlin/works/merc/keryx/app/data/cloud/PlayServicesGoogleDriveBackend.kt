@@ -27,9 +27,10 @@ object PlayServicesGoogleDriveBackend : AndroidGoogleDriveBackend {
     /**
      * [CloudSession.CredentialLifecycle.PlatformOwned] is what makes this work inside `CloudSession`: Play
      * services owns the grant and mints a one-hour token on demand, so there is no refresh token and
-     * the ordinary stored-token + refresh path would hand out an expired one. `allowUserInteraction`
-     * is false here — a cloud request must never open a consent screen on its own, least of all from
-     * the `WorkManager` background sync, which has no Activity to open it from.
+     * the ordinary stored-token + refresh path would hand out an expired one.
+     * [PlayServicesAuthorization.accessToken] never shows the consent screen — a cloud request must not
+     * open one on its own, least of all from the `WorkManager` background sync, which has no Activity to
+     * open it from.
      */
     override fun provider(client: HttpClient, tokenStorage: TokenStorage): CloudSession.Provider {
         val authorization = PlayServicesAuthorization()
@@ -40,7 +41,7 @@ object PlayServicesGoogleDriveBackend : AndroidGoogleDriveBackend {
             tokenStorage = tokenStorage,
             connectFlow = PlayServicesConnectFlow(authorization),
             lifecycle = CloudSession.CredentialLifecycle.PlatformOwned(
-                accessTokenProvider = { authorization.accessToken(allowUserInteraction = false) },
+                accessTokenProvider = { authorization.accessToken() },
                 revoke = PlayServicesGrantRevoker(client, authorization)::revoke,
             ),
             createStorage = { credentials -> GoogleDriveStorage(client, oauthAccessToken(credentials)) },

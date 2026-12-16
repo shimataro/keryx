@@ -21,6 +21,8 @@ import works.merc.keryx.app.core.GOOGLE_REVOKE_ENDPOINT
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.map
+import works.merc.keryx.app.core.onErr
+import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.domain.CloudConnectFlow
 import works.merc.keryx.app.domain.CloudConnectRequest
@@ -62,49 +64,51 @@ class PlayServicesAuthorization internal constructor(
             .build()
 
     /**
-     * Answers with a currently-valid access token.
+     * Answers with an access token from the grant Play services holds, without ever showing the consent
+     * screen: for each cloud request and the revoke on disconnect. A grant the user has since withdrawn
+     * fails as an ordinary authentication error instead of popping a consent screen out of a background
+     * sync — or out of a *disconnect*, where asking for consent to then throw it away would be absurd.
      *
-     * @param allowUserInteraction whether the consent screen may be shown. `true` only for the
-     * interactive connect; every later call (each cloud request, and the revoke on disconnect)
-     * passes `false`, so a grant the user has since withdrawn fails as an ordinary authentication
-     * error instead of popping a consent screen out of a background sync — or out of a *disconnect*,
-     * where asking for consent to then throw it away would be absurd.
+     * The token may come from Play services' cache and so be dead; see [freshAccessToken].
      */
-    suspend fun accessToken(allowUserInteraction: Boolean): Result<String> {
-        val result = try {
-            client.authorize(request).await()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: PlayServicesTaskCancelledException) {
-            // Says nothing about the grant, so "try again later", not "reconnect".
-            Log.warn(TAG, "Play services cancelled the authorization", e)
-            return Result.Err(CloudStorageException("Play services cancelled the Google Drive authorization"))
-        } catch (e: Throwable) {
-            Log.warn(TAG, "Play services authorization failed", e)
-            // A network error or timeout is "try again later", not "reconnect": see
-            // playServicesAuthFailure.
-            return playServicesAuthFailure((e as? ApiException)?.statusCode, e.message)
-        }
-        if (!result.hasResolution()) return tokenOf(result)
-
-        if (!allowUserInteraction) {
+    suspend fun accessToken(): Result<String> {
+        val result = authorize().valueOrElse { return it }
+        if (result.hasResolution()) {
             // Not an error worth logging at WARN: this is the ordinary "the user has to re-consent"
             // state, which the caller turns into a normal CloudAuthException for the bell.
             return Result.Err(CloudAuthException("Google Drive authorization needs the user's consent"))
         }
+        return tokenOf(result)
+    }
+
+    /**
+     * Answers with an access token that cannot be a dead one from Play services' cache, for the
+     * interactive connect: either the user has just consented, or the token was issued after the cached
+     * one was dropped ([clearToken]). Shows the consent screen when Play services asks for it.
+     *
+     * Fails when the cached token cannot be dropped, since the next answer could then be that same token.
+     */
+    suspend fun freshAccessToken(): Result<String> {
+        val first = authorize().valueOrElse { return it }
+        if (first.hasResolution()) return tokenFromConsent(first)
+        val cached = first.accessToken ?: return tokenOf(first)
+        clearToken(cached).onErr { return Result.Err(it) }
+
+        val second = authorize().valueOrElse { return it }
+        return if (second.hasResolution()) tokenFromConsent(second) else tokenOf(second)
+    }
+
+    private suspend fun authorize(): Result<AuthorizationResult> =
+        playServicesCall("authorize Google Drive") { client.authorize(request).await() }
+
+    /** Shows [result]'s consent screen and answers with the token the user's consent yields. */
+    private suspend fun tokenFromConsent(result: AuthorizationResult): Result<String> {
         val pendingIntent = result.pendingIntent
             ?: return Result.Err(CloudAuthException("Google Drive authorization returned no consent screen"))
-
         val data = AndroidAuthorizationHost.launch(pendingIntent)
             ?: return Result.Err(CloudAuthException("Google Drive authorization was dismissed"))
-        return try {
-            tokenOf(client.getAuthorizationResultFromIntent(data))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.warn(TAG, "Play services consent screen returned an unusable result", e)
-            return playServicesAuthFailure((e as? ApiException)?.statusCode, e.message)
-        }
+        val consented = playServicesCall("read the consent screen's result") { client.getAuthorizationResultFromIntent(data) }
+        return tokenOf(consented.valueOrElse { return it })
     }
 
     /**
@@ -123,23 +127,25 @@ class PlayServicesAuthorization internal constructor(
      * without one it fails inside Play services with
      * `NullPointerException: ... Account.name on a null object reference`.
      */
-    suspend fun clearToken(token: String): Result<Unit> = bestEffort("clear the cached Google Drive token") {
+    suspend fun clearToken(token: String): Result<Unit> = playServicesCall("clear the cached Google Drive token") {
         client.clearToken(ClearTokenRequest.builder().setToken(token).build()).awaitCompletion()
     }
 
     /**
-     * Runs a Play services call whose failure must not abort the caller — it is a step of a
-     * disconnect, which has to finish clearing local state either way. Logs and reports the failure
-     * rather than throwing.
+     * Runs a Play services call, logging and reporting its failure rather than throwing. A failure that
+     * says nothing about the grant — a task Play services cancelled, a network error or timeout — is "try
+     * again later", not "reconnect": see [playServicesAuthFailure].
      */
-    private suspend fun bestEffort(what: String, block: suspend () -> Unit): Result<Unit> = try {
-        block()
-        Result.Ok(Unit)
+    private suspend fun <T> playServicesCall(what: String, block: suspend () -> T): Result<T> = try {
+        Result.Ok(block())
     } catch (e: CancellationException) {
         throw e
+    } catch (e: PlayServicesTaskCancelledException) {
+        Log.warn(TAG, "Play services cancelled the task to $what", e)
+        Result.Err(CloudStorageException("Play services cancelled the task to $what"))
     } catch (e: Throwable) {
         Log.warn(TAG, "Play services failed to $what", e)
-        Result.Err(CloudAuthException(e.message ?: "Failed to $what"))
+        playServicesAuthFailure((e as? ApiException)?.statusCode, e.message)
     }
 
     private fun tokenOf(result: AuthorizationResult): Result<String> =
@@ -180,26 +186,24 @@ class PlayServicesConnectFlow(
     private val authorization: PlayServicesAuthorization,
 ) : CloudConnectFlow {
     /**
-     * Drops whatever token Play services still has cached *before* asking for one.
+     * Asks for a token that is not one Play services had cached ([PlayServicesAuthorization.freshAccessToken]).
      *
      * Connecting is an explicit user action, so it must be authoritative rather than trusting Play
      * services' cached view. When the grant was withdrawn outside this app — the user removing
      * Keryx at myaccount.google.com/connections, say — Play services keeps answering with the
-     * token it cached, successfully and with `hasResolution()` clear. Without this, pressing
+     * token it cached, successfully and with `hasResolution()` clear. Trusting that answer, pressing
      * "connect" (the obvious thing to do when sync reports an authentication failure) would appear
      * to succeed while every Drive request kept failing with 401, and nothing the user could do
-     * from inside the app would fix it.
+     * from inside the app would fix it. A connect that cannot drop the cached token therefore fails,
+     * and the user tries again.
      *
      * Costs one extra Play services round trip per explicit connect, and nothing else: if the grant
      * is still good, Play services simply mints a new token and no consent screen appears. This
      * also covers a stale cache arriving by any other route, not just an external revoke.
      */
-    override suspend fun connect(request: CloudConnectRequest): Result<CloudCredentials> {
-        authorization.accessToken(allowUserInteraction = false).valueOrNull
-            ?.let { authorization.clearToken(it) }
-        return authorization.accessToken(allowUserInteraction = true)
+    override suspend fun connect(request: CloudConnectRequest): Result<CloudCredentials> =
+        authorization.freshAccessToken()
             .map { OAuthTokens(accessToken = it, refreshToken = null, expiresAtMillis = null) }
-    }
 }
 
 /**
@@ -226,7 +230,7 @@ class PlayServicesGrantRevoker(
      * it. See that method's KDoc for the failure it prevents.
      */
     suspend fun revoke(): Result<Unit> {
-        val fresh = authorization.accessToken(allowUserInteraction = false).valueOrNull
+        val fresh = authorization.accessToken().valueOrNull
             ?: return Result.Ok(Unit)
         val revoked = revokeOAuthToken {
             httpClient.submitForm(GOOGLE_REVOKE_ENDPOINT, parameters { append("token", fresh) })
