@@ -1510,7 +1510,7 @@ At a phone width, pulling the article list showed the spinner right after launch
 and forth between the sidebar, the article list and the reader a few times, a pull showed no spinner at
 all. The refresh still ran (the bottom bar's "Checking for new articles…" and the feed rows' spinners
 showed it); only the pull's own indicator was missing, and it stayed missing for every later pull.
-Seen on the iOS 27.0 simulator; not reproduced on iOS 17.0.
+Seen on the iOS 27.0 and 27.1 simulators; not reproduced on iOS 17.0.
 
 ### Cause
 
@@ -1556,6 +1556,10 @@ and forth between the sidebar, the article list and the reader on a phone-width 
 article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the iOS 27.0 (iPhone 18 Pro) and 27.1 (iPhone Duo)
+simulators: the defect is still there and the workaround still needed. Without it, the pull right after
+launch showed the spinner and each of the three pulls made after navigating did not; with it, every pull did.
 
 ## Cloud sync: a retired generation can be made current again
 
