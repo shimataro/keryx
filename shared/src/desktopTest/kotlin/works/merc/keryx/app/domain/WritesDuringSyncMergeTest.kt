@@ -147,8 +147,16 @@ class WritesDuringSyncMergeTest {
     }
 
     /**
-     * Records each thread that has sent its first write ([SqlDriver.execute]) or begun its first transaction
-     * — the point where a write held behind another connection's lock waits.
+     * Records each thread that has sent its first write ([SqlDriver.execute]) or begun its first transaction,
+     * just before handing it to [delegate] — where a write held behind another connection's lock will wait.
+     *
+     * A recorded write is not yet known to be waiting: a thread paused between the record and the call
+     * lets the test release the merge, and its write then lands after the commit without waiting. A test
+     * still passes then, so a regression can go unnoticed in that run; it never fails spuriously. Closing
+     * this needs to see the write actually waiting: an `org.sqlite.BusyHandler` registered on each
+     * connection the driver opens. That needs a hook in [ImmediateTransactionSqliteDriver]: it is final, and
+     * its statements open their connections through its own `getConnection()`, which a wrapping [SqlDriver]
+     * never sees. The handler also has to do the waiting itself, since it replaces `busy_timeout`.
      */
     private class WriteReachedDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
         val threads: MutableSet<Thread> = Collections.synchronizedSet(mutableSetOf())
@@ -229,7 +237,7 @@ class WritesDuringSyncMergeTest {
         val settingFailed = AtomicBoolean(false)
         repos.settings.setArticleListDefaultUnreadOnly(true) { settingFailed.set(true) }
 
-        // Every write has reached the database (the settings writer is one more thread) before the merge goes on.
+        // Every write has reached the driver (the settings writer is one more thread) before the merge goes on.
         awaitConditionBlocking { driver.threads.size >= writes.size + 1 }
         assertTrue(outcomes.isEmpty(), "a write completed while the merge held the lock: $outcomes")
         hold.release()
