@@ -14,11 +14,11 @@
       "Bash(git log:*)",
       "Bash(git show:*)",
       "Bash(git ls-files:*)",
-      "WebSearch",
-      "Bash(git push:*)"
+      "WebSearch"
     ],
     "defaultMode": "plan",
     "deny": [
+      "Bash(git push:*)"
     ]
   }
 }
