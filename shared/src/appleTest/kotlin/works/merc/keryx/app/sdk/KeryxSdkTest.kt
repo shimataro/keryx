@@ -11,7 +11,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,9 +22,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -46,6 +50,7 @@ import works.merc.keryx.app.presentation.home.ArticleListMode
 import works.merc.keryx.app.tempFilePath
 import works.merc.keryx.app.presentation.settings.OpmlRequest
 import works.merc.keryx.app.presentation.settings.OpmlResult
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -249,9 +254,20 @@ class KeryxSdkTest {
     /**
      * The id re-keys' initial load runs on a scope of its own. Held in the middle of its read here, so
      * close() is certain to meet it: the driver may only close once that read has finished.
+     *
+     * No time limit decides when the read is released. close() runs on this test's own (single) thread,
+     * which it gives up only by suspending, so once the load is seen cancelled, close() is either waiting
+     * for it or, if it did not wait, already past closing the driver.
      */
     @Test
     fun closeWaitsForTheIdRekeysInitialLoadBeforeClosingTheDatabase() = runBlocking {
+        val loadJob = CompletableDeferred<Job>()
+        val loadDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                loadJob.complete(context.job)
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val driverClosed = CompletableDeferred<Unit>()
@@ -270,21 +286,21 @@ class KeryxSdkTest {
                             // Blocks the thread as a query does: cancellation cannot interrupt it.
                             while (!release.isCompleted) usleep(1_000u)
                             IdRemap.EMPTY
-                        })
+                        }, loadDispatcher)
                     }
                 },
             ),
         )
         try {
             sdk.settingsRepository
-            withTimeout(10_000) { reading.await() }
-            val closing = launch(Dispatchers.Default) { sdk.close() }
+            reading.await()
+            val load = loadJob.await()
+            val closing = launch { sdk.close() }
+            while (!load.isCancelled && !driverClosed.isCompleted) yield()
 
-            val closedUnderTheRead = withTimeoutOrNull(1_000) { driverClosed.await() } != null
+            assertFalse(driverClosed.isCompleted, "the driver closed while the load was still reading")
             release.complete(Unit)
-            withTimeout(10_000) { closing.join() }
-
-            assertFalse(closedUnderTheRead, "the driver closed while the load was still reading")
+            closing.join()
             assertTrue(driverClosed.isCompleted)
         } finally {
             release.complete(Unit)
