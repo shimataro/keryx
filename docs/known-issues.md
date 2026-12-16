@@ -1479,9 +1479,10 @@ On each new iOS release, check on a simulator whether the workaround is still ne
 1. Take out the highlight and dismissal previews: remove `highlightPreviewForItemAt` /
    `dismissalPreviewForItemAt` from both collection views (`ArticleCollectionView`,
    `SidebarCollectionView`).
-2. Swipe a row slowly by hand, or with an XCUITest drag (hold 0.1–0.15 s, then 60 pt/s; a hold of 0.2 s or
-   more started no swipe, or opened the menu). Record it with `xcrun simctl io <device> recordVideo` and
-   step through the frames.
+2. Swipe a row slowly, so that the swipe is recognized late (see "Diagnosis"): by hand, pause briefly after
+   touching the row before moving; with an XCUITest drag, hold 0.1–0.15 s and then drag at 60 pt/s (with
+   XCUITest, a hold of 0.2 s or more started no swipe, or opened the menu). Record it with
+   `xcrun simctl io <device> recordVideo` and step through the frames.
 3. If the row follows the finger from the start, with no part of its leading edge cut away first, the
    defect is fixed for that version.
 

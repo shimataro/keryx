@@ -1397,7 +1397,8 @@ iOS 26.5 で 15〜16 pt（4 回すべて）。メニューなしでは、どち�
 
 1. ハイライト用と閉じるときのプレビューの指定を外す。両方のコレクションビュー（`ArticleCollectionView`、
    `SidebarCollectionView`）から `highlightPreviewForItemAt` / `dismissalPreviewForItemAt` を消す。
-2. 手でゆっくりスワイプするか、XCUITest でドラッグする（0.1〜0.15 秒押してから 60 pt/s。0.2 秒以上押すと、スワイプが
+2. スワイプが遅めに認識されるように、ゆっくりスワイプする（「診断」を参照）。手で行うときは、行に触れてから少し間を置いて
+   動かす。XCUITest では 0.1〜0.15 秒押してから 60 pt/s でドラッグする（XCUITest で 0.2 秒以上押すと、スワイプが
    始まらないか、メニューが開いた）。`xcrun simctl io <device> recordVideo` で録画してコマ送りする。
 3. 先頭側が先に削られることなく、行が最初から指に追従すれば、その版では直っている。
 
