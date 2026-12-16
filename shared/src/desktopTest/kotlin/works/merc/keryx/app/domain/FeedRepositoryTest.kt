@@ -2812,9 +2812,11 @@ class FeedRepositoryTest {
      * deterministic id) commits wholly before the count or wholly after the insert — never between
      * them, where the article would be announced as new though the merge had already stored it.
      *
-     * Right after the refresh's guid read, another connection stores the article on another thread,
-     * and the refresh waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it. The article's `created_at` (which
-     * the refresh's upsert never rewrites) tells which side stored it, and the count must agree.
+     * Right after the refresh's guid read, another connection that never waits for a lock (`busy_timeout=0`)
+     * tries once to store the article: with the read inside the write transaction it finds the database
+     * busy, and with the read outside it stores the article before the refresh's insert. The article's
+     * `created_at` (which the refresh's upsert never rewrites) tells which side stored it, and the count
+     * must agree.
      */
     @Test
     fun aRefreshCountsAsNewOnlyTheArticlesItStores(): Unit = runBlocking {
@@ -2822,39 +2824,32 @@ class FeedRepositoryTest {
         val driver = StatementHookDriver(rawDriver)
         val otherDriver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver(
             "jdbc:sqlite:${file.absolutePath}",
-            works.merc.keryx.app.data.local.sqliteConnectionProperties(),
+            works.merc.keryx.app.data.local.sqliteConnectionProperties().apply { setProperty("busy_timeout", "0") },
         )
         try {
             val db = works.merc.keryx.app.data.local.db.KeryxDatabase(driver)
             val other = works.merc.keryx.app.data.local.db.KeryxDatabase(otherDriver)
             db.insertFeed("f1", url = "https://ex.com/feed")
-            val stored = CountDownLatch(1)
-            val storeFailure = java.util.concurrent.atomic.AtomicReference<Throwable>()
-            var storer: Thread? = null
+            var storeTried = false
             driver.after = { sql ->
-                if (storer == null && sql.contains("SELECT guid FROM articles WHERE feed_id")) {
-                    storer = Thread {
-                        try {
-                            other.articlesQueries.insertIfAbsent(
-                                IdGenerator.articleId("f1", "g1"), "f1", "g1", "https://ex.com/1", "Post", null, null,
-                                null, null, null, 0L, null, 0L, null, 1L, "", 1L, 1L,
-                            )
-                        } catch (e: Throwable) {
-                            storeFailure.set(e)
-                        }
-                        stored.countDown()
-                    }.apply { start() }
-                    stored.await(MOVE_WAIT_FOR_SUBSCRIBE_MS, TimeUnit.MILLISECONDS)
+                if (!storeTried && sql.contains("SELECT guid FROM articles WHERE feed_id")) {
+                    storeTried = true
+                    try {
+                        other.articlesQueries.insertIfAbsent(
+                            IdGenerator.articleId("f1", "g1"), "f1", "g1", "https://ex.com/1", "Post", null, null,
+                            null, null, null, 0L, null, 0L, null, 1L, "", 1L, 1L,
+                        )
+                    } catch (e: java.sql.SQLException) {
+                        // Only a busy database means the refresh holds the lock; anything else fails the probe.
+                        if ((e.errorCode and 0xFF) != SQLITE_BUSY_CODE) throw e
+                    }
                 }
             }
             val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) }, clock = Clock { 1000L })
 
             val result = repo.refreshFeed(db.feedsQueries.getById("f1").executeAsOne())
 
-            val thread = assertNotNull(storer, "the refresh never read the stored guids")
-            thread.join(10_000)
-            assertFalse(thread.isAlive, "the other connection's insert did not finish within 10s")
-            assertNull(storeFailure.get(), "the other connection's insert failed")
+            assertTrue(storeTried, "the refresh never read the stored guids")
             val newCount = assertIs<Result.Ok<Int>>(result).value
             val storedByRefresh = db.articlesQueries.getGuidsByFeed("f1").executeAsList().size
                 .takeIf { db.articlesQueries.getById(IdGenerator.articleId("f1", "g1")).executeAsOne().created_at == 1000L } ?: 0
