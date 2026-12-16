@@ -600,8 +600,8 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
 付く。このため本文は配信元サイトのスタイルシートにも到達できてしまう — 本文が持つ
 `<link rel="stylesheet">` からでも、本文中のスクリプトが `<head>` に追加したものからでも。この種の
 スタイルシートは初回描画の一拍あとに届き、カスケード上は後ろに来るため、共有の `<style>` ブロックに
-勝ってリーダーの体裁（余白・タイトル色・フォントスケール）を作り替えてしまう
-（[known-issues.ja.md](known-issues.ja.md) 参照）。そこで `articleDocument` は
+勝ってリーダーの体裁（余白・タイトル色・フォントスケール）を作り替えてしまう。
+そこで `articleDocument` は
 `<meta http-equiv="Content-Security-Policy" content="style-src 'unsafe-inline'">` を出力する。
 `style-src` に URL ソースを一切書かないので外部スタイルシートは決して取得されず、一方
 `'unsafe-inline'` によってアプリ自身の `<style>` ブロックと本文の `style=""` 属性は従来どおり効く。
@@ -1898,7 +1898,8 @@ Apple の actual はシステムライブラリだけを使う：CommonCrypto（
 Foundation/POSIX（ファイル）、AppKit/UIKit（URL を開く）、そしてシステムの sqlite3——アプリの DB には SQLDelight の
 `NativeSqliteDriver`、専用コネクションが必要な ATTACH マージと転送ファイル（全量送信の `VACUUM INTO` コピーを含む）には
 `platform/RawSqliteConnection.kt`（SQLiter の sqlite3 バインディング）を使う。**SQLite は同梱しない**：trigram トークナイザ付きの
-FTS5 と `VACUUM INTO` は macOS 14 / iOS 17（3.43）以降のシステム SQLite に含まれ、macOS と iOS シミュレータ上の `appleTest` で
+FTS5 と `VACUUM INTO` は、サポートするすべての OS のシステム SQLite に含まれ（確認した最も古いものは iOS 17.0 の 3.39.5 で、
+それより新しい機能は当てにできない）、macOS と iOS シミュレータ上の `appleTest` で
 確認している。トークンは Data Protection Keychain に保存する（`data/cloud/KeychainTokenStorage.kt`。初回ロック解除後に
 読み取り可能で、平文へのフォールバックはない。サービス・アカウントと、Compose 版の項目と分かれる仕組みは
 [sync-architecture.ja.md](sync-architecture.ja.md) の「トークン保存先」を参照。上の「配布と共存」も参照）。Google Drive は、

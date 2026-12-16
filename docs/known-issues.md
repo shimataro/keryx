@@ -295,8 +295,8 @@ and the node-count mitigation (revert the temporary change).
 **Triage**: `Accepted as spec`, `Non-shipping build only`
 
 **Status**: not fixed — it is macOS's own behaviour, reproduced with the same aim in Apple's Notes
-app. The app-side geometry it was first blamed on was measured and found exact. The genuine
-hit-area defects the investigation *did* uncover are fixed — see "What was actually fixed" below.
+app. The app-side geometry it was first blamed on was measured and found exact (`ListRowHitAreaTest`,
+in `composeApp/src/desktopTest/.../ui/home/`, pins it).
 This entry concerns the **Compose desktop build on macOS** (kept for internal verification; the
 shipped macOS app is the native SwiftUI app, `external-spec.md` §2) — the list rows, test and
 measurements below are all the Compose ones.
@@ -332,22 +332,6 @@ it is independent of scroll position, and the size of the effect does not change
 
 **It reproduces in a native app.** The same aim in Apple's Notes app selects the neighbouring note
 the same way. Whatever the exact per-pixel cause, matching it is not a defect in this app.
-
-### What was actually fixed
-
-The hit-area defects found while investigating this are fixed, and `ListRowHitAreaTest`
-(`composeApp/src/desktopTest/.../ui/home/`) pins the current geometry:
-
-- **A row's hit area is its whole band**, margin and rounded corners included, while the painted
-  highlight is inset and clipped — `listRowClickable` / `listRowSurface`
-  (`ui/home/ListRowChrome.kt`) keep the two apart, so no point inside a row selects nothing.
-- **The hit boundary between two rows is the gap's midpoint.** The drag insertion marker is painted
-  into the rows' own margins (`insertionMarkers`) rather than laid out, so it takes no space from
-  either row.
-- **A row's band height does not depend on its state** (a folder header collapsed or last, a feed
-  row last in its group).
-
-What remains is only the edge case above.
 
 ### Ruled out
 
@@ -807,11 +791,10 @@ the validation, folding, garbage-collection and domination rules.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: partly fixed. The case that left an article unsearchable by its body on one device — the one
-`SyncSimulationTest`'s seed 37 found — is closed by `ks_search_awaiting_body`. The underlying cause remains:
-an indexed row's tokens are never replaced on a hot path, so one narrow case of the same failure is still
-reachable (below). Fixing that needs a change to how `articles_fts` is maintained, outside the scope of the
-pre-delta migration change that exposed it. No synced data is affected.
+**Status**: partly fixed. An article merged without its body is kept out of the index until the body arrives
+or the next daily rebuild runs (`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
+path, so one narrow case of an article unsearchable by its body on one device is still reachable (below). Fixing
+that needs a change to how `articles_fts` is maintained. No synced data is affected.
 
 ### Cause
 
@@ -824,18 +807,16 @@ still found by its earlier text.
 
 It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
 change) can reach a device before the file carrying the article's body, since an eventually consistent listing
-can show a later delta first. The merge then inserts the article with no body, it was indexed at once with its
-title and `''`, and once the body arrived, the article could not be found by its body on that device until the
-daily rebuild — while every other device found it. Seed 37 indexed exactly 12 articles that way, the 12 its
-diverging device was missing; it surfaced only when the pre-delta migration's extra crash points changed the
-simulation's random sequence.
+can show a later delta first. The merge then inserts the article with no body. If it were indexed at once, with
+its title and `''`, it could not be found by its body on that device until the daily rebuild, even after the
+body arrived, while every other device found it.
 
 ### What is fixed
 
 The merge records an article it inserts without a body in `ks_search_awaiting_body`, in the merge transaction,
 and `indexMissing()` skips it while it still has no body; once a body arrives (a later merge, or this device's
 own refresh) it is indexed like any new row. See "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
-Tested by `SearchIndexAfterMergeTest`, and `SyncSimulationTest` converges again on seed 37.
+Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
 
 ### What remains
 
@@ -851,10 +832,10 @@ A way to replace an indexed row's tokens when its text changes, on the hot path 
 the rows whose text it just recomputed, or that a refresh changed), without a full `'rebuild'`. Candidates,
 to be chosen when this is taken up:
 
-- **B1. A contentless FTS5 table with `contentless_delete=1`.** Deletes by rowid without the indexed values and
-  stores no copy of the text. Keryx highlights matches in Kotlin and never reads FTS5 columns back, so nothing
-  is lost. Needs SQLite 3.43 or later: desktop (sqlite-jdbc 3.53) and Android (bundled 3.49) have it; whether
-  the system SQLite of iOS 17 / macOS 14 does was not checked, and if not, this option is out.
+- **B1. A contentless FTS5 table with `contentless_delete=1`** — out while iOS 17 is supported. It deletes by
+  rowid without the indexed values and stores no copy of the text, and Keryx never reads FTS5 columns back, so
+  nothing would be lost; but it needs SQLite 3.43, and the Apple app uses the system SQLite, which is 3.39.5 on
+  iOS 17.0 (checked in the simulator runtime; iOS 18.0 has 3.43.2).
 - **B2. Keep the indexed `title` / `search_text` in a device-local table**, so the exact `'delete'` is always
   possible. Works on every platform, at the cost of storing the plain text of every body twice.
 - **B3. A regular (non-external-content) FTS5 table**, which keeps its own copy and deletes by rowid. About the
@@ -997,53 +978,18 @@ fallback, and that is not worth trading away.
 
 **Triage**: `Accepted as spec`
 
-**Status**: half fixed — the stylesheet half is closed (the reader's document declares a
-`style-src 'unsafe-inline'` CSP, so an external stylesheet a feed body reaches for is never
-fetched). The script half is deliberately left open: script-based SNS embeds need it, and
-`ArticleWebView`'s link interception exists precisely to keep those embeds working.
+**Status**: not fixed, deliberately — script-based SNS embeds need the body's scripts, and
+`ArticleWebView`'s link interception exists precisely to keep those embeds working. External
+stylesheets are closed off: the reader's document declares a `style-src 'unsafe-inline'` CSP, so none
+a feed body reaches for is ever fetched (see "Article Reader" in
+[app-architecture.md](app-architecture.md)).
 
-### Symptom
-
-On Android, opening `https://alfalfalfa.com/articles/11110022.html` rendered correctly for one to
-two seconds and then restyled itself: the document padding disappeared, the title turned brownish
-red and moved up, the font shrank, headings grew a thick brown left bar, and a "続きを読む" link
-became a blue-violet button. Desktop did not reproduce it.
-
-### Diagnosis
+### Cause
 
 `presentation/article/ArticleWebViewHtml.kt` (`:shared`) embeds the feed body raw beneath a `<base href>` at the
 article's own origin, and the reader's WebView has JavaScript enabled (`composewebview`'s
 `WebSettings.isJavaScriptEnabled` defaults to `true`; the app overrides only
 `desktopWebSettings.dataDirectory`).
-
-That article's `content:encoded` carries a script that appends `/css/smartphone.css` to
-`document.head` when the user agent matches `/iPhone|iPod|Android.*Mobile|Windows Phone/i`, plus a
-`<link rel="stylesheet">` for the same file inside `<noscript>`, another for
-`https://blogroll.livedoor.net/css/default2.css`, and four ad `<script>` tags. On Android the user
-agent matches, `<base>` resolves the path to `https://alfalfalfa.com/css/smartphone.css`, and the
-sheet applies once fetched — later in the cascade than the reader's own `<style>`, so it wins.
-Every symptom maps to a rule in that sheet:
-
-| Symptom | Rule |
-| --- | --- |
-| padding gone, lines tighten | `html, body, h1, … {margin:0; padding:0}` / `body {line-height:1}` |
-| font shrinks | the same reset's `font-size:100%`, cancelling `html {font-size:N%}` |
-| title turns brownish red | `a:link {color:#a52a2a}` — same specificity as `.article-title a {color:inherit}`, declared later |
-| brown left bar on headings | `div.daily_popular_title {border-left:12px solid #8D4225; color:#532E0C}` |
-| "続きを読む" button | `.article_bodyfooter .readmore a {background:#444499; color:#fff}` |
-
-Desktop is spared only because its user agent fails that script's test, so `smartphone.css` is
-never injected there. The code path itself is shared `commonMain`.
-
-### What was fixed
-
-`articleDocument` now emits `<meta http-equiv="Content-Security-Policy" content="style-src
-'unsafe-inline'">`. With no URL source named for `style-src`, no external stylesheet is fetched —
-statically linked, `@import`ed, or appended by script alike — while `'unsafe-inline'` keeps the
-app's own `<style>` block and the body's `style=""` attributes working. The reader's chrome rules
-additionally carry `!important`, which hardens the declarations they actually list against a
-lower-specificity override — hardening, not isolation (see "Article Reader" in
-[app-architecture.md](app-architecture.md)).
 
 ### What is deliberately left
 
@@ -1074,18 +1020,12 @@ readers (desktop, Android) keep their own link interception and do not have this
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
 
-A script's top-level navigation can also cost the *next* article its load. WebKit stops a document
-load still in flight as soon as another top-level navigation starts, even one the gate then refuses,
-and often reports nothing about the dropped load — so an article whose script keeps setting
-`location` (measured: one doing so every millisecond lost the next article's load in 12 of 150 quick
-switches) left itself on screen while the list showed the newly selected article. The SwiftUI
-reader therefore tracks its own load until it commits and loads the document again when a
-top-level navigation is refused or its load fails while it is still in flight, up to
-`READER_DOCUMENT_RELOAD_LIMIT` times per document (`:shared`'s
-`presentation/article/ReaderDocumentLoad.kt`; 0 of 150 after the change). The Compose readers, which
-let such a navigation through rather than refusing it, lost loads the same way (4 of 150 on desktop)
-and follow the same rule, checking a tag the document carries — see "A pushed document is pushed as
-soon as the view is ready" in [app-architecture.md](app-architecture.md).
+A script's top-level navigation can also cost the *next* article its load, since a web view drops a
+document load still in flight when another top-level navigation starts. Every reader detects this and
+loads the document again, up to `READER_DOCUMENT_RELOAD_LIMIT` times (`:shared`'s
+`presentation/article/ReaderDocumentLoad.kt`) — see "A pushed document is pushed as soon as the view is
+ready" (Compose) and "The SwiftUI reader never navigates the page itself" in
+[app-architecture.md](app-architecture.md).
 
 ### What a real fix would need
 
@@ -1540,12 +1480,22 @@ On each new iOS release, check on a simulator whether the workaround is still ne
 1. Take out the highlight and dismissal previews: remove `highlightPreviewForItemAt` /
    `dismissalPreviewForItemAt` from both collection views (`ArticleCollectionView`,
    `SidebarCollectionView`).
-2. Swipe a row slowly, starting the move about half a second after touching it. Or record it with
+2. Swipe a row slowly, so that the swipe is recognized late (see "Diagnosis"): by hand, pause briefly after
+   touching the row before moving; with an XCUITest drag, hold 0.1–0.15 s and then drag at 60 pt/s (with
+   XCUITest, a hold of 0.2 s or more started no swipe, or opened the menu). Record it with
    `xcrun simctl io <device> recordVideo` and step through the frames.
 3. If the row follows the finger from the start, with no part of its leading edge cut away first, the
    defect is fixed for that version.
 
 Once it is fixed on every supported iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the article list: the defect is still there and the
+workaround still needed. The row's first move at the start of the swipe:
+
+| Simulator | Without the workaround | With it |
+| --- | --- | --- |
+| iOS 27.0 (iPhone 18 Pro, four swipes each) | 6–8 pt | 1–2 pt |
+| iOS 27.1 (iPhone Duo, two swipes each) | 6–7 pt | 1 pt |
 
 ## iOS: the pull-to-refresh spinner disappears after navigating
 
@@ -1562,7 +1512,7 @@ At a phone width, pulling the article list showed the spinner right after launch
 and forth between the sidebar, the article list and the reader a few times, a pull showed no spinner at
 all. The refresh still ran (the bottom bar's "Checking for new articles…" and the feed rows' spinners
 showed it); only the pull's own indicator was missing, and it stayed missing for every later pull.
-Seen on the iOS 27.0 simulator; not reproduced on iOS 17.0.
+Seen on the iOS 27.0 and 27.1 simulators; not reproduced on iOS 17.0.
 
 ### Cause
 
@@ -1608,6 +1558,10 @@ and forth between the sidebar, the article list and the reader on a phone-width 
 article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the iOS 27.0 (iPhone 18 Pro) and 27.1 (iPhone Duo)
+simulators: the defect is still there and the workaround still needed. Without it, the pull right after
+launch showed the spinner and each of the three pulls made after navigating did not; with it, every pull did.
 
 ## Cloud sync: a retired generation can be made current again
 
