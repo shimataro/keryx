@@ -1860,7 +1860,9 @@ Google Drive.
   even when the token store cannot be read; skipping it would leave the grant in place. It fetches a fresh one without user
   interaction, and POSTs it to `GOOGLE_REVOKE_ENDPOINT` — the same endpoint desktop uses. If even
   that is unavailable it reports success rather than opening a consent screen in the middle of a
-  disconnect; `CloudSession.disconnect` clears the local tokens either way.
+  disconnect; `CloudSession.disconnect` clears the local tokens either way. A Play services task that
+  ends cancelled counts as a failure of that call, never as a cancellation of the disconnect (or of a
+  sync), which would stop it before the provider is deselected.
   **It then calls `AuthorizationClient.clearToken` on that same token, and this step is required
   rather than tidy-up.** The revoke above travels over plain HTTPS, outside Play services, so Play
   services never learns the authorization it caches has died; it keeps answering `authorize()` from

@@ -1,6 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
 import android.content.Context
+import com.google.android.gms.auth.api.identity.AuthorizationClient
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
@@ -14,6 +15,7 @@ import io.ktor.http.parameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.GOOGLE_DRIVE_APPDATA_SCOPE
 import works.merc.keryx.app.core.GOOGLE_REVOKE_ENDPOINT
 import works.merc.keryx.app.core.Log
@@ -47,10 +49,12 @@ private const val TAG = "PlayServicesGDriveAuth"
  * A result is only accepted once it actually carries the requested scope — Play services can
  * answer a partially-granted consent with a token that is useless for Drive. See [tokenFrom].
  */
-class PlayServicesAuthorization(
-    private val context: Context = AndroidAppContext.application,
+class PlayServicesAuthorization internal constructor(
+    private val authorizationClient: () -> AuthorizationClient,
 ) {
-    private val client get() = Identity.getAuthorizationClient(context)
+    constructor(context: Context = AndroidAppContext.application) : this({ Identity.getAuthorizationClient(context) })
+
+    private val client get() = authorizationClient()
 
     private val request: AuthorizationRequest
         get() = AuthorizationRequest.Builder()
@@ -71,6 +75,10 @@ class PlayServicesAuthorization(
             client.authorize(request).await()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: PlayServicesTaskCancelledException) {
+            // Says nothing about the grant, so "try again later", not "reconnect".
+            Log.warn(TAG, "Play services cancelled the authorization", e)
+            return Result.Err(CloudStorageException("Play services cancelled the Google Drive authorization"))
         } catch (e: Throwable) {
             Log.warn(TAG, "Play services authorization failed", e)
             // A network error or timeout is "try again later", not "reconnect": see
@@ -228,11 +236,23 @@ class PlayServicesGrantRevoker(
     }
 }
 
-/** Bridges a Play services [Task] to a coroutine without depending on kotlinx-coroutines-play-services. */
+/**
+ * Play services gave up on a [Task] of its own accord.
+ *
+ * Deliberately not a [CancellationException]: nobody cancelled the calling coroutine, and reported as
+ * one it would stop the caller's remaining steps unnoticed — a disconnect would end with the tokens gone
+ * but the provider still selected (`CloudConnectionService.tearDown`).
+ */
+private class PlayServicesTaskCancelledException : Exception("Play services cancelled the task")
+
+/**
+ * Bridges a Play services [Task] to a coroutine without depending on kotlinx-coroutines-play-services.
+ * A cancelled task is a failure ([PlayServicesTaskCancelledException]), not a cancellation.
+ */
 private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { continuation ->
     addOnSuccessListener { continuation.resume(it) }
     addOnFailureListener { continuation.resumeWithException(it) }
-    addOnCanceledListener { continuation.cancel() }
+    addOnCanceledListener { continuation.resumeWithException(PlayServicesTaskCancelledException()) }
 }
 
 /**
@@ -242,5 +262,5 @@ private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { conti
 private suspend fun Task<Void>.awaitCompletion(): Unit = suspendCancellableCoroutine { continuation ->
     addOnSuccessListener { continuation.resume(Unit) }
     addOnFailureListener { continuation.resumeWithException(it) }
-    addOnCanceledListener { continuation.cancel() }
+    addOnCanceledListener { continuation.resumeWithException(PlayServicesTaskCancelledException()) }
 }
