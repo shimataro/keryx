@@ -429,42 +429,6 @@ Classification" in [sync-architecture.md](sync-architecture.md) — including th
 in-transaction checks — and the FTS rule that the merge is followed by the `search_text` recomputation and
 `indexMissing()`.
 
-## Home reads the database on the main thread while it is constructed
-
-**Triage**: `Should fix before release`, `Fixable with a redesign`
-
-**Status**: not fixed — moving the first database open and the first reads off the main thread needs the
-whole startup flow redesigned, which is outside the scope of the change that found it (see "What a real fix
-would need"). The re-key map's own load (`IdRemaps`) was moved to the background; the
-reads below remain.
-
-### Symptom
-
-`HomeViewModel`'s construction runs on the main thread (`koinViewModel` during the first composition) and
-reads the database synchronously: the restored selected article (`restoredArticle`, the
-`ArticleRepository.getArticleByIdResolved` of `lastArticleId`) and the filter's target
-(`validateFilterTarget`) — for a feed filter always, since the feed id is resolved from the database whether or not
-the re-key map has loaded, and for a tag/folder filter whose map has already loaded. On Android the driver opens the
-file, and runs its schema migration, lazily on the first query, so a first launch after an update can do that
-work on the main thread, where a long migration shows as a frozen start or an ANR.
-
-### Diagnosis
-
-Found while tracing the re-key map's load (`App.kt` → `koinInject<SettingsRepository>()` →
-`IdRemaps`), which read `ks_id_remap` in its constructor on the same thread. The reads in
-`HomeViewModel` are older than the re-key work. Nothing on the path switches dispatchers before the first
-query. The ViewModel needs the restored filter and article at construction because `filterRestoredOnLaunch`,
-`articleRestoredOnLaunch` and `initialHomePane` are fixed from them, and the article list's first emission
-pins the restored article (see `restoredArticle`).
-
-### What a real fix would need
-
-The first database open, and with it the schema migration, run before the UI is shown (on a background
-dispatcher, behind a splash or the existing startup-failure view), so every later read — these included —
-finds an open, migrated database and is fast. Restoring the filter and the article would then either wait on
-that step or become asynchronous, with `initialHomePane` decided once they have landed; the second is a change
-to what Home shows on its first frame, so it needs the layout's own handling of a not-yet-restored selection.
-
 ## `tags.v2_id` / `folders.v2_id` are temporary and must be removed eventually
 
 **Triage**: `Expires over time`
