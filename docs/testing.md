@@ -1867,6 +1867,18 @@ images, run Keryx from Xcode:
 - With VoiceOver on, repeat the first step, then scroll the restored article with a three-finger swipe before
   its images finish loading: the page is not pulled back to the restored position.
 
+### (SwiftUI) A slow or failed start
+
+`StartupGateTests` covers what waits for the start and how each wait ends, and `KeryxSdkTest` the thread the database is
+opened on and the cleanup after a failed or cancelled start. On macOS, point `KERYX_DATA_DIR` at a scratch directory
+holding a `keryx.db` of an older schema version with a few hundred thousand articles, then launch the app binary:
+
+- "Preparing your data…" appears and the window stays responsive; Home then opens on the saved filter and article.
+- The saved theme and "start minimized" apply from the first moment, also while waiting.
+- An `.opml` opened while waiting is imported once Home shows.
+- With `PRAGMA user_version` set above the build's, the screen asks to update and offers no retry; with a database that
+  cannot be read, "Try again" opens Home once the file has been repaired.
+
 ### (SwiftUI) Copy URL feedback
 
 Every article "Copy URL" route in the SwiftUI app goes through `HomeObservable.copyArticleUrl`

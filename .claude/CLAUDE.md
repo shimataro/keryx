@@ -212,7 +212,7 @@ appleApp/                        # SwiftUI app (macOS + iOS), consumes :shared a
 │                                #   verify-store-requirements.sh
 ├── Config/                      # Shared.xcconfig (+ gitignored Local.xcconfig for real signing team)
 ├── Keryx/
-│   ├── App/        # KeryxApp, AppModel (owns KeryxSdk), startup-failure view
+│   ├── App/        # KeryxApp, AppModel (owns KeryxSdk), StartupGate, startup waiting/failure views
 │   ├── Bridge/     # StateFlow -> @Observable adapters
 │   ├── Home/       # SwiftUI screens (feed list, article list, reader)
 │   ├── Settings/, Setup/  # settings tabs, first-run setup

@@ -42,7 +42,7 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   them; propagating the failure would turn a subscription that worked into an error for the caller.
 - The Apple SDK's search-index setup (`KeryxSdk.start`'s `createTable()` and `prepareSearchIndex()`). A
   failure leaves search without the missing rows until the next launch or refresh creates and fills the
-  table again; propagating it from `start` would be shown as the "database too new" screen.
+  table again; propagating it from `start` would keep the whole app from opening.
 - The selected article's body lookup (`HomeViewModel.applyHydratedSelection`). A failure shows the selection's
   header (`ReaderContent.Header`) without its body, so the list, toolbar and reader stay on the selection, and
   choosing it again retries. On desktop, propagating would leave the previous article under the new selection.
@@ -160,7 +160,7 @@ again — unless the user has acted on the same item since, in which case that n
 ## Startup Failures
 
 The database could not be opened or migrated, or the state Home restores could not be read. There is no UI to
-put a notification in, so a screen of its own replaces the app (`ui/startup/StartupGate` in the Compose app), saying
+put a notification in, so a screen of its own replaces the app (Compose's `ui/startup/StartupGate`, SwiftUI's `StartupErrorView`), saying
 why and what to do. `presentation/startup/startupFailureKind` decides the kind from the exception type or the SQLite
 result code: `DATABASE_TOO_NEW` (update the app; no retry, since it cannot help), `DISK_FULL` (free up space, then
 retry) and `OTHER` (retry, then restart the device). A failed migration has been rolled back, so a retry starts from

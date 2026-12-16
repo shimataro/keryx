@@ -64,7 +64,7 @@ SwiftUI アプリの `backgroundUpdateLoop` はプロセスが動いている間
 `refreshIntervalMinutes` を Android と同じ `backgroundRefreshSchedule`（15 分の下限。「手動のみ」は
 リクエストの取り消し）に通し、リクエストの `earliestBeginDate` に設定する。リクエストは 1 回限りなので、
 シーンがバックグラウンドへ移るとき、設定が変わったとき、そしてバックグラウンド実行の開始時に毎回
-提出し直す。
+提出し直す。開始時の提出は SDK の開始を待つ前に行うので、長いマイグレーションの途中で実行枠が終わっても次の予定は残る。
 
 SwiftUI の `.backgroundTask(.appRefresh(…))` ハンドラが `AppModel.runBackgroundRefresh` を呼び、それが
 `KeryxSdk.runBackgroundRefresh` を呼ぶ。中身は `RefreshCycleRunner.runIfIdle` の 1 サイクル（更新、
@@ -77,9 +77,9 @@ FTS の full rebuild は省く（バックグラウンドの実行枠は約 30 �
 逆に、この自動のサイクルの実行中に引っ張るかすべて更新を実行すると、それに相乗りしてその結果を表示する
 （`joinAutomaticCycle`）。枠の終了でタスクがキャンセルされると、共有している処理もキャンセルされる。
 
-同じ理由で、`AppModel` は `startMaintenance()`（起動時シーケンスと更新ループ）を `init` ではなく
-シーンが最初にアクティブになったときに開始する（`init` はバックグラウンド起動でも実行されるため。
-メニューバーに常駐する macOS は従来どおり `init` で開始する）。更新ループが動くのはアプリが
+同じ理由で、`AppModel` は `startMaintenance()`（起動時シーケンスと更新ループ）を、SDK が開始した時点ではなく
+シーンが最初にアクティブになったときに開始する（SDK はバックグラウンド起動でも開始するため。
+メニューバーに常駐する macOS は SDK が開始した時点で始める）。更新ループが動くのはアプリが
 フォアグラウンドにある間だけで、シーンがバックグラウンドに入ると `AppModel` が止め
 （`KeryxSdk.stopRefreshLoop`）、次にアクティブになったときに新しい間隔で再開する。OS が停止中の
 プロセスをバックグラウンド更新のために起こしている間にループのタイマーが満了しても、更新チェックや

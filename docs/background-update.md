@@ -68,7 +68,8 @@ schedules a `BGAppRefreshTask` (`works.merc.keryx.refresh`; `UIBackgroundModes: 
 `refreshIntervalMinutes` through the same `backgroundRefreshSchedule` Android uses (15-minute floor;
 "Manual only" cancels the request) and sets it as the request's `earliestBeginDate`. A request is
 one-shot, so it is submitted again whenever the scene moves to the background, when the setting
-changes, and at the start of every background run.
+changes, and at the start of every background run — before waiting for the SDK to start, so a slot that ends during
+a long migration does not end the chain.
 
 The SwiftUI `.backgroundTask(.appRefresh(…))` handler calls `AppModel.runBackgroundRefresh`, which
 calls `KeryxSdk.runBackgroundRefresh`: one `RefreshCycleRunner.runIfIdle` cycle (refresh, the
@@ -82,8 +83,8 @@ conversely, a pull or Refresh All made while this automatic cycle runs joins it 
 (`joinAutomaticCycle`). Cancelling the task at the end of its slot cancels the shared work with it.
 
 For the same reason `AppModel` starts `startMaintenance()` (the startup sequence and the refresh
-loop) only when the scene first becomes active, not in `init`, which a background launch also runs
-(macOS, resident in the menu bar, still starts it in `init`). The refresh loop then runs only while
+loop) only when the scene first becomes active, not as soon as the SDK has started, which a background launch also
+does (macOS, resident in the menu bar, does start it then). The refresh loop then runs only while
 the app is in the foreground: `AppModel` stops it (`KeryxSdk.stopRefreshLoop`) when the scene enters the
 background and the next activation restarts it with a fresh interval, so a loop timer that expires while
 the OS has woken the suspended process for a background refresh cannot spend the slot on the update

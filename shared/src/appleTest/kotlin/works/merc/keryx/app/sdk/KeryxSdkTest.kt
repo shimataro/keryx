@@ -1,6 +1,7 @@
 package works.merc.keryx.app.sdk
 
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import io.ktor.client.HttpClient
@@ -25,13 +26,21 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.koin.core.error.InstanceCreationException
 import org.koin.dsl.module
+import platform.Foundation.NSError
+import platform.posix.pthread_self
 import platform.posix.usleep
+import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.DB_FILE_NAME
+import works.merc.keryx.app.core.LOCAL_SETTINGS_FILE_NAME
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.data.local.DatabaseDriverFactory
 import works.merc.keryx.app.data.local.DatabaseTooNewException
 import works.merc.keryx.app.data.local.FtsManager
+import works.merc.keryx.app.data.local.LocalSettings
+import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.OAuthCallbackParams
 import works.merc.keryx.app.platform.AppDirs
@@ -42,6 +51,8 @@ import works.merc.keryx.app.presentation.home.ArticleListMode
 import works.merc.keryx.app.tempFilePath
 import works.merc.keryx.app.presentation.settings.OpmlRequest
 import works.merc.keryx.app.presentation.settings.OpmlResult
+import works.merc.keryx.app.presentation.startup.StartupFailureKind
+import kotlin.concurrent.AtomicInt
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -76,6 +87,30 @@ private class FtsCreateFailingDriver(private val delegate: SqlDriver) : SqlDrive
     }
 }
 
+/** Reports every statement to [onSql] before passing it through. */
+private class ObservedDriver(private val delegate: SqlDriver, private val onSql: (String) -> Unit) : SqlDriver by delegate {
+    override fun execute(
+        identifier: Int?,
+        sql: String,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<Long> {
+        onSql(sql)
+        return delegate.execute(identifier, sql, parameters, binders)
+    }
+
+    override fun <R> executeQuery(
+        identifier: Int?,
+        sql: String,
+        mapper: (SqlCursor) -> QueryResult<R>,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<R> {
+        onSql(sql)
+        return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class KeryxSdkTest {
 
@@ -94,7 +129,7 @@ class KeryxSdkTest {
         FileSystemExtras.deleteRecursively(dir)
     }
 
-    private fun start() = KeryxSdk.start(
+    private suspend fun start() = KeryxSdk.start(
         newArticlesText = { count -> "$count new" },
         postOsNotification = { _, _ -> },
         dataDirectory = dir,
@@ -116,7 +151,7 @@ class KeryxSdkTest {
     }
 
     /** An SDK whose HTTP client serves [serverItems] articles at [url] instead of using the network. */
-    private fun startWithFeedServer(url: String): KeryxSdk {
+    private suspend fun startWithFeedServer(url: String): KeryxSdk {
         val client = HttpClient(
             MockEngine { request ->
                 check(request.url.toString() == url) { "unexpected request ${request.url}" }
@@ -162,7 +197,7 @@ class KeryxSdkTest {
     private lateinit var failingFtsDriver: FtsCreateFailingDriver
 
     /** An SDK whose search index table cannot be created, as if the statement failed at run time. */
-    private fun startWithFailingFtsTable() = KeryxSdk.startWithModules(
+    private suspend fun startWithFailingFtsTable() = KeryxSdk.startWithModules(
         newArticlesText = { count -> "$count new" },
         postOsNotification = { _, _ -> },
         dataDirectory = dir,
@@ -235,7 +270,7 @@ class KeryxSdkTest {
     }
 
     @Test
-    fun aDatabaseFromANewerBuildIsReportedByStart() {
+    fun aDatabaseFromANewerBuildIsReportedByStart() = runTest {
         FileIO.writeBytes(FileIO.join(dir, "placeholder"), ByteArray(0))
         RawSqliteConnection.open(FileIO.join(dir, DB_FILE_NAME), create = true).use { it.exec("PRAGMA user_version = 99") }
 
@@ -260,6 +295,108 @@ class KeryxSdkTest {
             again.close()
         }
         assertNull(AppDirs.rootOverride)
+    }
+
+    /** The production driver wrapped by [onSql], which sees every statement on the thread that runs it. */
+    private suspend fun startObservingSql(onSql: (String) -> Unit): KeryxSdk = KeryxSdk.startWithModules(
+        newArticlesText = { count -> "$count new" },
+        postOsNotification = { _, _ -> },
+        dataDirectory = dir,
+        extraModules = listOf(
+            module {
+                single<SqlDriver> {
+                    onSql("open")
+                    ObservedDriver(DatabaseDriverFactory().create(), onSql)
+                }
+            },
+        ),
+    )
+
+    @Test
+    fun startOpensAndReadsTheDatabaseOffTheCallingThread() = runBlocking {
+        val caller = pthread_self()
+        val onCaller = AtomicInt(0)
+        val elsewhere = AtomicInt(0)
+        val sdk = startObservingSql { (if (pthread_self() == caller) onCaller else elsewhere).incrementAndGet() }
+        try {
+            assertEquals(0, onCaller.value)
+            assertTrue(elsewhere.value > 0)
+        } finally {
+            sdk.close()
+        }
+    }
+
+    @Test
+    fun aStartFailingAfterTheDatabaseOpenedLeavesSetupUndoneAndAllowsAnotherStart() = runTest {
+        // Wrapped by Koin, whose definition was running.
+        assertFailsWith<InstanceCreationException> {
+            startObservingSql { sql -> check("global_settings" !in sql) { "simulated read failure" } }
+        }
+        assertNull(AppDirs.rootOverride)
+        // The settings file's existence is what marks Setup as complete.
+        assertFalse(FileIO.exists(FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)))
+
+        val again = start()
+        try {
+            assertFalse(again.settingsRepository.isSetupComplete())
+        } finally {
+            again.close()
+        }
+    }
+
+    @Test
+    fun aStartCancelledWhileTheDatabaseOpensReleasesEverything() = runBlocking {
+        val opening = CompletableDeferred<Unit>()
+        val mayOpen = CompletableDeferred<Unit>()
+        val starting = async(start = CoroutineStart.UNDISPATCHED) {
+            startObservingSql { sql ->
+                if (sql == "open") {
+                    opening.complete(Unit)
+                    runBlocking { mayOpen.await() }
+                }
+            }
+        }
+        opening.await()
+        starting.cancel()
+        mayOpen.complete(Unit)
+        starting.join()
+        assertTrue(starting.isCancelled)
+        assertNull(AppDirs.rootOverride)
+
+        start().close()
+    }
+
+    @Test
+    fun theSavedFilterIsRestoredByTheTimeHomeIsBuilt() = runTest {
+        LocalSettingsStore(dir).save(LocalSettings(lastFilter = "starred"))
+        val sdk = start()
+        try {
+            assertEquals(ArticleFilter.Starred, sdk.homeViewModel.filter.value)
+        } finally {
+            sdk.close()
+        }
+    }
+
+    private fun nsError(cause: Throwable?) =
+        NSError("KotlinException", 0, cause?.let { mapOf<Any?, Any?>("KotlinException" to it) })
+
+    @Test
+    fun aFailureReachingSwiftIsReducedToWhatTheUserCanDo() {
+        assertEquals(StartupFailureKind.DATABASE_TOO_NEW, KeryxSdk.startupFailureKind(nsError(DatabaseTooNewException(99, 3))))
+        assertEquals(StartupFailureKind.OTHER, KeryxSdk.startupFailureKind(nsError(IllegalStateException("x"))))
+        assertEquals(StartupFailureKind.OTHER, KeryxSdk.startupFailureKind(nsError(null)))
+    }
+
+    @Test
+    fun theSavedSettingsAreReadWithoutStarting() {
+        assertEquals(LocalSettings(), KeryxSdk.savedLocalSettings(dir))
+        assertFalse(FileIO.exists(FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)))
+
+        LocalSettingsStore(dir).save(LocalSettings(themeMode = "dark", startMinimized = true))
+        val saved = KeryxSdk.savedLocalSettings(dir)
+        assertEquals("dark", saved.themeMode)
+        assertTrue(saved.startMinimized)
+        assertFalse(FileIO.exists(FileIO.join(dir, DB_FILE_NAME)))
     }
 
     @Test

@@ -1266,6 +1266,14 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
   Home が復元する内容は UI が求めたときに読む。プロセスがバックグラウンドの処理のためだけに動いていることがあるからである。
 - **デスクトップ**はウィンドウができる前にデータベースを開き（`openDatabaseOrExit`）、`main.kt` が `prepareHomeAndAwait()` を
   待つので、ウィンドウに待機画面が出ることはない。
+- **Apple アプリ**は同じ段階を `KeryxSdk.start` で行う。これは `suspend` 関数で、同じ `prepareHomeLaunch` を使って
+  バックグラウンドで実行する。`AppModel` はそれを待ち、`homeViewModel` とすべての observable をメインアクターの 1 回の処理で
+  組み立てるので、組み立て途中のモデルはどのビューからも見えない。それより前に届いたものは捨てずに
+  `App/StartupGate.swift` で待たせる: 開かれた `.opml` は起動の失敗と再試行をまたいで待ち、バックグラウンド更新は失敗したとき
+  または実行枠が終わったときに諦める。シーンフェーズ（iOS）とキーウィンドウの状態（macOS）は覚えておき、SDK ができたときに
+  反映する。テーマと「最小化で起動」はもっと早く要るので、`local_settings.json` だけから読む
+  （`KeryxSdk.savedLocalSettings`）。失敗した起動は、自分の処理を止めてからデータベースを閉じ、このファイルは決して
+  書かない。ファイルの存在がセットアップ完了の目印だからである。
 
 ### id の振り直し
 
@@ -2437,9 +2445,9 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 
 `sdk/KeryxSdk.kt`（appleMain）は、Swift アプリが生成する唯一のもの：
 `KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`
-がオブジェクトグラフ
+は `suspend` 関数で、データベースの処理を呼び出し元のスレッドでは行わない（上の「起動」参照）。オブジェクトグラフ
 （`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`。Koin は内部に隠す）を構築し、DB を開き——
-`DatabaseTooNewException` はここで Swift のエラーとして現れる——`homeViewModel`・`notificationCenter`・
+失敗はここで Swift のエラーとして現れ、`startupFailureKind(error:)` が起動失敗画面に出す種類へ直す——`homeViewModel`・`notificationCenter`・
 `newArticleNotifier`（新着記事が見つかった更新ごとの新着テキスト。OS 通知の送り先にも渡される）・`syncRepository`・
 `settingsRepository`・`cloudSession`・`availableCloudTypes`（このビルドで設定済みの
 クラウドプロバイダー。表示順。`CloudStorageAvailability.available`）・`newAddFeedController()`・`handleOAuthRedirect(url)`、
@@ -2460,7 +2468,7 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 インポートを要求するだけで、Home がそれを表示したときに設定 ▸ データが実行する。Apple アプリはこうした文書を
 その場で開く（`LSSupportsOpeningDocumentsInPlace`）ため、`AppModel.importOpenedOpml(url:)` は元のファイル（iCloud Drive 上の
 未ダウンロードのものもありうる）を `NSFileCoordinator` で読んでから、その内容を渡す。この読み取りはメインアクター外で行うため、
-ダウンロード待ちで UI が止まることはない。`completeConnect(type, credentials)` と
+ダウンロード待ちで UI が止まることはない。内容を渡すのは SDK の開始後である。`completeConnect(type, credentials)` と
 `tearDownConnection(type)` は、`domain/CloudConnectionService.kt`
 （どの UI の接続・切断も従うべき順序を保持し、Compose の設定画面・セットアップ画面とも共有している）を包む
 `suspend` 関数：`completeConnect` は認証情報を保存し、プロバイダーを選択し、同期を始める前にローカル設定を

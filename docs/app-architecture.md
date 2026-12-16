@@ -1306,6 +1306,14 @@ writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads 
   Home restores is read when a UI asks, since the process may be running for a background job alone.
 - **Desktop** opens the database before any window exists (`openDatabaseOrExit`) and `main.kt` waits for
   `prepareHomeAndAwait()`, so its window never shows the waiting screen.
+- **The Apple app** does the same steps in `KeryxSdk.start`, a `suspend` function that runs them in the background with
+  the same `prepareHomeLaunch`. `AppModel` awaits it, then builds `homeViewModel` and every observable in one
+  main-actor turn, so no view sees a half-built model. What arrives earlier waits in `App/StartupGate.swift` rather
+  than being dropped: an opened `.opml` outlasts a failed start and its retry, while a background refresh gives up on a
+  failure or when its slot ends. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
+  exists. The theme and "start minimized" are needed sooner, so they come from `local_settings.json` alone
+  (`KeryxSdk.savedLocalSettings`). A failed start stops its own work before closing the database, and never writes
+  that file: its existence marks Setup as complete.
 
 ### Id re-keys
 
@@ -2570,10 +2578,11 @@ exists. What was measured on the iOS 27.1 simulator, and what follows from it:
 ### `KeryxSdk`: the Swift entry point
 
 `sdk/KeryxSdk.kt` (appleMain) is the only thing the Swift app constructs:
-`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`
-builds the object graph (`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`, Koin
+`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`,
+a `suspend` function whose database work never runs on the caller's thread (see "Startup" above), builds the object graph (`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`, Koin
 kept internal),
-opens the database — a `DatabaseTooNewException` surfaces here as a Swift error — and hands out
+opens the database — a failure surfaces here as a Swift error, which `startupFailureKind(error:)` reduces
+to what the startup-failure screen shows — and hands out
 `homeViewModel`, `notificationCenter`, `newArticleNotifier` (the new-articles text of every refresh
 that found some, also passed to the OS notification sink), `syncRepository`, `settingsRepository`,
 `cloudSession`, `availableCloudTypes` (the cloud providers configured in this build, in display
@@ -2598,7 +2607,7 @@ own ".opml file association" handling): it only requests the import, which Setti
 once Home shows it. The Apple app opens such a document in place (`LSSupportsOpeningDocumentsInPlace`), so
 `AppModel.importOpenedOpml(url:)` reads the original file — which may live in iCloud Drive and not be
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
-so waiting for that download never freezes the UI.
+so waiting for that download never freezes the UI; the text is handed over once the SDK has started.
 `completeConnect(type, credentials)` and `tearDownConnection(type)` are
 `suspend` wrappers around `domain/CloudConnectionService.kt` — the ordering every UI's
 connect/disconnect must follow, shared with the Compose settings and setup screens:

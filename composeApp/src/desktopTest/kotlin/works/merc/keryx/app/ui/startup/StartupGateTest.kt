@@ -12,6 +12,7 @@ import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
+import works.merc.keryx.app.presentation.startup.STARTUP_INDICATOR_DELAY_MS
 import works.merc.keryx.app.presentation.startup.StartupFailureKind
 import works.merc.keryx.app.presentation.startup.StartupState
 import works.merc.keryx.app.resources.Res

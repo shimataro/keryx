@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+import works.merc.keryx.app.presentation.startup.STARTUP_INDICATOR_DELAY_MS
 import works.merc.keryx.app.presentation.startup.StartupFailureKind
 import works.merc.keryx.app.presentation.startup.StartupState
 import works.merc.keryx.app.presentation.startup.isPending
@@ -41,12 +42,6 @@ import works.merc.keryx.app.resources.startup_failed_other
 import works.merc.keryx.app.resources.startup_preparing
 import works.merc.keryx.app.resources.startup_retry
 import works.merc.keryx.app.ui.common.FlatButton
-
-/**
- * How long the database may take before the wait is shown: a wait shorter than this shows nothing
- * (on Android the system's launch screen stays up meanwhile), so an ordinary start never flashes it.
- */
-const val STARTUP_INDICATOR_DELAY_MS = 500L
 
 /**
  * Composes [content] once [state] allows it; until then a waiting screen, or [state]'s failure.

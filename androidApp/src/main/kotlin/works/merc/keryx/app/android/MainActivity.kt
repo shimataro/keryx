@@ -20,7 +20,7 @@ import works.merc.keryx.app.platform.AndroidAuthorizationHost
 import works.merc.keryx.app.platform.AndroidFilePickerHost
 import works.merc.keryx.app.platform.ExternalAppLaunch
 import works.merc.keryx.app.runAndroidStartupTasks
-import works.merc.keryx.app.ui.startup.STARTUP_INDICATOR_DELAY_MS
+import works.merc.keryx.app.presentation.startup.STARTUP_INDICATOR_DELAY_MS
 
 /**
  * Android's single [ComponentActivity], equivalent to desktop's `Window { App() }` in `main.kt`.

@@ -62,7 +62,14 @@ actual class DatabaseDriverFactory {
             // NativeSqliteDriver opens (and so creates/migrates) the file lazily, on its first
             // statement; open it now, as the other platforms' factories do, so the schema is in
             // place before anything else — FtsManager.ensureIndexed, a merge — reaches the file.
-            driver.executeQuery(null, "SELECT 1", { QueryResult.Unit }, 0)
+            try {
+                driver.executeQuery(null, "SELECT 1", { QueryResult.Unit }, 0)
+            } catch (e: Exception) {
+                // Nobody will ever hold this driver: close it, so a retried start opens the file afresh
+                // beside nothing left over.
+                runCatching { driver.close() }
+                throw e
+            }
         }
     }
 }

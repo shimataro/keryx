@@ -17,6 +17,13 @@ import works.merc.keryx.app.presentation.home.HomeLaunch
 
 private const val TAG = "AppStartup"
 
+/**
+ * How long the startup may take before either UI shows that it is waiting: a wait shorter than this
+ * shows nothing (on Android the system's launch screen stays up meanwhile), so an ordinary start
+ * never flashes an indicator.
+ */
+const val STARTUP_INDICATOR_DELAY_MS = 500L
+
 /** How far [AppStartup] has come. */
 sealed interface StartupState {
     /** The database is still being opened (and migrated): nothing that reads it may be built yet. */
