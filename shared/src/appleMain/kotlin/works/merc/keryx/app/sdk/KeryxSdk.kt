@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import org.koin.core.Koin
 import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
 import org.koin.dsl.koinApplication
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.CloudStorageAvailability
@@ -55,6 +56,7 @@ import works.merc.keryx.app.presentation.home.AddFeedController
 import works.merc.keryx.app.presentation.home.ArticleListMode
 import works.merc.keryx.app.presentation.home.HomeViewModel
 import works.merc.keryx.app.presentation.home.NotificationAlerts
+import works.merc.keryx.app.presentation.home.readHomeLaunch
 import works.merc.keryx.app.presentation.menu.MenuUiState
 import works.merc.keryx.app.presentation.menu.computeMenuUiState
 import works.merc.keryx.app.presentation.settings.NextcloudServerController
@@ -81,7 +83,10 @@ class KeryxSdk private constructor(private val koin: Koin) {
     private var homeViewModelCreated = false
 
     /** The home screen's shared state holder (filter, selection, article list, search, …). */
-    val homeViewModel: HomeViewModel get() = koin.get<HomeViewModel>().also { homeViewModelCreated = true }
+    val homeViewModel: HomeViewModel by lazy {
+        val launch = readHomeLaunch(koin.get())
+        koin.get<HomeViewModel> { parametersOf(launch) }.also { homeViewModelCreated = true }
+    }
 
     val notificationCenter: NotificationCenter get() = koin.get()
 

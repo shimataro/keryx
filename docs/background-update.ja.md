@@ -176,13 +176,14 @@ Wi-Fi につながったときに保留中の変更を同期するのはこの�
 これは意図的に `Application.onCreate` ではなく **Activity** 側に置いている:
 後者は `WorkManager` が `FeedRefreshWorker` を実行するためにプロセスを起こしたときにも走るため、
 バックグラウンド起床のたびに起動時処理一式を実行すると、Worker 自身が直前に行った更新/同期/更新確認/
-FTS 処理と重複してしまう。プロセス内ガード（`startupTasksRan`）により、画面回転など Activity だけが
+FTS 処理と重複してしまう。プロセス内ガード（`domain/MaintenanceGate`）により、画面回転など Activity だけが
 再生成される設定変更で `onCreate` が再度走ってもプロセス内で1回に保たれる。
 
 **ガードはすべてのステップを一通り試行し終えた後にのみセットされ、その前ではない。**
 セットアップが未完了、または `FeedRefreshWorker` がメンテナンスロックを保持中という理由で早期に
 return した呼び出しは、`FeedRefreshWorker` 自身が実行しない `cleanUpArticleCacheIfDue` を
-このプロセスで実行する唯一の機会を消費しない。
+このプロセスで実行する唯一の機会を消費しない。この処理はまずデータベースが開くのを待つ（`AppStartup`）ので、
+その間に再生成された Activity の分がすべて同時に動き出す。そのためガードの確認はロックを取ったあとに行う。
 
 新着記事の OS 通知は `domain/OsNotificationSink.kt`（`fun interface`、
 `post(message: String, count: Int)`）経由で届く。Android は
@@ -600,7 +601,7 @@ favicon を持っていない場合に限って書き込む。
 translocated インストールの警告と、前回のアプリ内アップデートインストールが残した stale な
 self-replace 成果物の掃除——を足すだけで、残りは `runStartupMaintenance` を呼ぶ。Android の
 `runAndroidStartupTasks`（前述）にはデスクトップ固有のステップに相当するものは無く、代わりに同じ
-`runStartupMaintenance` 呼び出しを `startupMaintenanceMutex` / プロセスにつき1回限りのガードで
+`runStartupMaintenance` 呼び出しを `MaintenanceGate`（プロセスにつき1回限り、Worker とは同時に走らない）で
 包むだけである（理由はそのファイル自身の KDoc を参照）:
 
 1. キャッシュ削除（`cleanUpArticleCacheIfDue`。前回から 24 時間以上経過時）。

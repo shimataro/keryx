@@ -77,7 +77,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   `DatabaseTooNewException` (`data/local/DatabaseSchemaGuard.kt`) before writing anything; Apple's `createDriver`
   runs the same guard (`requireSupportedSchemaVersion`) before `NativeSqliteDriver` opens the file, and
   `KeryxSdk.start()` unwraps it (`findDatabaseTooNew`) so it reaches Swift as a thrown error; Android's open helper
-  refuses a downgrade by default.
+  throws the same exception from `onDowngrade`, shown by the startup screen.
 
 ## Table List
 

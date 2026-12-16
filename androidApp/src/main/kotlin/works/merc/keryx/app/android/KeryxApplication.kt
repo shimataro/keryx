@@ -15,6 +15,7 @@ import works.merc.keryx.app.di.configureImageLoader
 import works.merc.keryx.app.di.platformModule
 import works.merc.keryx.app.platform.AndroidAppContext
 import works.merc.keryx.app.platform.AppDirs
+import works.merc.keryx.app.presentation.startup.AppStartup
 
 /**
  * Android's entry point, equivalent to desktop's `main.kt` — but only the parts that don't belong
@@ -39,6 +40,13 @@ class KeryxApplication : Application() {
 
         configureImageLoader(koin.get<HttpClient>(), AppDirs.cacheDir())
 
+        // Opens the database off the main thread — a schema migration after an update can take a while —
+        // and first, so the screen waiting for it is ready as early as possible. Only opened here:
+        // what the UI restores from it is read when the UI asks (App), since this process may have
+        // been started for a background job and show no UI until much later.
+        val startup = koin.get<AppStartup>()
+        startup.openDatabase()
+
         // Desktop's main.kt does this with runBlocking before application {} — acceptable there
         // since it only delays showing the first window by a trivial amount, and only ever runs
         // once per process. Blocking Application.onCreate the same way would delay every cold
@@ -51,6 +59,7 @@ class KeryxApplication : Application() {
         // search performed in the brief window before either completes just returns fewer/no hits
         // rather than failing outright.
         koin.get<CoroutineScope>().launch {
+            startup.awaitDatabase()
             koin.get<FtsManager>().ensureIndexedIfTableAbsent()
         }
 

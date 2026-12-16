@@ -26,6 +26,12 @@ import works.merc.keryx.app.platform.AndroidAppContext
  * Unlike the desktop actual, this does not drive `KeryxDatabase.Schema.create`/`migrate` manually
  * off `PRAGMA user_version` — [AndroidSqliteDriver] already does that in its `onCreate`/`onUpgrade`
  * callbacks, the way a normal `SQLiteOpenHelper` would.
+ *
+ * **[create] itself opens nothing.** The file is opened, and created or migrated, by the first
+ * statement, on that statement's thread. `AppStartup` runs it off the UI thread, and the UI builds
+ * nothing that reads the database before it has finished; another caller that gets there first or at
+ * the same time (a `WorkManager` job) is safe, because `SQLiteOpenHelper` lets one thread open the file
+ * and has the others wait.
  */
 actual class DatabaseDriverFactory {
     actual fun create(): SqlDriver {
@@ -43,6 +49,12 @@ actual class DatabaseDriverFactory {
                 // SQLiteDatabase query or rawQuery methods only") — confirmed on-device. query()
                 // is the same rawQuery-style path db.execSQL uses for a plain PRAGMA read.
                 db.query("PRAGMA busy_timeout=$SQLITE_BUSY_TIMEOUT_MS;").use { }
+            }
+
+            // A file a newer build migrated. The default throws a plain SQLiteException, which the
+            // startup screen could not tell from any other failure; nothing has been written either way.
+            override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                throw DatabaseTooNewException(oldVersion.toLong(), newVersion.toLong())
             }
         }
         // The helper AndroidSqliteDriver's schema constructor would build, built here so the driver

@@ -49,10 +49,10 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The reader pager's body lookup for a page (`ArticleContentCache.request`, the pages either side of the one on
   screen). A failure leaves that page without its body; the next request for it (the page shown again, the
   selection moving) retries.
-- The launch-time restore of the previously selected article (`HomeViewModel`'s construction). A failure
+- The launch-time restore of the previously selected article (`readHomeLaunch`). A failure
   restores no article, as if none had been saved. A selection whose body lookup failed is saved for the
   next launch too, so a lookup that fails every time (a row too large for Android's `CursorWindow`, say)
-  would otherwise throw out of the ViewModel's construction on every launch, and Home would never open.
+  would otherwise fail every launch, and Home would never open.
 - The liveness check of an item this ViewModel deleted that a list still shows (`DeletedItemFallback`, wired
   in `HomeViewModel` through `getFeedById` / `getTagById` / `getFolderById`). A failure is treated as "not live": the
   pending selection fallback stays pending and the next list value decides it. The same holds for a failed
@@ -62,9 +62,10 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The `ks_id_remap` read that publishes a merge's tag, folder and feed re-keys (`IdRemaps.publishFromDb`, after a
   sync merge's commit and after a refresh's redirect merge), and its first load at startup, in the background. It feeds
   only ids held outside the database, and every write resolves a stale id itself; propagating would turn a committed
-  merge into a failed sync. A failed startup load still opens the `loaded` gate with an empty map,
-  so a restored tag or folder selection under a since-moved id falls back to All Feeds, as one whose item is gone does (a feed selection is resolved
-  from the database and is not affected). That fallback is saved as the selection, so a later publish or launch does
+  merge into a failed sync. A failed startup load still opens the `loaded` gate with an empty map; `prepareHomeLaunch`
+  reads it once more before restoring the selection, and only if that fails too, a restored tag or folder selection
+  under a since-moved id falls back to All Feeds, as one whose item is gone does (a feed selection is resolved from the
+  database and is not affected). That fallback is saved as the selection, so a later publish or launch does
   not bring the old one back.
   See "Id re-keys" in [app-architecture.md](app-architecture.md).
 - Saving `local_settings.json` (`SettingsRepository.saveLoggingFailure`, the background writer behind
@@ -155,6 +156,16 @@ again — unless the user has acted on the same item since, in which case that n
   changed since. Should reading the stored value fail too, the read is tried again on the settings writer
   (`SettingsRepository.retryOnWriter`, waiting 1 s at first and doubling up to 30 s) until it succeeds or a newer
   change of the same setting makes it moot, so the shown value does not stay on one that was never saved.
+
+## Startup Failures
+
+The database could not be opened or migrated, or the state Home restores could not be read. There is no UI to
+put a notification in, so a screen of its own replaces the app (`ui/startup/StartupGate` in the Compose app), saying
+why and what to do. `presentation/startup/startupFailureKind` decides the kind from the exception type or the SQLite
+result code: `DATABASE_TOO_NEW` (update the app; no retry, since it cannot help), `DISK_FULL` (free up space, then
+retry) and `OTHER` (retry, then restart the device). A failed migration has been rolled back, so a retry starts from
+the same file. Desktop reports a too-new database in a message box before its first window and treats any other
+startup failure as an exception.
 
 ## Error Types (`core/KeryxException.kt`, `core/Result.kt`)
 

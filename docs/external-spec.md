@@ -321,6 +321,12 @@ shortcuts work on Android tablets with hardware keyboards. Scroll indicators fol
 idiom, and the article reader uses a native web view (on Linux arm64, which has none, a simpler fallback
 view). See [app-architecture.md](app-architecture.md) and [known-issues.md](known-issues.md).
 
+**Startup.** Home appears complete, with the list and article it restores already chosen. When the data takes a
+moment to open — typically the first launch after an update — the app shows "Preparing your data…" with a progress
+indicator instead of freezing; a short wait shows nothing. When the data cannot be opened, the app says why and what
+to do, with a "Try again" button unless only updating Keryx would help. On Windows and Linux the data is opened before
+the window appears, so neither the waiting screen nor the button is shown there.
+
 **Reader loading feedback.** When an article's page is slow to arrive, the reader shows an
 indeterminate progress indicator — a thin bar, or a spinner on iOS — until the text can be shown. It
 appears only once the page has taken a moment (a fast load never flashes it), images still loading do

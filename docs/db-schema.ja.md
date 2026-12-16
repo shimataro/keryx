@@ -73,7 +73,8 @@
 - `user_version` がビルドのスキーマより新しいファイルは決して開かない: desktop は何も書き込む前に
   `DatabaseTooNewException`（`data/local/DatabaseSchemaGuard.kt`）を投げる。Apple の `createDriver` は
   `NativeSqliteDriver` でファイルを開く前に同じガード（`requireSupportedSchemaVersion`）を走らせ、`KeryxSdk.start()` が
-  それを取り出して（`findDatabaseTooNew`）Swift にエラーとして投げる。Android の open helper は既定でダウングレードを拒否する。
+  それを取り出して（`findDatabaseTooNew`）Swift にエラーとして投げる。Android の open helper は
+  `onDowngrade` から同じ例外を投げ、起動画面がそれを表示する。
 
 ## テーブル一覧
 

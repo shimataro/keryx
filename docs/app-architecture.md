@@ -65,7 +65,8 @@ actuals — see "Apple targets in `:shared`" below.
                   color-picker's shared 8-color palette), article/ (ArticleWebViewHtml —
                   the reader's HTML document, CSP and theme CSS; ReaderScrollRestoration — where the
                   reader scrolls a document back to after loading it again, the one rule the Compose
-                  and SwiftUI readers both follow), setup/ (SetupController — choosing
+                  and SwiftUI readers both follow), startup/ (AppStartup — opens the database and prepares
+                  Home off the UI thread, see "Startup" below; StartupFailureKind), setup/ (SetupController — choosing
                   local-only vs. a cloud provider and running the connect flow through to the initial
                   sync), settings/ (CloudSyncController — connect/disconnect/switch/reconnect/reset/
                   sync-now and `canSyncNow`, re-reading the connected provider whenever
@@ -350,8 +351,8 @@ directory; the sandboxed SwiftUI app never shares it — see "Apple Native Apps 
 refuses it before writing anything: `requireSupportedSchemaVersion` (`data/local/DatabaseSchemaGuard.kt`)
 throws `DatabaseTooNewException`, and `main.kt` opens the driver eagerly right after Koin starts so
 the failure surfaces once, as a localized message box (`DatabaseTooNewDialog.kt`), before the app
-exits. Android needs no guard of its own: `SupportSQLiteOpenHelper.Callback.onDowngrade` already
-throws by default.
+exits. On Android the open helper's `onDowngrade` throws the same exception, which the startup screen
+reports ("Startup: nothing reads the database on the UI thread" below).
 
 The Android `actual` creates an `AndroidSqliteDriver`, which drives `Schema.create`/`migrate`
 automatically via its own `onCreate`/`onUpgrade` callbacks — no manual `PRAGMA user_version`
@@ -1282,6 +1283,29 @@ spinner over it while that body is on its way). A body lookup that fails (best e
 coming until the article is chosen again, so the reader's loading indicator goes rather than staying up for it
 (see "Reader loading indicator" above); every `selectArticle` (choosing it again retries the lookup), the body
 landing, `selectFilter` and a lookup finding the row no longer visible clear the failure.
+
+### Startup: nothing reads the database on the UI thread
+
+Opening the database can mean migrating it, and even an open one can keep a reader waiting behind another
+writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads it while being built:
+
+- **`presentation/startup/AppStartup`** (a Koin single, Compose app) runs three steps off the UI thread, once
+  each, under one lock, on the app scope: open the database, build `PreferencesController`, then read what Home
+  restores (`prepareHomeLaunch` → `HomeLaunch`: filter, article, list mode) and build `HomeViewModel` from it.
+  Composition stops at `ui/startup/StartupGate` until the state allows it, so an Activity recreated meanwhile just
+  waits on the same state.
+- **The restored state is read ahead rather than filled in later**: `filterRestoredOnLaunch`, `initialHomePane` and
+  the article list's first emission are fixed at construction, so Home's first frame is already the final one. The
+  Koin definition of `HomeViewModel` requires the `HomeLaunch` parameter, so resolving it too early throws instead of
+  quietly reading on the UI thread.
+- **`HomeViewModel` itself is built on the main thread**: coroutines it starts there use properties initialized further
+  down, so building it elsewhere would let them see it half-built. A write committed between the read and the
+  construction is picked up by the collectors that handle one committed right after it.
+- **Whoever queries first opens the file.** On Android that may be a background job instead of `AppStartup`;
+  `SQLiteOpenHelper` lets one thread open and migrate it and has the others wait. `KeryxApplication` only opens it: what
+  Home restores is read when a UI asks, since the process may be running for a background job alone.
+- **Desktop** opens the database before any window exists (`openDatabaseOrExit`) and `main.kt` waits for
+  `prepareHomeAndAwait()`, so its window never shows the waiting screen.
 
 ### Id re-keys
 

@@ -175,7 +175,7 @@ class SettingsRepository(
     /**
      * The persisted filter [encoded] with its tag, folder or feed id brought up to date. A string that does
      * not decode, and a filter the map does not change, are returned as they are — not re-encoded, so
-     * the legacy `unread` value (read by `HomeViewModel.legacyUnreadFilter`) is not rewritten to `all`.
+     * the legacy `unread` value (read by `readHomeLaunch`) is not rewritten to `all`.
      */
     private fun IdRemap.encodedFilter(encoded: String): String {
         val decoded = decodeArticleFilter(encoded) ?: return encoded

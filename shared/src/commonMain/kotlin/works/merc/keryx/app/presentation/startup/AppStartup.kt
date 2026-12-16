@@ -1,0 +1,162 @@
+package works.merc.keryx.app.presentation.startup
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.presentation.home.HomeLaunch
+
+private const val TAG = "AppStartup"
+
+/** How far [AppStartup] has come. */
+sealed interface StartupState {
+    /** The database is still being opened (and migrated): nothing that reads it may be built yet. */
+    data object Opening : StartupState
+
+    /** Everything but Home can be shown. */
+    data object UiReady : StartupState
+
+    /** `HomeViewModel` exists too, with the previous session's state restored. */
+    data object HomeReady : StartupState
+
+    /** A step failed with [cause]; [AppStartup.retry] tries it again. */
+    data class Failed(val kind: StartupFailureKind, val cause: Throwable) : StartupState
+}
+
+/**
+ * Whether the first screen has to wait: for Home when [needsHome], for the database alone otherwise.
+ * A failure waits for nothing — it has a screen of its own.
+ */
+fun StartupState.isPending(needsHome: Boolean): Boolean = when (this) {
+    StartupState.Opening -> true
+    StartupState.UiReady -> needsHome
+    StartupState.HomeReady, is StartupState.Failed -> false
+}
+
+/**
+ * Opens the database and prepares what the UI is built from, off the UI thread, for the Compose app.
+ * The UI composes nothing that reads the database until [state] allows it, so neither the open (and
+ * the schema migration with it) nor a read made while building the UI's state holders ever runs on —
+ * or makes it wait for — the UI thread.
+ *
+ * Each step runs once, in order, under one lock, on the app-wide [scope]: a caller that goes away (an
+ * Activity recreated by a rotation) cancels nothing, and its successor sees the same [state]. Work
+ * that uses the database without going through here (a `WorkManager` job) is safe beside it: the
+ * driver itself lets one caller open the file and has the others wait.
+ *
+ * @param openDatabase Opens the database, creating or migrating it. Runs on [dispatcher].
+ * @param prepareUi Builds the state holders outside Home that read the database. Runs on [dispatcher].
+ * @param readHomeLaunch Reads what Home restores. Runs on [dispatcher].
+ * @param createHome Builds `HomeViewModel` from it, on [mainDispatcher]: its construction starts
+ *   coroutines there that touch properties initialized later, so it must not overlap them. Run right
+ *   after [readHomeLaunch], so what was read is never kept until some later screen asks for it.
+ */
+class AppStartup(
+    private val scope: CoroutineScope,
+    private val openDatabase: () -> Unit,
+    private val prepareUi: () -> Unit,
+    private val readHomeLaunch: suspend () -> HomeLaunch,
+    private val createHome: (HomeLaunch) -> Unit,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+) {
+    private enum class Stage { NONE, DATABASE, UI, HOME }
+
+    private val _state = MutableStateFlow<StartupState>(StartupState.Opening)
+    val state: StateFlow<StartupState> = _state.asStateFlow()
+
+    private val databaseOpen = MutableStateFlow(false)
+
+    // Both guarded by [lock].
+    private val lock = Mutex()
+    private var requested = Stage.NONE
+    private var done = Stage.NONE
+
+    /** Starts opening the database, for a process that may never show a UI. */
+    fun openDatabase() = request(Stage.DATABASE)
+
+    /** Prepares everything but Home. */
+    fun prepareUi() = request(Stage.UI)
+
+    /** Prepares Home, and everything before it. */
+    fun prepareHome() = request(Stage.HOME)
+
+    /** Tries the failed step again, and then whatever had been asked for after it. Does nothing unless [StartupState.Failed]. */
+    fun retry() {
+        scope.launch(dispatcher) {
+            lock.withLock { if (_state.value is StartupState.Failed) advance() }
+        }
+    }
+
+    /** Suspends until the database is open — across a failure and its [retry]. */
+    suspend fun awaitDatabase() {
+        databaseOpen.first { it }
+    }
+
+    /** [prepareHome], then waits for it. Throws the cause if it fails. */
+    suspend fun prepareHomeAndAwait() {
+        prepareHome()
+        val settled = state.first { it is StartupState.HomeReady || it is StartupState.Failed }
+        if (settled is StartupState.Failed) throw settled.cause
+    }
+
+    private fun request(stage: Stage) {
+        scope.launch(dispatcher) {
+            lock.withLock {
+                // Already asked for: done, or failed and waiting for [retry]. A higher stage is a new
+                // need, so it also gets its own attempt at a step that failed before (a background
+                // wake-up's open that found the disk full hours ago).
+                if (stage <= requested) return@withLock
+                requested = stage
+                advance()
+            }
+        }
+    }
+
+    /** Runs every step up to [requested] that is not [done] yet. Holds [lock]. */
+    private suspend fun advance() {
+        if (_state.value is StartupState.Failed) {
+            _state.value = if (done >= Stage.UI) StartupState.UiReady else StartupState.Opening
+        }
+        try {
+            while (done < requested) {
+                val next = Stage.entries[done.ordinal + 1]
+                run(next)
+                done = next
+                when (next) {
+                    Stage.NONE -> Unit
+                    Stage.DATABASE -> databaseOpen.value = true
+                    Stage.UI -> _state.value = StartupState.UiReady
+                    Stage.HOME -> _state.value = StartupState.HomeReady
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val kind = startupFailureKind(e)
+            Log.error(TAG, "Startup failed after stage $done (kind=$kind)", e)
+            _state.value = StartupState.Failed(kind, e)
+        }
+    }
+
+    private suspend fun run(stage: Stage) {
+        when (stage) {
+            Stage.NONE -> Unit
+            Stage.DATABASE -> openDatabase.invoke()
+            Stage.UI -> prepareUi.invoke()
+            Stage.HOME -> {
+                val launch = readHomeLaunch()
+                withContext(mainDispatcher) { createHome(launch) }
+            }
+        }
+    }
+}

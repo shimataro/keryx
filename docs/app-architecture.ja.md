@@ -58,7 +58,8 @@
                   ドロップにおけるドロップ先の判定で、Compose と Apple アプリが共有する。TagColors——
                   TAG_COLOR_PALETTE。タグの色選択が共有する 8 色のパレット）、article/（ArticleWebViewHtml——
                   リーダーの HTML 文書・CSP・テーマ CSS。ReaderScrollRestoration——文書を読み込み直した後に
-                  リーダーがどこまでスクロールして戻すか。Compose と SwiftUI の両リーダーが従う唯一の規則）、setup/（SetupController——ローカルのみかクラウド
+                  リーダーがどこまでスクロールして戻すか。Compose と SwiftUI の両リーダーが従う唯一の規則）、startup/（AppStartup——データベースを開き、Home の
+                  準備を UI スレッドの外で行う。下記「起動」参照。StartupFailureKind）、setup/（SetupController——ローカルのみかクラウド
                   プロバイダーかを選び、接続フローから初回同期までを走らせる）、settings/（CloudSyncController——
                   接続・切断・切り替え・再接続・リセット・今すぐ同期と `canSyncNow`。接続中のプロバイダは
                   `cloudStorageType` が変わるたびに読み直すので、セットアップでの接続も反映される。これは
@@ -333,8 +334,8 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 動かした場合。サンドボックス化された SwiftUI アプリがこれを共有することはない——下記「Apple ネイティブアプリ（SwiftUI）」参照）。desktop の `actual` は
 何も書き込む前にこれを拒否する：`requireSupportedSchemaVersion`（`data/local/DatabaseSchemaGuard.kt`）が
 `DatabaseTooNewException` を投げる。`main.kt` は Koin の起動直後にドライバを先に開くので、この失敗は 1 回だけ、
-ローカライズされたメッセージボックス（`DatabaseTooNewDialog.kt`）として表示され、その後アプリは終了する。Android には
-独自のガードは不要：`SupportSQLiteOpenHelper.Callback.onDowngrade` が既定で例外を投げる。
+ローカライズされたメッセージボックス（`DatabaseTooNewDialog.kt`）として表示され、その後アプリは終了する。Android では
+open helper の `onDowngrade` が同じ例外を投げ、起動画面がそれを知らせる（下記「起動：UI スレッドではデータベースを読まない」）。
 
 Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `onCreate`/`onUpgrade` コールバックで
 `Schema.create`/`migrate` を自動的に駆動するため、desktop のような `PRAGMA user_version` の手動管理は
@@ -1244,6 +1245,27 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
 選び直すまで本文は来ないので、リーダーの読み込みインジケーターはそれを待たずに消える（前述の「リーダーの読み込み
 表示」を参照）。失敗の記録は、すべての `selectArticle`（選び直しが読み込みの再試行になる）、本文の到着、
 `selectFilter`、行が表示されなくなったことの検出で消える。
+
+### 起動：UI スレッドではデータベースを読まない
+
+データベースを開くときはマイグレーションが走ることがあり、開いたあとでも、別の書き込み（`WorkManager` の更新やマージ）の
+後ろで読み取りが待たされることがある。そこで UI は、組み立ての途中でデータベースを開くことも読むこともしない:
+
+- **`presentation/startup/AppStartup`**（Koin single、Compose アプリ）が、3 つの段階を UI スレッドの外で、それぞれ 1 回だけ、
+  1 つのロックの下、アプリのスコープで実行する: データベースを開く、`PreferencesController` を作る、Home が復元する内容を読んで
+  （`prepareHomeLaunch` → `HomeLaunch`: フィルター・記事・一覧のモード）それから `HomeViewModel` を作る。コンポジションは状態が
+  許すまで `ui/startup/StartupGate` で止まるので、その間に再生成された Activity も同じ状態を待つだけでよい。
+- **復元する内容は、あとから埋めるのではなく先に読む。** `filterRestoredOnLaunch`・`initialHomePane`・記事一覧の最初の値は
+  構築時に決まるので、Home の最初のフレームがそのまま最終形になる。`HomeViewModel` の Koin 定義は引数に `HomeLaunch` を
+  要求するため、早すぎる解決は、UI スレッドで黙って読むのではなく例外になる。
+- **`HomeViewModel` の構築そのものはメインスレッドで行う。** 構築中にメインスレッドで起動したコルーチンは、後ろのほうで
+  初期化されるプロパティを使うので、別のスレッドで構築すると組み立て途中の状態が見えてしまう。読み取りと構築の間に
+  コミットされた書き込みは、構築の直後にコミットされたものと同じ仕組みで反映される。
+- **最初にクエリを実行した側がファイルを開く。** Android ではそれが `AppStartup` ではなくバックグラウンドの処理のこともある。
+  `SQLiteOpenHelper` は 1 つのスレッドだけに開かせて（マイグレーションも行わせ）、ほかは待たせる。`KeryxApplication` は開くだけで、
+  Home が復元する内容は UI が求めたときに読む。プロセスがバックグラウンドの処理のためだけに動いていることがあるからである。
+- **デスクトップ**はウィンドウができる前にデータベースを開き（`openDatabaseOrExit`）、`main.kt` が `prepareHomeAndAwait()` を
+  待つので、ウィンドウに待機画面が出ることはない。
 
 ### id の振り直し
 

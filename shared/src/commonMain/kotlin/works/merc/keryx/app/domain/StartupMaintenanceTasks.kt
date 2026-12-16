@@ -41,7 +41,7 @@ suspend fun runMaintenanceStep(name: String, step: suspend () -> Unit) {
  * [runMaintenanceStep] calls: cache cleanup, initial cloud sync, feed refresh (the two run as one
  * [RefreshCycleRunner] cycle), update check, FTS heal. Each caller wraps this with whatever else its own platform needs before/after it (desktop's
  * macOS translocation warning and stale-self-replace-artifact cleanup run before this; Android's
- * `startupMaintenanceMutex`/once-per-process guard wraps around the call instead).
+ * [MaintenanceGate] wraps around the call instead).
  *
  * Every step below eventually calls [SettingsRepository.mutateLocalSettings] (to record its own
  * "last ran at" timestamp), which persists `local_settings.json` in the background — the same file

@@ -45,7 +45,7 @@ import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.LocalNativeWindow
 import works.merc.keryx.app.platform.LocalWindowDragArea
 import works.merc.keryx.app.platform.isMacOs
-import works.merc.keryx.app.presentation.home.HomeViewModel
+import works.merc.keryx.app.presentation.startup.AppStartup
 import works.merc.keryx.app.resources.Res
 import works.merc.keryx.app.resources.app_icon
 import works.merc.keryx.app.resources.tray_icon
@@ -182,11 +182,11 @@ fun main(args: Array<String>) {
 
     // Pre-warm HomeViewModel (and its eagerly-shared query flows, see HomeViewModel.started)
     // before the window is shown, so feeds/articles are already populated by the time Home
-    // is first composed instead of flashing empty lists. Skipped for not-yet-set-up users
-    // to avoid spinning up query flows they won't see (mirrors App.kt's own setup-complete check).
-    if (settingsRepository.isSetupComplete()) {
-        koin.get<HomeViewModel>()
-    }
+    // is first composed instead of flashing empty lists. Done before setup is complete too: the menu
+    // bar (AppMenuBar) resolves the ViewModel with its first composition, whichever screen shows.
+    // AppStartup builds it on the EDT, where the coroutines it starts run, so none of them can see it
+    // half-built. A failure ends the launch, like one of openDatabaseOrExit's.
+    runBlocking { koin.get<AppStartup>().prepareHomeAndAwait() }
 
     appScope.launch { runStartupTasks(koin) }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
+import org.koin.core.Koin
 import org.koin.mp.KoinPlatform
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
@@ -15,7 +16,7 @@ import works.merc.keryx.app.domain.SyncTrigger
 import works.merc.keryx.app.domain.checkForUpdateAndNotify
 import works.merc.keryx.app.domain.maybeRebuildFtsIndex
 import works.merc.keryx.app.domain.shouldCheckForUpdate
-import works.merc.keryx.app.startupMaintenanceMutex
+import works.merc.keryx.app.maintenanceGate
 
 private const val LOG_TAG = "FeedRefreshWorker"
 
@@ -40,9 +41,12 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
         if (!settingsRepository.isSetupComplete()) return Result.success()
         // runAndroidStartupTasks may already be running the same sequence (the Activity started
         // right as this periodic wakeup fired) — skip rather than duplicate the work; the next
-        // periodic run will acquire the lock normally.
-        if (!startupMaintenanceMutex.tryLock()) return Result.success()
-        return try {
+        // periodic run picks it up.
+        return maintenanceGate.runIfFree { refresh(koin, settingsRepository) } ?: Result.success()
+    }
+
+    private suspend fun refresh(koin: Koin, settingsRepository: SettingsRepository): Result =
+        try {
             // One RefreshCycleRunner cycle (refresh, notify, then sync if connected), so the gap
             // between the refresh and the sync isn't mistaken for idle (e.g. by a pull-to-refresh
             // joining this run). No `step` wrapper: an exception here is caught below and retried.
@@ -69,8 +73,5 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
         } catch (e: Exception) {
             Log.error(LOG_TAG, "Background feed refresh failed", e)
             Result.retry()
-        } finally {
-            startupMaintenanceMutex.unlock()
         }
-    }
 }

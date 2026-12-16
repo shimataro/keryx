@@ -1,34 +1,19 @@
 package works.merc.keryx.app
 
-import kotlinx.coroutines.sync.Mutex
 import org.koin.core.Koin
+import works.merc.keryx.app.domain.MaintenanceGate
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.runStartupMaintenance
-import java.util.concurrent.atomic.AtomicBoolean
+import works.merc.keryx.app.presentation.startup.AppStartup
 
 /**
- * Serializes Android's two independent maintenance entry points — [runAndroidStartupTasks]
- * (Activity) and `FeedRefreshWorker` (`WorkManager`) — so a periodic wakeup landing while the
- * Activity's own startup sequence is still running does not duplicate
- * the `RefreshCycleRunner` refresh/sync cycle or `checkForUpdateAndNotify`/`maybeRebuildFtsIndex` work. A
- * process-wide singleton (not a per-call `Mutex()`) since both entry points must contend on the
- * *same* lock instance; `internal` (not `private`) so `background/FeedRefreshWorker.kt` — a
- * different package in the same androidMain source set — can share it.
+ * Keeps Android's two independent maintenance entry points — [runAndroidStartupTasks] (Activity) and
+ * `FeedRefreshWorker` (`WorkManager`) — from duplicating each other's work, and the former to once per
+ * process: `MainActivity.onCreate` runs again whenever a configuration change (rotation) recreates the
+ * Activity. One instance per process, since both must contend on the same one; `internal` so
+ * `background/FeedRefreshWorker.kt` can share it.
  */
-internal val startupMaintenanceMutex = Mutex()
-
-// Guards runAndroidStartupTasks to once per process: MainActivity.onCreate runs again on
-// configuration changes (rotation) that recreate the Activity without restarting the process, and
-// this must not re-run the full startup sequence each time. Set only once the maintenance lock is
-// actually held and every step below has been attempted (see startupMaintenanceMutex.tryLock() and
-// runMaintenanceStep below) — a call skipped because setup isn't finished yet, or because
-// FeedRefreshWorker currently holds the lock, must not burn this process's only chance to run them
-// (in particular cleanUpArticleCacheIfDue, which FeedRefreshWorker never runs itself). An
-// AtomicBoolean (not a plain var) because MainActivity.onCreate launches onto a
-// Dispatchers.Default-backed CoroutineScope (AppModule.kt) — a real thread pool — so two Activity
-// recreations in quick succession (e.g. an early rotation) can race two coroutines through this
-// guard on different threads.
-private val startupTasksRan = AtomicBoolean(false)
+internal val maintenanceGate = MaintenanceGate()
 
 /**
  * Runs the same maintenance sequence as desktop's `runStartupTasks` — `domain/
@@ -45,29 +30,14 @@ private val startupTasksRan = AtomicBoolean(false)
  * which `internal`'s module-scoped visibility would put out of reach.
  */
 suspend fun runAndroidStartupTasks(koin: Koin) {
-    if (startupTasksRan.get()) return
-    // Checked here too (runStartupMaintenance re-checks it, and owns the full reason why) rather
-    // than only inside runStartupMaintenance: this must happen *before* the tryLock below, so a
-    // pre-setup call never holds the lock at all — see startupMaintenanceMutex's own KDoc for why
-    // that would otherwise let it steal FeedRefreshWorker's periodic run for nothing.
+    // Checked here too (runStartupMaintenance re-checks it, and owns the full reason why): a pre-setup
+    // call must neither take the gate, which would cost FeedRefreshWorker its periodic run for nothing,
+    // nor count as this process's one run.
     if (!koin.get<SettingsRepository>().isSetupComplete()) return
-    // FeedRefreshWorker may already be running the same sequence (WorkManager woke the process
-    // right as this Activity started) — skip rather than duplicate refresh/sync/update-check/FTS
-    // work; leave the "already ran" guard unset so a later Activity recreation (e.g. rotation) can
-    // retry once the worker releases the lock, rather than permanently skipping cache cleanup for
-    // the rest of this process (FeedRefreshWorker never runs cleanUpArticleCacheIfDue itself).
-    if (!startupMaintenanceMutex.tryLock()) return
-    try {
-        // Double execution is prevented by startupMaintenanceMutex.tryLock() above, not by this
-        // flag — it is a plain `set`, not a `compareAndSet`, because only one caller can ever reach
-        // this point at a time. Set unconditionally once every step has been attempted (matching
-        // runStartupMaintenance's own per-step isolation) — a step that failed is logged and left
-        // for FeedRefreshWorker's own periodic run to pick back up (the RefreshCycleRunner cycle /
-        // checkForUpdateAndNotify / maybeRebuildFtsIndex), except cleanUpArticleCacheIfDue, which
-        // only runs here and simply waits for its own 24h gate on the next process start.
-        runStartupMaintenance(koin)
-        startupTasksRan.set(true)
-    } finally {
-        startupMaintenanceMutex.unlock()
-    }
+    // Nothing below can work without the database, and a run that failed for that reason would still
+    // count as this process's one run. Waits across a failed open and its retry.
+    koin.get<AppStartup>().awaitDatabase()
+    // A step that fails is logged and left for FeedRefreshWorker's own periodic run, except
+    // cleanUpArticleCacheIfDue, which only runs here and waits for the next process start.
+    maintenanceGate.runStartupOnce { runStartupMaintenance(koin) }
 }

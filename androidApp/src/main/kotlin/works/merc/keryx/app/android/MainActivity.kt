@@ -20,6 +20,7 @@ import works.merc.keryx.app.platform.AndroidAuthorizationHost
 import works.merc.keryx.app.platform.AndroidFilePickerHost
 import works.merc.keryx.app.platform.ExternalAppLaunch
 import works.merc.keryx.app.runAndroidStartupTasks
+import works.merc.keryx.app.ui.startup.STARTUP_INDICATOR_DELAY_MS
 
 /**
  * Android's single [ComponentActivity], equivalent to desktop's `Window { App() }` in `main.kt`.
@@ -60,8 +61,9 @@ class MainActivity : ComponentActivity() {
         // the Android ProvidePlatformInteraction then re-applies it keyed on the in-app theme
         // (ui/theme/SystemBarAppearance.android.kt).
         enableEdgeToEdge()
+        val firstDraw = FirstDrawHold(findViewById(android.R.id.content), STARTUP_INDICATOR_DELAY_MS)
         setContent {
-            App()
+            App(onContentShown = firstDraw::release)
         }
 
         AndroidFilePickerHost.attach(openDocumentLauncher, createDocumentLauncher)

@@ -1464,6 +1464,19 @@ confirmation, on all three desktop platforms (build with `createDistributable`/`
 - (Android) "Open with Keryx" on an `.opml` from a file manager behaves the same: Settings ▸ Data
   opens and imports it (after Setup on a fresh install).
 
+### (Android) A slow or failed database open at startup
+
+`AppStartupTest` (which thread each step runs on, one open however many ask, cancellation, retry), `HomeLaunchTest` (no
+query on the constructing thread, and a merge forced between the read and the construction), `StartupGateTest` and
+`DatabaseDriverFactoryDeviceTest` (concurrent first queries migrate once, a newer file is refused) cover the logic. On a
+device or emulator, with a debug build: replace `databases/keryx.db` (`run-as works.merc.keryx`) with a large file of an
+older schema version (a few hundred thousand articles make the migration take seconds), then start the app.
+
+- The launch icon gives way to "Preparing your data…" with a moving spinner, never a frozen screen.
+- Rotating, sharing a link to Keryx and opening an `.opml` meanwhile all work: the request is carried out once Home shows.
+- Home opens on the saved filter. An ordinary start shows no waiting screen.
+- With `PRAGMA user_version` set above the build's, the screen asks to update and offers no retry.
+
 ### (Android) The overlay scroll indicator
 
 `ScrollIndicatorGeometryTest.kt` covers the thumb-fraction arithmetic in isolation, and
