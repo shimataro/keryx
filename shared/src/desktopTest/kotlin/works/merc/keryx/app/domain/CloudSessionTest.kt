@@ -575,6 +575,57 @@ class CloudSessionTest {
         assertIs<CloudAuthException>(assertIs<Result.Err>(cloudStorage.authenticate()).exception)
     }
 
+    /**
+     * The platform would still hand out a token, but with the stored connection unreadable the request
+     * must fail as that read failure — never reach the provider on the platform's word alone.
+     */
+    @Test
+    fun platformOwnedRequestIsAStorageErrorWhenTheStoreCannotBeRead(): Unit = runBlocking {
+        var minted = 0
+        var httpCalls = 0
+        val storage = FakeTokenStorage(OAuthTokens("STORED"), loadFailure = CloudStorageException("Keystore unavailable"))
+        val s = session(
+            storage,
+            authHandler = {
+                httpCalls++
+                respond("{}", HttpStatusCode.OK)
+            },
+            accessTokenProvider = {
+                minted++
+                Result.Ok("MINTED")
+            },
+        )
+
+        assertEquals(CloudStorageType.DROPBOX, s.connectedType())
+        assertIs<CloudStorageException>(assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception)
+        assertEquals(0, minted)
+        assertEquals(0, httpCalls)
+
+        // The store is readable again: the next request goes through.
+        storage.loadFailure = null
+        assertIs<Result.Ok<Unit>>(assertNotNull(s.current()).authenticate())
+        assertEquals(1, minted)
+    }
+
+    /** A storage handed out before a disconnect must not go on working on the platform's grant. */
+    @Test
+    fun platformOwnedRequestIsAnAuthErrorOnceDisconnected(): Unit = runBlocking {
+        var minted = 0
+        val s = session(
+            FakeTokenStorage(OAuthTokens("STORED")),
+            accessTokenProvider = {
+                minted++
+                Result.Ok("MINTED")
+            },
+        )
+        val cloudStorage = assertNotNull(s.current())
+
+        s.disconnect(CloudStorageType.DROPBOX)
+
+        assertIs<CloudAuthException>(assertIs<Result.Err>(cloudStorage.authenticate()).exception)
+        assertEquals(0, minted)
+    }
+
     @Test
     fun accessTokenRefreshRejectedCredentialsIsAnAuthError(): Unit = runBlocking {
         val storage = FakeTokenStorage(

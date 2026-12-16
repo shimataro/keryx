@@ -84,7 +84,8 @@ class CloudSession(
         /**
          * An access token the platform owns and mints on demand through [accessTokenProvider],
          * replacing the stored-token + refresh-token path. Nothing is refreshed or saved; the stored
-         * credentials only mark the account connected. The platform owns the grant too, so
+         * credentials only mark the account connected, so a token is minted only while they are there
+         * and can be read. The platform owns the grant too, so
          * [revoke] takes no credentials and disconnect calls it whatever the store holds — also when
          * the store cannot be read, which must not leave the grant behind.
          *
@@ -118,8 +119,9 @@ class CloudSession(
     private val unpersisted = MutableStateFlow<Map<Provider, CloudCredentials>>(emptyMap())
 
     /**
-     * Serializes the credential lifecycle — the refresh-and-save in [validCredentials], the initial
-     * save in [saveCredentials], and the revoke-and-clear in [disconnect]. Without it, a disconnect landing
+     * Serializes the credential lifecycle — the refresh-and-save and the platform's token minting in
+     * [validCredentials], the initial save in [saveCredentials], and the revoke-and-clear in
+     * [disconnect]. Without it, a disconnect landing
      * while a refresh is suspended on the network would clear the store, and the refresh would then
      * save its renewed credentials back afterwards: credentials the user just removed, and not revoked
      * either.
@@ -223,10 +225,31 @@ class CloudSession(
      */
     private suspend fun validCredentials(provider: Provider): Result<CloudCredentials?> = when (val lifecycle = provider.lifecycle) {
         is CredentialLifecycle.OAuth -> validOAuthTokens(provider, lifecycle)
-        is CredentialLifecycle.PlatformOwned ->
-            lifecycle.accessTokenProvider().map { token -> token?.let { OAuthTokens(accessToken = it) } }
+        is CredentialLifecycle.PlatformOwned -> platformOwnedTokens(provider, lifecycle)
         is CredentialLifecycle.Static -> credentialLifecycleMutex.withLock { credentialsOf(provider) }
     }
+
+    /**
+     * Mints an access token from the platform, but only while the store says the account is connected.
+     *
+     * The platform answers from its own grant, which knows nothing of this app's connection: asked
+     * without the check, it would let a sync or a reset through while the store cannot be read (which
+     * must be reported as that failure) or after the stored credentials were cleared. Under
+     * [credentialLifecycleMutex] so that a disconnect cannot revoke the grant between the check and the
+     * mint.
+     */
+    private suspend fun platformOwnedTokens(provider: Provider, lifecycle: CredentialLifecycle.PlatformOwned): Result<OAuthTokens?> =
+        credentialLifecycleMutex.withLock {
+            when (val stored = credentialsOf(provider)) {
+                is Result.Err -> Result.Err(stored.exception)
+                is Result.Ok ->
+                    if (stored.value == null) {
+                        Result.Ok(null)
+                    } else {
+                        lifecycle.accessTokenProvider().map { token -> token?.let { OAuthTokens(accessToken = it) } }
+                    }
+            }
+        }
 
     /**
      * Provides current OAuth tokens for the specified provider.

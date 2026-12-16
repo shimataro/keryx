@@ -1815,7 +1815,9 @@ Google Drive も提供しない。
   `CloudSession.CredentialLifecycle.PlatformOwned` は、まさにこのケースのためにトークン供給を置き換える: クラウドリクエストのたびに Play 開発者サービスへ問い合わせる
   （`allowUserInteraction = false`。リクエスト、まして `WorkManager` のバックグラウンド同期が
   独断で同意画面を開いてはならないため）。接続時のトークンは従来どおり `KeystoreTokenStorage` に
-  書くが、これは再起動後も `connectedType()` が「接続済み」と報告できるようにするためだけであり、
+  書くが、これは再起動後も `connectedType()` が「接続済み」と報告できるようにするためだけである。
+  Play 開発者サービスに問い合わせるのは、この記録があり、読み出せるときだけなので、読み出しに失敗すれば、
+  ほかのプロバイダーと同じく `CloudStorageException` として報告し、Play 開発者サービスの許可だけでリクエストを通すことはない。
   `expiresAtMillis` は `null` — Play 開発者サービスは有効期限を返さず、推測値を入れるのは
   「不明」と認めるより悪いからである。
 - **再同意。** ユーザーが Google アカウント側で付与を取り消すと、同期は `CloudAuthException` で
@@ -2021,7 +2023,7 @@ Keychain のアカウント名とフォールバックファイル名は `CloudS
 **認証情報のライフサイクル。** 各 `CloudSession.Provider` は、保存した認証情報をどう有効に保ち、どう失効させるかを
 `CloudSession.CredentialLifecycle` で示す。`OAuth`（Dropbox、OneDrive、デスクトップと Apple の Google Drive）は、
 期限切れのアクセストークンを保存済みのリフレッシュトークンで更新して保存し直し、切断時にアクセストークンを失効させる。
-`PlatformOwned`（Android の Google Drive）は、リクエストのたびにプラットフォームから新しいアクセストークンをもらい、
+`PlatformOwned`（Android の Google Drive）は、保存した認証情報を読み出せたうえで、リクエストのたびにプラットフォームから新しいアクセストークンをもらい、
 リフレッシュも保存も行わない。切断時は、保存済みの認証情報を使わずにプラットフォーム側の許可そのものを取り消すので、
 認証情報を読み出せないときでも取り消す（「Android での Google Drive」参照）。
 `Static`（Nextcloud）は、期限のない認証情報（アプリパスワード）を保存したまま渡し、切断時にプロバイダー自身の失効処理を呼ぶ
