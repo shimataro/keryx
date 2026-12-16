@@ -139,6 +139,15 @@ class FileTokenStorageTest {
         assertEquals(Result.Ok(null), storage.load())
     }
 
+    /** Undecodable bytes are permanently unusable, like malformed JSON — not a read failure to retry. */
+    @Test
+    fun loadReturnsNullOnInvalidUtf8() {
+        File(dir).mkdirs()
+        File(FileIO.join(dir, ".dropbox_tokens.json")).writeBytes(byteArrayOf(0xFF.toByte()))
+
+        assertEquals(Result.Ok(null), storage.load())
+    }
+
     @Test
     fun loadReportsAnErrorWhenTheFileCannotBeRead() {
         // A directory where the token file is expected: it "exists", but readText() fails.

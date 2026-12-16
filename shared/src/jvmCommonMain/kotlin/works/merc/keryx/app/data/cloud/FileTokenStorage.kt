@@ -92,8 +92,10 @@ class FileTokenStorage(
     }
 
     override fun load(): Result<CloudCredentials?> {
-        val text = try {
-            Files.readString(file.toPath())
+        val bytes = try {
+            // Not Files.readString: Android has it only from API 36.1, and calling it on an older
+            // device throws NoSuchMethodError, which no catch below would turn into a Result.
+            Files.readAllBytes(file.toPath())
         } catch (e: NoSuchFileException) {
             // The file is absent. Do this by attempting the read rather than by `File.exists()`,
             // because `exists()` returns false when the parent directory is inaccessible even though
@@ -120,13 +122,13 @@ class FileTokenStorage(
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
             return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
         }
-        // A file whose JSON no longer decodes can never be used; it is the permanent "not connected"
-        // state. Logs only the exception's type, never the exception itself: kotlinx.serialization's
-        // JsonDecodingException embeds the offending input (i.e. the token payload) in its own
-        // message, which Log.warn(tag, message, throwable) would otherwise write straight into the
-        // log file — same fix as SecretStoreTokenStorage.load().
+        // A file whose bytes are not valid UTF-8, or whose JSON no longer decodes, can never be used;
+        // it is the permanent "not connected" state. Logs only the exception's type, never the
+        // exception itself: kotlinx.serialization's JsonDecodingException embeds the offending input
+        // (i.e. the token payload) in its own message, which Log.warn(tag, message, throwable) would
+        // otherwise write straight into the log file — same fix as SecretStoreTokenStorage.load().
         return Result.Ok(
-            runCatching { json.decodeFromString(CloudCredentialsSerializer, text) }
+            runCatching { json.decodeFromString(CloudCredentialsSerializer, bytes.decodeToString(throwOnInvalidSequence = true)) }
                 .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be decoded (${e::class.simpleName})") }
                 .getOrNull(),
         )
