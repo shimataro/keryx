@@ -37,6 +37,7 @@ import works.merc.keryx.app.domain.CloudSession
 import works.merc.keryx.app.domain.DefaultAuthorizationLauncher
 import works.merc.keryx.app.domain.LoginPageLauncher
 import works.merc.keryx.app.domain.FeedRepository
+import works.merc.keryx.app.domain.IdRemaps
 import works.merc.keryx.app.domain.NewArticleNotifier
 import works.merc.keryx.app.domain.NotificationCenter
 import works.merc.keryx.app.domain.NotificationMessages
@@ -338,6 +339,9 @@ class KeryxSdk private constructor(private val koin: Koin) {
         // SettingsRepository keeps its own writer scope; flush it and stop it before AppDirs is
         // reset below, so no late write lands outside this instance's data directory.
         koin.get<SettingsRepository>().close()
+        // IdRemaps reads the database once in the background, on a scope of its own, from the moment
+        // SettingsRepository is created — so a close right after the start can find it still reading.
+        koin.get<IdRemaps>().close()
         koin.get<SqlDriver>().close()
         koin.get<HttpClient>().close()
         koin.close()
