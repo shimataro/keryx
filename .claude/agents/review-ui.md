@@ -90,8 +90,8 @@ conforming to precedent.
 notification click not restoring a tray-hidden window, the article list crashing the UI thread
 under heavy scroll + selection churn, a click at a row's exact edge selecting the neighbour (macOS),
 the GNOME tray menu briefly showing a stale label, a feed body's own JavaScript running in the
-reader, and Linux arm64 having no native web view. (The rest are SQLite busy, CI-only, and
-packaging issues.) Its `##` headings are the index.
+reader, and Linux arm64 having no native web view. (The rest are database, sync, CI-only,
+and packaging issues.) Its `##` headings are the index.
 
 **Do not read the whole file** — it is ~50KB. Identify which area the diff touches, `grep` for that
 section heading, and read only that section. Then ask whether the change re-enters the cause the

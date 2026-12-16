@@ -169,7 +169,7 @@
   同期機構そのものを置き換えてはならない。修正なしでテストが失敗することを確認する —— 修正の有無にかかわらず通るレースのテストは何も
   カバーしていない。「現実には起きない」ほど狭い窓でも、このテストを書く（`.claude/CLAUDE.md` の「Error handling and race
   conditions」を参照）。
-- 実スレッドで DB への並行書き込みを行うテストは `inMemoryDb()` ではなく `fileDb()` を使うこと —— 前者は全呼び出し元を、同期機構を持たない 1 本の共有 JDBC コネクションに固定するため、実スレッド 2 本で SQLDelight のトランザクション管理そのものが壊れ得る。`fileDb()` を使う場合でも、テスト対象と無関係な書き込みを fixture に残さないこと: SQLite の deferred `BEGIN` により、write の前に read を行うトランザクションは、無関係な並行書き込み側のロック昇格を、`busy_timeout` では救済されないリトライ不能な `SQLITE_BUSY` で失敗させることがある —— 詳細は `known-issues.md` の「並行書き込みにより read→write トランザクションがリトライ不能な SQLITE_BUSY で失敗する」を参照。
+- 実スレッドで DB への並行書き込みを行うテストは `inMemoryDb()` ではなく `fileDb()` を使うこと —— 前者は全呼び出し元を、同期機構を持たない 1 本の共有 JDBC コネクションに固定するため、実スレッド 2 本で SQLDelight のトランザクション管理そのものが壊れ得る。
 - **記事の表示判定。** 記事を表示するかは `(deleted_at IS NULL OR is_starred = 1)` で決まり（[db-schema.ja.md](db-schema.ja.md)
   の「articles」参照）、その判定はすべて共通の規則を通す: `articles.sq` のクエリはこの条件をそのまま書き、Kotlin の
   生の SQL は `articleVisibleSql` を、Kotlin のコードは `Articles.isVisible` を使う（`data/local/ArticleVisibility.kt`）。
@@ -555,6 +555,12 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
   確かめるので、空振りで通ることはない。2 つ目の実行は、最初の端末が移行する差分同期以前のクラウドから始まり、
   古いビルドが時々スタブの上に完全な DB を書く（Google Drive の場合）。最後にスタブが戻り、すべての端末が差分同期以前の
   行を持ち、スタブのリビジョンを記録していることを確かめる。
+- 同期のマージ中のアプリ自身の処理（`WritesDuringSyncMergeTest`）: 端末 B の受信マージを、書き込みロックを取った
+  直後で止め（`DatabaseMerger.afterMergeLockTaken`、デスクトップのみ）、止めている間に操作を始める。UI が行う書き込み
+  （既読・未読、スター、すべて既読、フィードの移動、フォルダーの並べ替えと名前の変更、タグの作成、購読解除、グローバル
+  設定）はロックを待ち、マージのコミット後にすべて反映され、`LocalWriteFailed` は出ず、マージが持ち込んだ行も揃って
+  いる。検索はマージを止めている間も答え、そのときに始めた更新は後で記事を保存する。`busy_timeout` を超えて待つことに
+  なる書き込みは、`LocalWriteFailed(BUSY)` として 1 回だけ報告され、何も変えず、同期の後にやり直すと成功する。
 - 純粋な規則（commonTest の `TransportCoverageTest`）: ベースがベクトルや名前で何を覆うか（複製の重複は含意しない）、
   覆われた差分がいつ回収してよい古さになるか、厳密な順序としての支配（列挙された複製のコピーはベクトルだけでは
   満たせない）、ベースのキャッシュ、ポインタの解析（新しい形式は `SchemaVersionException`、使えないものは

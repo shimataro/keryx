@@ -170,9 +170,8 @@ class FtsManager internal constructor(
      * a batch cut short by the byte budget does not end it — and a row left pending is not revisited by
      * the same call; every batch holds at least one row, so this always ends.
      *
-     * Each batch is read outside any transaction, converted, then written in one transaction whose
-     * statements are all writes (no read inside it has to upgrade to a write lock — see "A concurrent
-     * write can fail a read-then-write transaction" in `docs/known-issues.md`). A row's update is
+     * Each batch is read outside any transaction, converted, then written in one transaction, so the
+     * write lock is not held while the batch is converted. A row's update is
      * conditional on `content` and `summary` still holding the bytes that were read (compared as
      * `CAST(... AS BLOB)`, so a NUL or invalid UTF-8 in the body compares exactly), and the row leaves
      * `ks_search_pending` only when that update matched: a body another writer (a refresh, a merge)
@@ -450,10 +449,8 @@ class FtsManager internal constructor(
      * A row still pending after the recompute (its body changed while it was being converted) is
      * then taken back out of the index, in the same transaction as `'rebuild'`: there its `title` and
      * `search_text` are exactly what `'rebuild'` just indexed, as an external-content `'delete'`
-     * requires. The next [indexMissing] recomputes and indexes it. The transaction's first statement
-     * is a write, so it takes the write lock from the start (see "A concurrent write can fail a
-     * read-then-write transaction" in `docs/known-issues.md`); to a concurrent search the whole
-     * transaction is still one atomic change.
+     * requires. The next [indexMissing] recomputes and indexes it. To a concurrent search the whole
+     * transaction is one atomic change.
      *
      * Articles waiting for a body (`ks_search_awaiting_body`, see [indexMissing]) are indexed with
      * their title and `''`, and the table is cleared in the same transaction, so an article whose feed

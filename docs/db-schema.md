@@ -40,6 +40,13 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   statement, not a read before it, the resolution adds no read ahead of a transaction's first write and leaves no
   gap for a re-key to slip into. A read that needs the row too resolves in the same statement. Each table below
   lists its resolving queries.
+- **Every transaction takes the write lock as it begins**, on every platform: `BEGIN IMMEDIATE` on desktop
+  (`ImmediateTransactionSqliteDriver`) and Android (`beginTransactionNonExclusive`, through
+  `ImmediateTransactionAndroidDriver`), and on Apple a write that changes nothing right after SQLiter's own `BEGIN`
+  (`ImmediateTransactionDatabaseManager`); a sync merge's transaction does the same
+  (`DatabaseMerger.beginMergeTransaction`). A transaction that fails to begin is never left registered on its thread. A deferred transaction that reads before it writes would have to
+  upgrade its lock at the write, and SQLite fails that upgrade with `SQLITE_BUSY` at once, without waiting out
+  `busy_timeout`, while another connection writes; taken up front, every conflict is a wait of up to `busy_timeout`.
 - Booleans and timestamps are **INTEGER (`Long`)**. Booleans are 0/1; times are Unix milliseconds.
 
 ### Schema versioning
