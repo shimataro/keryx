@@ -2019,7 +2019,9 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   done, and an occupied destination (412) is a storage error.
 - **Revocation.** The app password does not expire, so the provider's lifecycle is `Static`;
   disconnecting calls `DELETE /ocs/v2.php/core/apppassword` (with `OCS-APIREQUEST: true`), and the
-  local credentials are cleared whether or not that succeeds.
+  local credentials are cleared whether or not that succeeds. When the stored app password cannot be
+  read there is nothing to authenticate that call with, so it is not made; the entry then stays in the
+  server's Devices & sessions until the user removes it there.
 - **Scope.** The app password reaches the whole account, not just `/Keryx` — Nextcloud has no
   app-folder scope like the other providers'. The connect dialog and `PRIVACY.md` say so, along with
   how to revoke it and, on Nextcloud 36 or later, how to limit it to file access.

@@ -42,7 +42,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   password. That app password can reach the **whole Nextcloud account**, unlike the other providers'
   app-only folders — the connect dialog says so and how to revoke or limit it — though Keryx only reads
   and writes the `Keryx` folder. Disconnecting asks the server to revoke the app password, best-effort:
-  if the server cannot be reached, the user revokes it on the server. Nextcloud is offered on every
+  if the server cannot be reached, or the stored app password cannot be read, the user revokes it on the server. Nextcloud is offered on every
   platform and in every build, F-Droid included. See "Nextcloud (Login Flow v2)" in
   [sync-architecture.md](sync-architecture.md).
 - Each device uploads only the changes it made, as small delta files that the other devices merge; the
