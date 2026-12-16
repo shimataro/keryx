@@ -658,6 +658,41 @@ failure is thrown, which `loadSecret` reports as a read failure.
 
 A public API that tells the two apart, or a `minSdk` of 31 or later.
 
+## Windows / Linux: a secret store that cannot be opened at startup reads as "not connected"
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — telling a store that is down for now from one the system does not have needs a design of its
+own, outside the scope of the change that found this. The stored credentials are not touched, so a later start that
+can open the store finds the account connected again.
+
+### Symptom
+
+The cloud provider is shown as not connected, and automatic syncs are skipped, until the app is restarted with the
+store available. Connecting again works, but saves the new credentials to the plaintext file (with the usual
+warning), and a later start that can open the store reads the older ones in it first.
+
+### Diagnosis
+
+`KeyringTokenStorage` opens the store once, when it is constructed, and `LibSecretTokenStorage` (inside the Snap)
+loads libsecret once per process. When that fails the backend is null for the rest of the process, and `loadSecret`
+answers `Ok(null)`, the same as an empty store. With no plaintext file either, `CloudSession.connectedType()` then
+reports the provider as disconnected. A failure after the store was opened is not affected: it is an `Err`, except
+where the backend itself cannot tell it from a missing entry (see "Token-store reads" in
+[error-design.md](error-design.md)).
+
+### Ruled out
+
+- **Answering `Err` whenever the backend is null.** On a system that has no secret store, a selected provider whose
+  credentials are gone would stay connected, failing every sync with "try again later", when what helps is
+  connecting again.
+
+### What a real fix would need
+
+Opening the store again on a later read instead of keeping the first failure, and a way to know that credentials were
+saved to it (a marker kept outside the store, say), so that only then does a store that cannot be opened count as a
+read failure.
+
 ## OneDrive: a revision-checked upload to a removed file is undocumented
 
 **Triage**: `Not fixable (external)`
