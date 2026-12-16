@@ -1,16 +1,23 @@
 package works.merc.keryx.app.data.cloud
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.testContext
 import java.io.File
+import java.security.InvalidKeyException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.UUID
+import javax.crypto.AEADBadTagException
+import javax.crypto.IllegalBlockSizeException
+import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -302,5 +309,63 @@ class KeystoreTokenStorageDeviceTest {
 
         assertEquals(Result.Ok(null), storage.load(), "a truncated encrypted file must not be handed to the cipher")
         assertTrue(!encryptedFile.exists(), "the truncated file must be discarded")
+    }
+
+    /** As above, for a file long enough for the IV but not for the GCM tag: no key could ever open it. */
+    @Test
+    fun loadDiscardsAFileTooShortForTheGcmTag() {
+        val fixture = newStorage()
+        fixture.storage.save(OAuthTokens(accessToken = "access-1"))
+        fixture.encryptedFile.writeBytes(fixture.encryptedFile.readBytes().copyOf(20))
+
+        assertEquals(Result.Ok(null), fixture.storage.load())
+        assertTrue(!fixture.encryptedFile.exists(), "the truncated file must be discarded")
+    }
+
+    /** Generates an AES/GCM key at [alias] for [purposes], replacing whatever key was there. */
+    private fun replaceKey(alias: String, purposes: Int) {
+        val spec = KeyGenParameterSpec.Builder(alias, purposes)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
+    }
+
+    /**
+     * A Keystore failure that says nothing about the stored file must keep it and be reported as a
+     * failure. Forced with a key that may not decrypt: `Cipher.init` then fails with the same plain
+     * `InvalidKeyException` the Keystore uses for a transient failure.
+     */
+    @Test
+    fun loadKeepsTheEncryptedFileWhenTheKeystoreFailsWithoutProvingItUnusable() {
+        val account = "devicetest-${UUID.randomUUID()}"
+        val fixture = newStorage(account)
+        fixture.storage.save(OAuthTokens(accessToken = "access-1"))
+        val encrypted = fixture.encryptedFile.readBytes()
+        replaceKey("keryx_token_$account", KeyProperties.PURPOSE_ENCRYPT)
+
+        assertTrue(fixture.storage.load() is Result.Err, "a failure that may pass must not read as \"not connected\"")
+        assertContentEquals(encrypted, fixture.encryptedFile.readBytes(), "the encrypted file must be left as it was")
+    }
+
+    /** A file encrypted under a key that is gone never authenticates again: discarded, "not connected". */
+    @Test
+    fun loadDiscardsTheEncryptedFileWhenItDoesNotAuthenticate() {
+        val account = "devicetest-${UUID.randomUUID()}"
+        val fixture = newStorage(account)
+        fixture.storage.save(OAuthTokens(accessToken = "access-1"))
+        replaceKey("keryx_token_$account", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+
+        assertEquals(Result.Ok(null), fixture.storage.load())
+        assertTrue(!fixture.encryptedFile.exists(), "a file that can never be decrypted must be discarded")
+    }
+
+    @Test
+    fun onlyAnInvalidatedKeyOrAFailedAuthenticationIsAPermanentDecryptionFailure() {
+        assertTrue(isPermanentDecryptionFailure(KeyPermanentlyInvalidatedException()))
+        assertTrue(isPermanentDecryptionFailure(AEADBadTagException()))
+        assertTrue(!isPermanentDecryptionFailure(InvalidKeyException("Keystore operation failed")))
+        assertTrue(!isPermanentDecryptionFailure(IllegalBlockSizeException()))
+        assertTrue(!isPermanentDecryptionFailure(ProviderException("Keystore unavailable")))
     }
 }

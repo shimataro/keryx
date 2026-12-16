@@ -2106,10 +2106,13 @@ A refresh failure is classified the same way: a transient token-endpoint failure
     created with `setUserAuthenticationRequired(false)` — the periodic `WorkManager` background
     sync must be able to decrypt tokens with the device locked, unlike a typical per-transaction
     secret.
-  - **Decryption failure and fallback.** Treated exactly like "nothing saved" rather than surfaced
-    as a crash (Keystore reset, a device/OS restore that cannot carry hardware-backed keys), and
-    the unreadable file is deleted so it doesn't linger; a device with no usable Keystore at all
-    falls back to the same plaintext `FileTokenStorage` desktop uses as its last resort.
+  - **Decryption failure and fallback.** A failure that can never succeed — the key permanently
+    invalidated, or the file not authenticating under it (Keystore reset, a device/OS restore that
+    cannot carry hardware-backed keys) — is treated exactly like "nothing saved" rather than surfaced
+    as a crash, and the unreadable file is deleted so it doesn't linger. Any other Keystore failure
+    may pass, so it is a read failure: the file is kept, the provider stays connected and the next
+    sync retries. A device with no usable Keystore at all falls back to the same plaintext
+    `FileTokenStorage` desktop uses as its last resort.
   - **Clear-on-success.** A successful encrypted save also clears that fallback file, and takes its
     `SECURE`/`PLAINTEXT_FILE` answer from what the clear itself reports: `TokenStorage.clear()`
     returns `TokenClearOutcome.CLEARED` or `DATA_MAY_REMAIN`, and `FileTokenStorage` decides that
