@@ -1479,12 +1479,21 @@ On each new iOS release, check on a simulator whether the workaround is still ne
 1. Take out the highlight and dismissal previews: remove `highlightPreviewForItemAt` /
    `dismissalPreviewForItemAt` from both collection views (`ArticleCollectionView`,
    `SidebarCollectionView`).
-2. Swipe a row slowly, starting the move about half a second after touching it. Or record it with
-   `xcrun simctl io <device> recordVideo` and step through the frames.
+2. Swipe a row slowly by hand, or with an XCUITest drag (hold 0.1–0.15 s, then 60 pt/s; a hold of 0.2 s or
+   more started no swipe, or opened the menu). Record it with `xcrun simctl io <device> recordVideo` and
+   step through the frames.
 3. If the row follows the finger from the start, with no part of its leading edge cut away first, the
    defect is fixed for that version.
 
 Once it is fixed on every supported iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the article list: the defect is still there and the
+workaround still needed. The row's first move at the start of the swipe:
+
+| Simulator | Without the workaround | With it |
+| --- | --- | --- |
+| iOS 27.0 (iPhone 18 Pro, four swipes each) | 6–8 pt | 1–2 pt |
+| iOS 27.1 (iPhone Duo, two swipes each) | 6–7 pt | 1 pt |
 
 ## iOS: the pull-to-refresh spinner disappears after navigating
 

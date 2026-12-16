@@ -1397,11 +1397,19 @@ iOS 26.5 で 15〜16 pt（4 回すべて）。メニューなしでは、どち�
 
 1. ハイライト用と閉じるときのプレビューの指定を外す。両方のコレクションビュー（`ArticleCollectionView`、
    `SidebarCollectionView`）から `highlightPreviewForItemAt` / `dismissalPreviewForItemAt` を消す。
-2. 行に触れてから 0.5 秒ほどたってから、ゆっくりスワイプする。または
-   `xcrun simctl io <device> recordVideo` で録画してコマ送りする。
+2. 手でゆっくりスワイプするか、XCUITest でドラッグする（0.1〜0.15 秒押してから 60 pt/s。0.2 秒以上押すと、スワイプが
+   始まらないか、メニューが開いた）。`xcrun simctl io <device> recordVideo` で録画してコマ送りする。
 3. 先頭側が先に削られることなく、行が最初から指に追従すれば、その版では直っている。
 
 サポートするすべての iOS で直ったら、回避策を外し、この項目を削除する。
+
+最後の再確認は 2026-12-16、Xcode 27.2、対象は記事一覧。不具合は残っており、回避策はまだ必要である。スワイプ開始時に
+行が最初に動いた量：
+
+| シミュレータ | 回避策なし | 回避策あり |
+| --- | --- | --- |
+| iOS 27.0（iPhone 18 Pro、各 4 回） | 6〜8 pt | 1〜2 pt |
+| iOS 27.1（iPhone Duo、各 2 回） | 6〜7 pt | 1 pt |
 
 ## iOS: 画面遷移のあと pull-to-refresh のスピナーが出なくなる
 
