@@ -203,9 +203,11 @@ developer:
   loaded directly from their original hosts by the reader view, the same way a normal
   web page would. Keryx does not filter, proxy, or block these requests — what gets
   contacted depends entirely on the article's own content, not on anything Keryx
-  chooses to fetch.
+  chooses to fetch. Where you can swipe between articles (on Android, iOS and
+  iPadOS), the reader also loads the articles just before and after the one you are
+  reading, so their external resources can be requested before you open them.
 
-Aside from what an opened article's own content may additionally reference (above),
+Aside from what an article's own content may additionally reference (above),
 that's the complete list of *kinds* of servers Keryx itself decides to contact — no analytics or
 tracking payloads are ever sent with any of these requests, and no server outside this list is ever
 contacted.
