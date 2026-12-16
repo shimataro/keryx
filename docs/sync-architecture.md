@@ -2112,7 +2112,9 @@ A refresh failure is classified the same way: a transient token-endpoint failure
     cannot carry hardware-backed keys) — is treated exactly like "nothing saved" rather than surfaced
     as a crash, and the unreadable file is deleted so it doesn't linger. Any other Keystore failure
     may pass, so it is a read failure: the file is kept, the provider stays connected and the next
-    sync retries. A device with no usable Keystore at all falls back to the same plaintext
+    sync retries — except that before Android 12 an unreachable Keystore can look like a missing key, which
+    reads as not connected until the next read that reaches it (the file is still kept; see
+    [known-issues.md](known-issues.md#android-11-and-earlier-an-unreachable-keystore-can-read-as-not-connected)). A device with no usable Keystore at all falls back to the same plaintext
     `FileTokenStorage` desktop uses as its last resort.
   - **Clear-on-success.** A successful encrypted save also clears that fallback file, and takes its
     `SECURE`/`PLAINTEXT_FILE` answer from what the clear itself reports: `TokenStorage.clear()`

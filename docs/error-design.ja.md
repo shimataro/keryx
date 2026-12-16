@@ -237,7 +237,9 @@ sealed class KeryxException(message: String) : Exception(message) {
     読み出し失敗（Keychain がロックされている、Keystore に一時的に到達できない、ファイル I/O エラーなど）は「未接続」とは
     区別する。これは `CloudStorageException` として報告され、プロバイダーは接続済みのまま次の同期がやり直せるようにする。
     ストアが実際に空か、恒久的に読めない資格情報しか持たない場合だけが null を返し、未接続として扱う。一部のバックエンドは
-    項目の不在と読み出し失敗を区別できない（例：Windows 版 java-keyring は両方とも同じ `PasswordAccessException` を投げる）。
+    項目の不在と読み出し失敗を区別できない（例：Windows 版 java-keyring は両方とも同じ `PasswordAccessException` を投げ、
+    Android 12 より前の Keystore はサービスに到達できないことを鍵の不在として報告する。
+    [known-issues.ja.md](known-issues.ja.md#android-11-以前-keystore-に到達できないと未接続と読まれることがある) 参照）。
     そのようなプラットフォームでは、一時的な失敗が未接続として報告されることがある。
 - **Repository 層**: `Result` を受けてビジネスロジック（リトライ等）を適用。
 - **ViewModel 層**: `Result` を UI 状態へ変換。

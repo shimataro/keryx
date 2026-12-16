@@ -239,7 +239,8 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     Keystore temporarily unreachable, file I/O error, …) is not "not connected". It is reported as `CloudStorageException`,
     and the provider stays connected so the next sync can retry. Only a store that is actually empty or holds permanently
     unreadable credentials returns null and is treated as disconnected. Some backends cannot distinguish a missing entry
-    from a read failure (e.g. java-keyring on Windows raises the same `PasswordAccessException` for both): on those
+    from a read failure (e.g. java-keyring on Windows raises the same `PasswordAccessException` for both, and Android's Keystore before
+    Android 12 reports an unreachable service as a missing key — see [known-issues.md](known-issues.md#android-11-and-earlier-an-unreachable-keystore-can-read-as-not-connected)): on those
     platforms a transient failure may be reported as disconnected.
 - **Repository layer**: Receives `Result` and applies business logic (retries, etc.).
 - **ViewModel layer**: Converts `Result` into UI state.

@@ -54,7 +54,9 @@ private const val MIN_ENCRYPTED_LENGTH_BYTES = GCM_IV_LENGTH_BYTES + GCM_TAG_LEN
  * treated identically to "no secret stored" and the file is deleted, so the app prompts the user to
  * reconnect rather than looping on an undecryptable file. Any other failure (the Keystore service
  * being unavailable or busy, say) is an `Err` that keeps the file: the credentials in it are still
- * good, and the next read may succeed.
+ * good, and the next read may succeed. Before Android 12 a lost connection to the Keystore can also
+ * look like a missing key, which reads as "no secret stored" but keeps the file too (see
+ * `docs/known-issues.md`).
  */
 class KeystoreTokenStorage(
     fallback: TokenStorage,
@@ -151,7 +153,7 @@ class KeystoreTokenStorage(
             // failure, worth retrying on the next read rather than asking the user to reconnect.
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Keystore key could not be read", e)
             return Result.Err(CloudStorageException("Keystore key could not be read (${e::class.simpleName})"))
-        } ?: return Result.Ok(null)
+        } ?: return Result.Ok(null) // Keeps the file: before API 31, null can also mean the Keystore was unreachable.
         return try {
             val iv = bytes.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val ciphertext = bytes.copyOfRange(GCM_IV_LENGTH_BYTES, bytes.size)

@@ -622,6 +622,42 @@ the content, so two files with one name are the same file.
 A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent).
 With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
 
+## Android 11 and earlier: an unreachable Keystore can read as "not connected"
+
+**Triage**: `Not fixable (external)`
+
+**Status**: not fixed — external (Android's Keystore API before Android 12). Nothing is lost: the encrypted
+token file is kept, so the next read that reaches the Keystore finds the account connected again, and local
+changes made meanwhile stay recorded for the next sync. Android 12 (API 31) and later are not affected.
+
+### Symptom
+
+While the Keystore service cannot be reached, the cloud provider is shown as not connected, and an automatic
+sync is skipped instead of failing with "try again later". A sync already running can report that the account
+has to be connected again. Connecting again works, but is not needed.
+
+### Diagnosis
+
+`KeystoreTokenStorage.loadSecret` looks the key up with `KeyStore.getKey`, and takes null as "no such key". On
+API 26–30 null also covers a lost connection to the Keystore service: `android.security.KeyStore.contains()`
+catches the `RemoteException` and returns false, and `AndroidKeyStoreSpi.engineGetKey()` turns that into null
+(AOSP release branches for Android 8 to 11). From API 31 on, only `KEY_NOT_FOUND` gives null, and any other
+failure is thrown, which `loadSecret` reports as a read failure.
+
+### Ruled out
+
+- **Asking in another way.** `containsAlias`, `isKeyEntry` and `aliases` rest on the same calls and hide the
+  failure the same way.
+- **Taking null as a read failure while the encrypted file exists.** A device whose key is really gone (a
+  Keystore reset) would then stay connected, failing every sync with "try again later", when what helps is
+  connecting again.
+- **Probing the Keystore with another key.** The probe is a separate call at another moment, so its success
+  does not show that the lookup before or after it reached the service.
+
+### What a real fix would need
+
+A public API that tells the two apart, or a `minSdk` of 31 or later.
+
 ## OneDrive: a revision-checked upload to a removed file is undocumented
 
 **Triage**: `Not fixable (external)`
