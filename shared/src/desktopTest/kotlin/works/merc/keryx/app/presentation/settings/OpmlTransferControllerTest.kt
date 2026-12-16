@@ -373,6 +373,77 @@ class OpmlTransferControllerTest {
     }
 
     @Test
+    fun exportDocumentIsBuiltOnTheInjectedDispatcherNotTheCallersThread() = runBlocking {
+        val exportDispatcher = HoldingDispatcher()
+        val controller = controller(dispatcher = exportDispatcher)
+        controller.importResult(ONE_FEED_OPML)
+        exportDispatcher.hold()
+        var document: String? = null
+        val caller = launch { document = controller.exportDocument() }
+
+        try {
+            awaitCondition { exportDispatcher.queuedCount > 0 }
+            assertFalse(caller.isCompleted, "the read waits for the dispatcher while the caller is suspended")
+        } finally {
+            exportDispatcher.release()
+        }
+        withTimeout(5_000) { caller.join() }
+
+        assertTrue(document.orEmpty().contains("https://ex.com/feed"), "$document")
+    }
+
+    @Test
+    fun anExportThatCannotReadTheDatabaseIsNullWithoutReachingTheScopesExceptionHandler() = runTest {
+        val uncaught = Collections.synchronizedList(mutableListOf<Throwable>())
+        val controller = controller(scope = appScope(handler = CoroutineExceptionHandler { _, e -> uncaught += e }))
+        driver.execute(null, "DROP TABLE feed_tags", 0)
+
+        assertNull(controller.exportDocument())
+        assertTrue(uncaught.isEmpty(), "the failure is the result, not an uncaught exception: $uncaught")
+    }
+
+    @Test
+    fun cancellingTheCallerWaitsForTheExportToStopBeforeRethrowing() = runBlocking {
+        val exportDispatcher = HoldingDispatcher()
+        val scopeJob = SupervisorJob()
+        val controller = controller(scope = appScope(scopeJob), dispatcher = exportDispatcher)
+        exportDispatcher.hold()
+        var thrown: Throwable? = null
+        val caller = launch {
+            try {
+                controller.exportDocument()
+            } catch (e: Throwable) {
+                thrown = e
+                throw e
+            }
+        }
+        try {
+            awaitCondition { exportDispatcher.queuedCount > 0 }
+            val export = scopeJob.children.single()
+
+            caller.cancel()
+            awaitCondition { export.isCancelled }
+            assertFalse(caller.isCompleted, "the caller must wait for the export to stop")
+
+            exportDispatcher.release()
+            withTimeout(5_000) { caller.join() }
+            assertIs<CancellationException>(thrown)
+            assertTrue(export.isCompleted)
+        } finally {
+            exportDispatcher.release()
+        }
+    }
+
+    @Test
+    fun exportDocumentOnAClosedAppScopeThrowsCancellation() = runTest {
+        val scope = appScope()
+        val controller = controller(scope = scope)
+        scope.cancel()
+
+        assertFailsWith<CancellationException> { controller.exportDocument() }
+    }
+
+    @Test
     fun busyAlwaysMatchesWhetherAnOperationIsRunning() = runTest(UnconfinedTestDispatcher()) {
         val controller = controller()
         val seen = mutableListOf<Boolean>()

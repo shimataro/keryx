@@ -1951,6 +1951,12 @@ by `OpmlTransferObservableTests`); confirm on macOS:
   spinner and the result text (both counts when some feeds failed) appear on the Data tab. Export
   (⌘E) likewise ends with the result text on the Data tab.
 - While an import runs, File ▸ Import/Export are disabled.
+- While the export's save panel is open, both buttons are disabled; after Cancel (on iOS, also after swiping the panel
+  down) they work again, no result text appears, and the next export opens the panel.
+- While another process keeps the database from being read, Export shows the spinner and the window stays responsive; the
+  panel opens once it is released, or not at all if the window was closed meanwhile. With a scratch database, a POSIX
+  write lock on bytes 120–127 of `keryx.db-shm` (SQLite's WAL locks; Python's `fcntl.lockf`) does this — `BEGIN
+  EXCLUSIVE` does not, since it never blocks a reader in WAL mode.
 
 ### Quitting during Setup
 

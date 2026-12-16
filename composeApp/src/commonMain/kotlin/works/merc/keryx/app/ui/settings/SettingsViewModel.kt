@@ -167,8 +167,13 @@ class SettingsViewModel(
             var result: OpmlResult? = null
             try {
                 val target = fileSelector.pickSaveFile(opmlFileRequests.export()) ?: return@launch
+                val document = opmlController.exportDocument()
+                if (document == null) {
+                    result = OpmlResult.ExportFailed
+                    return@launch
+                }
                 result = runCatchingUnlessCancelled {
-                    withContext(dispatcher) { target.writeText(opmlController.exportDocument()) }
+                    withContext(dispatcher) { target.writeText(document) }
                     OpmlResult.Exported
                 }.getOrElse { e ->
                     Log.warn(TAG, "Failed to export OPML", e)

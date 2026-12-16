@@ -35,7 +35,8 @@ struct OpmlDocument: FileDocument {
 protocol OpmlTransferring: AnyObject, Sendable {
     func tryBegin(operation: OpmlOperation) -> Bool
     func finish(result: OpmlResult?)
-    func exportDocument() -> String
+    /// `nil` when the document could not be built; a throw is only ever a cancellation.
+    func exportDocument() async throws -> String?
     /// Kotlin's `importBegun` — runs the import of an operation already held by `tryBegin` and always
     /// finishes it (with no result when cancelled; a throw is only ever that cancellation).
     func importBegun(xml: String?) async throws
@@ -82,6 +83,17 @@ final class OpmlTransferObservable {
     private(set) var statusMessage: String?
     private(set) var statusIsError = false
 
+    /// The export this class holds the controller's busy state for, if any.
+    private enum ExportStage {
+        case none
+        /// Building the document; ends itself, also when cancelled.
+        case building(Task<Void, Never>?)
+        /// The save panel has the document; ends with what the panel reports.
+        case panel
+    }
+
+    @ObservationIgnored private var exportStage = ExportStage.none
+
     /// Whether a waiting request should open Settings ▸ Data now — Kotlin's
     /// `shouldPresentOpmlRequest`, the same rule Compose's `App.kt` uses.
     var shouldPresentRequest: Bool {
@@ -127,21 +139,67 @@ final class OpmlTransferObservable {
         return taken
     }
 
-    /// The document to hand `.fileExporter`, or `nil` while another operation is running. The export
-    /// itself is recorded only once the save panel reports back (`reportExportResult(_:)`): the
-    /// `FileDocument` exporter has no cancellation callback on the supported OS versions, so holding
-    /// the busy state across the panel could leave it stuck after a dismissal.
-    func prepareExport() -> OpmlDocument? {
-        guard !isBusy else { return nil }
-        return OpmlDocument(text: controller.exportDocument())
+    /// Begins an export and builds its document in the background, then hands it to `present`, which
+    /// shows the save panel. Busy from here until the panel reports back, as in Compose. Does nothing
+    /// (returning `nil`) while another operation is running; a document that cannot be built ends as an
+    /// export failure, with no panel.
+    @discardableResult
+    func startExport(present: @escaping @MainActor (OpmlDocument) -> Void) -> Task<Void, Never>? {
+        let begun = controller.tryBegin(operation: .exporting)
+        syncFromController()
+        guard begun else { return nil }
+        let controller = self.controller
+        exportStage = .building(nil)
+        // Not the view's `.task`: one cancelled before it started would never end the export.
+        let task = Task {
+            let text: String?
+            do {
+                text = try await controller.exportDocument()
+            } catch {
+                return finishExport(nil)
+            }
+            // The tab may have closed just as the document was completed: no view would show the panel.
+            guard !Task.isCancelled else { return finishExport(nil) }
+            guard let text else { return finishExport(OpmlResultExportFailed.shared) }
+            exportStage = .panel
+            present(OpmlDocument(text: text))
+        }
+        exportStage = .building(task)
+        return task
     }
 
+    /// The save panel closed after saving, or failing to.
     func reportExportResult(_ outcome: Swift.Result<URL, any Error>) {
-        guard controller.tryBegin(operation: .exporting) else { return }
-        switch outcome {
-        case .success: controller.finish(result: OpmlResultExported.shared)
-        case .failure: controller.finish(result: OpmlResultExportFailed.shared)
+        // Not held any more if the tab reported closing while its panel was still up (`exportViewClosed()`):
+        // the outcome is still worth showing, unless another operation has begun since.
+        if case .panel = exportStage {} else {
+            guard controller.tryBegin(operation: .exporting) else { return }
         }
+        switch outcome {
+        case .success: finishExport(OpmlResultExported.shared)
+        case .failure: finishExport(OpmlResultExportFailed.shared)
+        }
+    }
+
+    /// The save panel was dismissed: the export ends with nothing to show.
+    func reportExportCancelled() {
+        guard case .panel = exportStage else { return }
+        finishExport(nil)
+    }
+
+    /// The view that shows the save panel is gone, so an export it started ends with nothing to show
+    /// rather than staying busy for a panel that may never open or report.
+    func exportViewClosed() {
+        switch exportStage {
+        case .none: break
+        case .building(let task): task?.cancel()
+        case .panel: finishExport(nil)
+        }
+    }
+
+    private func finishExport(_ result: OpmlResult?) {
+        exportStage = .none
+        controller.finish(result: result)
         syncFromController()
     }
 

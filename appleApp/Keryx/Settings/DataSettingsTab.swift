@@ -80,14 +80,19 @@ struct DataSettingsTab: View {
             #endif
         }
         .settingsFormPadding()
+        // The overload with `onCancellation`: the export is busy while the panel is open, so dismissing
+        // it must end it.
         .fileExporter(
             isPresented: $isExporting,
             document: exportDocument,
-            contentType: opmlContentType,
+            contentTypes: [opmlContentType],
             defaultFilename: "keryx"
         ) { result in
             opmlTransfer.reportExportResult(result)
+        } onCancellation: {
+            opmlTransfer.reportExportCancelled()
         }
+        .onDisappear { opmlTransfer.exportViewClosed() }
         // The multiple-selection overload, purely because it is the one with `onCancellation` — the
         // import has already begun (busy) when the panel opens, so dismissing it must end it.
         .fileImporter(
@@ -137,9 +142,10 @@ struct DataSettingsTab: View {
     }
 
     private func startExport() {
-        guard let document = opmlTransfer.prepareExport() else { return }
-        exportDocument = document
-        isExporting = true
+        opmlTransfer.startExport { document in
+            exportDocument = document
+            isExporting = true
+        }
     }
 
     private var cacheRetentionBinding: Binding<Int?> {
