@@ -31,7 +31,8 @@ import javax.swing.event.PopupMenuListener
  * menu peer fills `MEASUREITEMSTRUCT.itemHeight` from `FontMetrics.getHeight()` (Java user space)
  * while painting the labels with a device-pixel-scaled HFONT, so above 100% display scaling every
  * row is `1 / scale` as tall as its own text and the two entries overlap. Same JDK defect that
- * moved the context menus off AWT — see `platform/NativeMenu.desktop.kt` and `known-issues.md`.
+ * moved the context menus off AWT — see `platform/NativeMenu.desktop.kt` and "Native context
+ * menus" in `docs/app-architecture.md`.
  *
  * Internal rather than private so tests can check what actually ended up in the menu, mirroring
  * how `NativeMenuTest` inspects `SwingPopupHandle.popupMenu`.
@@ -108,8 +109,9 @@ internal class WindowsTrayMenu(
  * through `AwtWin32GraphicsDevice::ScaleDownAbsX/Y`, i.e. divided per monitor about that monitor's
  * own origin, so it is both the right space and correct when monitors have different scale
  * factors. This is a second, separate instance of the JDK omission that moved the menus themselves
- * off AWT — see `known-issues.md`. macOS needs none of it: `CTrayIcon` reports points throughout,
- * which is why [MacTray]'s equivalent arithmetic is correct as written.
+ * off AWT — see "Native context menus" in `docs/app-architecture.md`. macOS needs none of it:
+ * `CTrayIcon` reports points throughout, which is why [MacTray]'s equivalent arithmetic is correct
+ * as written.
  *
  * @param pointerLocation The pointer position from `MouseInfo`, in AWT user space; `null` when
  * there is none to be had (headless, or no pointer on any screen).

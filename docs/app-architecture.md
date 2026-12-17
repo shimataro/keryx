@@ -320,6 +320,7 @@ Examples in the code today:
 | Action | The one implementation | Routes that call it |
 | --- | --- | --- |
 | Sync now | `presentation/ManualSync.kt` (`canSyncNow` / `syncNow`, plus `connected` — whether the action is offered — and `disabledByAuth` — the disabled reason a tooltip names), implemented by `CloudSyncController` | Home's toolbar button and Feed menu (through `HomeViewModel`), the SwiftUI `Commands`, and Settings ▸ Cloud sync |
+| Choose a cloud provider: connect at once, or confirm a switch | `CloudSyncController.connectionReplacedBy` (the provider that would be disconnected, named in the confirmation; null means a plain `connect`) | Settings ▸ Cloud sync in Compose (`CloudSyncTab.kt`) and SwiftUI (`CloudSyncSettingsTab.swift`) |
 | Connect Nextcloud (the server address) | `presentation/settings/NextcloudServerController.kt` (normalize + `status.php` probe → a `CloudConnectRequest`), then `SetupController.connect` / `CloudSyncController.connect` / `switchTo` / `reconnect` with that request | Setup and Settings ▸ Cloud sync (connect, switch after its confirmation, reconnect from `reconnectServerUrl`), in Compose (`NextcloudServerDialog`) and SwiftUI (`NextcloudServerSheet`) alike |
 | Open Settings | `ui/navigation/SettingsOpenRequests.kt` (`request` / `requestIfReachable`; latched until Home shows, released by `App.kt` alone; a `null` tab is the default entry — Android's category list, desktop's first tab — while a notification, the update entry and OPML name their tab) | The application menu's Settings… / ⌘, (and Android's feed-list settings row), a notification's `ShowSettingsTab` row, the tray / Help menu update entry, and OPML import/export |
 | Menu item enablement | `presentation/menu/MenuState.kt`'s `computeMenuUiState` → `MenuUiState` flags | The desktop menu bar (`AppMenuBar.kt`) and the SwiftUI `Commands` (`HomeCommands.swift`, via `KeryxSdk.menuState`) |
@@ -461,8 +462,8 @@ services rather than to this app, so its provider supplies them itself via
 its `CloudSession.CredentialLifecycle.PlatformOwned` lifecycle and nothing is ever refreshed. See
 sync-architecture.md's "Google Drive on Android". Each provider's `CloudSession.CredentialLifecycle` is
 one of three. `OAuth` refreshes an expired access token with the stored refresh token and revokes the
-access token on disconnect. `PlatformOwned` asks the platform for a fresh access token on every request
-and refreshes nothing. `Static` (Nextcloud) hands out never-expiring credentials (an app password) as stored and
+access token on disconnect. `PlatformOwned` asks the platform for a fresh access token on every request,
+refreshes nothing, and on disconnect asks the platform to end its grant without needing the stored credentials (best-effort: it can fail, or have no token to revoke). `Static` (Nextcloud) hands out never-expiring credentials (an app password) as stored and
 calls the provider's own revoke on disconnect. `CloudSession.serverUrlOf` reads the server an
 app-password provider is connected to, which a Nextcloud reconnect offers again. See "Credential lifecycles" in
 sync-architecture.md. `SyncRepository` owns scheduling, the gates and the
@@ -611,8 +612,7 @@ embedded raw (so its rich markup renders) beneath a `<base href>` at the article
 which also lets it reach the source site's own stylesheets — either a `<link rel="stylesheet">` it
 carries, or one its own script appends to `<head>`. Such a sheet arrives a beat after the first
 paint and, being later in the cascade, would otherwise win over the shared `<style>` block and
-restyle the reader around the article (padding, title color, font scale — see
-[known-issues.md](known-issues.md)). `articleDocument` therefore emits
+restyle the reader around the article (padding, title color, font scale). `articleDocument` therefore emits
 `<meta http-equiv="Content-Security-Policy" content="style-src 'unsafe-inline'">`: naming no URL
 source for `style-src` means no external stylesheet is ever fetched, while `'unsafe-inline'` keeps
 the app's own `<style>` block and the body's `style=""` attributes working. No `script-src` and no
@@ -1989,8 +1989,8 @@ bytes, Keychain), zlib (gzip), Foundation/POSIX (files), AppKit/UIKit (open a UR
 sqlite3 — through SQLDelight's `NativeSqliteDriver` for the app database, and
 `platform/RawSqliteConnection.kt` (SQLiter's sqlite3 bindings) for the ATTACH merge and the
 transport files (including the full send's `VACUUM INTO` copy), which need one dedicated connection. **No bundled SQLite**: FTS5 with the
-trigram tokenizer and `VACUUM INTO` are present in the system SQLite from macOS 14 / iOS 17
-(3.43), verified by `appleTest` on macOS and the iOS simulator. Tokens go to the Data
+trigram tokenizer and `VACUUM INTO` are present in the system SQLite of every supported OS version
+(the oldest checked is iOS 17.0's 3.39.5, so nothing newer can be relied on), verified by `appleTest` on macOS and the iOS simulator. Tokens go to the Data
 Protection Keychain (`data/cloud/KeychainTokenStorage.kt`; readable after first unlock, no
 plaintext fallback — see "Token Storage" in [sync-architecture.md](sync-architecture.md) for the
 service/account and how it stays apart from the Compose build's items, and "Distribution and coexistence" above). Google Drive is offered once an Apple-type
@@ -2575,17 +2575,15 @@ once Home shows it. The Apple app opens such a document in place (`LSSupportsOpe
 `AppModel.importOpenedOpml(url:)` reads the original file — which may live in iCloud Drive and not be
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
 so waiting for that download never freezes the UI.
-`completeConnect(type, credentials)` and `tearDownConnection(type)` are
-`suspend` wrappers around `domain/CloudConnectionService.kt` — the ordering every UI's
-connect/disconnect must follow, shared with the Compose settings and setup screens:
-`completeConnect` saves the credentials, selects the provider and flushes the local settings before any
+The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController`, whose
+`connectionReplacedBy` tells the UI when to confirm a replacement, and `SetupController`, which has no such check:
+it is for first-run Setup only, when nothing is connected yet (macOS can open Settings beside Setup, so its Cloud
+Sync tab is left out until Setup is done — `SettingsNavigation.offersCloudSync`). Both call
+`domain/CloudConnectionService.kt` — the ordering every UI's connect/disconnect must follow:
+`completeConnect` tears down a different provider still selected, saves the credentials, selects the provider and flushes the local settings before any
 sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
-per-provider sync markers, and clears the provider selection. Awaiting the interactive OAuth flow
-and starting the initial sync stay with each UI. `CloudConnectionService`'s own calls may block on
-the Keychain, so — like `prepareSearchIndex()` below — `KeryxSdk` runs them on the SDK's own
-background scope itself and awaits the result, rather than exposing the raw service and trusting a
-Swift `@MainActor` call site to dispatch off its own thread the way the Compose UI's
-`withContext(dispatcher)` does. `dataDirectory` puts every app directory
+per-provider sync markers, and clears the provider selection. Its calls may block on the Keychain, so the
+controllers run them on their `dispatcher`. `dataDirectory` puts every app directory
 under a given path, for previews and tests that must not open the user's real data.
 `openAuthorization` is `((url: String, callbackScheme: String) -> Unit)?` — `null` (the default)
 falls back to opening the system browser, which previews and tests that never actually connect a

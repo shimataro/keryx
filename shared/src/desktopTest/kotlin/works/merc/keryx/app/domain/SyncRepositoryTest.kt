@@ -473,6 +473,28 @@ class SyncRepositoryTest {
         assertFalse(a.repo.autoSyncSuspended.value)
     }
 
+    /**
+     * A delta of a newer transport schema passed every check of the file itself, so its download stays cached: the next
+     * sync asks for the update again from that copy, without downloading it again.
+     */
+    @Test
+    fun aDeltaOfANewerTransportVersionIsDownloadedOnceAcrossSyncs() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, gen) = seeded(cloud)
+        val (newer, newerBytes) = SyncFiles.transportFile(TransportMeta(gen, TransportFileKind.DELTA, ids(), 1, now), "PRAGMA user_version = ${TransportSchema.VERSION + 1}")
+        cloud.put(newer.fileName, newerBytes)
+        var downloads = 0
+        cloud.downloadHook = { name -> if (name == newer.fileName) downloads++ }
+
+        repeat(2) { round ->
+            val result = a.repo.sync()
+            assertIs<Result.Err>(result, "sync ${round + 1}: $result")
+            assertIs<SchemaVersionException>(result.exception, "sync ${round + 1}")
+        }
+
+        assertEquals(1, downloads, "the second sync reused the cached copy")
+    }
+
     @Test
     fun aTransientDownloadFailureIsRetriedByTheNextSync() = runTest {
         val cloud = FakeCloudStorage()
@@ -506,6 +528,42 @@ class SyncRepositoryTest {
         assertFalse(a.db.hasFeed("fy"))
         assertEquals(receivedBefore, a.state(SYNC_STATE_KS_RECEIVED_AT), "a receive that missed a file is not complete")
         assertTrue(a.db.sync_bookkeepingQueries.cursorAll().executeAsList().none { it.device == other })
+    }
+
+    /**
+     * a received recently, so its receive fetches no base it does not know unless a gap calls for one. Device x's
+     * deltas 2 and 3 are folded into x's base B (named in its `ks_covered`, being as young as B), and delta 3 is then
+     * deleted while the listing goes on showing it. The receive finds delta 3 gone, which leaves a gap the listing hid,
+     * and fetches B in the same receive, so x's third change arrives in this one sync rather than once a is away long
+     * enough to fetch every base.
+     */
+    @Test
+    fun aDeltaGoneAfterTheListingHasItsCoveringBaseFetchedInTheSameReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, gen) = seeded(cloud)
+        val x = ids()
+        cloud.plantDelta(gen, x, 1, feedRow("fx1"))
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fx1"))
+        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_AT) != null, "a received recently, so its receive is not stale")
+
+        val d2 = cloud.plantDelta(gen, x, 2, feedRow("fx2"))
+        val d3 = cloud.plantDelta(gen, x, 3, feedRow("fx3"))
+        val base = cloud.plantBase(
+            gen, x, mapOf(x to 1L),
+            feedRow("fx1"), feedRow("fx2"), feedRow("fx3"),
+            "INSERT INTO ks_covered (name, created_at) VALUES ('${d2.fileName}', ${d2.createdAt}), ('${d3.fileName}', ${d3.createdAt})",
+        )
+        cloud.ghostListings = { 1_000L }
+        assertIs<Result.Ok<Unit>>(cloud.delete(d3.fileName))
+        now += 60_000
+
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("fx2"))
+        assertTrue(a.db.hasFeed("fx3"), "the base covering the gone delta was fetched in the same receive")
+        assertTrue(base.fileName in SyncBaseCache.decode(a.state(SYNC_STATE_KS_BASES)))
+        assertEquals(3L, a.db.sync_bookkeepingQueries.cursorAll().executeAsList().single { it.device == x }.seq)
     }
 
     @Test
@@ -1240,19 +1298,27 @@ class SyncRepositoryTest {
         val b = device("b", cloud)
         b.syncOk()
         a.churn("x", 5) // a folds a base over its deltas
-        // One of a's deltas is garbage-collected between b's listing and its download: b's receive sees
-        // it gone yet succeeds, and b's own fold builds a base over a's (which covers it), garbage-
-        // collecting a's. b records that base without having merged the vanished delta.
-        val vanished = deltasOf(cloud, a.deviceId()).map { it.fileName }.sorted().first()
-        cloud.downloadHook = { if (it == vanished) cloud.files.remove(it) }
+        // a's last two deltas never show in b's listing (Drive's lag), so they leave no gap behind them:
+        // b's receive succeeds without them, and learns what a's base covers (one of them) without
+        // merging it. b records that base without having merged the hidden delta it covers. (A delta
+        // b found gone instead would leave a gap, and the receive would fetch the base then.)
+        val hidden = deltasOf(cloud, a.deviceId()).sortedBy { it.number }.takeLast(2).map { it.fileName }
+        for (name in hidden) {
+            cloud.files[name] = cloud.files.getValue(name).let { FakeCloudStorage.StoredFile(it.bytes, it.rev, Long.MAX_VALUE, it.modifiedAt) }
+        }
+        val vanished = hidden.first()
+        // The feed the hidden delta carries, which only the cached base brings to b.
+        val vanishedFeeds = SyncFiles.query(checkNotNull(cloud.bytesOf(vanished)), "SELECT id FROM feeds").map { checkNotNull(it.single()) }
+        assertTrue(vanishedFeeds.isNotEmpty(), "the hidden delta carries a feed")
+        val downloaded = transportDownloads(cloud)
         b.syncOk()
         val needed = basesOf(cloud).single().fileName
         assertTrue(b.state(SYNC_STATE_KS_BASES).orEmpty().contains(needed), "b records the base")
         assertTrue(vanished !in b.db.sync_bookkeepingQueries.appliedAll().executeAsList(), "but still lacks a delta it covers")
 
-        // The next receive fetches that base, then fails on a corrupt delta.
+        // The next receive fetches that base (from the cache, where learning its coverage left it), then
+        // fails on a corrupt delta.
         val corrupt = putCorruptDelta(cloud, sortsFirst = false)
-        val downloaded = transportDownloads(cloud)
         val failed = b.repo.sync()
         assertIs<Result.Err>(failed)
         assertIs<CloudDataIncompatibleException>(failed.exception)
@@ -1261,7 +1327,8 @@ class SyncRepositoryTest {
         cloud.files.remove(corrupt.fileName)
         b.syncOk()
 
-        assertEquals(1, downloaded.count { it == needed }, "the base is downloaded once, not again after the failure")
+        assertTrue(vanishedFeeds.all { b.db.hasFeed(it) }, "the retry merged the base, bringing the hidden delta's $vanishedFeeds")
+        assertEquals(1, downloaded.count { it == needed }, "the base is downloaded once, not again after the failure: $downloaded")
         assertEquals(emptyList(), b.cachedNames(), "merged, it is dropped")
     }
 

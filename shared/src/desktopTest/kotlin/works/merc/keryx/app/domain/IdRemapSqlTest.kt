@@ -251,6 +251,19 @@ class IdRemapSqlTest {
         assertTrue(remaps.current.value.isEmpty)
     }
 
+    /** Closed before its load got to run: the load never reads, even once its dispatcher runs. */
+    @Test
+    fun closingBeforeTheInitialLoadStartsKeepsItFromReading() = runTest {
+        var reads = 0
+        val remaps = IdRemaps({ reads++; IdRemap.EMPTY }, StandardTestDispatcher(testScheduler))
+
+        remaps.close()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, reads)
+        assertEquals(false, remaps.loaded.value)
+    }
+
     @Test
     fun theIdSetMappersKeepOrderAndKinds() {
         val remap = IdRemap(tagIds = mapOf("a" to "b"), folderIds = mapOf("a" to "z"))

@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.Result
+
 /**
  * Persists a cloud provider's credentials ([CloudCredentials] — OAuth tokens or an app password)
  * in the OS secure store (Keychain / Credential Manager / Secret Service). One instance is created
@@ -19,18 +21,27 @@ interface TokenStorage {
      */
     fun save(credentials: CloudCredentials): TokenSaveOutcome
 
-    /** The stored credentials, or null when nothing (decodable) is stored. Never throws. */
-    fun load(): CloudCredentials?
+    /**
+     * The stored credentials. Never throws.
+     *
+     * `Result.Ok(null)` is the permanent "not connected" state: nothing is stored, or what is stored
+     * can never be used (it no longer decodes, its Keystore key was invalidated), which only the user
+     * fixing it by connecting again can change. `Result.Err` means the store could not be read *right
+     * now* (a locked Keychain, an I/O failure, the Keystore being unavailable): the credentials may
+     * still be there, and the next read may succeed. A caller must not treat an `Err` as "not
+     * connected" — that would ask the user to reconnect for a transient failure.
+     */
+    fun load(): Result<CloudCredentials?>
 
     /**
      * Removes the credentials from every store this instance manages — its own, plus the plaintext
      * fallback it wraps, if any. Implementations never throw.
      *
      * @return whether anything readable may still be left behind. A caller cannot infer this from
-     * [load] returning null afterwards: the plaintext fallback reports a file whose JSON no longer
-     * decodes as "nothing stored", yet the credential text inside it stays perfectly readable on disk.
-     * Only the store that attempted the removal can tell those two apart, which is why the answer
-     * is reported from here rather than re-derived by the caller.
+     * [load] reporting `Ok(null)` afterwards: the plaintext fallback reports a file whose JSON no
+     * longer decodes as "nothing stored", yet the credential text inside it stays perfectly readable
+     * on disk. Only the store that attempted the removal can tell those two apart, which is why the
+     * answer is reported from here rather than re-derived by the caller.
      *
      * [works.merc.keryx.app.domain.CloudSession.disconnect] deliberately ignores it: a disconnect
      * that could not remove the file has no recovery path to offer the user yet (raising a warning

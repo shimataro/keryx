@@ -361,6 +361,14 @@ const val SYNC_STATE_KS_ATTEMPT = "ks_attempt"
 /** The pointer revision whose generation equals [SYNC_STATE_KS_GENERATION]. */
 const val SYNC_STATE_KS_POINTER_REV = "ks_pointer_rev"
 
+/**
+ * The reservation (`CloudStorage.reserveCreate`) a create-only pointer write is made under, recorded before the write
+ * and kept until its outcome is known: so a write that reached the cloud with its response lost is still found by it
+ * when a name lookup misses the pointer. Unlike [SYNC_STATE_KS_POINTER_REV], it says nothing about the pointer having
+ * named this device's generation.
+ */
+const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
+
 /** When this device last completed a receive (Unix millis, its own clock). */
 const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 
@@ -403,6 +411,32 @@ const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
  * orders the rest. Its `ks_` prefix clears it on a disconnect, which only restarts the order — never deletes anything.
  */
 const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
+
+/**
+ * The generations this device left after receiving from them ("Never pointed at again"), each with the names of its
+ * transport files this device has already seen (JSON, `domain/TrailingReceiveRecord`). Every later sync goes on
+ * receiving what is listed there and not yet seen (the trailing receive, `domain/DeltaSync`), so a delta that reached
+ * the generation after this device left it — or that the listing it left by did not show — still reaches the new
+ * generation, and keeps that generation's files from its own deletion. Started by the join that leaves the generation,
+ * ended once the generation's files may be deleted and nothing listed is left to receive, or when the device joins
+ * that generation. Its `ks_` prefix clears it on a disconnect.
+ */
+const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
+
+/**
+ * The copies of this device's own generation's files that the receive before leaving it learned of (JSON,
+ * `domain/TrailingReceiveRecord`: the generation and, per file name, the copies' revisions, with the transport schema
+ * version of each file awaiting an update): every listing entry of each listed file it had not merged, before any
+ * download, and every copy a download's fallback by name reached — before its contents are requested — or a failed
+ * download's lookup by name found, so an attempt that fails or stops keeps them: the next attempt asks after them before
+ * taking a file as gone, and the join that leaves the generation moves those of every file not settled into
+ * [SYNC_STATE_KS_TRAILING_RECEIVE]. A join of a generation [SYNC_STATE_KS_TRAILING_RECEIVE] records fills it with what
+ * that record held for the generation's unseen files, and while this device is back in that generation its ordinary
+ * receive, and compaction's downloads, add the copies of every file named here the same way. Cleared by a join of another
+ * generation (a rejoin of the same generation after a clone was detected keeps it); one naming another generation than
+ * the own is ignored. Its `ks_` prefix clears it on a disconnect.
+ */
+const val SYNC_STATE_KS_DEPARTURE_COPIES = "ks_departure_copies"
 
 /**
  * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
@@ -457,8 +491,8 @@ const val PANE_DIVIDER_WIDTH = 8
  * KDoc), so the default widths *are* the widths the panes get, with no way to widen them.
  *
  * [WINDOW_MIN_WIDTH] is deliberately `>=` this value: the article reader's WebView must stay
- * composed for the pane's whole lifetime (see `ArticleDetailPane`'s KDoc and `known-issues.md`),
- * so the desktop window — which can never narrow below [WINDOW_MIN_WIDTH] — must never resolve to
+ * composed for the pane's whole lifetime (see `ArticleDetailPane`'s KDoc and "Article Reader
+ * (native WebView)" in `docs/app-architecture.md`), so the desktop window — which can never narrow below [WINDOW_MIN_WIDTH] — must never resolve to
  * anything but [works.merc.keryx.app.ui.home.PaneLayout.Triple]. `HomePaneLayoutTest`
  * pins this at [WINDOW_MIN_WIDTH].
  */

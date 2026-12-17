@@ -63,13 +63,10 @@ private const val RSS = """<?xml version="1.0"?><rss version="2.0"><channel>
 <item><title>Post</title><link>https://ex.com/1</link><guid>g1</guid></item>
 </channel></rss>"""
 
-/**
- * A feed with no items, so a subscribe performs no article or FTS writes after releasing
- * feedPlacementMutex. Used by the concurrent-subscribe test — see its own comment.
- */
 /** How long the race test's move waits for its concurrent subscribe — see its own comment. */
 private const val MOVE_WAIT_FOR_SUBSCRIBE_MS = 500L
 
+/** A feed with no items. */
 private const val RSS_NO_ITEMS = """<?xml version="1.0"?><rss version="2.0"><channel>
 <title>Feed</title><link>https://ex.com</link>
 </channel></rss>"""
@@ -511,19 +508,11 @@ class FeedRepositoryTest {
         // production, so genuinely overlapping transactions are resolved by SQLite's own locking
         // instead of colliding on one Connection object.
         //
-        // RSS_NO_ITEMS (not RSS) matters too: subscribeFeedWrite's db.transaction {} does a read
-        // (getByUrl / nextSortOrderInGroup) before its write (upsert), so SQLite's deferred BEGIN
-        // means that transaction only takes a SHARED lock up front and has to upgrade to RESERVED at
-        // the write. If a write of the first call is still holding RESERVED when the second call
-        // tries to upgrade, SQLite treats the upgrade as a potential deadlock and fails it with
-        // SQLITE_BUSY *without* invoking the busy handler at all — busy_timeout does not apply to a
-        // failed lock upgrade, only to acquiring a lock that has no other waiter ahead of it. (The
-        // articles are now written inside the feed's own transaction, under the mutex, rather than
-        // in a separate one after it — the overlap first observed — but the search index's catch-up
-        // still writes after it.) A feed with no items means no articles are written and
-        // indexMissing() is skipped (hadArticles == false), so nothing outside the mutex writes to
-        // the DB — the only thing left to overlap the second call's read is the first call's own
-        // read-only feeds.getById, which cannot block a SHARED-lock acquisition.
+        // The feeds carry an item, so each subscribe also writes an article and catches the search
+        // index up after releasing the placement lock — writes that overlap the other call's
+        // transaction, which reads before it writes. That transaction holds the write lock from its
+        // start (ImmediateTransactionSqliteDriver), so the overlap waits on busy_timeout rather than
+        // failing a lock upgrade with SQLITE_BUSY.
         val (_, rawDriver, _) = fileDb()
         val driver = GatedSortOrderDriver(rawDriver)
         val db = works.merc.keryx.app.data.local.db.KeryxDatabase(driver)
@@ -532,7 +521,7 @@ class FeedRepositoryTest {
             val secondFetchStarted = CountDownLatch(1)
             val fetcher = fetcherWith { request ->
                 if (request.url.toString().endsWith("/second")) secondFetchStarted.countDown()
-                respond(RSS_NO_ITEMS, HttpStatusCode.OK)
+                respond(RSS, HttpStatusCode.OK)
             }
             val placementMutex = CountingMutex()
             val repo = newRepo(db, driver, fetcher, feedPlacementMutex = placementMutex)
@@ -571,6 +560,8 @@ class FeedRepositoryTest {
                 firstFeed.sort_order != secondFeed.sort_order,
                 "both feeds got the same sort_order: ${firstFeed.sort_order}",
             )
+            assertEquals(1, db.articlesQueries.watchByFeed(firstFeed.id).executeAsList().size)
+            assertEquals(1, db.articlesQueries.watchByFeed(secondFeed.id).executeAsList().size)
         } finally {
             driver.close()
         }
@@ -1903,6 +1894,56 @@ class FeedRepositoryTest {
         }
     }
 
+    /**
+     * A refresh whose feed a merge moved onto another id after the refresh's snapshot (a sync merge
+     * committing during the fetch) counts its articles against the feed it became: an article that feed
+     * already holds is not new, though no row is left under the snapshot's id.
+     */
+    @Test
+    fun aRefreshOfAFeedAMergeMovedCountsNoStoredArticleAsNew(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("fa", url = "https://ex.com/a")
+            db.insertFeed("fb", url = "https://ex.com/b")
+            db.articlesQueries.insertIfAbsent(
+                IdGenerator.articleId("fb", "g1"), "fb", "g1", "https://ex.com/1", "Post", null, null,
+                null, null, null, 0L, null, 0L, null, 0L, "", 0L, 0L,
+            )
+            val snapshot = db.feedsQueries.getById("fb").executeAsOne()
+            db.transaction { FeedIdentitySql.mergeLocally(driver, "fb", "fa") }
+            assertNull(db.feedsQueries.getById("fb").executeAsOneOrNull(), "precondition: fb was merged into fa")
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) })
+
+            val result = repo.refreshFeed(snapshot)
+
+            assertEquals(0, assertIs<Result.Ok<Int>>(result).value)
+            assertEquals(listOf("g1"), db.articlesQueries.getGuidsByFeed("fa").executeAsList())
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A refresh whose feed was unsubscribed after the refresh's snapshot (during the fetch) announces no
+     * new articles: the feed is no longer one the user follows.
+     */
+    @Test
+    fun aRefreshOfAFeedUnsubscribedDuringItsFetchCountsNoArticleAsNew(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1", url = "https://ex.com/feed")
+            val snapshot = db.feedsQueries.getById("f1").executeAsOne()
+            db.feedsQueries.softDelete(500L, 500L, 500L, "f1")
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) })
+
+            val result = repo.refreshFeed(snapshot)
+
+            assertEquals(0, assertIs<Result.Ok<Int>>(result).value)
+        } finally {
+            driver.close()
+        }
+    }
+
     /** The guard `refreshFeed(feedId)` relies on: no fetch for a feed that is gone or was never there. */
     @Test
     fun refreshFeedByIdOfAnUnsubscribedOrUnknownFeedReturnsNullWithoutFetching(): Unit = runBlocking {
@@ -2721,9 +2762,9 @@ class FeedRepositoryTest {
      * move writes. With the lock the subscribe cannot get in, so the two take different sort_orders;
      * without it, both would read the same next order and collide.
      *
-     * The move's clock read (taken after its group read, before its write) starts the subscribe on
-     * another thread and waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it to finish. A file-backed DB
-     * and a feed with no items, as in [subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls].
+     * The move's clock read (taken under the lock, before its transaction) starts the subscribe on
+     * another thread and waits up to [MOVE_WAIT_FOR_SUBSCRIBE_MS] for it to finish. A file-backed DB,
+     * as in [subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls].
      */
     @Test
     fun aSubscribeCannotTakeTheSortOrderAConcurrentMoveIntoTheSameGroupIsAboutToWrite(): Unit = runBlocking {
@@ -2761,6 +2802,97 @@ class FeedRepositoryTest {
             assertEquals(4, orders.size)
             assertEquals(orders.size, orders.toSet().size, "duplicate sort_orders in the group: $orders")
         } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * A refresh counts as new only the articles it stores itself: it reads the stored guids in the same
+     * write transaction that inserts the articles, so a sync merge storing the same article (same
+     * deterministic id) commits wholly before the count or wholly after the insert — never between
+     * them, where the article would be announced as new though the merge had already stored it.
+     *
+     * Right after the refresh's guid read, another connection that never waits for a lock (`busy_timeout=0`)
+     * tries once to store the article: with the read inside the write transaction it finds the database
+     * busy, and with the read outside it stores the article before the refresh's insert. The article's
+     * `created_at` (which the refresh's upsert never rewrites) tells which side stored it, and the count
+     * must agree.
+     */
+    @Test
+    fun aRefreshCountsAsNewOnlyTheArticlesItStores(): Unit = runBlocking {
+        val (file, rawDriver, _) = fileDb()
+        val driver = StatementHookDriver(rawDriver)
+        val otherDriver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver(
+            "jdbc:sqlite:${file.absolutePath}",
+            works.merc.keryx.app.data.local.sqliteConnectionProperties().apply { setProperty("busy_timeout", "0") },
+        )
+        try {
+            val db = works.merc.keryx.app.data.local.db.KeryxDatabase(driver)
+            val other = works.merc.keryx.app.data.local.db.KeryxDatabase(otherDriver)
+            db.insertFeed("f1", url = "https://ex.com/feed")
+            var storeTried = false
+            driver.after = { sql ->
+                if (!storeTried && sql.contains("SELECT guid FROM articles WHERE feed_id")) {
+                    storeTried = true
+                    try {
+                        other.articlesQueries.insertIfAbsent(
+                            IdGenerator.articleId("f1", "g1"), "f1", "g1", "https://ex.com/1", "Post", null, null,
+                            null, null, null, 0L, null, 0L, null, 1L, "", 1L, 1L,
+                        )
+                    } catch (e: java.sql.SQLException) {
+                        // Only a busy database means the refresh holds the lock; anything else fails the probe.
+                        if ((e.errorCode and 0xFF) != SQLITE_BUSY_CODE) throw e
+                    }
+                }
+            }
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) }, clock = Clock { 1000L })
+
+            val result = repo.refreshFeed(db.feedsQueries.getById("f1").executeAsOne())
+
+            assertTrue(storeTried, "the refresh never read the stored guids")
+            val newCount = assertIs<Result.Ok<Int>>(result).value
+            val storedByRefresh = db.articlesQueries.getGuidsByFeed("f1").executeAsList().size
+                .takeIf { db.articlesQueries.getById(IdGenerator.articleId("f1", "g1")).executeAsOne().created_at == 1000L } ?: 0
+            assertEquals(storedByRefresh, newCount, "the count disagrees with the articles the refresh stored itself")
+        } finally {
+            otherDriver.close()
+            driver.close()
+        }
+    }
+
+    /**
+     * A write another connection commits while a move is under way — a sync merge, which does not take
+     * the feed placement lock — is ordered against, not over: the move reads its group in the same
+     * write transaction it writes in, so a feed the merge added to the group keeps its own place
+     * instead of sharing a sort_order with a feed the move renumbered.
+     *
+     * The move's clock read, taken before its transaction, commits the other connection's write.
+     */
+    @Test
+    fun moveFeedOrdersAgainstAFeedAddedBeforeItsWrite(): Unit = runBlocking {
+        val (file, driver, db) = fileDb()
+        val otherDriver = works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver("jdbc:sqlite:${file.absolutePath}")
+        try {
+            db.insertFolder("d1", "Kotlin")
+            db.insertFeed("a", folderId = "d1", sortOrder = 0L)
+            db.insertFeed("t", folderId = "d1", sortOrder = 1L)
+            db.insertFeed("m", sortOrder = 0L)
+            val other = works.merc.keryx.app.data.local.db.KeryxDatabase(otherDriver)
+            val armed = AtomicBoolean(true)
+            val clock = Clock {
+                if (armed.compareAndSet(true, false)) other.insertFeed("b", folderId = "d1", sortOrder = 2L)
+                1000L
+            }
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS_NO_ITEMS, HttpStatusCode.OK) }, clock = clock)
+
+            repo.moveFeed("m", folderId = "d1", targetFeedId = "t")
+
+            assertFalse(armed.get(), "the move never read the clock")
+            val group = db.feedsQueries.getByFolder("d1").executeAsList()
+            assertEquals(listOf("a", "m", "t", "b"), group.map { it.id })
+            assertEquals(listOf(0L, 1L, 2L, 3L), group.map { it.sort_order })
+        } finally {
+            otherDriver.close()
             driver.close()
         }
     }
@@ -3656,10 +3788,9 @@ class FeedRepositoryTest {
     /**
      * A redirected refresh's transaction opens with a write, so it holds the write lock before it reads
      * anything. Forced interleaving: right after the transaction's first statement, another connection
-     * tries to start a write. Had that first statement been a read (a 301 answered by a 304, with no error
-     * to clear: every other write of the apply phase is skipped), the other connection would get the
-     * write lock, and the refresh's own first write would then fail with SQLITE_BUSY — which
-     * `busy_timeout` does not cover, since the reader holding its snapshot cannot wait for that writer.
+     * tries to start a write, and that first statement is checked to be the write (`recordRedirectEdge`)
+     * even for a 301 answered by a 304 with no error to clear, where every other write of the apply
+     * phase is skipped.
      */
     @Test
     fun aRedirectedRefreshAnsweredNotModifiedTakesTheWriteLockWithItsFirstStatement(): Unit = runBlocking {

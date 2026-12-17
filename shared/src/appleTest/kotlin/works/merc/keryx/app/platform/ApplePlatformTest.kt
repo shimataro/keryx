@@ -38,7 +38,7 @@ class ApplePlatformTest {
         val gz = tempFilePath("keryx-gz-", ".gz")
         Gzip.compressFile(source, gz)
 
-        assertFailsWith<IOException> { Gzip.decompressFile(gz, tempFilePath("keryx-gz-out-"), maxBytes = 1024) }
+        assertFailsWith<GzipFormatException> { Gzip.decompressFile(gz, tempFilePath("keryx-gz-out-"), maxBytes = 1024) }
     }
 
     @Test
@@ -48,7 +48,30 @@ class ApplePlatformTest {
         Gzip.compressFile(source, gz)
         val truncated = tempFileWith(FileIO.readBytes(gz)!!.copyOf(100), "keryx-gz-trunc-", ".gz")
 
-        assertFailsWith<IOException> { Gzip.decompressFile(truncated, tempFilePath("keryx-gz-out-"), maxBytes = Long.MAX_VALUE) }
+        assertFailsWith<GzipFormatException> { Gzip.decompressFile(truncated, tempFilePath("keryx-gz-out-"), maxBytes = Long.MAX_VALUE) }
+    }
+
+    @Test
+    fun gzipRejectsAFileThatIsNotGzip() {
+        val notGzip = tempFileWith(Random(5).nextBytes(4 * 1024), "keryx-gz-not-", ".gz")
+
+        assertFailsWith<GzipFormatException> { Gzip.decompressFile(notGzip, tempFilePath("keryx-gz-out-"), maxBytes = Long.MAX_VALUE) }
+    }
+
+    @Test
+    fun gzipReportsAnUnwritableDestinationAsALocalFailure() {
+        val gz = tempFilePath("keryx-gz-", ".gz")
+        Gzip.compressFile(tempFileWith(ByteArray(1024), "keryx-gz-src-"), gz)
+        // A directory where the output should go: the output cannot be written, which is not the input's fault.
+        val dest = tempFilePath("keryx-gz-dir-", "")
+        FileIO.writeText(FileIO.join(dest, "occupant.txt"), "x")
+
+        try {
+            val thrown = assertFailsWith<IOException> { Gzip.decompressFile(gz, dest, maxBytes = Long.MAX_VALUE) }
+            assertFalse(thrown is GzipFormatException, "A local write failure is not a format error: $thrown")
+        } finally {
+            FileSystemExtras.deleteRecursively(dest)
+        }
     }
 
     @Test

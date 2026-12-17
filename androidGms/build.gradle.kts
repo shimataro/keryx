@@ -24,6 +24,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        // Building a Play services request calls into android.text.TextUtils, and a logged failure into
+        // android.util.Log; the host tests need neither to do anything.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

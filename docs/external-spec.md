@@ -42,7 +42,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   password. That app password can reach the **whole Nextcloud account**, unlike the other providers'
   app-only folders — the connect dialog says so and how to revoke or limit it — though Keryx only reads
   and writes the `Keryx` folder. Disconnecting asks the server to revoke the app password, best-effort:
-  if the server cannot be reached, the user revokes it on the server. Nextcloud is offered on every
+  if the server cannot be reached, or the stored app password cannot be read, the user revokes it on the server. Nextcloud is offered on every
   platform and in every build, F-Droid included. See "Nextcloud (Login Flow v2)" in
   [sync-architecture.md](sync-architecture.md).
 - Each device uploads only the changes it made, as small delta files that the other devices merge; the
@@ -103,7 +103,14 @@ precedence over its `summary`, and internal bookkeeping values (for example, a r
 its latest fetch and update times), nothing is dropped. Once every device has synced the same changes and none holds a
 change it has not yet sent, every device holds and shows the same subscriptions, folders, tags, read/star state and
 settings (device-local settings, fetch errors and the search index excepted); a device that has not synced yet, an
-offline one say, catches up when it does.
+offline one say, catches up when it does. Where keeping data and saving cloud storage, transfers or time cannot all
+be had, sync keeps the data: old sync data can stay in the cloud storage longer, and devices can take longer to match,
+but they always match in the end. Two known exceptions, in which a change sent into sync data the other devices have
+already moved on from is not carried over: when it reaches that old data, or the cloud storage first shows it there,
+only once that data may be deleted, and the device that sent it never syncs again; and when a newer version of the
+app sent it there in time, but every device still receiving from that old data is an older version that cannot take
+it in, and another device deletes the data before they are updated — see
+[known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over).
 
 Details are in [sync-architecture.md](sync-architecture.md).
 
@@ -112,7 +119,8 @@ Details are in [sync-architecture.md](sync-architecture.md).
 On first launch, choose local-only / cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud — on
 Android, Google Drive only under §4's condition). Choosing Nextcloud first asks for the server address
 (§4). When cloud is selected, after authentication, if existing data exists in the cloud it is
-automatically merged (imported) during the initial sync.
+automatically merged (imported) during the initial sync. Until Setup is done it is the only place to
+connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
 
 ## 7. Basic Features
 
@@ -366,8 +374,7 @@ the row moves, and screen readers hear the row's state as "Refreshing".
 
 **Native menus, tray, file dialogs, and font.** The desktop app (Windows, Linux) uses Swing/AWT
 widgets for the menu bar, context menus, tray menu, and file dialogs — context menus and the Windows tray menu are
-Swing's `JPopupMenu`, not the OS's own; see [app-architecture.md](app-architecture.md) and
-[known-issues.md](known-issues.md).
+Swing's `JPopupMenu`, not the OS's own; see [app-architecture.md](app-architecture.md).
 
 ## 10. Privacy & Security
 

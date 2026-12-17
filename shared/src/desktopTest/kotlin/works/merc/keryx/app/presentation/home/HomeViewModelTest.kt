@@ -10,6 +10,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpStatusCode
 import java.io.IOException
+import works.merc.keryx.app.core.Result
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -115,7 +116,7 @@ private class HomeViewModelTestTokenStorage : TokenStorage {
         return TokenSaveOutcome.SECURE
     }
 
-    override fun load(): CloudCredentials? = stored
+    override fun load(): Result<CloudCredentials?> = Result.Ok(stored)
 
     override fun clear(): TokenClearOutcome {
         stored = null

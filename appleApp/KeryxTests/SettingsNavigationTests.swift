@@ -45,6 +45,14 @@ struct SettingsNavigationTests {
         )
     }
 
+    /// macOS can open Settings beside the Setup screen, which makes the same choice of provider.
+    @Test
+    func cloudSyncIsOfferedOnlyOnceSetupIsDone() {
+        #expect(!SettingsNavigation.offersCloudSync(providerConfigured: true, needsSetup: true))
+        #expect(SettingsNavigation.offersCloudSync(providerConfigured: true, needsSetup: false))
+        #expect(!SettingsNavigation.offersCloudSync(providerConfigured: false, needsSetup: false))
+    }
+
     @Test
     func visibleTabFallsBackToGeneralForAnUnknownId() {
         #expect(SettingsNavigation.visibleTab("nope", cloudSyncAvailable: true) == SettingsNavigation.Tab.general)

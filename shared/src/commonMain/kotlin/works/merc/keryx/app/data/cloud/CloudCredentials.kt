@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonContentPolymorphicSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.map
 
 /**
  * The credentials a [TokenStorage] persists for one cloud provider. Either OAuth 2.0 tokens
@@ -58,7 +60,8 @@ object CloudCredentialsSerializer : JsonContentPolymorphicSerializer<CloudCreden
 /**
  * Adapts a credentials supplier to the access-token supplier the OAuth storages
  * ([DropboxStorage], [GoogleDriveStorage], [OneDriveStorage]) take: the supplied [OAuthTokens]'
- * access token, or null when there are none (or they are not OAuth tokens).
+ * access token, `Ok(null)` when there are none (or they are not OAuth tokens), or the supplier's
+ * [Result.Err] unchanged when the credentials could not be obtained.
  */
-fun oauthAccessToken(credentialsProvider: suspend () -> CloudCredentials?): suspend () -> String? =
-    { (credentialsProvider() as? OAuthTokens)?.accessToken }
+fun oauthAccessToken(credentialsProvider: suspend () -> Result<CloudCredentials?>): suspend () -> Result<String?> =
+    { credentialsProvider().map { (it as? OAuthTokens)?.accessToken } }

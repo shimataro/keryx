@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  * The search index after a merge brings in an article without its body — a light row (a read or star
  * change) that arrives before the file carrying the body, as an eventually consistent listing allows.
  * Such an article must not be indexed with `''`: `indexMissing()` never revisits an indexed row, so
- * its body would stay unsearchable once it arrived (the cause of `SyncSimulationTest`'s seed 37).
+ * its body would stay unsearchable once it arrived.
  */
 class SearchIndexAfterMergeTest {
 

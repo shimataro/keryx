@@ -31,7 +31,7 @@ Status says what it can lose instead.
 | `Not fixable (external)` | Caused by an OS, framework or external API: the real fix is upstream, and nothing on this side is planned to close it — a way around the component, where one exists, has been judged not worth its cost |
 | `Re-check on each update` | Its workaround or mitigation is still needed only as long as the OS or library defect is there; re-check on each update |
 | `Expires over time` | Goes away by itself — once older builds stop syncing, or when a planned release removes the mechanism |
-| `Accepted as spec` | Can be treated as specified behavior |
+| `Accepted as spec` | Can be treated as specified behavior. Never on an entry that can lose data: where keeping data costs something else, keeping it wins ("When guarantees and costs pull apart, no data lost comes first" in [sync-architecture.md](sync-architecture.md)) |
 | `Non-shipping build only` | Affects only a build that is not released, or CI; no user sees it |
 
 ## macOS: clicking a notification banner does not restore a tray-hidden window
@@ -248,6 +248,13 @@ The only thing that prevents it is removing the scroll-into-view behaviour entir
 mean the selected article can sit off-screen during keyboard navigation. That is a worse trade than
 the crash's low frequency, so it was not taken.
 
+### What a real fix would need
+
+A fix upstream in Compose's lazy-list item reuse, so that a `LayoutNode` taken from the reuse pool is never
+already detached (the reports linked under "Cause"). "Re-checking after a library update" below shows when it
+has landed; the node-count mitigation, the harness's `@Ignore` and the "Gaps and node count" section of the
+`ui-guidelines` skill can then go, and the Android row swipe moves to `SwipeToDismissBox` (see "Mitigation: fewer nodes per row" above).
+
 ### Re-checking after a library update
 
 A disabled regression harness is kept at
@@ -288,8 +295,8 @@ and the node-count mitigation (revert the temporary change).
 **Triage**: `Accepted as spec`, `Non-shipping build only`
 
 **Status**: not fixed — it is macOS's own behaviour, reproduced with the same aim in Apple's Notes
-app. The app-side geometry it was first blamed on was measured and found exact. The genuine
-hit-area defects the investigation *did* uncover are fixed — see "What was actually fixed" below.
+app. The app-side geometry it was first blamed on was measured and found exact (`ListRowHitAreaTest`,
+in `composeApp/src/desktopTest/.../ui/home/`, pins it).
 This entry concerns the **Compose desktop build on macOS** (kept for internal verification; the
 shipped macOS app is the native SwiftUI app, `external-spec.md` §2) — the list rows, test and
 measurements below are all the Compose ones.
@@ -301,11 +308,6 @@ cursor visibly overlaps the selection highlight — and click: the row *below* i
 Since rows are separated by a 4dp gap, the newly selected row's highlight then begins a visible
 distance below where the click appeared to land, which reads as the selection jumping past the
 click. Reported repeatedly as "clicking inside the highlight selects the item underneath".
-
-That distance grew when the gap went from 2dp to 4dp (a drag insertion marker no longer fills the
-gap, so `LIST_ROW_GUIDE_CLEARANCE` now holds it clear of both highlights — see the `ui-guidelines`
-skill). The cause below is unchanged and lives in the OS, so this is a slightly more visible
-symptom of the same thing, not a new defect.
 
 ### Diagnosis
 
@@ -330,22 +332,6 @@ it is independent of scroll position, and the size of the effect does not change
 
 **It reproduces in a native app.** The same aim in Apple's Notes app selects the neighbouring note
 the same way. Whatever the exact per-pixel cause, matching it is not a defect in this app.
-
-### What was actually fixed
-
-The hit-area defects found while investigating this are fixed, and `ListRowHitAreaTest`
-(`composeApp/src/desktopTest/.../ui/home/`) pins the current geometry:
-
-- **A row's hit area is its whole band**, margin and rounded corners included, while the painted
-  highlight is inset and clipped — `listRowClickable` / `listRowSurface`
-  (`ui/home/ListRowChrome.kt`) keep the two apart, so no point inside a row selects nothing.
-- **The hit boundary between two rows is the gap's midpoint.** The drag insertion marker is painted
-  into the rows' own margins (`insertionMarkers`) rather than laid out, so it takes no space from
-  either row.
-- **A row's band height does not depend on its state** (a folder header collapsed or last, a feed
-  row last in its group).
-
-What remains is only the edge case above.
 
 ### Ruled out
 
@@ -372,105 +358,10 @@ Compensating would mean biasing each row's hit area upwards relative to its high
 one edge for the other: clicking near the *top* of a highlight would then select the row above.
 There is no bias that fixes both edges, and the platform's own apps do not apply one.
 
-## A concurrent write can fail a read-then-write transaction with a non-retryable SQLITE_BUSY
-
-**Triage**: `Should fix before release`, `Fixable with a redesign`
-
-**Status**: not fixed — a real fix needs a purpose-built JDBC driver that issues `BEGIN IMMEDIATE`
-(see "What a real fix would need" below), a change to the core data-access layer outside the scope of
-the change that found it. Worked around in the one test it made flaky.
-
-### Symptom
-
-Under concurrent writers, a subscribe's `feeds.upsert` (`FeedRepository.doSubscribeFeedWrite`, the
-write phase of `subscribeFeedWrite`) can throw
-`org.sqlite.SQLiteException: [SQLITE_BUSY] The database file is locked`. This is an *uncaught*
-exception on the calling thread, not a `Result.Err` — there is no `try`/`catch` around that
-`db.transactionWithResult {}` block, so the exception propagates past `FeedRepository` entirely.
-
-First observed via a CI-only flake in
-`FeedRepositoryTest.subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls` (two real
-`Thread`s calling `subscribeFeed` concurrently against a file-backed DB), then reproduced locally
-(1 failure in 30 runs) with the same stack trace.
-
-### Diagnosis
-
-A subscribe's write transaction (`doSubscribeFeedWrite`'s `db.transactionWithResult {}`) reads before
-it writes (`feeds.getByUrl`, and for a new or resubscribed row `insertionSortOrderForNewFeed` /
-`feeds.nextSortOrderInGroup`, then `feeds.upsert`). SQLDelight's `JdbcSqliteDriver` always issues a
-plain `BEGIN TRANSACTION` (SQLite's default *deferred* mode), so the transaction starts by taking
-only a SHARED lock at the read and has to **upgrade** to RESERVED at the write.
-
-SQLite's own lock-upgrade rule (documented behavior of `sqlite3_busy_handler`) is: if granting the
-upgrade could deadlock against another connection that is itself waiting to upgrade, SQLite returns
-`SQLITE_BUSY` **immediately, without invoking the busy handler**. `busy_timeout` (this app's
-`SQLITE_BUSY_TIMEOUT_MS`, applied via `sqliteConnectionProperties()`) only governs waiting to
-*acquire* a lock that has no conflicting upgrade in progress — it does not apply here.
-
-The two overlapping writers in the failing test, as the code stood when it was observed: the first
-`subscribeFeedWrite` call held RESERVED inside `feedPlacementMutex.withLock { db.transaction { ... } }`,
-but the *next* thing that call did after releasing the mutex — `articleRepository.upsertParsed(feedId, fetched.articles)`, a
-separate per-feed `db.transaction {}` — could still be mid-flight, still holding a lock, when the
-second call's own transaction tried to upgrade its SHARED read lock to RESERVED for its write.
-
-That particular overlap is gone: a subscribe now writes its articles inside the same transaction as its
-feed row, under the mutex (`writePrefetchedSubscription` → `doSubscribeFeedWrite`). The search index's
-catch-up (`indexMissing()`) still writes after the mutex is released. The transaction still reads before
-it writes, so another writer — a refresh, or an earlier subscribe's catch-up — can still make its upgrade
-fail the same way, and the conclusion below stands: the real fix is `BEGIN IMMEDIATE`.
-
-### Ruled out
-
-- **`busy_timeout` does not help.** It is set (`SQLITE_BUSY_TIMEOUT_MS = 5_000`), yet the failing
-  test run completed in well under a second — no waiting occurred, consistent with a failed lock
-  *upgrade* bypassing the busy handler rather than a slow acquisition timing out.
-- **Switching to WAL mode would not remove this**, only narrow the window: WAL still serializes
-  writers, and a writer that needs to upgrade past another writer's held lock fails with
-  `SQLITE_BUSY_SNAPSHOT` for the same underlying reason.
-
 ### What a real fix would need
 
-A `ConnectionManager`/`JdbcDriver` that issues `BEGIN IMMEDIATE TRANSACTION` instead of a plain
-`BEGIN`, so a transaction that is going to write takes its write lock up front instead of upgrading
-into it later — turning the failure mode into an ordinary, retryable "wait for the lock" case that
-`busy_timeout` already covers. `app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver` is a
-`class` (not `open`), and its transaction begin/end/rollback come from a private
-`connectionManager(url, properties)` factory, so this cannot be done by subclassing — it needs a
-purpose-built `JdbcDriver` implementation in `desktopMain`, reimplementing
-`ThreadedConnectionManager`'s per-thread connection handling and the listener bookkeeping
-`JdbcSqliteDriver` itself does. Because every transaction would become a writer up front, this needs
-separate evaluation of its interaction with FTS incremental indexing and the sync merge before it
-could be applied — out of scope for a CI-flake fix.
-
-### Where this can happen
-
-Confirmed by inspection (not by triggering each one) — a transaction reads before it writes:
-
-- `FeedRepository.doSubscribeFeedWrite` (`FeedRepository.kt`, the `db.transactionWithResult {}`
-  covering `getByUrl` and `insertionSortOrderForNewFeed`/`nextSortOrderInGroup`, then `upsert` and the
-  articles' insert) — the one this was observed against, back when it was `subscribeFeedWrite`'s own
-  `db.transaction {}`.
-- `FolderRepository.deleteFolder`'s transaction. `FeedRepository.moveFeedsOutOfFolderLocked` reads
-  `getByFolder`/`nextSortOrderInGroup` before opening its own `db.transaction {}`, but `deleteFolder`
-  calls it inside its transaction, so those reads still come first in that outer transaction, ahead of
-  the per-feed writes and the folder's soft delete.
-
-`FeedRepository.moveFeed` and `FolderRepository.reorderFolders` read their ordering *before*
-opening `db.transaction {}`, so they don't have this shape. (`moveFeed` holds `feedPlacementMutex`
-across that read and its transaction, so it cannot interleave with a subscribe placing a feed in the
-same group, while keeping the read outside the transaction.) Neither does the feed-refresh apply
-transaction (`FeedRepository.kt`, around `applyFetch`), which only writes — its first statement is
-a write even for a redirect (the redirect's own reads come after it).
-`TagRepository.createTagAndAttach` and `FolderRepository.createFolderAndMoveFeed` write first (`reactivateByName`,
-then `insertIfNameAbsent`) and read only after it, so their transactions hold the write lock from their
-first statement.
-
-### How the test was worked around
-
-`FeedRepositoryTest.subscribeFeedSerializesSortOrderAllocationAcrossConcurrentCalls` now subscribes
-a feed with no `<item>`s. With no articles to write and no search-index catch-up, the first
-call's post-mutex work is read-only, so there is no longer a second writer left to race the upgrade.
-See `testing.md`'s note on concurrent-write tests for the general pattern.
+Nothing on this side: the rows' geometry is exact, and the click lands where macOS puts the cursor's
+hotspot. Only macOS drawing the cursor so that its visible tip is the hotspot would remove it.
 
 ## A sync merge holds the database's write lock for its whole length
 
@@ -595,7 +486,10 @@ and are numbered by the UI — one logical tag or folder split in two.
   verify; a version that drops the column should, for example, first ship a release that keeps the edges for a long
   enough period, or reset the cloud data once (a new generation, which every device rejoins with a full send from its
   converged state).
-- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml` (desktop sqlite-jdbc) and `.claude/rules/android-sqlite-bundling.md` (Android) rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device of the oldest supported OS before relying on it.
+- **SQLite `DROP COLUMN` is supported on every targeted platform.** `ALTER TABLE … DROP COLUMN` needs SQLite ≥ 3.35. Check the bundled versions in `gradle/libs.versions.toml`
+  (`sqlite-jdbc` on desktop, `requery-sqlite-android` on Android — see `.claude/rules/android-sqlite-bundling.md`)
+  rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device
+  of the oldest supported OS before relying on it.
 
 The removal must be performed by a schema migration after version 3 (i.e., version 4 or later) and must follow this order:
 
@@ -631,11 +525,13 @@ the later write then replaces the earlier one without either device seeing a con
 
 ### Diagnosis
 
-Every other provider makes the revision check part of the write itself (Dropbox's `rev`, the `If-Match`
-of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
+Every other provider makes the revision check part of the write itself (Dropbox's `rev`, sent with
+`strict_conflict` so that a file deleted since is not written either; the `If-Match` of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
 precondition: neither `files.update` nor its media upload documents an ETag / `If-Match` check or a
 `412` response in the Drive API v3 reference. `GoogleDriveStorage.upload` therefore reads the current
-`version` and compares it before writing, which leaves a window between the read and the write. To
+`version` and compares it before writing, which leaves a window between the read and the write. When its
+name query finds no file — `files.list` can lag behind a write — it reads the file the expected revision names
+by its id instead, and never creates one, so the lag cannot turn a revision-checked write into a second file. To
 re-check whether this still holds, look in the official `files.update` reference (and its media upload)
 for an ETag / `If-Match` precondition or a documented `412`.
 
@@ -647,22 +543,71 @@ the content, so two files with one name are the same file.
 
 - **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
   losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
-  with its full state, so nothing is lost. Two first devices creating the pointer at once resolve the same way.
+  with its full state, so nothing is lost. Another device may already have joined the losing reset's generation and
+  sent into it: the winning pointer names in `"replaced"` the generation its writer replaced, not the overwritten one,
+  so every device in the overwritten reset's generation receives from it before leaving and marks it ("Cloud File
+  Structure" in [sync-architecture.md](sync-architecture.md)), and a change sent there reaches the winning generation
+  even when the device that sent it never syncs again. Two first devices creating the pointer at once resolve the same way.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
     It keeps the lost generation recorded (`ks_retire_lost`) until it has left it and the pointer it read does not name
     it, so that pointer names a fresh generation, never the retired one, whether or not the marker is listed yet. No
-    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file, so the
-    retired generation's files stay while a listing shows both pointers; a listing that shows only one lets the usual 30-day rule apply, which is
-    harmless here, since neither pointer names the retired generation. A device reading either pointer syncs into a
+    data is lost: while the listing shows two pointers of different revisions a sync deletes no stale file and ends no
+    receiving from a left generation, so the retired generation's files stay while a listing shows both pointers; a
+    listing that shows only one lets the usual 30-day rule apply, which is harmless here, since neither pointer names the
+    retired generation. A duplicate left in place would hold those up for good, so a sync whose listing shows two
+    pointers deletes, at its end and best-effort, every pointer file but the one with the lowest id — the one every
+    device's lookup by name reads ("What" under "Stale Generations and Archives" in
+    [sync-architecture.md](sync-architecture.md)); one the name lookup does not show yet is left alone, and the next sync
+    that lists one pointer deletes as usual. Nothing rests on that deletion: it only lets the deletion of stale files and
+    the end of receiving from a left generation go on. A device reading either pointer syncs into a
     generation that is not retired. Should a pointer still name a retired generation (an earlier build), a device of
     this build that lists its marker replaces that generation ("Self-repair" under "Stale Generations and Archives").
+  - A pointer creation is made under a reserved file id (`ks_pointer_pending`, step 1 of "Sync Flow" in
+    [sync-architecture.md](sync-architecture.md)), so one that landed with its response lost is still found by that id
+    while the listing misses it. Two creations at nearly the same time defeat that: the race resolution keeps the file
+    with the lower id and deletes the other, so a device whose create's outcome it never learned (the response lost, or
+    the check after the create failing) and whose file was the one deleted finds a 404 by its id, gets "in use" when it
+    sends the creation again under that id, finds a 404 again and, while the listing still misses the winner's pointer,
+    takes the pointer as absent — as it did before the reservation, and the case above follows. The reservation does
+    not make this worse. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
+    pending: the device reads and joins that pointer, and the join drops the record without sending the creation again.
+    Should the original request still land after that, it makes a second pointer naming the generation the device left
+    — which no pointer was known to name, so it marked it when leaving (step 1 of "Sync Flow") — and this is the case
+    above: a device reading that pointer replaces the generation ("Self-repair"). A reserved creation that loses the race
+    deletes its own file only best-effort: should that delete fail too, a duplicate pointer with the larger id remains.
+    It names the generation this device goes on to leave (marking it as it leaves), so it is the same duplicate pointer
+    "Self-repair" handles.
+  - A creation whose reserved id does not find it (404) is settled by sending it again under the same id, which Drive
+    documents as safe and answers with `409 Conflict` once a create under the id has succeeded ("Use a pre-generated ID
+    to upload files" in the Drive API's upload guide). The documentation does not say what a create under the id of a
+    file that has since been deleted gets; Keryx takes it to be the same 409 (the file is then really absent, and the
+    device replaces its generation). Were Drive to create the file again instead, a pointer created by this device and
+    then removed from outside the app would be re-created for its generation rather than that generation replaced ("Never
+    pointed at again" in [sync-architecture.md](sync-architecture.md)) — the earlier builds' behavior, repaired as
+    above if that generation is retired; were it to answer another error, the device's syncs would fail until it
+    disconnects and connects again. A real fix needs Drive to document the answer.
+  - A reset looks the pointer up as a sync does — by name, then through the revision this device knows — so the
+    listing's lag alone does not make it create a second pointer. Should both lookups miss it, though (the device knows
+    no revision of the pointer in place: another device's reset replaced it, which this device has not seen yet), the
+    reset creates a second pointer next to it, and only that pointer is retired by nothing: the reset marks no
+    generation that pointer names, since it never learned it. This device's own generation is recorded to be marked
+    only once a later sync reads the pointer naming the reset's generation, so a creation that only seemed to win marks
+    nothing wrongly. The generation the hidden pointer names then stays in the cloud unmarked, and its files are never
+    deleted. Its data is not at stake: the created pointer names as replaced only the reset's own generation (or none,
+    `"replaced":null`), so a device in the hidden pointer's generation that reads it receives from its own generation
+    before leaving it, and one that reads the hidden pointer stays where it is. Storage, not data, is what this costs,
+    and only on Drive. A real fix needs the lookup by name to be
+    consistent, or a create-if-absent on Drive.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
   replacement land in the same window, that one write of the older build is lost. This lasts only as long as
   builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
+  This case is an exception to sync resting only on what every cloud storage offers ("Only what every cloud storage
+  offers" under "Design Philosophy" in [sync-architecture.md](sync-architecture.md)): keeping that write needs the
+  compare-and-set Drive lacks.
 
 ### Ruled out
 
@@ -676,6 +621,111 @@ the content, so two files with one name are the same file.
 
 A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent).
 With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
+
+## Android 11 and earlier: an unreachable Keystore can read as "not connected"
+
+**Triage**: `Not fixable (external)`
+
+**Status**: not fixed — external (Android's Keystore API before Android 12). Nothing is lost: the encrypted
+token file is kept, so the next read that reaches the Keystore finds the account connected again, and local
+changes made meanwhile stay recorded for the next sync. Android 12 (API 31) and later are not affected.
+
+### Symptom
+
+While the Keystore service cannot be reached, the cloud provider is shown as not connected, and an automatic
+sync is skipped instead of failing with "try again later". A sync already running can report that the account
+has to be connected again. Connecting again works, but is not needed.
+
+### Diagnosis
+
+`KeystoreTokenStorage.loadSecret` looks the key up with `KeyStore.getKey`, and takes null as "no such key". On
+API 26–30 null also covers a lost connection to the Keystore service: `android.security.KeyStore.contains()`
+catches the `RemoteException` and returns false, and `AndroidKeyStoreSpi.engineGetKey()` turns that into null
+(AOSP release branches for Android 8 to 11). From API 31 on, only `KEY_NOT_FOUND` gives null, and any other
+failure is thrown, which `loadSecret` reports as a read failure.
+
+### Ruled out
+
+- **Asking in another way.** `containsAlias`, `isKeyEntry` and `aliases` rest on the same calls and hide the
+  failure the same way.
+- **Taking null as a read failure while the encrypted file exists.** A device whose key is really gone (a
+  Keystore reset) would then stay connected, failing every sync with "try again later", when what helps is
+  connecting again.
+- **Probing the Keystore with another key.** The probe is a separate call at another moment, so its success
+  does not show that the lookup before or after it reached the service.
+
+### What a real fix would need
+
+A public API that tells the two apart, or a `minSdk` of 31 or later.
+
+## Windows / Linux: a secret store that cannot be opened at startup reads as "not connected"
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — telling a store that is down for now from one the system does not have needs a design of its
+own, outside the scope of the change that found this. The stored credentials are not touched, so a later start that
+can open the store finds the account connected again.
+
+### Symptom
+
+The cloud provider is shown as not connected, and automatic syncs are skipped, until the app is restarted with the
+store available. Connecting again works, but saves the new credentials to the plaintext file (with the usual
+warning), and a later start that can open the store reads the older ones in it first.
+
+### Diagnosis
+
+`KeyringTokenStorage` opens the store once, when it is constructed, and `LibSecretTokenStorage` (inside the Snap)
+loads libsecret once per process. When that fails the backend is null for the rest of the process, and `loadSecret`
+answers `Ok(null)`, the same as an empty store. With no plaintext file either, `CloudSession.connectedType()` then
+reports the provider as disconnected. A failure after the store was opened is not affected: it is an `Err`, except
+where the backend itself cannot tell it from a missing entry (see "Token-store reads" in
+[error-design.md](error-design.md)).
+
+### Ruled out
+
+- **Answering `Err` whenever the backend is null.** On a system that has no secret store, a selected provider whose
+  credentials are gone would stay connected, failing every sync with "try again later", when what helps is
+  connecting again.
+
+### What a real fix would need
+
+Opening the store again on a later read instead of keeping the first failure, and a way to know that credentials were
+saved to it (a marker kept outside the store, say), so that only then does a store that cannot be opened count as a
+read failure.
+
+## OneDrive: a revision-checked upload to a removed file is undocumented
+
+**Triage**: `Not fixable (external)`
+
+**Status**: not fixed — external (Microsoft Graph) documentation gap. Under RFC 9110 OneDrive does not create the
+file. A 412 is taken as a conflict; a 404 or another error fails that sync for now, and the next sync reads the
+pointer again and finds it gone. Either way nothing is lost. Should Microsoft create the file against the RFC, nothing
+is lost either: the pointer written names in `"replaced"` the generation its writer replaced, so a device that started a
+generation of its own meanwhile receives from it before leaving it ("Cloud File Structure" and "Never pointed at again"
+in [sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is
+the stub. The entry stays because the behavior is still undocumented.
+
+### Symptom
+
+None observed. A revision-checked write — the sync pointer on a reset or self-repair, the pre-delta `keryx.db.gz`
+stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
+documentation does not pin down.
+
+### Diagnosis
+
+`CloudStorage.upload` promises that a revision-checked write never creates the file. `OneDriveStorage.upload` sends
+the expected `eTag` as `If-Match` on `PUT …:/content` and takes a 412 as a conflict. Graph's `driveitem-put-content`
+reference does not mention `If-Match`; its error table has only "412: A precondition provided in the request (such
+as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
+request whose `If-Match` is false, as it is for a missing resource, so the file should not be created; whether the
+answer is 412 or 404 is not determined. The other providers keep the promise in a documented or verifiable way:
+Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nextcloud by answering 412 (sabre/dav's
+`Server::checkPreconditions`), and Google Drive by reading the file by id before updating it, never creating one.
+
+### What a real fix would need
+
+Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
+documentation of conditional requests for `If-Match` and how a missing item is answered.
 
 ## Delta sync measures a delta's age by the clock of the device that wrote it
 
@@ -812,11 +862,10 @@ the validation, folding, garbage-collection and domination rules.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: partly fixed. The case that left an article unsearchable by its body on one device — the one
-`SyncSimulationTest`'s seed 37 found — is closed by `ks_search_awaiting_body`. The underlying cause remains:
-an indexed row's tokens are never replaced on a hot path, so one narrow case of the same failure is still
-reachable (below). Fixing that needs a change to how `articles_fts` is maintained, outside the scope of the
-pre-delta migration change that exposed it. No synced data is affected.
+**Status**: partly fixed. An article merged without its body is kept out of the index until the body arrives
+or the next daily rebuild runs (`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
+path, so one narrow case of an article unsearchable by its body on one device is still reachable (below). Fixing
+that needs a change to how `articles_fts` is maintained. No synced data is affected.
 
 ### Cause
 
@@ -829,18 +878,16 @@ still found by its earlier text.
 
 It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
 change) can reach a device before the file carrying the article's body, since an eventually consistent listing
-can show a later delta first. The merge then inserts the article with no body, it was indexed at once with its
-title and `''`, and once the body arrived, the article could not be found by its body on that device until the
-daily rebuild — while every other device found it. Seed 37 indexed exactly 12 articles that way, the 12 its
-diverging device was missing; it surfaced only when the pre-delta migration's extra crash points changed the
-simulation's random sequence.
+can show a later delta first. The merge then inserts the article with no body. If it were indexed at once, with
+its title and `''`, it could not be found by its body on that device until the daily rebuild, even after the
+body arrived, while every other device found it.
 
 ### What is fixed
 
 The merge records an article it inserts without a body in `ks_search_awaiting_body`, in the merge transaction,
 and `indexMissing()` skips it while it still has no body; once a body arrives (a later merge, or this device's
 own refresh) it is indexed like any new row. See "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
-Tested by `SearchIndexAfterMergeTest`, and `SyncSimulationTest` converges again on seed 37.
+Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
 
 ### What remains
 
@@ -856,10 +903,10 @@ A way to replace an indexed row's tokens when its text changes, on the hot path 
 the rows whose text it just recomputed, or that a refresh changed), without a full `'rebuild'`. Candidates,
 to be chosen when this is taken up:
 
-- **B1. A contentless FTS5 table with `contentless_delete=1`.** Deletes by rowid without the indexed values and
-  stores no copy of the text. Keryx highlights matches in Kotlin and never reads FTS5 columns back, so nothing
-  is lost. Needs SQLite 3.43 or later: desktop (sqlite-jdbc 3.53) and Android (bundled 3.49) have it; whether
-  the system SQLite of iOS 17 / macOS 14 does was not checked, and if not, this option is out.
+- **B1. A contentless FTS5 table with `contentless_delete=1`** — out while iOS 17 is supported. It deletes by
+  rowid without the indexed values and stores no copy of the text, and Keryx never reads FTS5 columns back, so
+  nothing would be lost; but it needs SQLite 3.43, and the Apple app uses the system SQLite, which is 3.39.5 on
+  iOS 17.0 (checked in the simulator runtime; iOS 18.0 has 3.43.2).
 - **B2. Keep the indexed `title` / `search_text` in a device-local table**, so the exact `'delete'` is always
   possible. Works on every platform, at the cost of storing the plain text of every body twice.
 - **B3. A regular (non-external-content) FTS5 table**, which keeps its own copy and deletes by rowid. About the
@@ -1002,53 +1049,18 @@ fallback, and that is not worth trading away.
 
 **Triage**: `Accepted as spec`
 
-**Status**: half fixed — the stylesheet half is closed (the reader's document declares a
-`style-src 'unsafe-inline'` CSP, so an external stylesheet a feed body reaches for is never
-fetched). The script half is deliberately left open: script-based SNS embeds need it, and
-`ArticleWebView`'s link interception exists precisely to keep those embeds working.
+**Status**: not fixed, deliberately — script-based SNS embeds need the body's scripts, and
+`ArticleWebView`'s link interception exists precisely to keep those embeds working. External
+stylesheets are closed off: the reader's document declares a `style-src 'unsafe-inline'` CSP, so none
+a feed body reaches for is ever fetched (see "Article Reader" in
+[app-architecture.md](app-architecture.md)).
 
-### Symptom
-
-On Android, opening `https://alfalfalfa.com/articles/11110022.html` rendered correctly for one to
-two seconds and then restyled itself: the document padding disappeared, the title turned brownish
-red and moved up, the font shrank, headings grew a thick brown left bar, and a "続きを読む" link
-became a blue-violet button. Desktop did not reproduce it.
-
-### Diagnosis
+### Cause
 
 `presentation/article/ArticleWebViewHtml.kt` (`:shared`) embeds the feed body raw beneath a `<base href>` at the
 article's own origin, and the reader's WebView has JavaScript enabled (`composewebview`'s
 `WebSettings.isJavaScriptEnabled` defaults to `true`; the app overrides only
 `desktopWebSettings.dataDirectory`).
-
-That article's `content:encoded` carries a script that appends `/css/smartphone.css` to
-`document.head` when the user agent matches `/iPhone|iPod|Android.*Mobile|Windows Phone/i`, plus a
-`<link rel="stylesheet">` for the same file inside `<noscript>`, another for
-`https://blogroll.livedoor.net/css/default2.css`, and four ad `<script>` tags. On Android the user
-agent matches, `<base>` resolves the path to `https://alfalfalfa.com/css/smartphone.css`, and the
-sheet applies once fetched — later in the cascade than the reader's own `<style>`, so it wins.
-Every symptom maps to a rule in that sheet:
-
-| Symptom | Rule |
-| --- | --- |
-| padding gone, lines tighten | `html, body, h1, … {margin:0; padding:0}` / `body {line-height:1}` |
-| font shrinks | the same reset's `font-size:100%`, cancelling `html {font-size:N%}` |
-| title turns brownish red | `a:link {color:#a52a2a}` — same specificity as `.article-title a {color:inherit}`, declared later |
-| brown left bar on headings | `div.daily_popular_title {border-left:12px solid #8D4225; color:#532E0C}` |
-| "続きを読む" button | `.article_bodyfooter .readmore a {background:#444499; color:#fff}` |
-
-Desktop is spared only because its user agent fails that script's test, so `smartphone.css` is
-never injected there. The code path itself is shared `commonMain`.
-
-### What was fixed
-
-`articleDocument` now emits `<meta http-equiv="Content-Security-Policy" content="style-src
-'unsafe-inline'">`. With no URL source named for `style-src`, no external stylesheet is fetched —
-statically linked, `@import`ed, or appended by script alike — while `'unsafe-inline'` keeps the
-app's own `<style>` block and the body's `style=""` attributes working. The reader's chrome rules
-additionally carry `!important`, which hardens the declarations they actually list against a
-lower-specificity override — hardening, not isolation (see "Article Reader" in
-[app-architecture.md](app-architecture.md)).
 
 ### What is deliberately left
 
@@ -1079,18 +1091,12 @@ readers (desktop, Android) keep their own link interception and do not have this
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
 
-A script's top-level navigation can also cost the *next* article its load. WebKit stops a document
-load still in flight as soon as another top-level navigation starts, even one the gate then refuses,
-and often reports nothing about the dropped load — so an article whose script keeps setting
-`location` (measured: one doing so every millisecond lost the next article's load in 12 of 150 quick
-switches) left itself on screen while the list showed the newly selected article. The SwiftUI
-reader therefore tracks its own load until it commits and loads the document again when a
-top-level navigation is refused or its load fails while it is still in flight, up to
-`READER_DOCUMENT_RELOAD_LIMIT` times per document (`:shared`'s
-`presentation/article/ReaderDocumentLoad.kt`; 0 of 150 after the change). The Compose readers, which
-let such a navigation through rather than refusing it, lost loads the same way (4 of 150 on desktop)
-and follow the same rule, checking a tag the document carries — see "A pushed document is pushed as
-soon as the view is ready" in [app-architecture.md](app-architecture.md).
+A script's top-level navigation can also cost the *next* article its load, since a web view drops a
+document load still in flight when another top-level navigation starts. Every reader detects this and
+loads the document again, up to `READER_DOCUMENT_RELOAD_LIMIT` times (`:shared`'s
+`presentation/article/ReaderDocumentLoad.kt`) — see "A pushed document is pushed as soon as the view is
+ready" (Compose) and "The SwiftUI reader never navigates the page itself" in
+[app-architecture.md](app-architecture.md).
 
 ### What a real fix would need
 
@@ -1168,11 +1174,8 @@ right after an article is opened shows a little later.
 **Status**: worked around, not fixed — the reader falls back to a Compose-drawn simplified view on
 any platform/architecture pair the web-view library ships no binary for
 (`platform/NativeWebViewSupport.kt` + `ui/article/ArticleContentView.kt`). The real fix is a
-backend that has an arm64 Linux binary, which is a much larger change (see below). **Linux arm64 is
-now a supported, released target** (`build.md`'s "Release (CD)" lists it alongside x86_64, and CI
-publishes `-linux-arm64.{zip,deb,rpm,snap}` artifacts) — so this workaround is no longer only about
-a development machine; every Linux arm64 user gets the simplified reader in the shipped build, not
-just whoever happens to build from source.
+backend that has an arm64 Linux binary, which is a much larger change (see below). Linux arm64 is a
+released target (`build.md`'s "Release (CD)"), so every Linux arm64 user gets the simplified reader.
 
 ### Symptom
 
@@ -1258,16 +1261,16 @@ comes from the OS itself — so neither property has any effect there.
 
 ### What a real fix would need
 
-The upstream library has moved to `dev.nucleusframework:composewebview`, and its current release
-**does** bundle `nucleus/native/linux-aarch64/libcompose_webview_linux.so`. Adopting it is not a
+The upstream library has moved to `dev.nucleusframework:composewebview`, whose release checked when
+this entry was written bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` (re-check the
+published artifact's `nucleus/native/` directory before relying on it). Adopting it is not a
 version bump: the Wry desktop backend is gone, and its README states that the desktop web view now
 requires the Nucleus Tao backend — *"Desktop is Tao-only … Swing/Compose Desktop without Tao will
 not host the WebView"*, with the app's entry point becoming
 `nucleusApplication(backend = NucleusBackend.Tao)`. That replaces Compose Desktop's own
 `application`/`Window`, which `main.kt` builds the SNI tray, the AWT menu bar, `WindowChrome`,
-`FilePicker` and the macOS `Desktop` handlers on top of. Worth doing only as its own project —
-Linux arm64 being a released target now (see "Status" above) makes the simplified reader's UX gap
-more visible, but doesn't by itself justify replacing the app's entry point.
+`FilePicker` and the macOS `Desktop` handlers on top of. Worth doing only as its own project: the
+simplified reader's gap on a released target does not by itself justify replacing the app's entry point.
 
 ## CI-only: macOS `packageDmg` fails with `hdiutil detach` "Resource busy"
 
@@ -1548,12 +1551,22 @@ On each new iOS release, check on a simulator whether the workaround is still ne
 1. Take out the highlight and dismissal previews: remove `highlightPreviewForItemAt` /
    `dismissalPreviewForItemAt` from both collection views (`ArticleCollectionView`,
    `SidebarCollectionView`).
-2. Swipe a row slowly, starting the move about half a second after touching it. Or record it with
+2. Swipe a row slowly, so that the swipe is recognized late (see "Diagnosis"): by hand, pause briefly after
+   touching the row before moving; with an XCUITest drag, hold 0.1–0.15 s and then drag at 60 pt/s (with
+   XCUITest, a hold of 0.2 s or more started no swipe, or opened the menu). Record it with
    `xcrun simctl io <device> recordVideo` and step through the frames.
 3. If the row follows the finger from the start, with no part of its leading edge cut away first, the
    defect is fixed for that version.
 
 Once it is fixed on every supported iOS version, remove the workaround and delete this entry.
+
+Last re-checked on 2026-12-16 with Xcode 27.2, on the article list: the defect is still there and the
+workaround still needed. The row's first move at the start of the swipe:
+
+| Simulator | Without the workaround | With it |
+| --- | --- | --- |
+| iOS 27.0 (iPhone 18 Pro, four swipes each) | 6–8 pt | 1–2 pt |
+| iOS 27.1 (iPhone Duo, two swipes each) | 6–7 pt | 1 pt |
 
 ## iOS: the pull-to-refresh spinner disappears after navigating
 
@@ -1570,7 +1583,7 @@ At a phone width, pulling the article list showed the spinner right after launch
 and forth between the sidebar, the article list and the reader a few times, a pull showed no spinner at
 all. The refresh still ran (the bottom bar's "Checking for new articles…" and the feed rows' spinners
 showed it); only the pull's own indicator was missing, and it stayed missing for every later pull.
-Seen on the iOS 27.0 simulator; not reproduced on iOS 17.0.
+Seen on the iOS 27.0 and 27.1 simulators; not reproduced on iOS 17.0.
 
 ### Cause
 
@@ -1617,62 +1630,155 @@ article list each time. If the spinner keeps showing, inspect
 `collectionView.refreshControl?.window` with lldb as well; once it never turns `nil` on any supported
 iOS version, remove the workaround and delete this entry.
 
+Last re-checked on 2026-12-16 with Xcode 27.2, on the iOS 27.0 (iPhone 18 Pro) and 27.1 (iPhone Duo)
+simulators: the defect is still there and the workaround still needed. Without it, the pull right after
+launch showed the spinner and each of the three pulls made after navigating did not; with it, every pull did.
+
 ## Cloud sync: a retired generation can be made current again
 
-**Triage**: `Must fix before release`, `Fixable with a redesign`, `Expires over time`
+**Triage**: `Expires over time`
 
-**Status**: mostly closed — a sync of this build replaces a generation the pointer names once its listing shows that
-generation's retirement marker ("Self-repair" under "Stale Generations and Archives" in
-[sync-architecture.md](sync-architecture.md)). Two cases remain:
-
-- (a) a device still running a build older than the markers re-creates a deleted pointer and no device of this build
-  has since made a sync that may transfer in bulk; this closes once every device syncing to the folder is updated, and
-  such a build cannot be changed after the fact;
-- (b) the marker and the pointer are both deleted from outside the app; this happens to a device of this build too,
-  and no build repairs it.
-
-(a) is the `Expires over time` part; (b) is what `Must fix before release` and `Fixable with a redesign` cover.
+**Status**: mostly closed — with the pointer gone, a sync of this build never points at a generation that already has
+files but leaves it, marked, for a new one ("Never pointed at again" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
+that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
+build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may
+transfer in bulk. This closes once every device syncing to the folder is updated; such a build cannot be changed after
+the fact.
 
 ### Symptom
 
-If the pointer is deleted from outside the app, a device whose own generation was retired can recreate the pointer for
-it (the "no pointer, own generation already sent into" branch of "Sync Flow"):
-
-- (a) A build older than the retirement markers does not look for them, so such a device does this whenever the
-  pointer is gone.
-- (b) A device of this build checks for the marker first, but a device retired by another device's reset still holds
-  the pointer's revision, so it never recorded the generation as lost (`ks_retire_lost`); with the marker deleted too,
-  nothing tells it the generation was retired, and it makes the generation current again.
+If the pointer is deleted from outside the app, a device running a build older than the retirement markers whose own
+generation was retired can recreate the pointer for it (that build's "no pointer, own generation already sent into"
+branch): it does not look for markers, so it does this whenever the pointer is gone.
 
 A sync deletes a marked generation's files once the marker and the pointer it read are 30 days old, so that
 generation's base may be gone: devices that join it wait for a base that never appears, and data only that device held
 does not reach them (it believes it has sent it).
 
-In case (a), the next sync of a device running this build that may make a bulk transfer (an automatic sync on a
-metered network waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md))
-lists the generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the
-earlier build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts
-until a device running this build makes such a sync after the pointer was re-created — for example while every device
-syncing to the folder runs an earlier build, or while those of this build sync only automatically on a metered
-network. In case (b) no marker is left to list, so nothing repairs it.
+The next sync of a device running this build that may make a bulk transfer (an automatic sync on a metered network
+waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) lists the
+generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the earlier
+build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts until a
+device running this build makes such a sync after the pointer was re-created — for example while every device syncing
+to the folder runs an earlier build, or while those of this build sync only automatically on a metered network.
 
 ### Why it is not closed
 
-- (a) The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair
-  needs a device of this build to make a sync that may transfer in bulk and to see the marker.
-- (b) With both the marker and the pointer gone, nothing left in the cloud says the generation was retired, and a base
-  missing from a listing cannot be told from listing lag (below).
+The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair needs a
+device of this build to make a sync that may transfer in bulk and to see the marker.
 
-Either case needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses
-data only once the generation's files are gone, which also needs the device to have stayed on the old generation for
-30 days.
+It needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses data only
+once the generation's files are gone, which also needs the device to have stayed on the old generation for 30 days.
 
 ### What a real fix would need
 
-- (a) Updating that device.
-- (b) A repair that recognizes a generation whose bases are all gone, told apart from garbage collection — which deletes
-  a base, the first one included, once another dominates it — and from listing lag: for example the pointer names a
-  base that garbage collection keeps while the pointer names it (a fold that dominates it rewrites the pointer), and a
-  device reads that base by name rather than from a listing, replacing the generation only when it is gone. That is a
-  change to the pointer format: with today's pointer, a base missing from a listing cannot be told apart from Google
-  Drive's and OneDrive's listing lag.
+Updating that device.
+
+## Cloud sync: an earlier build rejoins a created pointer's generation without receiving from its own
+
+**Triage**: `Expires over time`
+
+**Status**: open only for devices running a build older than the pointer's `"created"` field (for a reset's or
+self-repair's pointer, its `"replaced"` field); it closes once every
+device syncing to the folder is updated, and such a build cannot be changed after the fact.
+
+### Symptom
+
+When the pointer is removed from outside the app, a device of this build that finds no pointer replaces the generation
+it is in and creates a pointer carrying `"created":true` ("Cloud File Structure" and "Never pointed at again" under
+"Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). A device of this build in another
+generation — one a reset made, which the replacing device missed while offline — receives from its own generation
+before rejoining the new one, so a change only a device that has since stopped syncing sent there reaches the new
+generation. A device running an earlier build ignores the field (as it ignores every unknown field) and rejoins without
+receiving; it ignores a reset's or self-repair's `"replaced"` the same way, so it also rejoins without receiving when
+that names a generation other than its own. If it is the only device left in that generation, such a change stays only in that generation's files, which
+are deleted 30 days after the generation is marked.
+
+### Why it is not closed
+
+The earlier build's behavior cannot be changed, and keeping it from reading the pointer at all (a new pointer format)
+would stop it syncing altogether. It needs a pointer removed from outside the app, a reset the replacing device missed,
+and a device that stopped syncing after sending into the reset's generation that no device of this build received
+from.
+
+### What a real fix would need
+
+Updating that device.
+
+## Delta sync: a delta reaching a left generation after its grace period is not carried over
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
+unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
+the generation, or first shows in its listing, only then, from a device that never syncs again; (2) it is of a newer
+transport schema than every device still receiving from the generation can merge, and those devices are updated only
+after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
+name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
+receive's download of it failed so nothing of its copy was recorded, and the receive before leaving sees only a copy
+deleted since, or none, while its lookup by name lags.
+
+### Symptom
+
+A device that leaves its generation ("Never pointed at again" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)) goes on receiving from it in later syncs ("Receiving afterwards"), so a
+delta its leaving listing did not show, or one uploaded later, still reaches the current generation through its outbox.
+That receive ends in a sync in which the generation's files may be deleted, and from then on any device's stale-file
+deletion removes them. A delta that only reaches that generation afterwards (a device offline the whole time, which
+sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first
+shows only then — is deleted unmerged with the rest, or left in the generation's files without any device receiving
+it.
+
+A file that reaches the generation in time can be lost the same way when it is of a newer transport schema
+("Receiving afterwards"): a device whose build cannot merge it leaves it unseen until the app is updated, and its
+record keeps only its own deletion from removing the generation's files. If every device still receiving from the
+generation is such an older build, none merges the file, while a device without that record — one that never was in
+the generation, or whose receive from it has ended — deletes the generation's files once they may go; the older builds,
+updated after that, no longer find the file, and its changes are not carried over.
+
+The record can also end while a file of the generation that a listing showed the device, and that it has not merged —
+such a file awaiting an update, or any other — is still there. Whether it is still there rests on the copies of it the
+device has learned of — every listing entry of its name in a sync that receives from the generation as one being or
+having been left (a receive before leaving, the trailing receive, and the ordinary receive of the generation the departure
+copies (`ks_departure_copies`) name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
+and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
+create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
+or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as
+gone, the record ends, and the remaining copy is deleted with the rest of the generation's files — the case above of a
+file a listing first shows only then.
+
+The ordinary receive of the current generation records no copy of a file the departure copies do not hold: a file of a
+generation the device never left, or one new to a generation it rejoined (the join moved there only what the
+trailing-receive record held). If such a file's copy B is listed (or reached by name) by an ordinary receive whose
+download of it fails, the file stays unmerged with nothing recorded of B. Should the device then leave the generation
+(its own replaced without a reset, or a self-repair of the rejoined one) while its listing shows only a copy deleted
+since, or none, and its lookup by name lags, the receive before leaving takes the file as gone and records it as seen,
+and B is deleted with the generation's files.
+
+### Why it is not closed
+
+Keeping the receive going for longer only moves the boundary: a device's deletion cannot know whether a device that
+has not synced for 30 days will still send, and no device keeps a left generation's files from another device's
+deletion. Nor can a device learn of a copy that neither its listing nor a lookup by name shows, and Google Drive offers
+no other way to find it; a copy a download's fallback by name found, or a failed download's lookup by name found, that
+the device could not record — the app stopped, or the write failed, between the lookup's answer and the write, which
+comes before the copy's contents are requested (a fallback's) or before the failure is returned (a failed download's) —
+counts as one the device never learned of. Closing it needs the devices to agree when a left generation's files may go.
+Recording the copies of every unmerged file of the current generation in every ordinary receive, for the case of a file
+the departure copies do not hold, is a change to the sync algorithm and to persisted state, with a write in every sync
+that lists unmerged files; it was left out of the fix that records the copies of the files they do hold.
+
+### What a real fix would need
+
+Coordinating stale-generation deletion across devices — for example each device recording in the cloud which left
+generations it has finished receiving from, and a generation's files going only once every device that was in it has
+recorded so (with a rule for devices that never sync again) — or a device that finds its generation gone rejoining
+with its unsent changes through a full send rather than sending into it. Persisting an "unresolved" mark for a file
+before its lookup by name does not close the copy that could not be recorded: the mark carries no revision, so it can
+never tell the file gone (it stays even if the app stops after the lookup answered "none" and before the mark is
+cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
+receive before leaving and the receive afterwards end. For a file the departure copies do not hold: every ordinary
+receive recording, before any download, every listing entry of each listed file of the current generation not in
+`sync_applied` — and the copies its downloads reach by name or a failed download's lookup by name finds — in a persisted
+record the receive before leaving reads, pruned as files merge.

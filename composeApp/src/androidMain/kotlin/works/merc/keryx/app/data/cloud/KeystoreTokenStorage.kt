@@ -1,14 +1,22 @@
 package works.merc.keryx.app.data.cloud
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.platform.AndroidAppContext
 import java.io.File
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.StandardCopyOption
 import java.security.KeyStore
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -19,6 +27,9 @@ private const val KEY_ALGORITHM = KeyProperties.KEY_ALGORITHM_AES
 private const val TRANSFORMATION = "${KeyProperties.KEY_ALGORITHM_AES}/${KeyProperties.BLOCK_MODE_GCM}/${KeyProperties.ENCRYPTION_PADDING_NONE}"
 private const val GCM_TAG_LENGTH_BITS = 128
 private const val GCM_IV_LENGTH_BYTES = 12
+
+/** The shortest file an encryption can produce: the IV and the GCM tag around an empty payload. */
+private const val MIN_ENCRYPTED_LENGTH_BYTES = GCM_IV_LENGTH_BYTES + GCM_TAG_LENGTH_BITS / 8
 
 /**
  * Android's [TokenStorage]: an AES-256/GCM key held in the Android Keystore (the key material
@@ -37,11 +48,15 @@ private const val GCM_IV_LENGTH_BYTES = 12
  * must be able to decrypt tokens with the device locked, so the key cannot require a recent
  * biometric/PIN unlock the way a per-transaction secret normally would.
  *
- * A decryption failure (key invalidated by a factory reset of the Keystore, a device/OS restore
- * that cannot carry hardware-backed keys, or any other Keystore inconsistency) is **not**
- * surfaced as an exception: [loadSecret] treats it identically to "no secret stored" and deletes
- * the unreadable file, so the app falls back to prompting the user to reconnect rather than
- * crashing or looping on a permanently-undecryptable file.
+ * A decryption failure is never surfaced as an exception; what [loadSecret] makes of it depends on
+ * whether it can ever succeed ([isPermanentDecryptionFailure]). A key that was permanently
+ * invalidated, or a file the key does not authenticate (encrypted under a key that is gone), is
+ * treated identically to "no secret stored" and the file is deleted, so the app prompts the user to
+ * reconnect rather than looping on an undecryptable file. Any other failure (the Keystore service
+ * being unavailable or busy, say) is an `Err` that keeps the file: the credentials in it are still
+ * good, and the next read may succeed. Before Android 12 a lost connection to the Keystore can also
+ * look like a missing key, which reads as "no secret stored" but keeps the file too (see
+ * `docs/known-issues.md`).
  */
 class KeystoreTokenStorage(
     fallback: TokenStorage,
@@ -69,8 +84,8 @@ class KeystoreTokenStorage(
             // it exists and decrypts, so leaving it in place would silently keep serving those
             // old, since-rotated tokens forever — even though the caller's fallback write is about
             // to write the fresh ones. File.delete() is not guaranteed to succeed on every Android
-            // storage backend, so invalidate the content atomically instead: an empty file is at
-            // or under GCM_IV_LENGTH_BYTES, which loadSecret() already treats as "truncated,
+            // storage backend, so invalidate the content atomically instead: an empty file is
+            // under MIN_ENCRYPTED_LENGTH_BYTES, which loadSecret() already treats as "truncated,
             // discard" and cleans up on its own next read.
             if (file.exists()) {
                 runCatching { atomicWrite(ByteArray(0)) }
@@ -97,32 +112,69 @@ class KeystoreTokenStorage(
         }
     }
 
-    override fun loadSecret(): String? {
-        val bytes = file.takeIf { it.exists() }?.let {
-            runCatching { it.readBytes() }
-                .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file could not be read", e) }
-                .getOrNull()
-        } ?: return null
-        if (bytes.size <= GCM_IV_LENGTH_BYTES) {
+    override fun loadSecret(): Result<String?> {
+        val bytes = try {
+            Files.readAllBytes(file.toPath())
+        } catch (e: NoSuchFileException) {
+            // The file is absent. Do this by attempting the read rather than by `File.exists()`,
+            // because `exists()` returns false when the parent directory is inaccessible even though
+            // the file is there.
+            return Result.Ok(null)
+        } catch (e: NotDirectoryException) {
+            // A path component that must be a directory is a file: treat as absent.
+            return Result.Ok(null)
+        } catch (e: FileSystemException) {
+            // Some JDKs report ENOTDIR as a generic FileSystemException whose message says
+            // "Not a directory"; that is still "nothing to load". Anything else is a real read
+            // failure where the credentials may still be present.
+            if (e.message?.contains("Not a directory", ignoreCase = true) == true) {
+                return Result.Ok(null)
+            }
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file could not be read", e)
+            return Result.Err(CloudStorageException("Encrypted token file could not be read (${e::class.simpleName})"))
+        } catch (e: AccessDeniedException) {
+            // The encrypted file (or a parent) is present but cannot be read: the credentials may
+            // still be inside, so this is "try again later", not "not connected".
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file could not be read", e)
+            return Result.Err(CloudStorageException("Encrypted token file could not be read (${e::class.simpleName})"))
+        } catch (e: Exception) {
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file could not be read", e)
+            return Result.Err(CloudStorageException("Encrypted token file could not be read (${e::class.simpleName})"))
+        }
+        if (bytes.size < MIN_ENCRYPTED_LENGTH_BYTES) {
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Encrypted token file is truncated, discarding")
             file.delete()
-            return null
+            return Result.Ok(null)
         }
-        return runCatching {
-            val key = getExistingKey() ?: return@runCatching null
+        val key = try {
+            getExistingKey()
+        } catch (e: Exception) {
+            // The Keystore itself could not be reached (not just a missing alias): a transient
+            // failure, worth retrying on the next read rather than asking the user to reconnect.
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Keystore key could not be read", e)
+            return Result.Err(CloudStorageException("Keystore key could not be read (${e::class.simpleName})"))
+        } ?: return Result.Ok(null) // Keeps the file: before API 31, null can also mean the Keystore was unreachable.
+        return try {
             val iv = bytes.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val ciphertext = bytes.copyOfRange(GCM_IV_LENGTH_BYTES, bytes.size)
             val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
             }
-            cipher.doFinal(ciphertext).decodeToString()
-        }.onFailure { e ->
+            Result.Ok(cipher.doFinal(ciphertext).decodeToString())
+        } catch (e: Exception) {
+            if (!isPermanentDecryptionFailure(e)) {
+                // The Keystore could not do the work right now; the file is still good, so keep it
+                // and let the next read try again.
+                Log.warn(TOKEN_STORAGE_LOG_TAG, "Token decryption failed, keeping the encrypted file", e)
+                return Result.Err(CloudStorageException("Token decryption failed (${e::class.simpleName})"))
+            }
             // Key invalidated (Keystore reset, restore to a different device, OS upgrade that
             // dropped hardware-backed keys) — treat exactly like "nothing saved" rather than
             // crashing; the unreadable file is cleaned up so it doesn't linger forever.
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Token decryption failed, treating as unauthenticated", e)
             file.delete()
-        }.getOrNull()
+            Result.Ok(null)
+        }
     }
 
     override fun clearSecret(): Boolean {
@@ -160,3 +212,13 @@ class KeystoreTokenStorage(
         }.generateKey()
     }
 }
+
+/**
+ * Whether a failed decryption can never succeed: the key was permanently invalidated, or the
+ * ciphertext does not authenticate under it (`AEADBadTagException`, a [BadPaddingException]). The
+ * Keystore reports its other failures, transient ones included, as a plain `InvalidKeyException` from
+ * `Cipher.init` or an `IllegalBlockSizeException` from `Cipher.doFinal`, which prove nothing about the
+ * stored file.
+ */
+internal fun isPermanentDecryptionFailure(e: Exception): Boolean =
+    e is KeyPermanentlyInvalidatedException || e is BadPaddingException

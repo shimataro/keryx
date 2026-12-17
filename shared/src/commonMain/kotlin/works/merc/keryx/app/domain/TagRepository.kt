@@ -102,8 +102,7 @@ class TagRepository(
      * row's id is the one its name derives from ([IdGenerator.tagId]), so two devices that create
      * the same name independently converge on one row in the sync merge; when that id is already
      * held (a row renamed off the name keeps its id), `insertIfNameAbsent` falls back to a random
-     * one from [newId]. The id is read only after that write, so the transaction never reads before
-     * it writes (the lock upgrade `docs/known-issues.md` describes).
+     * one from [newId]. The id is read after that write.
      */
     private fun upsertTagByName(name: String, color: String?, now: Long): String {
         tags.reactivateByName(now = now, color = color, name = name)

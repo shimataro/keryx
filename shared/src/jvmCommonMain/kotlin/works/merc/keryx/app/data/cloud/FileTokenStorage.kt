@@ -1,12 +1,18 @@
 package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.platform.AppDirs
 import java.io.File
 import java.io.IOException
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.StandardCopyOption
 
 /**
@@ -85,17 +91,48 @@ class FileTokenStorage(
         }
     }
 
-    override fun load(): CloudCredentials? =
-        file.takeIf { it.exists() }
-            ?.let {
-                runCatching { json.decodeFromString(CloudCredentialsSerializer, it.readText()) }
-                    // Logs only the exception's type, never the exception itself: kotlinx.serialization's
-                    // JsonDecodingException embeds the offending input (i.e. the token payload) in its
-                    // own message, which Log.warn(tag, message, throwable) would otherwise write
-                    // straight into the log file — same fix as SecretStoreTokenStorage.load().
-                    .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be decoded (${e::class.simpleName})") }
-                    .getOrNull()
+    override fun load(): Result<CloudCredentials?> {
+        val bytes = try {
+            // Not Files.readString: Android has it only from API 36.1, and calling it on an older
+            // device throws NoSuchMethodError, which no catch below would turn into a Result.
+            Files.readAllBytes(file.toPath())
+        } catch (e: NoSuchFileException) {
+            // The file is absent. Do this by attempting the read rather than by `File.exists()`,
+            // because `exists()` returns false when the parent directory is inaccessible even though
+            // the file is there.
+            return Result.Ok(null)
+        } catch (e: NotDirectoryException) {
+            // A path component that must be a directory is a file: treat as absent.
+            return Result.Ok(null)
+        } catch (e: FileSystemException) {
+            // Some JDKs report ENOTDIR as a generic FileSystemException whose message says
+            // "Not a directory"; that is still "nothing to load". Anything else is a real read
+            // failure where the credentials may still be present.
+            if (e.message?.contains("Not a directory", ignoreCase = true) == true) {
+                return Result.Ok(null)
             }
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
+            return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
+        } catch (e: AccessDeniedException) {
+            // The file (or a parent) is present but cannot be read: report a transient failure so
+            // the next sync retries rather than treating this as "not connected".
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
+            return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
+        } catch (e: Exception) {
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be read", e)
+            return Result.Err(CloudStorageException("Token file could not be read (${e::class.simpleName})"))
+        }
+        // A file whose bytes are not valid UTF-8, or whose JSON no longer decodes, can never be used;
+        // it is the permanent "not connected" state. Logs only the exception's type, never the
+        // exception itself: kotlinx.serialization's JsonDecodingException embeds the offending input
+        // (i.e. the token payload) in its own message, which Log.warn(tag, message, throwable) would
+        // otherwise write straight into the log file — same fix as SecretStoreTokenStorage.load().
+        return Result.Ok(
+            runCatching { json.decodeFromString(CloudCredentialsSerializer, bytes.decodeToString(throwOnInvalidSequence = true)) }
+                .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Token file could not be decoded (${e::class.simpleName})") }
+                .getOrNull(),
+        )
+    }
 
     /**
      * Reports the postcondition that actually matters — whether the file is still on disk — rather

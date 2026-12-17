@@ -109,7 +109,7 @@ actual object DatabaseMerger {
                 if (cloudVersion > localSchemaVersion) {
                     throw SchemaVersionException(localVersion = localSchemaVersion, cloudVersion = cloudVersion)
                 }
-                db.exec("BEGIN")
+                beginMergeTransaction(db)
                 // The merge statement running (or that ran last); see mainRuledOut.
                 var statementIndex = 0
                 try {
@@ -134,6 +134,16 @@ actual object DatabaseMerger {
                 runCatching { db.exec("DETACH DATABASE cloud") }
             }
         }
+    }
+
+    /**
+     * Begins the merge transaction on [db] holding the write lock from the start. A deferred `BEGIN`
+     * would let a merge that reads main before writing it (the identity steps fill TEMP tables from
+     * main first) fail its lock upgrade with `SQLITE_BUSY` at once, without waiting out
+     * `busy_timeout`, while another connection is writing; `BEGIN IMMEDIATE` waits for the lock.
+     */
+    internal fun beginMergeTransaction(db: RawSqliteConnection) {
+        db.exec("BEGIN IMMEDIATE")
     }
 
     /**

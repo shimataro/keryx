@@ -11,8 +11,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.IOException
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -103,7 +105,23 @@ class DropboxAuthManagerTest {
         val m = manager { respond("not json at all", HttpStatusCode.OK) }
         val r = m.exchangeCode("APPKEY", "code", "verifier", "http://127.0.0.1/callback")
         assertIs<Result.Err>(r)
-        assertIs<CloudAuthException>(r.exception)
+        assertIs<CloudStorageException>(r.exception)
+    }
+
+    @Test
+    fun exchangeCodeReturnsErrOnServerError() = runTest {
+        val m = manager { respond("upstream unavailable", HttpStatusCode.InternalServerError) }
+        val r = m.exchangeCode("APPKEY", "code", "verifier", "http://127.0.0.1/callback")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
+    }
+
+    @Test
+    fun exchangeCodeReturnsErrOnIOException() = runTest {
+        val m = manager { throw IOException("connection reset") }
+        val r = m.exchangeCode("APPKEY", "code", "verifier", "http://127.0.0.1/callback")
+        assertIs<Result.Err>(r)
+        assertIs<CloudStorageException>(r.exception)
     }
 
     @Test
@@ -112,13 +130,13 @@ class DropboxAuthManagerTest {
         // quirk returning expires_in as a string) makes kotlinx.serialization's
         // JsonDecodingException embed the offending input - i.e. this response body, which could
         // carry a live access/refresh token - in its own message. That message must never surface
-        // in CloudAuthException.messageText, since it reaches the notification center and logs.
+        // in the exception's messageText, since it reaches the notification center and logs.
         val leakedToken = "SECRET_REFRESH_TOKEN_VALUE"
         val body = """{"access_token":"AT","refresh_token":"$leakedToken","expires_in":"not-a-number"}"""
         val m = manager { respond(body, HttpStatusCode.OK, headersOf("Content-Type", "application/json")) }
         val r = m.exchangeCode("APPKEY", "code", "verifier", "http://127.0.0.1/callback")
         assertIs<Result.Err>(r)
-        assertIs<CloudAuthException>(r.exception)
+        assertIs<CloudStorageException>(r.exception)
         assertTrue(!r.exception.messageText.contains(leakedToken))
     }
 
@@ -128,7 +146,7 @@ class DropboxAuthManagerTest {
         val m = manager { respond(body, HttpStatusCode.OK, headersOf("Content-Type", "application/json")) }
         val r = m.exchangeCode("APPKEY", "code", "verifier", "http://127.0.0.1/callback")
         assertIs<Result.Err>(r)
-        assertIs<CloudAuthException>(r.exception)
+        assertIs<CloudStorageException>(r.exception)
         assertEquals("Token response had no access_token", r.exception.message)
     }
 

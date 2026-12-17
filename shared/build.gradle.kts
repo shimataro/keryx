@@ -261,13 +261,17 @@ kotlin {
     // app links one binary rather than embedding a dynamic framework. Apple Silicon only, like the
     // existing macOS release (and lifecycle-viewmodel publishes no macosX64 variant anyway).
     val xcframework = XCFramework("KeryxShared")
+    // Leaves the iOS device slice out of the XCFramework. For CI only: its app builds run on macOS
+    // and the iOS simulator, so linking that slice costs minutes nothing there uses (see ci.yml's
+    // apple-release-toolchain). Never set it for a device or release build.
+    val skipIosDeviceSlice = project.findProperty("skipIosDeviceSlice") == "true"
     listOf(macosArm64(), iosArm64(), iosSimulatorArm64()).forEach { target ->
         target.binaries.framework {
             baseName = "KeryxShared"
             isStatic = true
             // Explicit, so Kotlin/Native doesn't warn and fall back to the bundle name.
             binaryOption("bundleId", "works.merc.keryx.shared")
-            xcframework.add(this)
+            if (!(skipIosDeviceSlice && target.name == "iosArm64")) xcframework.add(this)
         }
     }
 

@@ -72,6 +72,41 @@
   記録している間、保留のロックの内側で実行され、`NotificationText.SyncDeferredLong` を出すかどうかを決めるだけである。
   失敗はログに残して警告を出さずに続行し、次の保留で再判定される。例外を伝播させると、保留の記録と、同期を再開する
   待機ジョブの起動を壊してしまう。
+- 離れた後の受信のローカルな処理（`DeltaSync.receiveTrailingFrom` の取得と畳み込み。`trailingLocalStep` を通す）。
+  この端末が離れた世代のファイルをダウンロード・検証・畳み込みする途中のローカルな失敗——DB アクセスではないが、同じ判断——は
+  ログに残して一時的な失敗として扱い、そこから先は何もマージも記録もせず、次の同期がもう一度試す。畳み込み全体のマージが
+  使えないデータを見つけた後に 1 ファイルずつマージする途中（`mergeTrailingFetched`）で失敗した場合は、それまでに単独で
+  マージしたファイルとその記録はコミットされたまま残る。その世代はもう現在の世代ではなく、例外を出すと、ローカルの
+  不具合が続く間、どの同期でも現在の世代の送信が止まってしまう。最後に一時ファイル（展開したダウンロードと畳み込み
+  ファイル）を消すのもベストエフォートである: 消せないファイルはログに残して置いておき、受信がマージ・記録したものを
+  取り消すことも、同期を失敗させることもない——次の畳み込みファイルの作成はそのパスにあるものを先に消し、次の展開は
+  ダウンロード先のファイルを上書きする。その隣に残った `-journal` は上書きされないが、新しいファイルには及ばない: ダウンロード
+  したファイルはまず読み取り専用で開かれ、SQLite はジャーナルを書き戻さずにそれを拒むので、そのファイルは一時的な失敗
+  となり、その失敗がファイルとジャーナルを消そうとする（ファイルとジャーナルはそれぞれ単独で消そうとし、失敗はスロー
+  せずにログに残す）。その削除まで失敗しても、同じファイルの次の試行が同じように一時的に失敗してもう一度消そうとする——
+  ジャーナルが新しいファイルに及ぶことはやはりない。記録の読み書きはこの対象ではなく、従来どおり伝播して同期を失敗させる。マージも `trailingLocalStep` を通らないが、その失敗はマージの `Result`
+  （`mergeAndRefresh`）として返り、離れた後の受信が同期を失敗させずに処理する——使えないデータなら、単独で使えないと
+  示されたファイルだけをマージせずに既読として記録し（複数ファイルの畳み込みは 1 ファイルずつマージし直す）、それ以外は
+  一時的な失敗としてログに残して次の同期がもう一度試す。
+- 同期のそれ以外の一時ファイルを消す処理（`DeltaSync`）。同期の試行の終わりに消す、展開したダウンロードと、送信の
+  除外ファイルとして残した畳み込みファイル（送信が終わったとき、複製のために参加し直すとき、同期の試行の終わりに消す、
+  `syncAttempt`）。離れる前の受信の終わりに消す、展開したダウンロードと、受信が終わったときに消す畳み込みファイル
+  （`receiveBeforeLeaving`）。受信が終わらなかったときの受信の畳み込みファイル（`ks-receive.db`、`receive`）。ダウンロードの途中のファイル
+  （`<name>.part`。ダウンロードが失敗した時点でも消す、`downloadAndValidateUnchecked`）と、有効でなかった展開ファイル
+  （`downloadAndValidate`。もう一度ダウンロードする前にも消す、`validCached`、`downloadAndValidateUnchecked`）、キャンセルされたデルタの一括ダウンロードが
+  残したダウンロード（`fetchDeltas`）。ダウンロードした、または書き込んだポインタのローカルのコピー（`downloadPointer`、
+  `withPointerFile`）。再開する送信の保存ファイルを確かめるための展開コピー（`pendingFileMatches`）。送信の書き出した
+  ファイル（行がなく、アップロードせずにコミットするものも含む）、フル送信のデータベースのコピー、書き込めなかった保存ファイル（`sendDelta`、`sendFull`、`recordAndUpload`）。畳み込みの
+  ファイル（`buildBase`）。DB アクセスではないが、同じ判断である:
+  消せないファイルはログに残して置いておき、スローしない。後片付けからスローすると、すでに伝わっている、または返されようとしている失敗——たとえば
+  ダウンロードがたどり着いたコピーを記録する DB の失敗で、それ自体として呼び出し元に届かなければならない——を置き換えるか、
+  完了した同期を失敗させてしまう。残ったファイルに害はない: ダウンロードと畳み込みファイルは、上の離れた後の受信のものと
+  同じ理由による。`.part` は、同じ名前の次のダウンロードが上書きし、次の試行のダウンロードキャッシュの整理が消す
+  （`.part` で終わる名前は一覧に載らない）。ポインタや確かめた送信のローカルのコピーは、次に読まれる前に上書きされる。
+  書き出したファイル、データベースのコピー、畳み込みファイルは、同じパスへの次の作成が先に消し、消せなければその作成が
+  失敗するので、残ったファイルの上に何かが作られることはない（畳み込みの圧縮したコピーは、次の畳み込みのものが上書きする）。どの送信も記録して
+  いない保存ファイルはアップロードされることがなく、同じ番号の次の送信が上書きするか、次の同期の保存ファイルの掃除が
+  消す。
 
 これ以外の DB アクセスは従来どおり例外を伝播させる。新しい best-effort のアクセスは、理由とともにこの一覧に追加する。
 （ユーザーが始めた操作——OPML の import や export——が失敗した場合は、この例外に当たらない。握りつぶさず、その操作の
@@ -149,8 +184,15 @@ sealed class KeryxException(message: String) : Exception(message) {
   - `FeedFetcher`: 304 / 301・308（恒久リダイレクト、URL 更新）/ 302・303・307（一時）/ 410 / 404 /
     4xx / タイムアウト（定数回リトライ）を判別。HTML ページなら `FeedDiscovery` で候補を探し
     `FeedDiscoveryException` を返す。最大 5 回のリダイレクトループガードあり。
-  - `DropboxStorage`: 401/403 → `CloudAuthException`、409（upload）→ `SyncConflictException`、
-    409 `path/not_found`（get_metadata）→ 存在しない、を判別。
+  - `DropboxStorage`: 401/403 → `CloudAuthException`、409 `path/conflict`（upload）→ `SyncConflictException`、
+    409 `path/not_found`（get_metadata）→ 存在しない、を判別。Dropbox はアップロードのエラーをすべて 409 で返すので、
+    競合とするのは `path/conflict` のタグ（そのパスにファイルがある、またはリビジョンを確かめる `strict_conflict` の
+    書き込みで別のリビジョンがあるかファイルがない）だけである。`path/insufficient_space` は
+    `CloudStorageFullException`（下記）、それ以外の 409（`path/too_many_write_operations`、`path/disallowed_name`、
+    `payload_too_large` など）は何も書いておらず、ただの `CloudStorageException` とする。
+  - `NextcloudStorage`: 412（古い `If-Match`、または `Overwrite: F` の `MOVE` の移動先がすでにある）→
+    `SyncConflictException`。423（Locked: 別の書き込みがファイルか `/Keryx` をロックしている）は何も書いておらず、ただの
+    `CloudStorageException` とする。同期は失敗し、次の同期がやり直す。書き込みなので、操作の中ではやり直さない。
   - **流量制限（全プロバイダー共通）**（`data/cloud/CloudStorage.kt`）: 429、`Retry-After` を伴う 503（OneDrive と
     Nextcloud の流量制限の返し方）、および `error.errors[].reason` が `userRateLimitExceeded` / `rateLimitExceeded` の
     Google Drive の 403——これを認証エラーとして扱うと、ユーザーに再接続を促してしまう——は、それ自体の失敗ではなく
@@ -163,7 +205,7 @@ sealed class KeryxException(message: String) : Exception(message) {
     そのまま正しい次の行動になる。
   - **読み取りの一時的な失敗（全プロバイダー共通）**: 接続の途切れやタイムアウト（`IOException`。Ktor のエンジンも
     Apple のエンジンもこれを投げる）、408、500、502、504、`Retry-After` のない 503。`withCloudCredential` は
-    **読み取り**（`download`、`downloadListed`、`metadata`、`list`、`authenticate`）を、1 秒、2 秒（それぞれ最大 0.5 秒の
+    **読み取り**（`download`、`downloadListed`、`metadata`、`metadataListed`、`list`、`authenticate`、そして何も作らない Google Drive の `reserveCreate`）を、1 秒、2 秒（それぞれ最大 0.5 秒の
     ジッター付き）待ってからやり直す。回数は最大 `CLOUD_TRANSIENT_MAX_RETRIES`（2）回で、しかも、失敗した試行とその
     あとの待ち時間の合計が `CLOUD_TRANSIENT_RETRY_BUDGET_MS`（10 秒。接続タイムアウトと同じ）に収まる間だけ。やり直しが
     役に立つのはすぐに起きる失敗だけなので、10 秒の接続タイムアウトや 60 秒のリクエストタイムアウトに達した試行はやり直さない。
@@ -177,15 +219,28 @@ sealed class KeryxException(message: String) : Exception(message) {
   - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
     文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
     して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
-    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返すが、容量不足を `SyncConflictException` にしては
-    ならない: 送信は `create` の conflict を「同じファイルがすでにある」と受け取るので、クラウドに届いていない変更を
-    コミットし、outbox から消してしまう。待っても空きは増えないので、操作の中ではやり直さない。
+    507。Dropbox は書き込みのガードに負けたときも同じ 409 を返し、エラーのタグ（`path/conflict`）で区別する:
+    容量不足を `SyncConflictException` にしてはならない。そうすると、ポインタの書き込みはほかの端末に負けたと受け取り、
+    送信は無駄にファイルを検索することになる。待っても空きは増えないので、操作の中ではやり直さない。
   - `DatabaseMerger.merge` はマージ失敗を SQLite の**エラーコード**（`SQLiteException.resultCode`。
     メッセージ文字列ではない）から分類する。`CloudDataIncompatibleException` にするのは、クラウドが原因だと確かめられた
     場合に限る——ダウンロードしたファイルの破損、クラウドの行による制約違反（ローカル DB を原因から除外できたとき）や
     ダウンロードしたファイルの移行中の制約違反、外部・レガシースキーマ——ので、ローカルの孤児行がクラウド由来の違反を
     隠すことはない。それ以外（一時的な失敗、アプリのバグ、破損したローカル DB、ローカル DB に元からあった外部キー違反、
     確定できなかったもの）はそのまま再送出する。[sync-architecture.ja.md](sync-architecture.ja.md) の「マージ失敗の分類」を参照。
+  - **OAuth トークンのリフレッシュと資格情報の供給**（`data/cloud/OAuthTokens.kt`、`domain/CloudSession.kt`）。
+    リフレッシュやプラットフォームトークンの取得は、接続の途切れ・タイムアウト・トークンエンドポイントからの
+    408 / 429 / 5xx・利用可能なトークンにデコードできない応答などで一過性に失敗することも、資格情報そのものが拒否された
+    （`invalid_grant`、`invalid_client`、401 / 403）ことで失敗することもある。前者は `CloudStorageException` となり、
+    次の同期がやり直す。後者だけが `CloudAuthException` となり、ユーザーに再接続を促す。
+  - **トークンストアの読み出し**（`data/cloud/TokenStorage.kt`、`domain/CloudSession.kt`）。
+    読み出し失敗（Keychain がロックされている、Keystore に一時的に到達できない、ファイル I/O エラーなど）は「未接続」とは
+    区別する。これは `CloudStorageException` として報告され、プロバイダーは接続済みのまま次の同期がやり直せるようにする。
+    ストアが実際に空か、恒久的に読めない資格情報しか持たない場合だけが null を返し、未接続として扱う。一部のバックエンドは
+    項目の不在と読み出し失敗を区別できない（例：Windows 版 java-keyring は両方とも同じ `PasswordAccessException` を投げ、
+    Android 12 より前の Keystore はサービスに到達できないことを鍵の不在として報告する。
+    [known-issues.ja.md](known-issues.ja.md#android-11-以前-keystore-に到達できないと未接続と読まれることがある) 参照）。
+    そのようなプラットフォームでは、一時的な失敗が未接続として報告されることがある。
 - **Repository 層**: `Result` を受けてビジネスロジック（リトライ等）を適用。
 - **ViewModel 層**: `Result` を UI 状態へ変換。
 - **UI 層**: `ui/i18n/ErrorMessages.kt` の `userMessage(KeryxException)` は `KeryxException` を

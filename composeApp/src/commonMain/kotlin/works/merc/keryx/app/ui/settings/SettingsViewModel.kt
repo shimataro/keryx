@@ -89,6 +89,7 @@ class SettingsViewModel(
     fun reconnect(request: CloudConnectRequest = CloudConnectRequest.NONE) = cloudSyncController.reconnect(request)
     suspend fun reconnectServerUrl(): String? = cloudSyncController.reconnectServerUrl()
     fun resetCloudData() = cloudSyncController.resetCloudData()
+    fun connectionReplacedBy(type: CloudStorageType): CloudStorageType? = cloudSyncController.connectionReplacedBy(type)
     fun switchTo(newType: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) =
         cloudSyncController.switchTo(newType, request)
 

@@ -6,8 +6,10 @@ import com.sun.jna.Pointer
 import com.sun.jna.Structure
 import com.sun.jna.ptr.PointerByReference
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 
 /** `secret-1` soname; no `.so` dev symlink is guaranteed to exist, so this must be the exact soname. */
 private const val LIBSECRET_SONAME = "libsecret-1.so.0"
@@ -37,7 +39,7 @@ private const val SECRET_ATTRIBUTE_ACCOUNT = "account"
  * same role (and reason) as [KeyringAccess] in `KeyringTokenStorage`.
  */
 internal interface LibSecretAccess {
-    fun lookup(account: String): String?
+    fun lookup(account: String): Result<String?>
     fun store(account: String, payload: String): Boolean
     fun clear(account: String): Boolean
 }
@@ -105,16 +107,25 @@ private class RealLibSecretAccess(
     private val schema: Pointer,
 ) : LibSecretAccess {
 
-    override fun lookup(account: String): String? {
+    override fun lookup(account: String): Result<String?> {
         val error = PointerByReference()
         val result = native.secret_password_lookup_sync(schema, null, error, SECRET_ATTRIBUTE_ACCOUNT, account, null)
-        reportError(error, "lookup")
-        return result?.let { ptr ->
-            try {
-                ptr.getString(0)
-            } finally {
-                native.secret_password_free(ptr)
-            }
+        val errorPointer = error.value
+        return if (errorPointer != null) {
+            // A NULL return with a GError is a genuine lookup failure, not "no such item".
+            val message = runCatching { GErrorStruct(errorPointer).apply { read() }.message?.getString(0) }.getOrNull()
+            Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret lookup failed: ${message ?: "unknown error"}")
+            glib?.let { runCatching { it.g_error_free(errorPointer) } }
+            Result.Err(CloudStorageException("libsecret lookup failed (${message ?: "unknown error"})"))
+        } else {
+            // A NULL return without a GError means the item is absent; a non-NULL return is the secret.
+            Result.Ok(result?.let { ptr ->
+                try {
+                    ptr.getString(0)
+                } finally {
+                    native.secret_password_free(ptr)
+                }
+            })
         }
     }
 
@@ -215,11 +226,15 @@ class LibSecretTokenStorage internal constructor(
             .getOrDefault(false)
     } ?: false
 
-    override fun loadSecret(): String? = libSecret?.let {
-        runCatching { it.lookup(account) }
-            .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret load failed; falling back to file storage", e) }
-            .getOrNull()
-    }
+    override fun loadSecret(): Result<String?> = libSecret?.let {
+        runCatching { it.lookup(account) }.fold(
+            onSuccess = { lookupResult -> lookupResult },
+            onFailure = { e ->
+                Log.warn(TOKEN_STORAGE_LOG_TAG, "libsecret load failed; falling back to file storage", e)
+                Result.Err(CloudStorageException("libsecret load failed (${e::class.simpleName})"))
+            },
+        )
+    } ?: Result.Ok(null)
 
     // Same conservative composition as KeyringTokenStorage.clearSecret: only a confirmed clear is
     // reported as true, so a secret possibly still readable in the portal's encrypted store is
