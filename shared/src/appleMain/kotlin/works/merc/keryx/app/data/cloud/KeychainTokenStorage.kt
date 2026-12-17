@@ -45,7 +45,9 @@ import platform.Security.kSecMatchLimitOne
 import platform.Security.kSecReturnData
 import platform.Security.kSecUseDataProtectionKeychain
 import platform.Security.kSecValueData
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 
 /**
  * [TokenStorage] in the system Keychain, as one generic-password item per provider: service
@@ -106,13 +108,15 @@ class KeychainTokenStorage(
         return if (status == errSecSuccess) TokenSaveOutcome.SECURE else TokenSaveOutcome.NOT_PERSISTED
     }
 
-    override fun load(): CloudCredentials? {
+    override fun load(): Result<CloudCredentials?> {
+        var status = errSecSuccess
         val bytes = withItemQuery { query ->
             CFDictionaryAddValue(query, kSecReturnData, kCFBooleanTrue)
             CFDictionaryAddValue(query, kSecMatchLimit, kSecMatchLimitOne)
             memScoped {
                 val result = alloc<CFTypeRefVar>()
-                if (SecItemCopyMatching(query, result.ptr) != errSecSuccess) return@memScoped null
+                status = SecItemCopyMatching(query, result.ptr)
+                if (status != errSecSuccess) return@memScoped null
                 val data: CFDataRef = result.value?.reinterpret() ?: return@memScoped null
                 try {
                     CFDataGetBytePtr(data)?.readBytes(CFDataGetLength(data).toInt())
@@ -120,11 +124,26 @@ class KeychainTokenStorage(
                     CFRelease(data)
                 }
             }
-        } ?: return null
+        }
+        when {
+            // Nothing stored is the permanent "not connected" state.
+            status == errSecItemNotFound -> return Result.Ok(null)
+            // A locked Keychain, an unavailable data-protection keychain, or interaction not allowed
+            // is a read failure, not a missing account: the next read (after the user unlocks the
+            // device, say) may succeed, so the caller must not ask the user to reconnect.
+            status != errSecSuccess -> {
+                Log.warn(TOKEN_STORAGE_LOG_TAG, "Keychain read failed (OSStatus $status)")
+                return Result.Err(CloudStorageException("Keychain read failed (OSStatus $status)"))
+            }
+            bytes == null -> return Result.Ok(null)
+        }
         // Only the exception's type is logged: the decoder's message would echo the credential payload.
-        return runCatching { json.decodeFromString(CloudCredentialsSerializer, bytes.decodeToString()) }
-            .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Stored token payload could not be decoded (${e::class.simpleName})") }
-            .getOrNull()
+        // A payload that no longer decodes can never be used, so it is the permanent "not connected" state.
+        return Result.Ok(
+            runCatching { json.decodeFromString(CloudCredentialsSerializer, bytes.decodeToString()) }
+                .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Stored token payload could not be decoded (${e::class.simpleName})") }
+                .getOrNull(),
+        )
     }
 
     override fun clear(): TokenClearOutcome = if (delete()) TokenClearOutcome.CLEARED else TokenClearOutcome.DATA_MAY_REMAIN

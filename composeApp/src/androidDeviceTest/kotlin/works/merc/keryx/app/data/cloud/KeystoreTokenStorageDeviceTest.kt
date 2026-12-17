@@ -1,16 +1,26 @@
 package works.merc.keryx.app.data.cloud
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.testContext
 import java.io.File
+import java.security.InvalidKeyException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.UUID
+import javax.crypto.AEADBadTagException
+import javax.crypto.IllegalBlockSizeException
+import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -87,7 +97,7 @@ class KeystoreTokenStorageDeviceTest {
         // existence *after* load() would be asserting a state load() just changed out from under it.
         assertTrue(encryptedFile.exists(), "the stale encrypted file must remain in place (zeroed out) right after save(), not be deleted")
         assertEquals(0L, encryptedFile.length(), "the stale encrypted file must be invalidated, not left holding decryptable old tokens")
-        assertEquals(newTokens, storage.load(), "load() must return the fresh fallback tokens, not the stale encrypted ones")
+        assertEquals(Result.Ok(newTokens), storage.load(), "load() must return the fresh fallback tokens, not the stale encrypted ones")
     }
 
     /** A [KeystoreTokenStorage] + [FileTokenStorage] fallback pair, with both backing files exposed. */
@@ -128,7 +138,7 @@ class KeystoreTokenStorageDeviceTest {
             "save() must have produced a real encrypted file rather than falling back",
         )
         assertTrue(!fixture.fallbackFile.exists(), "a successful encrypted save() must clear() the fallback file")
-        assertEquals(tokens, fixture.storage.load())
+        assertEquals(Result.Ok(tokens), fixture.storage.load())
     }
 
     @Test
@@ -145,7 +155,7 @@ class KeystoreTokenStorageDeviceTest {
         // As above: the encrypted file must exist, or load() could be reading the fallback instead.
         assertTrue(fixture.encryptedFile.exists() && fixture.encryptedFile.length() > 0)
         assertTrue(!fixture.fallbackFile.exists())
-        assertEquals(credentials, fixture.storage.load())
+        assertEquals(Result.Ok(credentials), fixture.storage.load())
     }
 
     /**
@@ -190,7 +200,7 @@ class KeystoreTokenStorageDeviceTest {
             return TokenSaveOutcome.PLAINTEXT_FILE
         }
 
-        override fun load(): CloudCredentials? = tokens
+        override fun load(): Result<CloudCredentials?> = Result.Ok(tokens)
 
         override fun clear(): TokenClearOutcome {
             clearCalls++ // deliberately keeps `tokens`: models a delete that failed
@@ -245,7 +255,7 @@ class KeystoreTokenStorageDeviceTest {
         override fun save(credentials: CloudCredentials): TokenSaveOutcome = TokenSaveOutcome.PLAINTEXT_FILE
 
         /** Undecodable content reads back as "nothing stored" — the blind spot this guards. */
-        override fun load(): CloudCredentials? = null
+        override fun load(): Result<CloudCredentials?> = Result.Ok(null)
 
         override fun clear(): TokenClearOutcome {
             clearCalls++ // models a delete that failed on a file load() cannot see
@@ -257,7 +267,7 @@ class KeystoreTokenStorageDeviceTest {
     fun loadReturnsNullWhenNothingWasEverSaved() {
         val fixture = newStorage()
 
-        assertEquals(null, fixture.storage.load())
+        assertEquals(Result.Ok(null), fixture.storage.load())
     }
 
     @Test
@@ -276,7 +286,7 @@ class KeystoreTokenStorageDeviceTest {
         storage.clear()
 
         assertTrue(!encryptedFile.exists(), "clear() must delete the encrypted file")
-        assertEquals(null, storage.load(), "load() must return null once cleared")
+        assertEquals(Result.Ok(null), storage.load(), "load() must return null once cleared")
     }
 
     /**
@@ -299,7 +309,66 @@ class KeystoreTokenStorageDeviceTest {
             writeBytes(ByteArray(4))
         }
 
-        assertEquals(null, storage.load(), "a truncated encrypted file must not be handed to the cipher")
+        assertEquals(Result.Ok(null), storage.load(), "a truncated encrypted file must not be handed to the cipher")
         assertTrue(!encryptedFile.exists(), "the truncated file must be discarded")
+    }
+
+    /** As above, for a file long enough for the IV but not for the GCM tag: no key could ever open it. */
+    @Test
+    fun loadDiscardsAFileTooShortForTheGcmTag() {
+        val fixture = newStorage()
+        fixture.storage.save(OAuthTokens(accessToken = "access-1"))
+        fixture.encryptedFile.writeBytes(fixture.encryptedFile.readBytes().copyOf(20))
+
+        assertEquals(Result.Ok(null), fixture.storage.load())
+        assertTrue(!fixture.encryptedFile.exists(), "the truncated file must be discarded")
+    }
+
+    /** Generates an AES/GCM key at [alias] for [purposes], replacing whatever key was there. */
+    private fun replaceKey(alias: String, purposes: Int) {
+        val spec = KeyGenParameterSpec.Builder(alias, purposes)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
+    }
+
+    /**
+     * A Keystore failure that says nothing about the stored file must keep it and be reported as a
+     * failure. Forced with a key that may not decrypt: `Cipher.init` then fails with the same plain
+     * `InvalidKeyException` the Keystore uses for a transient failure.
+     */
+    @Test
+    fun loadKeepsTheEncryptedFileWhenTheKeystoreFailsWithoutProvingItUnusable() {
+        val account = "devicetest-${UUID.randomUUID()}"
+        val fixture = newStorage(account)
+        fixture.storage.save(OAuthTokens(accessToken = "access-1"))
+        val encrypted = fixture.encryptedFile.readBytes()
+        replaceKey("keryx_token_$account", KeyProperties.PURPOSE_ENCRYPT)
+
+        // The subtype matters: a CloudAuthException would tell the user to reconnect.
+        assertIs<CloudStorageException>(assertIs<Result.Err>(fixture.storage.load()).exception)
+        assertContentEquals(encrypted, fixture.encryptedFile.readBytes(), "the encrypted file must be left as it was")
+    }
+
+    /** A file encrypted under a key that is gone never authenticates again: discarded, "not connected". */
+    @Test
+    fun loadDiscardsTheEncryptedFileWhenItDoesNotAuthenticate() {
+        val account = "devicetest-${UUID.randomUUID()}"
+        val fixture = newStorage(account)
+        fixture.storage.save(OAuthTokens(accessToken = "access-1"))
+        replaceKey("keryx_token_$account", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+
+        assertEquals(Result.Ok(null), fixture.storage.load())
+        assertTrue(!fixture.encryptedFile.exists(), "a file that can never be decrypted must be discarded")
+    }
+
+    @Test
+    fun onlyAnInvalidatedKeyOrAFailedAuthenticationIsAPermanentDecryptionFailure() {
+        assertTrue(isPermanentDecryptionFailure(KeyPermanentlyInvalidatedException()))
+        assertTrue(isPermanentDecryptionFailure(AEADBadTagException()))
+        assertTrue(!isPermanentDecryptionFailure(InvalidKeyException("Keystore operation failed")))
+        assertTrue(!isPermanentDecryptionFailure(IllegalBlockSizeException()))
+        assertTrue(!isPermanentDecryptionFailure(ProviderException("Keystore unavailable")))
     }
 }

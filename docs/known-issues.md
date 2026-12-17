@@ -622,6 +622,77 @@ the content, so two files with one name are the same file.
 A server-side precondition on Drive's content update (an `If-Match` on `files.update`, or equivalent).
 With it, `upload` would pass `expectedRev` to the write itself, as the OneDrive and Nextcloud storages do.
 
+## Android 11 and earlier: an unreachable Keystore can read as "not connected"
+
+**Triage**: `Not fixable (external)`
+
+**Status**: not fixed — external (Android's Keystore API before Android 12). Nothing is lost: the encrypted
+token file is kept, so the next read that reaches the Keystore finds the account connected again, and local
+changes made meanwhile stay recorded for the next sync. Android 12 (API 31) and later are not affected.
+
+### Symptom
+
+While the Keystore service cannot be reached, the cloud provider is shown as not connected, and an automatic
+sync is skipped instead of failing with "try again later". A sync already running can report that the account
+has to be connected again. Connecting again works, but is not needed.
+
+### Diagnosis
+
+`KeystoreTokenStorage.loadSecret` looks the key up with `KeyStore.getKey`, and takes null as "no such key". On
+API 26–30 null also covers a lost connection to the Keystore service: `android.security.KeyStore.contains()`
+catches the `RemoteException` and returns false, and `AndroidKeyStoreSpi.engineGetKey()` turns that into null
+(AOSP release branches for Android 8 to 11). From API 31 on, only `KEY_NOT_FOUND` gives null, and any other
+failure is thrown, which `loadSecret` reports as a read failure.
+
+### Ruled out
+
+- **Asking in another way.** `containsAlias`, `isKeyEntry` and `aliases` rest on the same calls and hide the
+  failure the same way.
+- **Taking null as a read failure while the encrypted file exists.** A device whose key is really gone (a
+  Keystore reset) would then stay connected, failing every sync with "try again later", when what helps is
+  connecting again.
+- **Probing the Keystore with another key.** The probe is a separate call at another moment, so its success
+  does not show that the lookup before or after it reached the service.
+
+### What a real fix would need
+
+A public API that tells the two apart, or a `minSdk` of 31 or later.
+
+## Windows / Linux: a secret store that cannot be opened at startup reads as "not connected"
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — telling a store that is down for now from one the system does not have needs a design of its
+own, outside the scope of the change that found this. The stored credentials are not touched, so a later start that
+can open the store finds the account connected again.
+
+### Symptom
+
+The cloud provider is shown as not connected, and automatic syncs are skipped, until the app is restarted with the
+store available. Connecting again works, but saves the new credentials to the plaintext file (with the usual
+warning), and a later start that can open the store reads the older ones in it first.
+
+### Diagnosis
+
+`KeyringTokenStorage` opens the store once, when it is constructed, and `LibSecretTokenStorage` (inside the Snap)
+loads libsecret once per process. When that fails the backend is null for the rest of the process, and `loadSecret`
+answers `Ok(null)`, the same as an empty store. With no plaintext file either, `CloudSession.connectedType()` then
+reports the provider as disconnected. A failure after the store was opened is not affected: it is an `Err`, except
+where the backend itself cannot tell it from a missing entry (see "Token-store reads" in
+[error-design.md](error-design.md)).
+
+### Ruled out
+
+- **Answering `Err` whenever the backend is null.** On a system that has no secret store, a selected provider whose
+  credentials are gone would stay connected, failing every sync with "try again later", when what helps is
+  connecting again.
+
+### What a real fix would need
+
+Opening the store again on a later read instead of keeping the first failure, and a way to know that credentials were
+saved to it (a marker kept outside the store, say), so that only then does a store that cannot be opened count as a
+read failure.
+
 ## OneDrive: a revision-checked upload to a removed file is undocumented
 
 **Triage**: `Not fixable (external)`

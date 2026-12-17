@@ -353,8 +353,10 @@ jobs:
     # `xcode-27` is a preview runner label; move to the regular macOS label once its image ships
     # Xcode 27.
     runs-on: xcode-27
-    # About 20 minutes including the Release archive; the rest is headroom.
-    timeout-minutes: 40
+    # 30 to 36 minutes including the Release archives when the framework is not cached, and more than
+    # 40 on a slow runner; the rest is headroom. A run cut off here saves no framework cache, so a
+    # rerun starts from scratch and is as slow again.
+    timeout-minutes: 60
     # Job-level so every Gradle invocation here — including the one Scripts/build-shared.sh makes
     # from inside xcodebuild's prebuild phase — sees identical inputs and stays up-to-date instead
     # of re-linking the framework.

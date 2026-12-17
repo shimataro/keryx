@@ -9,21 +9,26 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.io.IOException
 import works.merc.keryx.app.FakeTokenStorage
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.AppNotificationLevel
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.InfoDialogText
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.errorKind
 import works.merc.keryx.app.data.cloud.AppPasswordCredentials
 import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -56,7 +61,8 @@ class CloudSessionTest {
         clock: Clock = Clock { 0L },
         selectedType: () -> CloudStorageType? = { CloudStorageType.DROPBOX },
         notificationCenter: NotificationCenter = NotificationCenter(),
-        accessTokenProvider: (suspend () -> String?)? = null,
+        accessTokenProvider: (suspend () -> Result<String?>)? = null,
+        platformRevoke: suspend () -> Result<Unit> = { Result.Ok(Unit) },
     ) = singleProviderCloudSession(
         client = client(authHandler),
         tokenStorage = tokenStorage,
@@ -64,6 +70,7 @@ class CloudSessionTest {
         clientId = clientId,
         clock = clock,
         accessTokenProvider = accessTokenProvider,
+        platformRevoke = platformRevoke,
         selectedType = selectedType,
         notificationCenter = notificationCenter,
     )
@@ -535,7 +542,7 @@ class CloudSessionTest {
                 }
             },
             clock = Clock { 2_000_000L }, // well past the stored token's expiry
-            accessTokenProvider = { "FRESH" },
+            accessTokenProvider = { Result.Ok("FRESH") },
         )
 
         val cloudStorage = s.current()
@@ -560,17 +567,108 @@ class CloudSessionTest {
             storage,
             clientId = "APPKEY",
             clock = Clock { 0L }, // the stored token is still valid, so only the override can fail this
-            accessTokenProvider = { null },
+            accessTokenProvider = { Result.Ok(null) },
         )
 
         val cloudStorage = s.current()
         assertNotNull(cloudStorage)
 
-        assertIs<Result.Err>(cloudStorage.authenticate())
+        assertIs<CloudAuthException>(assertIs<Result.Err>(cloudStorage.authenticate()).exception)
+    }
+
+    /**
+     * The platform would still hand out a token, but with the stored connection unreadable the request
+     * must fail as that read failure — never reach the provider on the platform's word alone.
+     */
+    @Test
+    fun platformOwnedRequestIsAStorageErrorWhenTheStoreCannotBeRead(): Unit = runBlocking {
+        var minted = 0
+        var httpCalls = 0
+        val storage = FakeTokenStorage(OAuthTokens("STORED"), loadFailure = CloudStorageException("Keystore unavailable"))
+        val s = session(
+            storage,
+            authHandler = {
+                httpCalls++
+                respond("{}", HttpStatusCode.OK)
+            },
+            accessTokenProvider = {
+                minted++
+                Result.Ok("MINTED")
+            },
+        )
+
+        assertEquals(CloudStorageType.DROPBOX, s.connectedType())
+        assertIs<CloudStorageException>(assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception)
+        assertEquals(0, minted)
+        assertEquals(0, httpCalls)
+
+        // The store is readable again: the next request goes through.
+        storage.loadFailure = null
+        assertIs<Result.Ok<Unit>>(assertNotNull(s.current()).authenticate())
+        assertEquals(1, minted)
+    }
+
+    /** A storage handed out before a disconnect must not go on working on the platform's grant. */
+    @Test
+    fun platformOwnedRequestIsAnAuthErrorOnceDisconnected(): Unit = runBlocking {
+        var minted = 0
+        val s = session(
+            FakeTokenStorage(OAuthTokens("STORED")),
+            accessTokenProvider = {
+                minted++
+                Result.Ok("MINTED")
+            },
+        )
+        val cloudStorage = assertNotNull(s.current())
+
+        s.disconnect(CloudStorageType.DROPBOX)
+
+        assertIs<CloudAuthException>(assertIs<Result.Err>(cloudStorage.authenticate()).exception)
+        assertEquals(0, minted)
+    }
+
+    /**
+     * A disconnect landing while the platform mints a token waits for it: otherwise the grant could be
+     * revoked between the connected check and the mint, which would then take out a new one.
+     */
+    @Test
+    fun platformOwnedDisconnectWaitsForATokenBeingMinted(): Unit = runBlocking {
+        val events = mutableListOf<String>()
+        val mintStarted = CompletableDeferred<Unit>()
+        val mintGate = CompletableDeferred<Unit>()
+        val storage = FakeTokenStorage(OAuthTokens("STORED"))
+        val s = session(
+            storage,
+            accessTokenProvider = {
+                mintStarted.complete(Unit)
+                mintGate.await()
+                events += "minted"
+                Result.Ok("MINTED")
+            },
+            platformRevoke = {
+                events += "revoked"
+                Result.Ok(Unit)
+            },
+        )
+        val request = launch { assertNotNull(s.current()).authenticate() }
+        mintStarted.await()
+
+        // Undispatched: runs up to where it has to wait, so it has reached the mutex once launch returns.
+        val disconnect = launch(start = CoroutineStart.UNDISPATCHED) { s.disconnect(CloudStorageType.DROPBOX) }
+
+        assertEquals(emptyList(), events)
+        assertNotNull(storage.stored)
+
+        mintGate.complete(Unit)
+        request.join()
+        disconnect.join()
+
+        assertEquals(listOf("minted", "revoked"), events)
+        assertNull(storage.stored)
     }
 
     @Test
-    fun accessTokenRefreshFailureReturnsCloudAuthException(): Unit = runBlocking {
+    fun accessTokenRefreshRejectedCredentialsIsAnAuthError(): Unit = runBlocking {
         val storage = FakeTokenStorage(
             OAuthTokens("STALE", "RT", expiresAtMillis = 1_000L),
         )
@@ -579,7 +677,7 @@ class CloudSessionTest {
             clientId = "APPKEY",
             authHandler = { request ->
                 if (request.url.encodedPath.contains("oauth2/token")) {
-                    respond("", HttpStatusCode.BadRequest)
+                    respond("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest)
                 } else {
                     respond("{}", HttpStatusCode.OK)
                 }
@@ -587,12 +685,100 @@ class CloudSessionTest {
             clock = Clock { 2_000_000L },
         )
 
-        val cloudStorage = s.current()
-        assertNotNull(cloudStorage)
-        val result = cloudStorage.authenticate()
+        val error = assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception
+        assertIs<CloudAuthException>(error)
+        assertEquals(ErrorKind.CLOUD_AUTH, error.errorKind)
+    }
 
-        // Null access token means withToken() short-circuits with CloudAuthException.
-        assertIs<Result.Err>(result)
+    /**
+     * A refresh that never reached the server, or that the server could not answer, is "try again
+     * with the next sync", not "the credentials are invalid": it must not offer the reconnect action.
+     */
+    @Test
+    fun accessTokenRefreshIOExceptionIsAStorageError(): Unit = runBlocking {
+        val storage = FakeTokenStorage(
+            OAuthTokens("STALE", "RT", expiresAtMillis = 1_000L),
+        )
+        val s = session(
+            storage,
+            clientId = "APPKEY",
+            authHandler = { request ->
+                if (request.url.encodedPath.contains("oauth2/token")) {
+                    throw IOException("connection reset")
+                } else {
+                    respond("{}", HttpStatusCode.OK)
+                }
+            },
+            clock = Clock { 2_000_000L },
+        )
+
+        val error = assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception
+        assertIs<CloudStorageException>(error)
+        assertEquals(ErrorKind.CLOUD_STORAGE, error.errorKind)
+    }
+
+    @Test
+    fun accessTokenRefresh503IsAStorageError(): Unit = runBlocking {
+        val storage = FakeTokenStorage(
+            OAuthTokens("STALE", "RT", expiresAtMillis = 1_000L),
+        )
+        val s = session(
+            storage,
+            clientId = "APPKEY",
+            authHandler = { request ->
+                if (request.url.encodedPath.contains("oauth2/token")) {
+                    respond("", HttpStatusCode.ServiceUnavailable)
+                } else {
+                    respond("{}", HttpStatusCode.OK)
+                }
+            },
+            clock = Clock { 2_000_000L },
+        )
+
+        val error = assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception
+        assertIs<CloudStorageException>(error)
+        assertEquals(ErrorKind.CLOUD_STORAGE, error.errorKind)
+    }
+
+    @Test
+    fun accessTokenRefreshWithoutAnAccessTokenIsAStorageError(): Unit = runBlocking {
+        val storage = FakeTokenStorage(
+            OAuthTokens("STALE", "RT", expiresAtMillis = 1_000L),
+        )
+        val s = session(
+            storage,
+            clientId = "APPKEY",
+            authHandler = { request ->
+                if (request.url.encodedPath.contains("oauth2/token")) {
+                    respond("""{"refresh_token":"RT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+                } else {
+                    respond("{}", HttpStatusCode.OK)
+                }
+            },
+            clock = Clock { 2_000_000L },
+        )
+
+        val error = assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception
+        assertIs<CloudStorageException>(error)
+        assertEquals(ErrorKind.CLOUD_STORAGE, error.errorKind)
+    }
+
+    /**
+     * A token store that cannot be read right now is not a disconnected account: the session stays
+     * connected so the sync runs and reports the failure, and the failure is a storage error (no
+     * reconnect action).
+     */
+    @Test
+    fun aTokenStoreReadFailureStaysConnectedAndIsAStorageError(): Unit = runBlocking {
+        val storage = FakeTokenStorage(loadFailure = CloudStorageException("Keychain is locked"))
+        val s = session(storage, clientId = "APPKEY")
+
+        assertTrue(s.isConnected())
+        assertEquals(CloudStorageType.DROPBOX, s.connectedType())
+
+        val error = assertIs<Result.Err>(assertNotNull(s.current()).authenticate()).exception
+        assertIs<CloudStorageException>(error)
+        assertEquals(ErrorKind.CLOUD_STORAGE, error.errorKind)
     }
 
     private val appPassword = AppPasswordCredentials(
@@ -613,7 +799,7 @@ class CloudSessionTest {
         revoke: suspend (CloudCredentials) -> Result<Unit>,
     ) {
         var httpCalls = 0
-        var supplier: (suspend () -> CloudCredentials?)? = null
+        var supplier: (suspend () -> Result<CloudCredentials?>)? = null
         val session: CloudSession
 
         init {
@@ -633,7 +819,9 @@ class CloudSessionTest {
 
         suspend fun suppliedCredentials(): CloudCredentials? {
             assertNotNull(session.current())
-            return assertNotNull(supplier).invoke()
+            val supplied = assertNotNull(supplier).invoke()
+            assertIs<Result.Ok<CloudCredentials?>>(supplied)
+            return supplied.value
         }
     }
 
@@ -726,62 +914,110 @@ class CloudSessionTest {
         assertTrue(!revokeCalled)
     }
 
-    @Test
-    fun platformOwnedDisconnectRevokesTheStoredAccessTokenThenClears() = runBlocking {
-        var revokeAuthHeader: String? = null
-        val storage = FakeTokenStorage(OAuthTokens("STORED"))
-        val s = session(
-            storage,
-            authHandler = { request ->
-                if (request.url.encodedPath.contains("token/revoke")) revokeAuthHeader = request.headers["Authorization"]
-                respond("", HttpStatusCode.OK)
-            },
-            // The platform would mint a different token; disconnect revokes the stored one.
-            accessTokenProvider = { "MINTED" },
-        )
-
-        s.disconnect(CloudStorageType.DROPBOX)
-
-        assertEquals("Bearer STORED", revokeAuthHeader)
-        assertNull(storage.stored)
-        assertTrue(!s.isConnected())
-    }
-
     /**
-     * An OAuth-revocable lifecycle can only revoke an access token. Credentials of another kind in
-     * its store (an app password) send no revoke request, but disconnect still clears them.
+     * Disconnects a platform-owned provider over [storage] and asserts the platform's grant was revoked
+     * exactly once — before the store was cleared, with no request of `CloudSession`'s own — and that
+     * the store is empty afterwards.
      */
-    private fun assertDisconnectClearsAppPasswordWithoutRevoking(accessTokenProvider: (suspend () -> String?)?) = runBlocking {
+    private fun assertPlatformOwnedDisconnectRevokesAndClears(
+        storage: FakeTokenStorage,
+        revokeResult: Result<Unit> = Result.Ok(Unit),
+    ) = runBlocking {
+        val storedBefore = storage.stored
+        val storedAtRevoke = mutableListOf<CloudCredentials?>()
         var httpCalls = 0
-        val storage = FakeTokenStorage(appPassword)
         val s = session(
             storage,
             authHandler = {
                 httpCalls++
                 respond("", HttpStatusCode.OK)
             },
-            accessTokenProvider = accessTokenProvider,
+            accessTokenProvider = { Result.Ok("MINTED") },
+            platformRevoke = {
+                storedAtRevoke += storage.stored
+                revokeResult
+            },
         )
+
+        s.disconnect(CloudStorageType.DROPBOX)
+
+        assertEquals(listOf(storedBefore), storedAtRevoke)
+        assertEquals(0, httpCalls)
+        assertNull(storage.stored)
+    }
+
+    @Test
+    fun platformOwnedDisconnectRevokesTheGrantThenClears() =
+        assertPlatformOwnedDisconnectRevokesAndClears(FakeTokenStorage(OAuthTokens("STORED")))
+
+    /** The grant is the platform's: a stored token that cannot be read must not leave it behind. */
+    @Test
+    fun platformOwnedDisconnectRevokesTheGrantWhenTheStoreCannotBeRead() =
+        assertPlatformOwnedDisconnectRevokesAndClears(
+            FakeTokenStorage(OAuthTokens("STORED"), loadFailure = CloudStorageException("Keystore unavailable")),
+        )
+
+    @Test
+    fun platformOwnedDisconnectRevokesTheGrantWhenNothingIsStored() =
+        assertPlatformOwnedDisconnectRevokesAndClears(FakeTokenStorage(null))
+
+    @Test
+    fun platformOwnedDisconnectClearsEvenWhenTheRevokeFails() =
+        assertPlatformOwnedDisconnectRevokesAndClears(
+            FakeTokenStorage(OAuthTokens("STORED")),
+            revokeResult = Result.Err(CloudAuthException("revoke failed")),
+        )
+
+    @Test
+    fun platformOwnedDisconnectCancelledDuringRevokeStillClears() = runBlocking {
+        val revokeStarted = CompletableDeferred<Unit>()
+        val storage = FakeTokenStorage(OAuthTokens("STORED"))
+        val s = session(
+            storage,
+            accessTokenProvider = { Result.Ok("MINTED") },
+            platformRevoke = {
+                revokeStarted.complete(Unit)
+                awaitCancellation()
+            },
+        )
+
+        val disconnect = launch { s.disconnect(CloudStorageType.DROPBOX) }
+        revokeStarted.await()
+        disconnect.cancelAndJoin()
+
+        assertNull(storage.stored)
+    }
+
+    /** Disconnects an OAuth provider over [storage]: no revoke request is sent, and the store is cleared. */
+    private fun assertOAuthDisconnectClearsWithoutRevoking(storage: FakeTokenStorage) = runBlocking {
+        var httpCalls = 0
+        val s = session(storage, authHandler = {
+            httpCalls++
+            respond("", HttpStatusCode.OK)
+        })
 
         s.disconnect(CloudStorageType.DROPBOX)
 
         assertEquals(0, httpCalls)
         assertNull(storage.stored)
-        assertTrue(!s.isConnected())
     }
 
+    /** The OAuth lifecycle can only revoke an access token, not another kind of credentials (an app password). */
     @Test
     fun oauthDisconnectClearsAppPasswordCredentialsWithoutRevoking() =
-        assertDisconnectClearsAppPasswordWithoutRevoking(accessTokenProvider = null)
+        assertOAuthDisconnectClearsWithoutRevoking(FakeTokenStorage(appPassword))
 
+    /** Nor can it revoke a token it cannot read; the store is still cleared. */
     @Test
-    fun platformOwnedDisconnectClearsAppPasswordCredentialsWithoutRevoking() =
-        assertDisconnectClearsAppPasswordWithoutRevoking(accessTokenProvider = { "MINTED" })
+    fun oauthDisconnectClearsWithoutRevokingWhenTheStoreCannotBeRead() =
+        assertOAuthDisconnectClearsWithoutRevoking(
+            FakeTokenStorage(OAuthTokens("STORED"), loadFailure = CloudStorageException("Keychain is locked")),
+        )
 
     @Test
     fun oauthLifecycleSuppliesNoCredentialsWhenTheStoreHoldsAnAppPassword() = runBlocking {
         var httpCalls = 0
-        var supplier: (suspend () -> CloudCredentials?)? = null
+        var supplier: (suspend () -> Result<CloudCredentials?>)? = null
         val client = client {
             httpCalls++
             respond("{}", HttpStatusCode.OK)
@@ -799,7 +1035,7 @@ class CloudSessionTest {
 
         assertNotNull(s.current())
 
-        assertNull(assertNotNull(supplier).invoke())
+        assertEquals(Result.Ok(null), assertNotNull(supplier).invoke())
         assertEquals(0, httpCalls)
     }
 

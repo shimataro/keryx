@@ -73,7 +73,7 @@ class CloudRateLimitTest {
     fun a507IsAFullStorageAndIsNotRetried() = runTest {
         assertIs<CloudStorageFullException>(cloudStorageError("P", 507, "").exception)
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             Result.Err(CloudStorageFullException("full"))
         }
@@ -101,7 +101,7 @@ class CloudRateLimitTest {
     fun anOversizedRetryAfterGivesUpAtOnceRatherThanRetryingImmediately() = runTest {
         var calls = 0
         val start = testScheduler.currentTime
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             cloudStorageError("P", 429, "", retryAfter = "9223372036854775807")
         }
@@ -128,7 +128,7 @@ class CloudRateLimitTest {
     fun aReadIsRunAgainAfterATransientFailure() = runTest {
         var calls = 0
         val start = testScheduler.currentTime
-        val result = withCloudCredential({ "tok" }, "P", retryTransient = true, random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
             calls++
             if (calls == 1) Result.Err(CloudTransientException("HTTP 502")) else Result.Ok("done")
         }
@@ -139,7 +139,7 @@ class CloudRateLimitTest {
     @Test
     fun aDroppedConnectionIsRetriedLikeATransientStatus() = runTest {
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", retryTransient = true, random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
             calls++
             if (calls == 1) throw IOException("connection reset") else Result.Ok("done")
         }
@@ -150,7 +150,7 @@ class CloudRateLimitTest {
     @Test
     fun aReadGivesUpAfterTheMaximumTransientRetriesWithAPlainStorageError() = runTest {
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", retryTransient = true, random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
             calls++
             Result.Err(CloudTransientException("HTTP 500"))
         }
@@ -161,7 +161,7 @@ class CloudRateLimitTest {
     @Test
     fun aWriteIsNeverRetriedAfterATransientFailure() = runTest {
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             Result.Err(CloudTransientException("HTTP 504"))
         }
@@ -172,7 +172,7 @@ class CloudRateLimitTest {
     @Test
     fun aFailureThatWaitingCannotFixIsNotRetriedEvenForARead() = runTest {
         var calls = 0
-        withCloudCredential<String, Unit>({ "tok" }, "P", retryTransient = true, random = noJitter) {
+        withCloudCredential<String, Unit>({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
             calls++
             error("Downloaded body exceeds the limit")
         }
@@ -182,7 +182,7 @@ class CloudRateLimitTest {
     @Test
     fun transientAndRateLimitRetriesAreCountedSeparately() = runTest {
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", retryTransient = true, random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
             calls++
             when (calls) {
                 1, 2 -> Result.Err(CloudTransientException("HTTP 502"))
@@ -206,7 +206,7 @@ class CloudRateLimitTest {
         var calls = 0
         val start = testScheduler.currentTime
         val result = withCloudCredential(
-            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+            { Result.Ok("tok") }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
         ) {
             calls++
             delay(CONNECTION_TIMEOUT_MS)
@@ -221,7 +221,7 @@ class CloudRateLimitTest {
     fun anAttemptThatRanIntoTheRequestTimeoutIsNotRetried() = runTest {
         var calls = 0
         withCloudCredential(
-            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+            { Result.Ok("tok") }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
         ) {
             calls++
             delay(60_000)
@@ -234,7 +234,7 @@ class CloudRateLimitTest {
     fun retryingStopsOnceTheFailedAttemptsAndWaitsWouldPassTheBudget() = runTest {
         var calls = 0
         withCloudCredential(
-            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+            { Result.Ok("tok") }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
         ) {
             calls++
             // 0.1 s, then (after a 1 s wait) 8 s: 0.1 + 1 + 8 + the next 2 s wait passes 10 s.
@@ -249,7 +249,7 @@ class CloudRateLimitTest {
         var calls = 0
         val start = testScheduler.currentTime
         val result = withCloudCredential(
-            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+            { Result.Ok("tok") }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
         ) {
             calls++
             // Two quick failures (3.2 s with the waits, within the budget) admit a third attempt, which
@@ -266,7 +266,7 @@ class CloudRateLimitTest {
     fun rateLimitWaitsDoNotCountTowardsTheTransientBudget() = runTest {
         var calls = 0
         val result = withCloudCredential(
-            { "tok" }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
+            { Result.Ok("tok") }, "P", retryTransient = true, random = noJitter, timeSource = testScheduler.timeSource,
         ) {
             calls++
             when (calls) {
@@ -285,7 +285,7 @@ class CloudRateLimitTest {
     fun aRateLimitedOperationIsRunAgainAfterItsRetryAfter() = runTest {
         var calls = 0
         val start = testScheduler.currentTime
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             if (calls == 1) limited(retryAfterMs = 2_000) else Result.Ok("done")
         }
@@ -299,7 +299,7 @@ class CloudRateLimitTest {
         val waits = mutableListOf<Long>()
         var last = testScheduler.currentTime
         var calls = 0
-        withCloudCredential({ "tok" }, "P", random = noJitter) {
+        withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             waits += testScheduler.currentTime - last
             last = testScheduler.currentTime
             calls++
@@ -312,7 +312,7 @@ class CloudRateLimitTest {
     fun theJitterStaysWithinItsBound() = runTest {
         val start = testScheduler.currentTime
         var calls = 0
-        withCloudCredential({ "tok" }, "P", random = Random(1)) {
+        withCloudCredential({ Result.Ok("tok") }, "P", random = Random(1)) {
             calls++
             if (calls == 1) limited(retryAfterMs = null) else Result.Ok(Unit)
         }
@@ -323,7 +323,7 @@ class CloudRateLimitTest {
     @Test
     fun itGivesUpAfterTheMaximumRetriesWithAPlainStorageError() = runTest {
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             limited(retryAfterMs = 1_000)
         }
@@ -336,7 +336,7 @@ class CloudRateLimitTest {
     fun aRetryAfterLongerThanTheMaximumWaitIsNotWaitedOut() = runTest {
         var calls = 0
         val start = testScheduler.currentTime
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             limited(retryAfterMs = CLOUD_RATE_LIMIT_MAX_WAIT_MS + 1)
         }
@@ -348,7 +348,7 @@ class CloudRateLimitTest {
     @Test
     fun otherFailuresAreNotRetried() = runTest {
         var calls = 0
-        val result = withCloudCredential({ "tok" }, "P", random = noJitter) {
+        val result = withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
             calls++
             Result.Err(CloudStorageException("HTTP 500"))
         }
@@ -360,7 +360,7 @@ class CloudRateLimitTest {
     fun eachRetryAsksForTheCredentialAgain() = runTest {
         var supplied = 0
         val seen = mutableListOf<String>()
-        withCloudCredential({ "tok${++supplied}" }, "P", random = noJitter) { token ->
+        withCloudCredential({ Result.Ok("tok${++supplied}") }, "P", random = noJitter) { token ->
             seen += token
             if (seen.size == 1) limited(retryAfterMs = 0) else Result.Ok(Unit)
         }
@@ -371,7 +371,7 @@ class CloudRateLimitTest {
     fun cancellingDuringTheWaitStopsTheRetry() = runTest {
         var calls = 0
         val job = launch {
-            withCloudCredential({ "tok" }, "P", random = noJitter) {
+            withCloudCredential({ Result.Ok("tok") }, "P", random = noJitter) {
                 calls++
                 limited(retryAfterMs = 10_000)
             }

@@ -35,7 +35,8 @@ private const val PROVIDER_NAME = "OneDrive"
  * Google Drive's `appDataFolder`, invisible in the user's regular OneDrive.
  *
  * [accessTokenProvider] returns a currently-valid access token (refreshing it if
- * needed); a null result means the user is not connected.
+ * needed); `Ok(null)` means the user is not connected, and an `Err` that the credential could not
+ * be obtained right now.
  *
  * Optimistic concurrency uses the DriveItem's `eTag` as the opaque `rev`, sent
  * back via `If-Match` on [upload]; Graph returns 412 (precondition failed) when it
@@ -45,7 +46,7 @@ private const val PROVIDER_NAME = "OneDrive"
  */
 class OneDriveStorage(
     private val client: HttpClient,
-    private val accessTokenProvider: suspend () -> String?,
+    private val accessTokenProvider: suspend () -> Result<String?>,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : CloudStorage {
 

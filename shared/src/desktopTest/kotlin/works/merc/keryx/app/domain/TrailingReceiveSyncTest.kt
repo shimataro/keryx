@@ -97,7 +97,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     fun aDeltaTheLeavingListingDidNotShowIsReceivedLaterAndReachesTheNewGeneration() = slowTest {
         val drive = DriveEmulator()
         fun driveDevice(label: String) =
-            SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" }), clock, backgroundScope, ids)
+            SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }), clock, backgroundScope, ids)
                 .also { devices += it }
         val a = driveDevice("a")
         val b = driveDevice("b")
@@ -319,7 +319,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** A device on [drive]'s Google Drive. */
     private fun TestScope.driveDevice(drive: DriveEmulator, label: String) =
-        SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" }), clock, backgroundScope, ids)
+        SyncDevice(label, GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }), clock, backgroundScope, ids)
             .also { devices += it }
 
     /** The generation [drive]'s pointer names. */

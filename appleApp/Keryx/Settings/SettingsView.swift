@@ -12,6 +12,14 @@ struct SettingsView: View {
     let oauthCoordinator: OAuthSessionCoordinator
     let opmlTransfer: OpmlTransferObservable
     let settingsNavigation: SettingsNavigation
+    /// Whether first-run Setup is still to be done — see `SettingsNavigation.offersCloudSync`.
+    let needsSetup: Bool
+
+    private var cloudSyncAvailable: Bool {
+        SettingsNavigation.offersCloudSync(
+            providerConfigured: !cloudSync.availableCloudTypes.isEmpty, needsSetup: needsSetup
+        )
+    }
 
     #if os(iOS)
     /// The pushed tab, if any — seeded from `settingsNavigation.selectedTab` each time the sheet opens.
@@ -23,7 +31,6 @@ struct SettingsView: View {
     /// iOS's own Settings shape: a list of the sections, each pushed as a page of its own, in a sheet
     /// closed by Done — rather than macOS's tabbed window.
     var body: some View {
-        let cloudSyncAvailable = !cloudSync.availableCloudTypes.isEmpty
         NavigationStack(path: $path) {
             List {
                 sectionLink(SettingsNavigation.Tab.general, titleKey: "settings_tab_general", systemImage: "gearshape")
@@ -89,7 +96,7 @@ struct SettingsView: View {
             get: {
                 SettingsNavigation.visibleTab(
                     settingsNavigation.selectedTab,
-                    cloudSyncAvailable: !cloudSync.availableCloudTypes.isEmpty
+                    cloudSyncAvailable: cloudSyncAvailable
                 )
             },
             set: { settingsNavigation.selectedTab = $0 }
@@ -102,9 +109,9 @@ struct SettingsView: View {
                 .tabItem { Label(L("settings_tab_notifications"), systemImage: "bell") }
                 .tag(SettingsNavigation.Tab.notifications)
 
-            // Only shown when at least one cloud provider is actually configured in this build —
-            // matches Compose's own `SettingsDialog.kt`, which never adds this tab otherwise.
-            if !cloudSync.availableCloudTypes.isEmpty {
+            // Without a provider configured in this build, matches Compose's own `SettingsDialog.kt`,
+            // which never adds this tab then; during Setup, Compose does not open Settings at all.
+            if cloudSyncAvailable {
                 CloudSyncSettingsTab(oauthCoordinator: oauthCoordinator, cloudSync: cloudSync, preferences: preferences)
                     .tabItem { Label(L("settings_cloud_sync"), systemImage: "cloud") }
                     .tag(SettingsNavigation.Tab.cloudSync)

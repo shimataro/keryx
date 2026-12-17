@@ -1,6 +1,9 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import java.io.File
@@ -15,7 +18,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class FileTokenStorageTest {
@@ -94,7 +97,7 @@ class FileTokenStorageTest {
         )
         storage.save(tokens)
         val loaded = storage.load()
-        assertEquals(tokens, loaded)
+        assertEquals(Result.Ok(tokens), loaded)
     }
 
     /**
@@ -127,13 +130,60 @@ class FileTokenStorageTest {
 
     @Test
     fun loadReturnsNullWhenNoFileExists() {
-        assertNull(storage.load())
+        assertEquals(Result.Ok(null), storage.load())
     }
 
     @Test
     fun loadReturnsNullOnCorruptContent() {
         FileIO.writeText(FileIO.join(dir, ".dropbox_tokens.json"), "{ not valid json")
-        assertNull(storage.load())
+        assertEquals(Result.Ok(null), storage.load())
+    }
+
+    /** Undecodable bytes are permanently unusable, like malformed JSON — not a read failure to retry. */
+    @Test
+    fun loadReturnsNullOnInvalidUtf8() {
+        File(dir).mkdirs()
+        File(FileIO.join(dir, ".dropbox_tokens.json")).writeBytes(byteArrayOf(0xFF.toByte()))
+
+        assertEquals(Result.Ok(null), storage.load())
+    }
+
+    @Test
+    fun loadReportsAnErrorWhenTheFileCannotBeRead() {
+        // A directory where the token file is expected: it "exists", but readText() fails.
+        val tokenPath = File(FileIO.join(dir, ".dropbox_tokens.json"))
+        tokenPath.mkdirs()
+        try {
+            val error = assertIs<Result.Err>(storage.load()).exception
+            assertIs<CloudStorageException>(error)
+        } finally {
+            tokenPath.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun loadReportsAnErrorWhenParentDirectoryIsInaccessible() {
+        // When the parent directory cannot be traversed, File.exists() returns false even though the
+        // file is present. That used to be treated as "no credentials stored". Removing execute
+        // permission makes the open itself fail with an access error, which must be reported as a
+        // transient read failure so the next sync retries.
+        storage.save(OAuthTokens(accessToken = "access-123"))
+        val path = Paths.get(dir)
+        val original = try {
+            Files.getPosixFilePermissions(path)
+        } catch (_: UnsupportedOperationException) {
+            return // non-POSIX filesystem: cannot reproduce this failure mode.
+        }
+        try {
+            Files.setPosixFilePermissions(
+                path,
+                setOf(PosixFilePermission.OWNER_WRITE),
+            )
+            val error = assertIs<Result.Err>(storage.load()).exception
+            assertIs<CloudStorageException>(error)
+        } finally {
+            Files.setPosixFilePermissions(path, original)
+        }
     }
 
     @Test
@@ -146,7 +196,7 @@ class FileTokenStorageTest {
         try {
             val storage = FileTokenStorage(dirOverride = blockingFile)
             storage.save(OAuthTokens(accessToken = "access-123")) // must not throw
-            assertNull(storage.load())
+            assertEquals(Result.Ok(null), storage.load())
         } finally {
             FileIO.delete(blockingFile)
         }
@@ -173,11 +223,11 @@ class FileTokenStorageTest {
     @Test
     fun clearDeletesFileAndSubsequentLoadReturnsNull() {
         storage.save(OAuthTokens(accessToken = "access-123"))
-        assertEquals("access-123", (storage.load() as? OAuthTokens)?.accessToken)
+        assertEquals("access-123", (storage.load().valueOrNull as? OAuthTokens)?.accessToken)
 
         assertEquals(TokenClearOutcome.CLEARED, storage.clear(), "a delete that landed must report a cleared store")
 
-        assertNull(storage.load())
+        assertEquals(Result.Ok(null), storage.load())
     }
 
     @Test
@@ -196,7 +246,7 @@ class FileTokenStorageTest {
             storage.save(OAuthTokens(accessToken = "replacement")) // must not throw
         }
 
-        assertEquals("original", (storage.load() as? OAuthTokens)?.accessToken)
+        assertEquals("original", (storage.load().valueOrNull as? OAuthTokens)?.accessToken)
     }
 
     @Test
@@ -237,7 +287,7 @@ class FileTokenStorageTest {
         )
 
         withReadOnlyTokenTarget {
-            assertNull(storage.load(), "a malformed token file must decode to null")
+            assertEquals(Result.Ok(null), storage.load(), "a malformed token file must decode to null")
             assertEquals(
                 TokenClearOutcome.DATA_MAY_REMAIN,
                 storage.clear(),
@@ -252,7 +302,7 @@ class FileTokenStorageTest {
 
         assertEquals(TokenSaveOutcome.PLAINTEXT_FILE, storage.save(credentials))
 
-        assertEquals(credentials, storage.load())
+        assertEquals(Result.Ok(credentials), storage.load())
     }
 
     @Test
@@ -260,6 +310,6 @@ class FileTokenStorageTest {
         File(dir).mkdirs()
         File(FileIO.join(dir, ".dropbox_tokens.json")).writeText("""{"accessToken":"AT","refreshToken":"RT","expiresAtMillis":5}""")
 
-        assertEquals(OAuthTokens(accessToken = "AT", refreshToken = "RT", expiresAtMillis = 5L), storage.load())
+        assertEquals(Result.Ok(OAuthTokens(accessToken = "AT", refreshToken = "RT", expiresAtMillis = 5L)), storage.load())
     }
 }

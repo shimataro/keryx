@@ -3,8 +3,10 @@ package works.merc.keryx.app.data.cloud
 import com.github.javakeyring.Keyring
 import com.github.javakeyring.PasswordAccessException
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 
 /**
  * Seam over the OS secret store, mirroring the three [Keyring] operations this class uses.
@@ -63,15 +65,22 @@ class KeyringTokenStorage internal constructor(
             .isSuccess
     } ?: false
 
-    override fun loadSecret(): String? = keyring?.let {
-        runCatching { it.getPassword(KEYCHAIN_SERVICE, account) }
-            .onFailure { e ->
-                if (!isExpectedKeyringMissingEntry(e)) {
+    override fun loadSecret(): Result<String?> = keyring?.let {
+        runCatching { it.getPassword(KEYCHAIN_SERVICE, account) }.fold(
+            onSuccess = { Result.Ok(it) },
+            onFailure = { e ->
+                if (isExpectedKeyringMissingEntry(e)) {
+                    // java-keyring uses the same exception for "no item" and a genuine failure, so
+                    // this backend cannot tell them apart; report "nothing stored" as before. The
+                    // plaintext fallback is still consulted by SecretStoreTokenStorage.load().
+                    Result.Ok(null)
+                } else {
                     Log.warn(TOKEN_STORAGE_LOG_TAG, "Keyring load failed; falling back to file storage", e)
+                    Result.Err(CloudStorageException("Keyring load failed (${e::class.simpleName})"))
                 }
-            }
-            .getOrNull()
-    }
+            },
+        )
+    } ?: Result.Ok(null)
 
     // A deletePassword failure is reported through the very same exception type java-keyring uses
     // for a missing entry (see isExpectedKeyringMissingEntry), with no reliable cross-backend way

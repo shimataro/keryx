@@ -37,6 +37,11 @@ class CloudConnectionService(
      * to that old generation and never send a full base, so this device's data would never reach it.
      * Cleared here, the first sync joins a fresh generation and makes the full send.
      *
+     * A different provider still selected is torn down first ([tearDown]), so that its credentials do not
+     * stay stored with nothing left to use or remove them. This is a safeguard: the settings screens
+     * confirm a replacement with the user and tear the old provider down before they connect another
+     * (`CloudSyncController.connectionReplacedBy` / `switchTo`).
+     *
      * The flush is load-bearing and must complete before the caller starts any sync. The tokens
      * are written durably to the secure store first, but the provider selection would otherwise
      * sit in [SettingsRepository]'s coalesced write; a crash in that window would leave tokens
@@ -44,7 +49,8 @@ class CloudConnectionService(
      * later sync silently does nothing.
      */
     suspend fun completeConnect(type: CloudStorageType, credentials: CloudCredentials) {
-        syncRepository.clearSyncFailureState()
+        val replaced = CloudStorageType.fromId(settingsRepository.getLocalSettings().cloudStorageType)?.takeIf { it != type }
+        if (replaced != null) tearDown(replaced) else syncRepository.clearSyncFailureState()
         cloudSession.saveCredentials(type, credentials)
         settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = type.id) }
         settingsRepository.flush()

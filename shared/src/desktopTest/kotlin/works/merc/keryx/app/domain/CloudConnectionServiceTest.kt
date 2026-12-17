@@ -21,6 +21,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
@@ -34,6 +35,7 @@ import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.multiProviderCloudSession
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.singleProviderCloudSession
@@ -135,10 +137,61 @@ class CloudConnectionServiceTest {
 
         service.completeConnect(CloudStorageType.DROPBOX, OAuthTokens("AT", "RT"))
 
-        assertEquals(OAuthTokens("AT", "RT"), tokenStorage.load())
+        assertEquals(Result.Ok(OAuthTokens("AT", "RT")), tokenStorage.load())
         assertEquals("dropbox", settings.getLocalSettings().cloudStorageType)
         assertEquals("dropbox", store.load().cloudStorageType, "provider selection must be on disk on return")
         assertEquals(CloudStorageType.DROPBOX, session.connectedType())
+    }
+
+    /**
+     * The selected provider's credentials read as missing for a moment (an unavailable store can), so the
+     * UI offered a plain connect to another one. Completing it must not leave the first one's credentials
+     * stored and its grant in place.
+     */
+    @Test
+    fun completeConnectTearsDownAnotherProviderThatIsStillSelected() = runTest {
+        val revoked = mutableListOf<String>()
+        val client = HttpClient(MockEngine { revoked += it.url.host; respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        val dropbox = FakeTokenStorage(OAuthTokens("AT", "RT"))
+        val googleDrive = FakeTokenStorage()
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
+        val settings = settingsRepository()
+        val session = multiProviderCloudSession(
+            client = client,
+            dropboxTokenStorage = dropbox,
+            googleDriveTokenStorage = googleDrive,
+            selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
+        )
+        val service = CloudConnectionService(session, settings, syncRepository(null))
+
+        service.completeConnect(CloudStorageType.GOOGLE_DRIVE, OAuthTokens("AT2", "RT2"))
+
+        assertEquals(Result.Ok(null), dropbox.load())
+        assertEquals(listOf("api.dropboxapi.com"), revoked)
+        assertEquals(Result.Ok(OAuthTokens("AT2", "RT2")), googleDrive.load())
+        assertEquals(CloudStorageType.GOOGLE_DRIVE, session.connectedType())
+    }
+
+    /** Authorizing the selected provider again replaces its credentials; nothing of it is revoked. */
+    @Test
+    fun completeConnectToTheSelectedProviderDoesNotRevokeIt() = runTest {
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { requests += it.url.host; respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        val dropbox = FakeTokenStorage(OAuthTokens("AT", "RT"))
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
+        val settings = settingsRepository()
+        val session = multiProviderCloudSession(
+            client = client,
+            dropboxTokenStorage = dropbox,
+            googleDriveTokenStorage = FakeTokenStorage(),
+            selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
+        )
+
+        CloudConnectionService(session, settings, syncRepository(null))
+            .completeConnect(CloudStorageType.DROPBOX, OAuthTokens("AT2", "RT2"))
+
+        assertEquals(emptyList(), requests)
+        assertEquals(Result.Ok(OAuthTokens("AT2", "RT2")), dropbox.load())
     }
 
     @Test
@@ -158,7 +211,7 @@ class CloudConnectionServiceTest {
 
         service.tearDown(CloudStorageType.DROPBOX)
 
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
         assertNull(session.connectedType())
         assertFalse(sync.lastSyncAuthFailed.value)
         assertNull(sync.lastSyncError.value)
@@ -226,7 +279,7 @@ class CloudConnectionServiceTest {
         val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val teardown = teardownScope.launch { service.tearDown(CloudStorageType.DROPBOX) }
         // The teardown deletes the tokens first, then waits for the lock the parked sync holds.
-        withContext(Dispatchers.Default) { withTimeout(5_000) { while (tokenStorage.load() != null) delay(1) } }
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (tokenStorage.load().valueOrNull != null) delay(1) } }
         teardown.cancel()
         assertFalse(teardown.isCompleted, "the teardown cannot finish while the sync holds the lock")
 
@@ -239,7 +292,7 @@ class CloudConnectionServiceTest {
         }
         teardownScope.cancel()
 
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
         assertNull(db.sync_stateQueries.get(SYNC_STATE_KS_DEVICE_ID).executeAsOneOrNull())
         assertEquals(0L, db.sync_bookkeepingQueries.captureState().executeAsOne().enabled)
         assertNull(settings.getLocalSettings().cloudStorageType)

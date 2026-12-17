@@ -39,7 +39,7 @@ class DropboxStorageTest {
 
     private fun storage(token: String? = "tok", handler: MockRequestHandler): DropboxStorage {
         val client = HttpClient(MockEngine(handler)) { expectSuccess = false }
-        return DropboxStorage(client, accessTokenProvider = { token })
+        return DropboxStorage(client, accessTokenProvider = { Result.Ok(token) })
     }
 
     @Test

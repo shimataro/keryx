@@ -2,8 +2,10 @@ package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import java.util.logging.Handler
@@ -15,6 +17,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -35,7 +38,7 @@ class SecurityCliTokenStorageTest {
         val addExit: Int = 0,
         /** When false, `add` reports success (exit 0) but does not persist — the detached-session silent failure. */
         val persistOnAdd: Boolean = true,
-        val throwOnRun: Boolean = false,
+        var throwOnRun: Boolean = false,
     ) : CommandRunner {
         val store = mutableMapOf<Pair<String, String>, String>()
         var findCalls = 0
@@ -98,7 +101,7 @@ class SecurityCliTokenStorageTest {
         fake.store[KEYCHAIN_SERVICE to CloudStorageType.DROPBOX.id] = "{\"refresh_token\":\"$secret\""
         val storage = SecurityCliTokenStorage(file(), fake, json)
 
-        val records = withCapturedLogRecords { assertNull(storage.load()) }
+        val records = withCapturedLogRecords { assertEquals(Result.Ok(null), storage.load()) }
 
         val decodeWarning = records.single { "Stored token payload could not be decoded" in it.message }
         assertNull(decodeWarning.thrown, "the decode exception (which embeds the payload) must not be logged")
@@ -110,8 +113,8 @@ class SecurityCliTokenStorageTest {
     fun saveThenLoadRoundTripsViaKeychainNotFile() {
         val storage = SecurityCliTokenStorage(file(), FakeSecurity(), json)
         assertEquals(TokenSaveOutcome.SECURE, storage.save(tokens), "a verified Keychain write must report a secure store")
-        assertEquals(tokens, storage.load())
-        assertNull(file().load()) // stored in keychain, not the file fallback
+        assertEquals(Result.Ok(tokens), storage.load())
+        assertEquals(Result.Ok(null), file().load()) // stored in keychain, not the file fallback
     }
 
     @Test
@@ -125,8 +128,8 @@ class SecurityCliTokenStorageTest {
         )
 
         assertEquals(TokenSaveOutcome.SECURE, storage.save(credentials))
-        assertEquals(credentials, storage.load())
-        assertNull(file().load())
+        assertEquals(Result.Ok(credentials), storage.load())
+        assertEquals(Result.Ok(null), file().load())
     }
 
     @Test
@@ -134,13 +137,13 @@ class SecurityCliTokenStorageTest {
         file().save(tokens) // pre-existing file token (e.g. before migration)
         val fake = FakeSecurity()
         val storage = SecurityCliTokenStorage(file(), fake, json)
-        assertEquals(tokens, storage.load())
+        assertEquals(Result.Ok(tokens), storage.load())
         assertEquals(1, fake.findCalls)
     }
 
     @Test
     fun loadReturnsNullWhenNothingStored() {
-        assertNull(SecurityCliTokenStorage(file(), FakeSecurity(), json).load())
+        assertEquals(Result.Ok(null), SecurityCliTokenStorage(file(), FakeSecurity(), json).load())
     }
 
     @Test
@@ -150,7 +153,7 @@ class SecurityCliTokenStorageTest {
         val updated = tokens.copy(accessToken = "AT2")
         SecurityCliTokenStorage(file(), fake, json).save(updated)
         // fresh instance (no cache) reads the latest from the shared fake keychain
-        assertEquals(updated, SecurityCliTokenStorage(file(), fake, json).load())
+        assertEquals(Result.Ok(updated), SecurityCliTokenStorage(file(), fake, json).load())
     }
 
     @Test
@@ -158,7 +161,7 @@ class SecurityCliTokenStorageTest {
         val outcome = SecurityCliTokenStorage(file(), FakeSecurity(addExit = 1), json).save(tokens)
         // keychain empty (add failed) -> a fresh backend reads from the file fallback
         assertEquals(TokenSaveOutcome.PLAINTEXT_FILE, outcome, "a failed Keychain add must report the plaintext fallback")
-        assertEquals(tokens, SecurityCliTokenStorage(file(), FakeSecurity(), json).load())
+        assertEquals(Result.Ok(tokens), SecurityCliTokenStorage(file(), FakeSecurity(), json).load())
     }
 
     /**
@@ -180,7 +183,7 @@ class SecurityCliTokenStorageTest {
             )
 
             assertEquals(TokenSaveOutcome.NOT_PERSISTED, storage.save(tokens))
-            assertEquals(tokens, storage.load(), "the tokens must stay usable for this session")
+            assertEquals(Result.Ok(tokens), storage.load(), "the tokens must stay usable for this session")
         } finally {
             FileIO.delete(blockingFile)
         }
@@ -192,14 +195,34 @@ class SecurityCliTokenStorageTest {
         // the read-back verification must catch it and route the token to the file.
         val outcome = SecurityCliTokenStorage(file(), FakeSecurity(persistOnAdd = false), json).save(tokens)
         assertEquals(TokenSaveOutcome.PLAINTEXT_FILE, outcome, "an unverifiable Keychain write must report the plaintext fallback")
-        assertEquals(tokens, SecurityCliTokenStorage(file(), FakeSecurity(), json).load())
+        assertEquals(Result.Ok(tokens), SecurityCliTokenStorage(file(), FakeSecurity(), json).load())
     }
 
     @Test
     fun loadFallsBackToFileWhenSecurityCannotRun() {
         file().save(tokens)
         val storage = SecurityCliTokenStorage(file(), FakeSecurity(throwOnRun = true), json)
-        assertEquals(tokens, storage.load())
+        assertEquals(Result.Ok(tokens), storage.load())
+    }
+
+    /** With no fallback copy either, the read failure is reported so the next attempt retries. */
+    @Test
+    fun loadReportsAnErrorWhenSecurityCannotRunAndNoFallbackExists() {
+        val storage = SecurityCliTokenStorage(file(), FakeSecurity(throwOnRun = true), json)
+
+        val error = assertIs<Result.Err>(storage.load()).exception
+        assertIs<CloudStorageException>(error)
+    }
+
+    @Test
+    fun loadDoesNotCacheAReadFailure() {
+        val fake = FakeSecurity(throwOnRun = true)
+        fake.store[KEYCHAIN_SERVICE to CloudStorageType.DROPBOX.id] = json.encodeToString(tokens)
+        val storage = SecurityCliTokenStorage(file(), fake, json)
+
+        assertIs<Result.Err>(storage.load())
+        fake.throwOnRun = false // the next read succeeds
+        assertEquals(Result.Ok(tokens), storage.load())
     }
 
     @Test
@@ -208,8 +231,8 @@ class SecurityCliTokenStorageTest {
         val storage = SecurityCliTokenStorage(file(), fake, json)
         storage.save(tokens)
         storage.clear()
-        assertNull(storage.load())
-        assertNull(SecurityCliTokenStorage(file(), fake, json).load())
+        assertEquals(Result.Ok(null), storage.load())
+        assertEquals(Result.Ok(null), SecurityCliTokenStorage(file(), fake, json).load())
     }
 
     @Test
@@ -218,8 +241,8 @@ class SecurityCliTokenStorageTest {
             store[KEYCHAIN_SERVICE to CloudStorageType.DROPBOX.id] = json.encodeToString(tokens)
         }
         val storage = SecurityCliTokenStorage(file(), fake, json)
-        assertEquals(tokens, storage.load())
-        assertEquals(tokens, storage.load())
+        assertEquals(Result.Ok(tokens), storage.load())
+        assertEquals(Result.Ok(tokens), storage.load())
         assertEquals(1, fake.findCalls) // second load served from the in-memory cache
     }
 
@@ -227,8 +250,8 @@ class SecurityCliTokenStorageTest {
     fun loadCachesNotFoundResultAcrossCalls() {
         val fake = FakeSecurity()
         val storage = SecurityCliTokenStorage(file(), fake, json)
-        assertNull(storage.load())
-        assertNull(storage.load())
+        assertEquals(Result.Ok(null), storage.load())
+        assertEquals(Result.Ok(null), storage.load())
         assertEquals(1, fake.findCalls) // "not connected" state is cached too
     }
 
@@ -244,7 +267,7 @@ class SecurityCliTokenStorageTest {
         val outcome = SecurityCliTokenStorage(file(), FakeSecurity(), json).save(tokens.copy(accessToken = "AT2"))
 
         assertEquals(TokenSaveOutcome.SECURE, outcome, "a verified Keychain write must clear the stale plaintext copy")
-        assertNull(file().load())
+        assertEquals(Result.Ok(null), file().load())
     }
 
     /**
@@ -277,7 +300,7 @@ class SecurityCliTokenStorageTest {
             return TokenSaveOutcome.PLAINTEXT_FILE
         }
 
-        override fun load(): CloudCredentials? = stored
+        override fun load(): Result<CloudCredentials?> = Result.Ok(stored)
 
         override fun clear(): TokenClearOutcome {
             if (clearOutcome == TokenClearOutcome.CLEARED) stored = null

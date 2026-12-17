@@ -52,7 +52,7 @@ class GoogleDriveStorageTest {
             expectSuccess = false
         }
         val verify = { assertTrue(queue.isEmpty(), "Unconsumed mock response handlers remain") }
-        return Triple(GoogleDriveStorage(client, accessTokenProvider = { token }), history, verify)
+        return Triple(GoogleDriveStorage(client, accessTokenProvider = { Result.Ok(token) }), history, verify)
     }
 
     private fun foundFile(id: String = "F1", version: String = "r1") =

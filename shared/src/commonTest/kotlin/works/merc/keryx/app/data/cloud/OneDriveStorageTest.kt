@@ -52,7 +52,7 @@ class OneDriveStorageTest {
             followRedirects = false
         }
         val verify = { assertTrue(queue.isEmpty(), "Unconsumed mock response handlers remain") }
-        return Triple(OneDriveStorage(client, accessTokenProvider = { token }), history, verify)
+        return Triple(OneDriveStorage(client, accessTokenProvider = { Result.Ok(token) }), history, verify)
     }
 
     private val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
