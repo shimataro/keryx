@@ -353,9 +353,10 @@ jobs:
     # `xcode-27` is a preview runner label; move to the regular macOS label once its image ships
     # Xcode 27.
     runs-on: xcode-27
-    # 30 to 36 minutes including the Release archives when the framework is not cached, and more than
-    # 40 on a slow runner; the rest is headroom. A run cut off here saves no framework cache, so a
-    # rerun starts from scratch and is as slow again.
+    # Estimated at 20-25 minutes when the framework has to be linked (more on a version branch, see
+    # LINK_IOS_DEVICE_SLICE below), including the Release archives. The rest is headroom for a slow
+    # runner: before this job was sped up it took 30 to 36 minutes, and more than 40 on a slow one. A
+    # run cut off before "Save Apple framework cache" below has to link the framework again.
     timeout-minutes: 60
     # Job-level so every Gradle invocation here — including the one Scripts/build-shared.sh makes
     # from inside xcodebuild's prebuild phase — sees identical inputs and stays up-to-date instead
@@ -396,6 +397,25 @@ jobs:
 
       - name: Test (macOS + iOS simulator)
         run: ./gradlew :shared:macosArm64Test :shared:iosSimulatorArm64Test --no-configuration-cache
+
+      # The iOS simulator's first boot on a fresh runner can take minutes, so it is started here and goes
+      # on behind the framework link and the macOS builds; "Wait for iOS simulator" below picks it up.
+      # Any available iPhone will do; its name varies with the runner image. A failed boot only
+      # warns, since `xcodebuild test` boots the simulator itself when it has to.
+      - name: Boot iOS simulator
+        id: simulator
+        shell: bash
+        run: |
+          sim="$(xcrun simctl list devices available iPhone -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next((d["udid"] for runtime, ds in devices.items() if "iOS" in runtime for d in ds), ""))')"
+          if [ -z "$sim" ]; then
+            echo "::error::No available iPhone simulator to run KeryxTests on."
+            exit 1
+          fi
+          echo "udid=$sim" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$sim" || echo "::warning::Could not boot the iOS simulator ahead of its tests."
 
       # The KeryxShared XCFramework the native Apple app links: its macOS and iOS simulator slices,
       # plus the iOS device one on version branches (LINK_IOS_DEVICE_SLICE above), including SKIE's
@@ -479,21 +499,29 @@ jobs:
           cd appleApp
           xcodegen generate
           xcodebuild -scheme Keryx -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
-          # -derivedDataPath pins where the iOS Keryx.app lands, for the check below.
+          # -derivedDataPath pins where the iOS Keryx.app lands, for "Test SwiftUI app (iOS simulator)".
           xcodebuild -scheme Keryx -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-ios" \
             CODE_SIGNING_ALLOWED=NO build
           xcodebuild -scheme Keryx -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
-          # The same tests on an iOS simulator, for the iOS-only ones (`#if os(iOS)`) the macOS run
-          # never compiles. Any available iPhone will do; its name varies with the runner image.
-          sim="$(xcrun simctl list devices available iPhone -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next((d["udid"] for runtime, ds in devices.items() if "iOS" in runtime for d in ds), ""))')"
-          if [ -z "$sim" ]; then
-            echo "error: no available iPhone simulator to run KeryxTests on" >&2
-            exit 1
-          fi
-          xcodebuild -scheme Keryx -destination "platform=iOS Simulator,id=$sim" -derivedDataPath "$RUNNER_TEMP/dd-ios" \
+
+      # Only a wait, so it never fails the job: should the boot hang, the tests below still get their
+      # own try at it within the job's time limit.
+      - name: Wait for iOS simulator
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: xcrun simctl bootstatus "$SIMULATOR" -b
+
+      # The same tests on an iOS simulator, for the iOS-only ones (`#if os(iOS)`) the macOS run
+      # never compiles.
+      - name: Test SwiftUI app (iOS simulator)
+        shell: bash
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          cd appleApp
+          xcodebuild -scheme Keryx -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/dd-ios" \
             CODE_SIGNING_ALLOWED=NO test
           # The Info.plist and privacy-manifest settings that App Store upload and review depend on (see docs/build.md, "App Store submission materials").
           Scripts/verify-store-requirements.sh "$RUNNER_TEMP/dd-ios/Build/Products/Debug-iphonesimulator/Keryx.app"
