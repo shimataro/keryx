@@ -353,9 +353,10 @@ jobs:
     # `xcode-27` is a preview runner label; move to the regular macOS label once its image ships
     # Xcode 27.
     runs-on: xcode-27
-    # 30 to 36 minutes including the Release archives when the framework is not cached, and more than
-    # 40 on a slow runner; the rest is headroom. A run cut off here saves no framework cache, so a
-    # rerun starts from scratch and is as slow again.
+    # Estimated at 25-32 minutes when the framework has to be linked, including the Release archives,
+    # and longer on a version branch, which links one more slice (see LINK_IOS_DEVICE_SLICE below).
+    # The rest is headroom for a slow runner. A run cut off before "Save Apple framework cache" below
+    # has to link the framework again.
     timeout-minutes: 60
     # Job-level so every Gradle invocation here — including the one Scripts/build-shared.sh makes
     # from inside xcodebuild's prebuild phase — sees identical inputs and stays up-to-date instead
@@ -485,6 +486,8 @@ jobs:
           xcodebuild -scheme Keryx -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
           # The same tests on an iOS simulator, for the iOS-only ones (`#if os(iOS)`) the macOS run
           # never compiles. Any available iPhone will do; its name varies with the runner image.
+          # xcodebuild waits minutes for the simulator's first boot. Booting it earlier, beside the
+          # framework link, was tried and slowed the link and other steps by more than the wait it saved.
           sim="$(xcrun simctl list devices available iPhone -j | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
