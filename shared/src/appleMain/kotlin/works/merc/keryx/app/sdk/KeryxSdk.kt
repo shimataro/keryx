@@ -21,7 +21,6 @@ import works.merc.keryx.app.core.CloudStorageAvailability
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
-import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.findDatabaseTooNew
 import works.merc.keryx.app.di.applePlatformModule
@@ -32,7 +31,6 @@ import works.merc.keryx.app.data.cloud.nextcloud.NextcloudServerProbe
 import works.merc.keryx.app.domain.AuthorizationLauncher
 import works.merc.keryx.app.domain.BrowserLoginPageLauncher
 import works.merc.keryx.app.domain.ArticleRepository
-import works.merc.keryx.app.domain.CloudConnectionService
 import works.merc.keryx.app.domain.CloudSession
 import works.merc.keryx.app.domain.DefaultAuthorizationLauncher
 import works.merc.keryx.app.domain.LoginPageLauncher
@@ -372,32 +370,6 @@ class KeryxSdk private constructor(private val koin: Koin) {
     @Throws(Exception::class, CancellationException::class)
     suspend fun prepareSearchIndexIfAbsent() {
         koin.get<CoroutineScope>().async { koin.get<FtsManager>().ensureIndexedIfTableAbsent() }.await()
-    }
-
-    /**
-     * Records a successful authorization: saves [credentials], selects [type] as the active provider,
-     * and flushes local settings before any sync may start — see [CloudConnectionService.completeConnect].
-     * Runs on the app's background scope, like [prepareSearchIndex]: [CloudConnectionService]'s own
-     * KDoc requires its caller to run off the main thread (it may block on the Keychain), and unlike
-     * the Compose UI — which wraps every call in its own `withContext(dispatcher)` — a Swift caller
-     * has no equivalent dispatcher to switch onto, so the SDK does it here instead of leaving Swift
-     * to invoke this straight from its `@MainActor` call site.
-     */
-    @Throws(Exception::class, CancellationException::class)
-    suspend fun completeConnect(type: CloudStorageType, credentials: CloudCredentials) {
-        val service = koin.get<CloudConnectionService>()
-        koin.get<CoroutineScope>().async { service.completeConnect(type, credentials) }.await()
-    }
-
-    /**
-     * Disconnects [type] and clears everything a subsequent connect must not inherit — see
-     * [CloudConnectionService.tearDown]. Runs on the app's background scope; see [completeConnect]'s
-     * own KDoc for why.
-     */
-    @Throws(Exception::class, CancellationException::class)
-    suspend fun tearDownConnection(type: CloudStorageType) {
-        val service = koin.get<CloudConnectionService>()
-        koin.get<CoroutineScope>().async { service.tearDown(type) }.await()
     }
 
     companion object {

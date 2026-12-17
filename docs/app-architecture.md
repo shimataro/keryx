@@ -2575,17 +2575,13 @@ once Home shows it. The Apple app opens such a document in place (`LSSupportsOpe
 `AppModel.importOpenedOpml(url:)` reads the original file — which may live in iCloud Drive and not be
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
 so waiting for that download never freezes the UI.
-`completeConnect(type, credentials)` and `tearDownConnection(type)` are
-`suspend` wrappers around `domain/CloudConnectionService.kt` — the ordering every UI's
-connect/disconnect must follow, shared with the Compose settings and setup screens:
+The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController` and
+`SetupController`, which confirm or rule out a connection to replace, and those call
+`domain/CloudConnectionService.kt` — the ordering every UI's connect/disconnect must follow:
 `completeConnect` tears down a different provider still selected, saves the credentials, selects the provider and flushes the local settings before any
 sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
-per-provider sync markers, and clears the provider selection. Awaiting the interactive OAuth flow
-and starting the initial sync stay with each UI. `CloudConnectionService`'s own calls may block on
-the Keychain, so — like `prepareSearchIndex()` below — `KeryxSdk` runs them on the SDK's own
-background scope itself and awaits the result, rather than exposing the raw service and trusting a
-Swift `@MainActor` call site to dispatch off its own thread the way the Compose UI's
-`withContext(dispatcher)` does. `dataDirectory` puts every app directory
+per-provider sync markers, and clears the provider selection. Its calls may block on the Keychain, so the
+controllers run them on their `dispatcher`. `dataDirectory` puts every app directory
 under a given path, for previews and tests that must not open the user's real data.
 `openAuthorization` is `((url: String, callbackScheme: String) -> Unit)?` — `null` (the default)
 falls back to opening the system browser, which previews and tests that never actually connect a
