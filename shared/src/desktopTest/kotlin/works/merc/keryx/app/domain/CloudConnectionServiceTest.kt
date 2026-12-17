@@ -35,6 +35,7 @@ import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.multiProviderCloudSession
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.singleProviderCloudSession
@@ -140,6 +141,57 @@ class CloudConnectionServiceTest {
         assertEquals("dropbox", settings.getLocalSettings().cloudStorageType)
         assertEquals("dropbox", store.load().cloudStorageType, "provider selection must be on disk on return")
         assertEquals(CloudStorageType.DROPBOX, session.connectedType())
+    }
+
+    /**
+     * The selected provider's credentials read as missing for a moment (an unavailable store can), so the
+     * UI offered a plain connect to another one. Completing it must not leave the first one's credentials
+     * stored and its grant in place.
+     */
+    @Test
+    fun completeConnectTearsDownAnotherProviderThatIsStillSelected() = runTest {
+        val revoked = mutableListOf<String>()
+        val client = HttpClient(MockEngine { revoked += it.url.host; respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        val dropbox = FakeTokenStorage(OAuthTokens("AT", "RT"))
+        val googleDrive = FakeTokenStorage()
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
+        val settings = settingsRepository()
+        val session = multiProviderCloudSession(
+            client = client,
+            dropboxTokenStorage = dropbox,
+            googleDriveTokenStorage = googleDrive,
+            selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
+        )
+        val service = CloudConnectionService(session, settings, syncRepository(null))
+
+        service.completeConnect(CloudStorageType.GOOGLE_DRIVE, OAuthTokens("AT2", "RT2"))
+
+        assertEquals(Result.Ok(null), dropbox.load())
+        assertEquals(listOf("api.dropboxapi.com"), revoked)
+        assertEquals(Result.Ok(OAuthTokens("AT2", "RT2")), googleDrive.load())
+        assertEquals(CloudStorageType.GOOGLE_DRIVE, session.connectedType())
+    }
+
+    /** Authorizing the selected provider again replaces its credentials; nothing of it is revoked. */
+    @Test
+    fun completeConnectToTheSelectedProviderDoesNotRevokeIt() = runTest {
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { requests += it.url.host; respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        val dropbox = FakeTokenStorage(OAuthTokens("AT", "RT"))
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
+        val settings = settingsRepository()
+        val session = multiProviderCloudSession(
+            client = client,
+            dropboxTokenStorage = dropbox,
+            googleDriveTokenStorage = FakeTokenStorage(),
+            selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
+        )
+
+        CloudConnectionService(session, settings, syncRepository(null))
+            .completeConnect(CloudStorageType.DROPBOX, OAuthTokens("AT2", "RT2"))
+
+        assertEquals(emptyList(), requests)
+        assertEquals(Result.Ok(OAuthTokens("AT2", "RT2")), dropbox.load())
     }
 
     @Test

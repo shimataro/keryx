@@ -2577,7 +2577,7 @@ so waiting for that download never freezes the UI.
 `completeConnect(type, credentials)` and `tearDownConnection(type)` are
 `suspend` wrappers around `domain/CloudConnectionService.kt` — the ordering every UI's
 connect/disconnect must follow, shared with the Compose settings and setup screens:
-`completeConnect` saves the credentials, selects the provider and flushes the local settings before any
+`completeConnect` tears down a different provider still selected, saves the credentials, selects the provider and flushes the local settings before any
 sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
 per-provider sync markers, and clears the provider selection. Awaiting the interactive OAuth flow
 and starting the initial sync stay with each UI. `CloudConnectionService`'s own calls may block on
