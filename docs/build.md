@@ -1367,9 +1367,13 @@ The flag is not only a label — it decides:
 
 When publishing a maintenance release of an older line after a newer one exists (a 0.x fix after
 1.0, say), **untick "Set as the latest release"**; otherwise "Latest", and with it F-Droid, would
-point at the older line and F-Droid's version would go backwards. On Google Play, every track
-already holds a newer build, so the publish leaves them all as they are and the job succeeds with a
-warning, publishing nothing (see the versionCode guard in "Publishing to Google Play").
+point at the older line and F-Droid's version would go backwards. On Google Play, each requested
+track that already holds the newer line's build (or any equal or higher `versionCode`) is left as it
+is, so once the newer line has reached every track the publish changes nothing and the job succeeds
+with a warning. A track the newer line never reached does get the maintenance build: for example,
+the newer release was cut while `PLAY_SERVICE_ACCOUNT_JSON` was unset, its publish failed, or it
+was a pre-release and so skipped production (see the versionCode guard in "Publishing to Google
+Play").
 
 ### Publishing to Google Play
 
