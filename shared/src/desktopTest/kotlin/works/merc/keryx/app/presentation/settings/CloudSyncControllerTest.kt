@@ -188,7 +188,27 @@ private class ReadGate {
 
 /** A [TokenStorage] whose [load] goes through [gate]. */
 private class GatedTokenStorage(private val delegate: TokenStorage, private val gate: ReadGate) : TokenStorage by delegate {
-    override fun load(): Result<CloudCredentials?> = gate.pass(delegate.load())
+    val loads = AtomicInteger(0)
+
+    override fun load(): Result<CloudCredentials?> {
+        loads.incrementAndGet()
+        return gate.pass(delegate.load())
+    }
+}
+
+/** A [CloudStorage] that holds every sync at its first call until [gate] completes, and then fails it. */
+private class HeldCloudStorage(private val delegate: CloudStorage = AlwaysFailingCloudStorage()) : CloudStorage by delegate {
+    val entered = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+
+    private suspend fun hold() {
+        entered.complete(Unit)
+        gate.await()
+    }
+
+    override suspend fun authenticate(): Result<Unit> { hold(); return delegate.authenticate() }
+    override suspend fun metadata(path: String): Result<CloudFileMeta?> { hold(); return delegate.metadata(path) }
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> { hold(); return delegate.list(prefix) }
 }
 
 /** A [SqlDriver] whose reads of `sync_state` go through [gate]. */
@@ -730,6 +750,83 @@ class CloudSyncControllerTest {
         }
     }
 
+    /**
+     * A read asked for before a disconnect but started only after it (an earlier read was holding it up)
+     * is dropped too: shown, the old connection's time would appear on the one that replaced it.
+     */
+    @Test
+    fun lastSyncedReadQueuedAcrossADisconnectIsNotShownForTheNextConnection() {
+        val next = gateSyncStateReads()
+        db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, "1234567890123")
+        val gate = ReadGate()
+        val tokenStorage = GatedTokenStorage(FakeTokenStorage(OAuthTokens("AT")), gate)
+        val cloud = HeldCloudStorage()
+        val activityCenter = ActivityCenter()
+        val controller = newController(
+            tokenStorage = tokenStorage,
+            activityCenter = activityCenter,
+            syncCloudProvider = { cloud },
+            dispatcher = Dispatchers.IO,
+        )
+        try {
+            awaitConditionBlocking { controller.lastSyncedAtText.value != null }
+            trackObservedSync(activityCenter, controller) { gate.arm() }
+            gate.awaitEntered()
+            trackObservedSync(activityCenter, controller)
+
+            controller.disconnect()
+            awaitConditionBlocking { controller.connectedType.value == null && !controller.disconnecting.value }
+            controller.connect(CloudStorageType.DROPBOX)
+            // Held there, the new connection's own sync asks for no read yet.
+            runBlocking { cloud.entered.await() }
+            next.arm()
+            gate.open()
+            next.awaitEntered()
+            val loadsBefore = tokenStorage.loads.get()
+            next.open()
+            // The queued request reads the connection after the time, so the time has been handled by then.
+            awaitConditionBlocking { tokenStorage.loads.get() > loadsBefore }
+
+            assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+            assertNull(controller.lastSyncedAtText.value)
+        } finally {
+            gate.open()
+            next.open()
+            cloud.gate.complete(Unit)
+        }
+    }
+
+    /** Likewise when the post-sync read no longer showed the old provider, so that it was replaced by a plain connect. */
+    @Test
+    fun lastSyncedTimeOfAProviderNoLongerShownIsNotShownForTheOneReplacingIt() {
+        db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, "1234567890123")
+        val dropboxTokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val session = multiProviderCloudSession(
+            client = okAuthClient(),
+            dropboxTokenStorage = dropboxTokenStorage,
+            googleDriveTokenStorage = FakeTokenStorage(),
+            selectedType = settingsBackedSelection(CloudStorageType.DROPBOX),
+            googleDriveConnectFlow = FakeCloudConnectFlow(Result.Ok(OAuthTokens("AT2"))),
+        )
+        val cloud = HeldCloudStorage()
+        val activityCenter = ActivityCenter()
+        val controller = newController(cloudSession = session, activityCenter = activityCenter, syncCloudProvider = { cloud })
+        try {
+            awaitConditionBlocking { controller.lastSyncedAtText.value != null }
+            dropboxTokenStorage.clear()
+            trackObservedSync(activityCenter, controller)
+            awaitConditionBlocking { controller.connectedType.value == null }
+
+            controller.connect(CloudStorageType.GOOGLE_DRIVE)
+            runBlocking { cloud.entered.await() }
+
+            assertEquals(CloudStorageType.GOOGLE_DRIVE, controller.connectedType.value)
+            assertNull(controller.lastSyncedAtText.value)
+        } finally {
+            cloud.gate.complete(Unit)
+        }
+    }
+
     // Note: this test deliberately avoids `runTest`'s virtual scheduler, same reason as
     // lastSyncedAtTextRefreshesWhenActivityCenterReportsSyncCompletion below — the controller's
     // collector runs on the standalone UnconfinedTestDispatcher installed as Main, and the sync's
@@ -906,7 +1003,7 @@ class CloudSyncControllerTest {
         val expectedMillis = 1_234_567_890_123L
         db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, expectedMillis.toString())
 
-        val controller = newController()
+        val controller = newController(tokenStorage = FakeTokenStorage(OAuthTokens("AT")))
 
         awaitConditionBlocking { controller.lastSyncedAtText.value == formatTimestamp(expectedMillis) }
     }
@@ -926,7 +1023,7 @@ class CloudSyncControllerTest {
         db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, expectedMillis.toString())
         val dispatcher = HoldingDispatcher()
 
-        val controller = newController(dispatcher = dispatcher)
+        val controller = newController(tokenStorage = FakeTokenStorage(OAuthTokens("AT")), dispatcher = dispatcher)
         // The read is queued on the (held) dispatcher, not done inline during construction.
         assertNull(controller.lastSyncedAtText.value)
 
@@ -942,7 +1039,7 @@ class CloudSyncControllerTest {
     @Test
     fun lastSyncedAtTextRefreshesWhenActivityCenterReportsSyncCompletion() {
         val activityCenter = ActivityCenter()
-        val controller = newController(activityCenter = activityCenter)
+        val controller = newController(tokenStorage = FakeTokenStorage(OAuthTokens("AT")), activityCenter = activityCenter)
         assertNull(controller.lastSyncedAtText.value)
 
         // Simulate what SyncRepository.sync() does on success: write the new sync_state row, then

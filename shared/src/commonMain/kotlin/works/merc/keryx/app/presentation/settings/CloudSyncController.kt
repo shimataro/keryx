@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.CloudStorageAvailability
@@ -98,7 +100,7 @@ class CloudSyncController(
      */
     private var connectionRevision = 0
 
-    /** Counts teardowns, so a last-synced read in flight across one is dropped (see [refreshLastSyncedAt]). */
+    /** Counts the ends of a connection, so a last-synced read requested before one is dropped (see [forgetLastSyncedAt]). */
     private var tearDownRevision = 0
 
     /** The provider whose connect flow is currently running, or null. */
@@ -123,9 +125,16 @@ class CloudSyncController(
     private val _resetting = MutableStateFlow(false)
     val resetting = _resetting.asStateFlow()
 
-    /** Timestamp of the last successful sync, formatted for display. null when never synced or not connected. */
     private val _lastSyncedAtText = MutableStateFlow<String?>(null)
-    val lastSyncedAtText: StateFlow<String?> = _lastSyncedAtText.asStateFlow()
+
+    /**
+     * Timestamp of the last successful sync, formatted for display. null when never synced or not connected
+     * — derived on read from [connectedType], since the stored time outlives a disconnect.
+     */
+    val lastSyncedAtText: StateFlow<String?> = DerivedStateFlow(
+        compute = { _lastSyncedAtText.value.takeIf { _connectedType.value != null } },
+        changes = combine(_lastSyncedAtText, _connectedType) { text, type -> text.takeIf { type != null } },
+    )
 
     /**
      * Why the last sync failed, or null when sync is healthy. Mirrors [SyncRepository.lastSyncError],
@@ -165,11 +174,19 @@ class CloudSyncController(
     val syncing = _syncing.asStateFlow()
 
     /**
-     * Counts the times no sync was running, as [syncing]'s collector saw them: each asks for the stored
-     * state a sync may have changed to be read again. A count in a [StateFlow], so a request made while an
-     * earlier one is still being served is never lost, and any number of those become one read.
+     * A request to read again the stored state a sync may have changed.
+     *
+     * @property number Counts the requests, so that each is a new value.
+     * @property tearDownRevision [CloudSyncController.tearDownRevision] when it was made.
      */
-    private val postSyncReads = MutableStateFlow(0)
+    private data class PostSyncRead(val number: Int, val tearDownRevision: Int)
+
+    /**
+     * The latest [PostSyncRead], one for each time [syncing]'s collector saw no sync running; null before
+     * the first. A [StateFlow], so a request made while an earlier one is still being served is never lost,
+     * and any number of those become one read.
+     */
+    private val postSyncRead = MutableStateFlow<PostSyncRead?>(null)
 
     /** Mirrors [SyncRepository.syncPhase] — the step the current (or most recent) sync is on. */
     private val _syncPhase = MutableStateFlow(syncRepository.syncPhase.value)
@@ -285,17 +302,16 @@ class CloudSyncController(
             // would not show until it returned.
             activityCenter.activity.map { it.syncing }.distinctUntilChanged().collect { isSyncing ->
                 _syncing.value = isSyncing
-                if (!isSyncing) postSyncReads.value++
+                if (!isSyncing) postSyncRead.update { PostSyncRead((it?.number ?: 0) + 1, tearDownRevision) }
             }
         }
         viewModelScope.launch {
             // One at a time, so an older read never lands after a newer one.
-            postSyncReads.collect { requested ->
-                if (requested == 0) return@collect
+            postSyncRead.filterNotNull().collect { request ->
                 // Guarded: a transient read failure must not kill this long-lived collector (which
                 // would silently stop all future last-synced refreshes) or leak as an uncaught
                 // exception. Best-effort UI state — log and carry on. Cancellation still propagates.
-                runCatchingUnlessCancelled { refreshLastSyncedAt() }
+                runCatchingUnlessCancelled { refreshLastSyncedAt(request.tearDownRevision) }
                     .onFailure { e -> Log.warn(TAG, "Failed to refresh last-synced time", e) }
                 // A sync may have discovered the credentials are permanently gone (e.g.
                 // invalid_grant) or that a previously-unreadable store is now empty. Re-read the
@@ -399,6 +415,8 @@ class CloudSyncController(
                 // Saves the tokens and flushes the provider selection to disk before [connect]
                 // starts the initial sync — see CloudConnectionService.completeConnect.
                 withContext(dispatcher) { cloudConnectionService.completeConnect(type, result.value) }
+                // It may have ended another connection itself, one no longer shown as connected.
+                forgetLastSyncedAt()
                 setConnectedType(type)
                 true
             }
@@ -422,8 +440,16 @@ class CloudSyncController(
      */
     private suspend fun tearDownConnection(type: CloudStorageType) {
         withContext(dispatcher) { cloudConnectionService.tearDown(type) }
-        tearDownRevision++
+        forgetLastSyncedAt()
         setConnectedType(null)
+    }
+
+    /**
+     * Drops the last-synced time, with every read of it already asked for: what is stored belongs to the
+     * connection that just ended.
+     */
+    private fun forgetLastSyncedAt() {
+        tearDownRevision++
         _lastSyncedAtText.value = null
     }
 
@@ -514,6 +540,7 @@ class CloudSyncController(
      */
     fun resetCloudData() {
         if (actionTarget() == null) return
+        val requestedAt = tearDownRevision
         viewModelScope.launch {
             _resetting.value = true
             try {
@@ -521,7 +548,7 @@ class CloudSyncController(
             } finally {
                 _resetting.value = false
             }
-            refreshLastSyncedAt()
+            refreshLastSyncedAt(requestedAt)
         }
     }
 
@@ -550,12 +577,12 @@ class CloudSyncController(
 
     /**
      * Re-reads the last successful sync time (a DB read, so on [dispatcher]) into [lastSyncedAtText].
-     * Dropped when the connection was torn down while the read ran: the time belongs to the old
-     * connection, and [tearDownConnection] has already cleared it. Not read again either — the stored
+     * Dropped when the connection ended after the read was asked for ([revision], the
+     * [tearDownRevision] then) — while it ran, or before it started: the time belongs to the old
+     * connection, and [forgetLastSyncedAt] has already cleared it. Not read again either — the stored
      * time outlives a disconnect, so a second read would only bring it back.
      */
-    private suspend fun refreshLastSyncedAt() {
-        val revision = tearDownRevision
+    private suspend fun refreshLastSyncedAt(revision: Int) {
         val lastSyncedAt = withContext(dispatcher) { syncRepository.lastSyncedAt() }
         if (revision == tearDownRevision) _lastSyncedAtText.value = lastSyncedAt?.let { formatTimestamp(it) }
     }
