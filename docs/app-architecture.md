@@ -463,7 +463,7 @@ its `CloudSession.CredentialLifecycle.PlatformOwned` lifecycle and nothing is ev
 sync-architecture.md's "Google Drive on Android". Each provider's `CloudSession.CredentialLifecycle` is
 one of three. `OAuth` refreshes an expired access token with the stored refresh token and revokes the
 access token on disconnect. `PlatformOwned` asks the platform for a fresh access token on every request,
-refreshes nothing, and on disconnect ends the platform's grant without needing the stored credentials. `Static` (Nextcloud) hands out never-expiring credentials (an app password) as stored and
+refreshes nothing, and on disconnect asks the platform to end its grant without needing the stored credentials (best-effort: it can fail, or have no token to revoke). `Static` (Nextcloud) hands out never-expiring credentials (an app password) as stored and
 calls the provider's own revoke on disconnect. `CloudSession.serverUrlOf` reads the server an
 app-password provider is connected to, which a Nextcloud reconnect offers again. See "Credential lifecycles" in
 sync-architecture.md. `SyncRepository` owns scheduling, the gates and the
