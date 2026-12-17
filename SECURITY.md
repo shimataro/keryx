@@ -94,8 +94,9 @@ Keryx is designed to minimize its attack surface:
   the feeds you subscribe to (and their sites, for favicons), an allowlisted GitHub host for
   update checks/downloads (see below), and, if you opt in, Dropbox, OneDrive, Google Drive, or the
   Nextcloud server you name, directly.
-  An article you open may additionally load images and other embedded content from the hosts its
-  own HTML references, as any web page would — see [PRIVACY.md](PRIVACY.md#network-requests-this-app-makes).
+  An article you open, and the ones before and after it that the reader loads ahead of a swipe, may
+  additionally load images and other embedded content from the hosts their own HTML references, as any
+  web page would — see [PRIVACY.md](PRIVACY.md#network-requests-this-app-makes).
 - **Cloud credentials** (OAuth access / refresh tokens, or a Nextcloud app password, one per connected provider) are stored in the
   platform's secure credential storage: on macOS, the app's own data-protection Keychain, with no
   fallback to a file (if a token cannot be saved there, the app tells you, and the account has to be

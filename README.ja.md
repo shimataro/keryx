@@ -25,6 +25,7 @@
 
 ## ダウンロード
 
+<a href="https://play.google.com/store/apps/details?id=works.merc.keryx"><img src="https://play.google.com/intl/ja/badges/static/images/badges/ja_badge_web_generic.png" alt="Google Play で手に入れよう" height="80"></a>
 <a href="https://f-droid.org/packages/works.merc.keryx/"><img src="https://f-droid.org/badge/get-it-on-ja.svg" alt="F-Droid で入手" height="80"></a>
 <a href="https://snapcraft.io/keryx"><img src="https://snapcraft.io/static/images/badges/jp/snap-store-black.svg" alt="Snap Store から入手" height="56"></a>
 <a href="https://apps.apple.com/jp/app/keryx-rss-reader/id6821582850"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/download-on-the-app-store/black/ja-jp" alt="App Store からダウンロード" height="56"></a>
@@ -34,7 +35,7 @@
 | Windows | x86_64 | [リリースページ][releases] の `.msi`／ポータブル版 ZIP |
 | macOS（ネイティブアプリ） | Apple Silicon 搭載の Mac、macOS 14（Sonoma）以降 | [リリースページ][releases] の `.dmg` |
 | Linux | x86_64 / arm64 | [Snap Store](https://snapcraft.io/keryx)、または [リリースページ][releases] の `.deb`／`.rpm`／ポータブル版 ZIP |
-| Android | Android 8.0 以降 | [F-Droid](https://f-droid.org/packages/works.merc.keryx/)、または [リリースページ][releases] の `.apk` |
+| Android | Android 8.0 以降 | [Google Play](https://play.google.com/store/apps/details?id=works.merc.keryx)、[F-Droid](https://f-droid.org/packages/works.merc.keryx/)、または [リリースページ][releases] の `.apk` |
 | iOS / iPadOS | iOS / iPadOS 17 以降 | [App Store](https://apps.apple.com/jp/app/keryx-rss-reader/id6821582850) |
 
 [releases]: https://github.com/shimataro/keryx/releases
@@ -46,7 +47,7 @@ F-Droid 版は Google Drive 同期に対応していません（Dropbox・OneDri
 > Windows SmartScreen が「WindowsによってPCが保護されました」という警告を表示します。
 > 「詳細情報」→「実行」の順にクリックして続行してください。
 >
-> **Android**: F-Droid からインストールする場合、追加の手順は不要です。リリースページの `.apk` は
+> **Android**: Google Play または F-Droid からインストールする場合、追加の手順は不要です。リリースページの `.apk` は
 > 直接配布するサイドロード版のため、初回インストール時に「提供元不明のアプリ」の許可を求められます。
 
 Keryx は起動した後、フィード一覧の下にある通知センター・タスクトレイ・設定の「アップデート」から（macOS では、メニューバーの
@@ -61,7 +62,8 @@ Keryx は起動した後、フィード一覧の下にある通知センター�
 インストールした場合は、代わりにリリースページを開きます——新しいバージョンがあることは Keryx が
 教えてくれますが、その場でのインストールまでは行いません。`.deb`／`.rpm` はパッケージマネージャで
 更新してください。Snap は Snap Store によって自動で更新されるので、リリースページから何かを
-ダウンロードする必要はありません。F-Droid 版はアップデートを F-Droid クライアントに任せており、
+ダウンロードする必要はありません。Google Play からインストールした場合は Google Play がアップデートを行うため、
+アプリ内アップデート機能は表示されません。F-Droid 版はアップデートを F-Droid クライアントに任せており、
 アプリ内のアップデート機能そのものを持ちません。iOS/iPadOS 版も App Store がアップデートを行うため、
 アプリ内アップデート機能はありません。
 
@@ -96,3 +98,4 @@ Keryx は起動した後、フィード一覧の下にある通知センター�
 - [ライセンス（MIT）](LICENSE)
 
 Apple、Apple ロゴ、App Store は Apple Inc. の商標です。
+Google Play および Google Play ロゴは Google LLC の商標です。

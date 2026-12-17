@@ -802,7 +802,8 @@ jobs:
       contents: read
 
     steps:
-      # Only for .github/scripts/publish-play.sh — nothing else in this job reads repo files.
+      # Only for .github/scripts/ (play-tracks.sh, publish-play.sh) — nothing else in this job
+      # reads repo files.
       - name: Checkout publish script
         uses: actions/checkout@v7
         with:
@@ -825,26 +826,22 @@ jobs:
           fi
           echo "aab=$aab_src" >> "$GITHUB_OUTPUT"
 
-      # Track constants — comma-separated Play Developer API track ids, all published to in one
-      # atomic edit by publish-play.sh (`alpha` is the id of Play Console's "closed testing").
-      # Change these two once product-level access is approved (see docs/build.md's "Publishing
-      # to Google Play"): a personal developer account created on or after 2023-11-13 cannot use
-      # "production" or "open testing" until then, only "internal" and "closed". Keyed on the
-      # GitHub Release's own prerelease flag, the same signal package-snap's channel-selection
-      # step uses, not the tag suffix alone.
+      # The Play tracks come from the tag's pre-release label and the GitHub Release's pre-release
+      # flag: -alpha -> internal,alpha; -beta/-rc -> internal,alpha,beta; no label ->
+      # internal,alpha,production unless flagged as a pre-release. The rules and their reasons
+      # live in .github/scripts/play-tracks.sh (checked by test-play-tracks.sh in
+      # lint-workflows.yml); see docs/build.md's "Publishing to Google Play". All of them are
+      # published to in one atomic edit by publish-play.sh, which leaves out any track already
+      # holding a newer versionCode.
       - name: Resolve Play track
         id: play
         env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           IS_GITHUB_PRERELEASE: ${{ github.event.release.prerelease }}
           SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
-          PLAY_TRACKS_PRERELEASE=internal,alpha
-          PLAY_TRACKS_STABLE=internal,alpha
-          if [ "$IS_GITHUB_PRERELEASE" = "true" ]; then
-            echo "tracks=$PLAY_TRACKS_PRERELEASE" >> "$GITHUB_OUTPUT"
-          else
-            echo "tracks=$PLAY_TRACKS_STABLE" >> "$GITHUB_OUTPUT"
-          fi
+          tracks=$(.github/scripts/play-tracks.sh resolve "$RELEASE_TAG" "$IS_GITHUB_PRERELEASE")
+          echo "tracks=$tracks" >> "$GITHUB_OUTPUT"
           # Same skip-if-unconfigured pattern as SNAPCRAFT_STORE_CREDENTIALS below: publishing to
           # Play only starts once this secret exists, rather than failing every release until it does.
           if [ -n "$SERVICE_ACCOUNT_JSON" ]; then

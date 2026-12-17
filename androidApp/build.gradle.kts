@@ -34,8 +34,9 @@ val appVersion: String =
 // This replaces an older scheme that stripped the pre-release suffix entirely before folding,
 // which made every pre-release of a version share its eventual final release's versionCode — Play
 // rejects a re-upload at an already-used versionCode, so that scheme could never actually publish
-// a pre-release to a test track. Safe to change freely: as of this change, nothing has been
-// uploaded to Google Play yet under the old scheme.
+// a pre-release to a test track. Versions under this scheme are live on Google Play, so any change
+// to it must give every later version a code above all those already published: neither Play nor
+// Android accepts an update with a lower versionCode.
 private val PRE_RELEASE_LABEL = Regex("""^(alpha|beta|rc)(?:\.(\d+))?$""")
 
 fun versionCodeOf(version: String): Int {
