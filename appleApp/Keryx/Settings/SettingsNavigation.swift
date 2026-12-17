@@ -33,8 +33,16 @@ final class SettingsNavigation {
         selectedTab = tabId == Tab.updates ? Tab.cloudSync : tabId
     }
 
-    /// The tab `SettingsView` actually shows for `tab`: Cloud Sync only exists when at least one
-    /// provider is configured in this build, and an unknown id has no tab at all — both land on
+    /// Whether Settings has its Cloud Sync tab: only when a provider is configured in this build, and not
+    /// before first-run Setup is done. macOS can open Settings beside the Setup screen, which makes that
+    /// same choice and asks about no connection to replace: a provider connected in Settings meanwhile
+    /// would be disconnected by Setup's own choice without the user being asked.
+    static func offersCloudSync(providerConfigured: Bool, needsSetup: Bool) -> Bool {
+        providerConfigured && !needsSetup
+    }
+
+    /// The tab `SettingsView` actually shows for `tab`: Cloud Sync only exists when it is offered
+    /// (`offersCloudSync`), and an unknown id has no tab at all — both land on
     /// General instead of selecting a tab that isn't there.
     static func visibleTab(_ tab: String, cloudSyncAvailable: Bool) -> String {
         switch tab {

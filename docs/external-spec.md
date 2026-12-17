@@ -119,7 +119,8 @@ Details are in [sync-architecture.md](sync-architecture.md).
 On first launch, choose local-only / cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud — on
 Android, Google Drive only under §4's condition). Choosing Nextcloud first asks for the server address
 (§4). When cloud is selected, after authentication, if existing data exists in the cloud it is
-automatically merged (imported) during the initial sync.
+automatically merged (imported) during the initial sync. Until Setup is done it is the only place to
+connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
 
 ## 7. Basic Features
 

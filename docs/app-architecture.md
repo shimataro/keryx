@@ -2575,8 +2575,10 @@ once Home shows it. The Apple app opens such a document in place (`LSSupportsOpe
 `AppModel.importOpenedOpml(url:)` reads the original file — which may live in iCloud Drive and not be
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
 so waiting for that download never freezes the UI.
-The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController` and
-`SetupController`, which confirm or rule out a connection to replace, and those call
+The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController`, whose
+`connectionReplacedBy` tells the UI when to confirm a replacement, and `SetupController`, which has no such check:
+it is for first-run Setup only, when nothing is connected yet (macOS can open Settings beside Setup, so its Cloud
+Sync tab is left out until Setup is done — `SettingsNavigation.offersCloudSync`). Both call
 `domain/CloudConnectionService.kt` — the ordering every UI's connect/disconnect must follow:
 `completeConnect` tears down a different provider still selected, saves the credentials, selects the provider and flushes the local settings before any
 sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
