@@ -408,29 +408,41 @@ jobs:
       # libs.versions.toml, i.e. the Kotlin and SKIE versions) and the Xcode version, whose SDK and
       # linker the link uses. Exact matches only — no restore-keys — since a framework built from
       # different sources would let a change to shared/ pass here without ever being linked.
+      # The source sets that never reach an Apple framework (tests, desktop, Android) are left out
+      # of the hash, so a change to them alone does not relink it. They are excluded by name rather
+      # than the others included, so a source set added later counts until it is listed here.
       # The key is evaluated after the test step above, and hashFiles ignores .gitignore, so it lists
       # shared/'s tracked inputs only — hashing shared/** would pick up the tests' output under
       # shared/build/ and change the key on every run.
+      # Restored and saved in separate steps, so a framework that linked is saved even when a later
+      # step fails: the next push, fixing only Swift code say, then need not link it again.
       - name: Resolve Xcode version
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -s ' ' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
 
       - name: Restore Apple framework cache
         id: xcframework-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: shared/build/XCFrameworks/release/KeryxShared.xcframework
-          key: keryx-xcframework-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('shared/src/**', 'shared/build.gradle.kts', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'gradle/**') }}
+          key: keryx-xcframework-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('shared/src/**', '!shared/src/*Test/**', '!shared/src/desktopMain/**', '!shared/src/androidMain/**', '!shared/src/jvmCommonMain/**', 'shared/build.gradle.kts', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'gradle/**') }}
 
       - name: Verify Apple framework
         env:
-          CACHE_HIT: ${{ steps.xcframework-cache.outputs.cache-hit }}
+          CACHED_KEY: ${{ steps.xcframework-cache.outputs.cache-matched-key }}
         run: |
-          if [ "$CACHE_HIT" = "true" ]; then
+          if [ -n "$CACHED_KEY" ]; then
             ./gradlew :composeApp:generateStringCatalog --no-configuration-cache
           else
             ./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog --no-configuration-cache
           fi
+
+      - name: Save Apple framework cache
+        if: steps.xcframework-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v6
+        with:
+          path: shared/build/XCFrameworks/release/KeryxShared.xcframework
+          key: ${{ steps.xcframework-cache.outputs.cache-primary-key }}
 
       # Builds the appleApp/ SwiftUI project (XcodeGen-generated from project.yml; the
       # .xcodeproj itself is never committed — see .gitignore) for macOS and iOS Simulator, and
