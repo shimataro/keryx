@@ -1451,8 +1451,11 @@ app, or opening a new one as the same service account, invalidates this edit, so
 rather than acting on what it read. Both behaviours are documented in the Play Developer API's
 [Concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations): the first edit committed for an app invalidates every other
 edit for it, and creating a new edit invalidates the same user's earlier active edits for that app.
-If every listed track is skipped, nothing is published and the job still succeeds with a warning:
-Play already serves a newer build, which is the right outcome. Either way the job summary lists
+If every listed track is skipped, nothing is published and the job still succeeds with a warning.
+That is the right outcome when the newer release is the one Play serves (`completed`, or
+`inProgress` in a staged rollout), but the guard counts releases in every status, so a `draft` or
+`halted` newer release also causes the skip while Play keeps serving an older build: check the
+track's release status in Play Console before treating a skip as a deployment. Either way the job summary lists
 the tracks published to and the ones skipped, so a skipped production track shows without reading
 the log. Re-running an already published tag fails earlier, at the upload, since Play refuses a
 `versionCode` it has seen (above); that failure only means the build is already there.

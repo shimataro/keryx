@@ -7,8 +7,8 @@
 # any failure it is deleted instead, so a track is never left published without the others.
 # A track that already holds this versionCode or a newer one is skipped rather than moved back to
 # an older build; if every requested track is skipped, nothing is published and the run still
-# succeeds (Play already serves a newer build). Published and skipped tracks are listed in the job
-# summary.
+# succeeds. The guard counts releases in every status, so the newer build may be a draft or halted
+# release Play does not serve. Published and skipped tracks are listed in the job summary.
 #
 # Shared by release.yml's publish-play job and publish-play.yml. See docs/build.md's
 # "Publishing to Google Play".
@@ -158,8 +158,9 @@ write_summary() {
   } >> "$GITHUB_STEP_SUMMARY"
 }
 
-# Every requested track already serves this build or a newer one — a maintenance release of an
-# older line, or a run that arrived after a newer one. That is the right outcome, not a failure:
+# Every requested track already holds this build or a newer one, in any release status (so possibly
+# a draft or halted release) — a maintenance release of an older line, or a run that arrived after
+# a newer one. Moving a track back is never wanted, so this is not a failure:
 # publish nothing (the cleanup trap deletes the uncommitted edit) and succeed.
 if [ "${#assigned_tracks[@]}" -eq 0 ]; then
   echo "::warning::Every requested track already holds versionCode $version_code or a newer one; nothing published."
