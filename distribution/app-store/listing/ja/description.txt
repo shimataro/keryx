@@ -19,7 +19,7 @@ Keryx はローカルファーストな RSS リーダーです。既定では、
 
 Keryx にはユーザーアカウントも、開発者が運用するサーバーもありません。登録するものは何も無く、開発者自身のインフラが受け取るデータもありません。アクセス解析・テレメトリ・クラッシュレポート・広告・トラッキングは一切含まれていません。
 
-Keryx が通信する先は、その機能に直接関係するサーバーだけです: 購読しているフィード（とその favicon）、そして同期を有効にした場合のみ Dropbox / OneDrive / Google Drive / Nextcloud サーバー。例外は記事自体のコンテンツで、記事が参照する画像・動画・埋め込みは元のホストから読み込まれます。それ以外とは通信しません。
+Keryx が通信する先は、その機能に直接関係するサーバーだけです: 購読しているフィード（とその favicon）、そして同期を有効にした場合のみ Dropbox / OneDrive / Google Drive / Nextcloud サーバー。例外は記事自体のコンテンツで、記事が参照する画像・動画・埋め込み・スクリプトは元のホストから読み込まれ、そのスクリプトが広告や解析サービスなど別のサーバーと通信することもあります。それ以外とは通信しません。
 
 Dropbox、OneDrive、Google Drive、Nextcloud はそれぞれの所有者の商標です。Keryx はこれらの企業と提携しておらず、承認も受けていません。Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions.
 

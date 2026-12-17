@@ -201,7 +201,8 @@ developer:
 - **Content an article itself references** — when you open an article, any external
   resources its own HTML embeds (images, videos, social-media embeds, iframes) are
   loaded directly from their original hosts by the reader view, the same way a normal
-  web page would. Keryx does not filter, proxy, or block these requests — what gets
+  web page would. Scripts in an article's content run in the reader too, and can make
+  requests of their own — to advertising or analytics servers, for example. Keryx does not filter, proxy, or block these requests — what gets
   contacted depends entirely on the article's own content, not on anything Keryx
   chooses to fetch. Where you can swipe between articles (on Android, iOS and
   iPadOS), the reader also loads the articles just before and after the one you are

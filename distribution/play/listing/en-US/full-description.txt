@@ -18,7 +18,7 @@ PRIVACY
 
 Keryx has no user accounts and no server operated by its developer. There is nothing to sign up for, and nothing that its developer's own infrastructure ever receives. The app includes no analytics, telemetry, crash reporting, advertising, or tracking of any kind.
 
-Keryx talks only to servers directly relevant to what you're doing: the feeds you subscribe to (and their favicons) and — only if you connect one — Dropbox, Google Drive, OneDrive, or your Nextcloud server for sync. The one exception is an article's own content: the images, videos and embeds it references are loaded from their original hosts. Nothing else.
+Keryx talks only to servers directly relevant to what you're doing: the feeds you subscribe to (and their favicons) and — only if you connect one — Dropbox, Google Drive, OneDrive, or your Nextcloud server for sync. The one exception is an article's own content: the images, videos, embeds and scripts it references are loaded from their original hosts, and those scripts can contact other servers of their own, such as advertising or analytics services. Nothing else.
 
 Dropbox, OneDrive, Google Drive, and Nextcloud are trademarks of their respective owners; Keryx is not affiliated with or endorsed by them. Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions.
 
