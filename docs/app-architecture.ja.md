@@ -303,6 +303,7 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 | 操作 | 唯一の実装 | それを呼ぶ経路 |
 | --- | --- | --- |
 | 今すぐ同期 | `presentation/ManualSync.kt`（`canSyncNow` / `syncNow`。加えて、操作を出すかどうかの `connected` と、ツールチップが示す無効の理由 `disabledByAuth`）。実装は `CloudSyncController` | Home のツールバーのボタンとフィードメニュー（`HomeViewModel` 経由）、SwiftUI の `Commands`、設定 ▸ クラウド同期 |
+| クラウドのプロバイダーを選ぶ（すぐ接続するか、切り替えを確認するか） | `CloudSyncController.connectionReplacedBy`（接続が解除されるプロバイダー。確認に名前を出す。null なら通常の `connect`） | 設定 ▸ クラウド同期。Compose（`CloudSyncTab.kt`）と SwiftUI（`CloudSyncSettingsTab.swift`）の両方 |
 | Nextcloud への接続（サーバーのアドレス） | `presentation/settings/NextcloudServerController.kt`（正規化と `status.php` の確認 → `CloudConnectRequest`）。続けてその request で `SetupController.connect` / `CloudSyncController.connect` / `switchTo` / `reconnect` | セットアップと設定 ▸ クラウド同期（接続、確認後の切り替え、`reconnectServerUrl` を初期値にした再接続）。Compose（`NextcloudServerDialog`）と SwiftUI（`NextcloudServerSheet`）の両方 |
 | 設定を開く | `ui/navigation/SettingsOpenRequests.kt`（`request` / `requestIfReachable`。Home が表示されるまで保留し、解放するのは `App.kt` だけ。タブが `null` なら既定の入口 — Android はカテゴリ一覧、デスクトップは先頭タブ — で、通知・アップデート項目・OPML はタブを指定する） | アプリケーションメニューの「設定…」/ ⌘,（と Android のフィード一覧の設定行）、通知の `ShowSettingsTab` 行、トレイ / Help メニューの更新項目、OPML のインポート/エクスポート |
 | メニュー項目の有効/無効 | `presentation/menu/MenuState.kt` の `computeMenuUiState` → `MenuUiState` のフラグ | デスクトップのメニューバー（`AppMenuBar.kt`）と SwiftUI の `Commands`（`HomeCommands.swift`、`KeryxSdk.menuState` 経由） |

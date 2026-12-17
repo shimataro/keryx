@@ -488,6 +488,15 @@ class CloudSyncController(
         _connectedType.value ?: CloudStorageType.fromId(settingsRepository.localSettings.value.cloudStorageType)
 
     /**
+     * The provider that choosing [type] would disconnect, or null when there is none to replace. Both UIs
+     * ask for confirmation, naming it, and then call [switchTo] when there is one; otherwise they call
+     * [connect]. Decided from [actionTarget], not from [connectedType] alone: a provider that is still
+     * selected but briefly not shown as connected would be torn down by the connect all the same
+     * ([CloudConnectionService.completeConnect]), and that needs the user's consent.
+     */
+    fun connectionReplacedBy(type: CloudStorageType): CloudStorageType? = actionTarget()?.takeIf { it != type }
+
+    /**
      * Disconnects the connected provider ([actionTarget]). [disconnecting] covers this whole call, because
      * [tearDownConnection] calls [SyncRepository.clearSyncFailureState], which takes the same
      * mutex a running sync holds (see "Skipping Unchanged Transfers" in sync-architecture.md) — so
@@ -554,9 +563,9 @@ class CloudSyncController(
 
     /**
      * Switches from the currently connected provider to [newType]. Only ever called from the UI
-     * once a provider is already connected (`CloudSyncTab`'s onSelect routes a no-provider-yet
-     * selection through [connect] directly instead) — the guard below is a no-op for every real
-     * caller, matching [resetCloudData]'s own style.
+     * when there is one to replace ([connectionReplacedBy]; otherwise it calls [connect]) and the user
+     * confirmed it — the guard below is a no-op for every real caller, matching [resetCloudData]'s
+     * own style.
      *
      * @param request As for [connect]. The UI asks for it (the server dialog) only after the user
      *   confirmed the switch, and cancelling that dialog never reaches here — the old connection stays.

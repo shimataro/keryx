@@ -143,10 +143,9 @@ struct CloudSyncSettingsTab: View {
             Button(L("common_cancel"), role: .cancel) {}
         } message: {
             // Names the *currently connected* provider (what's being left), not the target — the
-            // title above already names the target. Matches Compose's own body, which reads
-            // `connectedType` live rather than the tapped row's own type
-            // (`CloudSyncTab.kt`'s `confirmingSwitchTo` dialog).
-            Text(cloudSync.connectedType.map { LF("settings_cloud_switch_confirm_body", $0.brandLabel) } ?? "")
+            // title above already names the target. Not `connectedType`, which can be empty while there
+            // is still a connection to replace (`CloudSyncTab.kt`'s `confirmingSwitchTo` dialog).
+            Text(confirmSwitch.flatMap { cloudSync.controller.connectionReplacedBy(type: $0) }.map { LF("settings_cloud_switch_confirm_body", $0.brandLabel) } ?? "")
         }
         .sheet(item: $serverPrompt) { prompt in
             NextcloudServerSheet(prompt: prompt, makeController: cloudSync.makeServerController) { serverPrompt = nil }
@@ -251,7 +250,7 @@ struct CloudSyncSettingsTab: View {
             // the connect/switch button itself shows a spinner rather than swapping to a separate
             // abort button, matching Compose's own `busy = connecting` on this same button.
             Button {
-                if cloudSync.connectedType != nil {
+                if cloudSync.controller.connectionReplacedBy(type: type) != nil {
                     confirmSwitch = type
                 } else if type.requiresServerUrl {
                     serverPrompt = NextcloudServerPrompt(initialUrl: "") { request in

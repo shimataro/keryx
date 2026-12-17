@@ -190,12 +190,12 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
                         syncPhase = syncPhase,
                         connectingType = connectingType,
                     ),
-                    // No provider connected yet: a fresh connect is low-risk, so do it directly
-                    // (after asking for the server, for a self-hosted provider). A different
-                    // provider connected: confirm the switch first.
+                    // No connection to replace: a fresh connect is low-risk, so do it directly
+                    // (after asking for the server, for a self-hosted provider). Otherwise
+                    // confirm the switch first.
                     onSelect = {
                         when {
-                            connected != null -> confirmingSwitchTo = type
+                            vm.connectionReplacedBy(type) != null -> confirmingSwitchTo = type
                             type.requiresServerUrl -> askingServer = ServerDialogRequest(type, ServerDialogKind.CONNECT, "")
                             else -> vm.connect(type)
                         }
@@ -348,10 +348,10 @@ private fun CloudSyncDialogs(
     confirmingSwitchTo?.let { type ->
         KeryxConfirmDialog(
             title = stringResource(Res.string.settings_cloud_switch_confirm_title, type.brandLabel()),
-            // Read the current provider live — nothing else can mutate it while this modal is open.
+            // Not connectedType, which can be empty while there is still a connection to replace.
             body = stringResource(
                 Res.string.settings_cloud_switch_confirm_body,
-                connectedType?.brandLabel().orEmpty(),
+                vm.connectionReplacedBy(type)?.brandLabel().orEmpty(),
             ),
             confirmText = stringResource(Res.string.settings_cloud_switch_confirm_action),
             onConfirm = {

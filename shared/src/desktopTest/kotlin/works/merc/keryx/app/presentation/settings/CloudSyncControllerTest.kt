@@ -624,6 +624,35 @@ class CloudSyncControllerTest {
         assertEquals(Result.Ok(null), tokenStorage.load())
     }
 
+    /**
+     * Connecting another provider would disconnect the selected one even while it is not shown as connected,
+     * so the UIs have to ask first then too.
+     */
+    @Test
+    fun aSelectedProviderThePostSyncReadNoLongerShowsIsStillReportedAsReplaced() {
+        val tokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val activityCenter = ActivityCenter()
+        val session = multiProviderCloudSession(
+            client = okAuthClient(),
+            dropboxTokenStorage = tokenStorage,
+            googleDriveTokenStorage = FakeTokenStorage(),
+            selectedType = settingsBackedSelection(CloudStorageType.DROPBOX),
+        )
+        val controller = newController(cloudSession = session, activityCenter = activityCenter)
+        assertEquals(CloudStorageType.DROPBOX, controller.connectionReplacedBy(CloudStorageType.GOOGLE_DRIVE))
+        tokenStorage.clear()
+        trackObservedSync(activityCenter, controller)
+        awaitConditionBlocking { controller.connectedType.value == null }
+
+        assertEquals(CloudStorageType.DROPBOX, controller.connectionReplacedBy(CloudStorageType.GOOGLE_DRIVE))
+        // Authorizing the selected provider again replaces no other connection.
+        assertNull(controller.connectionReplacedBy(CloudStorageType.DROPBOX))
+
+        controller.disconnect()
+        awaitConditionBlocking { !controller.disconnecting.value && createdSettingsRepository.getLocalSettings().cloudStorageType == null }
+        assertNull(controller.connectionReplacedBy(CloudStorageType.GOOGLE_DRIVE))
+    }
+
     /** Likewise for a confirmed switch: the old provider is torn down, not left with its credentials stored. */
     @Test
     fun switchToTearsDownTheSelectedProviderThePostSyncReadNoLongerShows() {
