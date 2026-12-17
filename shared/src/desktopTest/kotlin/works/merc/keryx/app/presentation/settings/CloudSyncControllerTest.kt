@@ -579,6 +579,56 @@ class CloudSyncControllerTest {
     }
 
     /**
+     * The store read as empty for a moment (an unavailable one can) while the disconnect confirmation was
+     * open, so the row no longer shows the provider: confirming still disconnects it.
+     */
+    @Test
+    fun disconnectAppliesToTheSelectedProviderThePostSyncReadNoLongerShows() {
+        val tokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val activityCenter = ActivityCenter()
+        val session = multiProviderCloudSession(
+            client = okAuthClient(),
+            dropboxTokenStorage = tokenStorage,
+            googleDriveTokenStorage = FakeTokenStorage(),
+            selectedType = settingsBackedSelection(CloudStorageType.DROPBOX),
+        )
+        val controller = newController(cloudSession = session, activityCenter = activityCenter)
+        tokenStorage.clear()
+        trackObservedSync(activityCenter, controller)
+        awaitConditionBlocking { controller.connectedType.value == null }
+        tokenStorage.save(OAuthTokens("AT"))
+
+        controller.disconnect()
+        awaitConditionBlocking { !controller.disconnecting.value && createdSettingsRepository.getLocalSettings().cloudStorageType == null }
+
+        assertEquals(Result.Ok(null), tokenStorage.load())
+    }
+
+    /** Likewise for a confirmed switch: the old provider is torn down, not left with its credentials stored. */
+    @Test
+    fun switchToTearsDownTheSelectedProviderThePostSyncReadNoLongerShows() {
+        val dropboxTokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val activityCenter = ActivityCenter()
+        val session = multiProviderCloudSession(
+            client = okAuthClient(),
+            dropboxTokenStorage = dropboxTokenStorage,
+            googleDriveTokenStorage = FakeTokenStorage(),
+            selectedType = settingsBackedSelection(CloudStorageType.DROPBOX),
+            googleDriveConnectFlow = FakeCloudConnectFlow(Result.Ok(OAuthTokens("AT2"))),
+        )
+        val controller = newController(cloudSession = session, activityCenter = activityCenter)
+        dropboxTokenStorage.clear()
+        trackObservedSync(activityCenter, controller)
+        awaitConditionBlocking { controller.connectedType.value == null }
+        dropboxTokenStorage.save(OAuthTokens("AT"))
+
+        controller.switchTo(CloudStorageType.GOOGLE_DRIVE)
+        awaitConditionBlocking { controller.connectedType.value == CloudStorageType.GOOGLE_DRIVE }
+
+        assertEquals(Result.Ok(null), dropboxTokenStorage.load())
+    }
+
+    /**
      * The post-sync read of the connection found Dropbox, then a disconnect completed before the read
      * returned: its stale result must not bring the disconnected provider back.
      */

@@ -451,14 +451,25 @@ class CloudSyncController(
     }
 
     /**
-     * Disconnects the connected provider. [disconnecting] covers this whole call, because
+     * The provider an action on the connected one applies to, or null when there is none: the one shown as
+     * connected, else the persisted selection. The fallback is for a row the user acted on while it was
+     * connected, with a confirmation or server dialog open since: a credential store that is briefly
+     * unavailable can read as empty (see "Token-store reads" in docs/error-design.md), so the post-sync
+     * read can clear [connectedType] under that dialog, and confirming it must not silently do nothing.
+     * Only a disconnect clears the selection.
+     */
+    private fun actionTarget(): CloudStorageType? =
+        _connectedType.value ?: CloudStorageType.fromId(settingsRepository.localSettings.value.cloudStorageType)
+
+    /**
+     * Disconnects the connected provider ([actionTarget]). [disconnecting] covers this whole call, because
      * [tearDownConnection] calls [SyncRepository.clearSyncFailureState], which takes the same
      * mutex a running sync holds (see "Skipping Unchanged Transfers" in sync-architecture.md) — so
      * disconnecting while a sync is in flight waits it out. Without a state to show for that wait,
      * the row would look exactly as stuck as the bug this whole feature exists to fix.
      */
     fun disconnect() {
-        val type = _connectedType.value ?: return
+        val type = actionTarget() ?: return
         viewModelScope.launch {
             _disconnecting.value = true
             try {
@@ -482,7 +493,7 @@ class CloudSyncController(
      *   UI asks for the server again first, starting from [reconnectServerUrl].
      */
     fun reconnect(request: CloudConnectRequest = CloudConnectRequest.NONE) {
-        val type = _connectedType.value ?: return
+        val type = actionTarget() ?: return
         tearDownAndConnect(from = type, to = type, request = request)
     }
 
@@ -492,7 +503,7 @@ class CloudSyncController(
      * dialog with the address the user last connected to. A secure-store read, so on [dispatcher].
      */
     suspend fun reconnectServerUrl(): String? {
-        val type = _connectedType.value ?: return null
+        val type = actionTarget() ?: return null
         return withContext(dispatcher) { cloudSession.serverUrlOf(type) }
     }
 
@@ -502,7 +513,7 @@ class CloudSyncController(
      * [SyncRepository]); on success a new sync timestamp is shown.
      */
     fun resetCloudData() {
-        if (_connectedType.value == null) return
+        if (actionTarget() == null) return
         viewModelScope.launch {
             _resetting.value = true
             try {
@@ -524,7 +535,7 @@ class CloudSyncController(
      *   confirmed the switch, and cancelling that dialog never reaches here — the old connection stays.
      */
     fun switchTo(newType: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) {
-        val oldType = _connectedType.value ?: return
+        val oldType = actionTarget() ?: return
         tearDownAndConnect(from = oldType, to = newType, request = request)
     }
 
