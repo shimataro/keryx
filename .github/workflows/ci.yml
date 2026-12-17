@@ -368,6 +368,10 @@ jobs:
       # exist. Without this, a framework restored from the cache below (which has no Gradle task
       # history) would be relinked from scratch by the prebuild's own Gradle run.
       KERYX_SKIP_SHARED_BUILD: "1"
+      # Whether the XCFramework gets its iOS device slice. Nothing in this workflow builds the app
+      # for a device, so linking that slice (4-5 minutes) only checks that it links: version
+      # branches do it, and the others only compile its Kotlin code.
+      LINK_IOS_DEVICE_SLICE: ${{ startsWith(github.ref, 'refs/heads/v') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -393,8 +397,9 @@ jobs:
       - name: Test (macOS + iOS simulator)
         run: ./gradlew :shared:macosArm64Test :shared:iosSimulatorArm64Test --no-configuration-cache
 
-      # The KeryxShared XCFramework the native Apple app links: every slice (macOS, iOS device,
-      # iOS simulator) including SKIE's generated Swift, which the tests above never compile.
+      # The KeryxShared XCFramework the native Apple app links: its macOS and iOS simulator slices,
+      # plus the iOS device one on version branches (LINK_IOS_DEVICE_SLICE above), including SKIE's
+      # generated Swift, which the tests above never compile.
       # Xcode checks that it exists while planning the build, before the target's prebuild script
       # (Scripts/build-shared.sh) gets to assemble it, so on a fresh checkout it must already be
       # there — and before `xcodegen generate`, which otherwise generates the project without the
@@ -402,12 +407,15 @@ jobs:
       # too, since `xcodegen generate` refuses a missing source path outright. The prebuild's own
       # Gradle run is then skipped (KERYX_SKIP_SHARED_BUILD above).
       #
-      # Linking the three release slices takes about 10 minutes and Kotlin/Native link tasks never
+      # Linking a release slice takes 3-5 minutes and Kotlin/Native link tasks never
       # come from the Gradle build cache, so the XCFramework itself is cached, keyed on everything
       # that goes into it: shared/'s sources, the root build configuration (gradle/ includes
       # libs.versions.toml, i.e. the Kotlin and SKIE versions) and the Xcode version, whose SDK and
-      # linker the link uses. Exact matches only — no restore-keys — since a framework built from
-      # different sources would let a change to shared/ pass here without ever being linked.
+      # linker the link uses. Only a framework built from the same inputs is ever restored, since one
+      # built from different sources would let a change to shared/ pass here without being linked.
+      # The key's suffix says whether the device slice is in it: a version branch takes a `-full`
+      # framework only, while the others also take a `-full` one of the same inputs (the
+      # restore-keys entry, which holds the whole key and so never matches other inputs).
       # The source sets that never reach an Apple framework (tests, desktop, Android) are left out
       # of the hash, so a change to them alone does not relink it. They are excluded by name rather
       # than the others included, so a source set added later counts until it is listed here.
@@ -420,12 +428,19 @@ jobs:
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -s ' ' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
 
+      - name: Compute Apple framework cache key
+        id: xcframework-key
+        env:
+          BASE: keryx-xcframework-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('shared/src/**', '!shared/src/*Test/**', '!shared/src/desktopMain/**', '!shared/src/androidMain/**', '!shared/src/jvmCommonMain/**', 'shared/build.gradle.kts', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'gradle/**') }}
+        run: echo "base=$BASE" >> "$GITHUB_OUTPUT"
+
       - name: Restore Apple framework cache
         id: xcframework-cache
         uses: actions/cache/restore@v6
         with:
           path: shared/build/XCFrameworks/release/KeryxShared.xcframework
-          key: keryx-xcframework-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('shared/src/**', '!shared/src/*Test/**', '!shared/src/desktopMain/**', '!shared/src/androidMain/**', '!shared/src/jvmCommonMain/**', 'shared/build.gradle.kts', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'gradle/**') }}
+          key: ${{ steps.xcframework-key.outputs.base }}-${{ env.LINK_IOS_DEVICE_SLICE == 'true' && 'full' || 'no-device' }}
+          restore-keys: ${{ env.LINK_IOS_DEVICE_SLICE != 'true' && format('{0}-full', steps.xcframework-key.outputs.base) || '' }}
 
       - name: Verify Apple framework
         env:
@@ -433,8 +448,11 @@ jobs:
         run: |
           if [ -n "$CACHED_KEY" ]; then
             ./gradlew :composeApp:generateStringCatalog --no-configuration-cache
-          else
+          elif [ "$LINK_IOS_DEVICE_SLICE" = "true" ]; then
             ./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog --no-configuration-cache
+          else
+            ./gradlew :shared:assembleKeryxSharedReleaseXCFramework :shared:compileKotlinIosArm64 :composeApp:generateStringCatalog \
+              -PskipIosDeviceSlice=true --no-configuration-cache
           fi
 
       - name: Save Apple framework cache
@@ -581,8 +599,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      # Without the iOS device slice, which the builds below never use; apple-release-toolchain is
+      # the job that checks it.
       - name: Build Apple framework
-        run: ./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog --no-configuration-cache
+        run: ./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog -PskipIosDeviceSlice=true --no-configuration-cache
 
       - name: Build iOS app and test macOS app
         shell: bash

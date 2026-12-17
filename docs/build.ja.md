@@ -312,9 +312,12 @@ XCFramework の存在を確認し、また `xcodegen generate` はソースと�
 `./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog` を
 一度実行しておく必要がある（CI も同様）。CI はさらに `KERYX_SKIP_SHARED_BUILD=1` を設定し、
 prebuild スクリプトに Gradle を実行させず、両方の出力が存在することの確認だけをさせる。CI は
-`shared/` に変更がなければ XCFramework をキャッシュから復元するが、復元したフレームワークには
+XCFramework の材料（`shared/` の Apple 用と共通のソース、ルートのビルド設定、Xcode のバージョン）に変更がなければ
+XCFramework をキャッシュから復元するが、復元したフレームワークには
 Gradle のタスク履歴がないため、そのままでは prebuild の Gradle 実行が全スライスをリンクし直してしまう。
-ローカルビルドとリリースビルドでは設定しない。
+ローカルビルドとリリースビルドでは設定しない。CI はまた、XCFramework の iOS 実機用スライスが要らない場面で
+`-PskipIosDeviceSlice=true` を渡す（後述の 2 つのジョブを参照）。実機向けビルドとリリースビルドはこのスライスを
+リンクするので、そこでは決して設定しないこと。
 `dependencies:`（フレームワークリンク）を `FRAMEWORK_SEARCH_PATHS` や Kotlin/Native の
 `embedAndSignAppleFrameworkForXcode` の代わりに使う理由、`KeryxTests` が単体で完結する
 （アプリに寄生しない）テストバンドルである理由は、
@@ -358,11 +361,13 @@ Swift のコードには iOS 27 SDK の API（`visibilityPriority`）のため�
 どちらの Xcode も片側しかコンパイルしない。そのため CI は 2 つの Xcode でビルドする。
 
 - `apple-release-toolchain` ジョブは、Preview のラベル `xcode-27` のランナーで、リリース用のワークフローと同じ Xcode を
-  使う。そのため、上のビルドはリリースが出荷する側をコンパイルする。
+  使う。そのため、上のビルドはリリースが出荷する側をコンパイルする。CI には iOS 実機向けのビルドがないので、
+  XCFramework の iOS 実機用スライスをここでリンクするのはバージョンブランチ（`v*`）だけである。ほかのブランチでは
+  その Kotlin コードをコンパイルするだけなので、リンクの失敗はマージ後に分かる。
 - `apple-oldest-supported` ジョブは、アプリの開発環境として対応する中で最も古い `macos-15` で、そこにある最新の正式版
   Xcode 26（執筆時点では 26.3。`select-xcode.sh` が選ぶ）を使う。iOS アプリ（この分岐があるのは iOS だけ）をビルドして
   もう片側をコンパイルし、あわせて macOS 15 で macOS アプリをビルドしてテストする。ランナーが macOS 15 でないか、
-  Xcode が 26 でなければ失敗する。
+  Xcode が 26 でなければ失敗する。iOS 実機用スライスは常にリンクしない。
 
 **リリースをビルドする Xcode。** `apple-release-toolchain`、`release.yml` の `package-macos`、`publish-app-store.yml` の
 `publish` は、どれも `xcode-27` で動き、最初に `.github/scripts/select-xcode.sh` を実行する。このスクリプトは

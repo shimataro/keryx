@@ -316,9 +316,12 @@ XCFramework exists while planning the build — before the prebuild script has r
 `./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog` once
 first (CI does the same). CI then sets `KERYX_SKIP_SHARED_BUILD=1`, which makes the prebuild
 script only check that both outputs exist instead of running Gradle: CI restores the XCFramework
-from its cache when `shared/` is unchanged, and such a restored framework has no Gradle task
+from its cache when nothing that goes into it changed (`shared/`'s Apple and common sources, the root
+build configuration, the Xcode version), and such a restored framework has no Gradle task
 history, so the prebuild's Gradle run would otherwise relink every slice. Leave it unset for local
-and release builds. See [app-architecture.md](app-architecture.md)'s "The `appleApp/`
+and release builds. CI also passes `-PskipIosDeviceSlice=true` where it does not need the XCFramework's
+iOS device slice (see the two jobs below); never set that for a device or release build, which links
+the slice. See [app-architecture.md](app-architecture.md)'s "The `appleApp/`
 Xcode project" for why the dependency is wired through `dependencies:` (framework linking) rather
 than `FRAMEWORK_SEARCH_PATHS` or Kotlin/Native's `embedAndSignAppleFrameworkForXcode`, and why
 `KeryxTests` is a standalone (non-hosted) test bundle.
@@ -361,11 +364,14 @@ The Swift code has `#if compiler(>=6.4)` branches for iOS 27 SDK APIs (`visibili
 Xcode compiles only one side of them, so CI builds with two:
 
 - The `apple-release-toolchain` job runs on the `xcode-27` runner, a preview label, with the Xcode the release
-  workflows use, so the builds above compile the side releases ship.
+  workflows use, so the builds above compile the side releases ship. No CI build runs for an iOS device,
+  so only version branches (`v*`) link the XCFramework's iOS device slice here; other branches just
+  compile its Kotlin code, and a failure to link it shows up after the merge.
 - The `apple-oldest-supported` job runs on `macos-15` with the newest release Xcode 26 there (26.3 at
   the time of writing, picked by `select-xcode.sh`), the oldest environment the app supports developing
   in. It builds the iOS app (the only platform with such a branch), compiling the other side, and also
   builds and tests the macOS app on macOS 15. It fails if the runner is not macOS 15 or the Xcode is not 26.
+  It never links the iOS device slice.
 
 **Which Xcode builds a release.** `apple-release-toolchain`, `release.yml`'s `package-macos` and
 `publish-app-store.yml`'s `publish` all run on `xcode-27` and start with `.github/scripts/select-xcode.sh`,
