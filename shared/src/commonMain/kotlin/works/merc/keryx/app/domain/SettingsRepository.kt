@@ -329,15 +329,15 @@ class SettingsRepository(
      * write already in progress to finish. The repository must not be used afterwards: later saves
      * still update [localSettings] in memory but never reach disk. For an owner that tears the object
      * graph down while the process keeps running (the Apple `KeryxSdk.close()`), so the writer
-     * neither outlives the graph nor writes into a data directory that is no longer in use. The re-key
-     * map's initial load has finished by then too, so the database may be closed.
+     * neither outlives the graph nor writes into a data directory that is no longer in use. Stopping the
+     * re-key map's initial load is the owner's ([IdRemaps.close]), done before this: a load stopped there
+     * never finishes, so this does not wait for it.
      *
      * @param save `false` only stops the writer, writing nothing: for a graph given up before the app
      *   had started. The user has changed nothing yet, and an older build that cannot open a newer one's
      *   database would drop the settings it does not know from the file.
      */
     suspend fun close(save: Boolean = true) {
-        idRemaps.awaitLoaded()
         if (save) flush()
         writeScope.coroutineContext.job.cancelAndJoin()
     }

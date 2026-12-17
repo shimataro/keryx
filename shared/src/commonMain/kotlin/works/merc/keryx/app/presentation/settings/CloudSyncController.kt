@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.CloudStorageAvailability
@@ -91,6 +93,16 @@ class CloudSyncController(
     private val _connectedType = MutableStateFlow(cloudSession.connectedType())
     val connectedType = _connectedType.asStateFlow()
 
+    /**
+     * Counts every write of [_connectedType] ([setConnectedType]), so a read of the connection that
+     * was in flight across one can tell its result is stale (see [readSettledConnectedType]). Read
+     * and written on the Main dispatcher only, like [lastSyncedAtRevision].
+     */
+    private var connectionRevision = 0
+
+    /** Counts [forgetLastSyncedAt] calls, so a last-synced read requested before one is dropped (see [refreshLastSyncedAt]). */
+    private var lastSyncedAtRevision = 0
+
     /** The provider whose connect flow is currently running, or null. */
     private val _connectingType = MutableStateFlow<CloudStorageType?>(null)
     val connectingType: StateFlow<CloudStorageType?> = _connectingType.asStateFlow()
@@ -113,9 +125,16 @@ class CloudSyncController(
     private val _resetting = MutableStateFlow(false)
     val resetting = _resetting.asStateFlow()
 
-    /** Timestamp of the last successful sync, formatted for display. null when never synced or not connected. */
     private val _lastSyncedAtText = MutableStateFlow<String?>(null)
-    val lastSyncedAtText: StateFlow<String?> = _lastSyncedAtText.asStateFlow()
+
+    /**
+     * Timestamp of the last successful sync, formatted for display. null when never synced or not connected
+     * — derived on read from [connectedType], since the stored time outlives a disconnect.
+     */
+    val lastSyncedAtText: StateFlow<String?> = DerivedStateFlow(
+        compute = { _lastSyncedAtText.value.takeIf { _connectedType.value != null } },
+        changes = combine(_lastSyncedAtText, _connectedType) { text, type -> text.takeIf { type != null } },
+    )
 
     /**
      * Why the last sync failed, or null when sync is healthy. Mirrors [SyncRepository.lastSyncError],
@@ -153,6 +172,21 @@ class CloudSyncController(
      */
     private val _syncing = MutableStateFlow(activityCenter.activity.value.syncing)
     val syncing = _syncing.asStateFlow()
+
+    /**
+     * A request to read again the stored state a sync may have changed.
+     *
+     * @property number Counts the requests, so that each is a new value.
+     * @property lastSyncedAtRevision [CloudSyncController.lastSyncedAtRevision] when it was made.
+     */
+    private data class PostSyncRead(val number: Int, val lastSyncedAtRevision: Int)
+
+    /**
+     * The latest [PostSyncRead], one for each time [syncing]'s collector saw no sync running; null before
+     * the first. A [StateFlow], so a request made while an earlier one is still being served is never lost,
+     * and any number of those become one read.
+     */
+    private val postSyncRead = MutableStateFlow<PostSyncRead?>(null)
 
     /** Mirrors [SyncRepository.syncPhase] — the step the current (or most recent) sync is on. */
     private val _syncPhase = MutableStateFlow(syncRepository.syncPhase.value)
@@ -242,7 +276,7 @@ class CloudSyncController(
                 // emission re-reads, and this result may predate a connect/disconnect that already
                 // wrote the newer state. collectLatest normally cancels such a read first; this
                 // keeps it from landing regardless of the dispatcher's threading.
-                if (settingsRepository.localSettings.value.cloudStorageType == id) _connectedType.value = type
+                if (settingsRepository.localSettings.value.cloudStorageType == id) setConnectedType(type)
             }
         }
         viewModelScope.launch {
@@ -263,15 +297,27 @@ class CloudSyncController(
             // window. The replay is also what first fills [lastSyncedAtText]: construction does no
             // synchronous DB read of its own, so when no sync is running at subscription time the
             // replayed `false` triggers the initial (off-UI-thread) read.
+            //
+            // Only mirrors, never reads: a read can wait on a Keychain dialog, and the next sync's start
+            // would not show until it returned.
             activityCenter.activity.map { it.syncing }.distinctUntilChanged().collect { isSyncing ->
                 _syncing.value = isSyncing
+                if (!isSyncing) postSyncRead.update { PostSyncRead((it?.number ?: 0) + 1, lastSyncedAtRevision) }
+            }
+        }
+        viewModelScope.launch {
+            // One at a time, so an older read never lands after a newer one.
+            postSyncRead.filterNotNull().collect { request ->
                 // Guarded: a transient read failure must not kill this long-lived collector (which
                 // would silently stop all future last-synced refreshes) or leak as an uncaught
                 // exception. Best-effort UI state — log and carry on. Cancellation still propagates.
-                if (!isSyncing) {
-                    runCatchingUnlessCancelled { refreshLastSyncedAt() }
-                        .onFailure { e -> Log.warn(TAG, "Failed to refresh last-synced time", e) }
-                }
+                runCatchingUnlessCancelled { refreshLastSyncedAt(request.lastSyncedAtRevision) }
+                    .onFailure { e -> Log.warn(TAG, "Failed to refresh last-synced time", e) }
+                // A sync may have discovered the credentials are permanently gone (e.g.
+                // invalid_grant) or that a previously-unreadable store is now empty. Re-read the
+                // connection so the row does not stay stale until the next setting change.
+                runCatchingUnlessCancelled { setConnectedType(readSettledConnectedType()) }
+                    .onFailure { e -> Log.warn(TAG, "Failed to reconcile connection state after sync", e) }
             }
         }
         viewModelScope.launch {
@@ -321,26 +367,51 @@ class CloudSyncController(
      * race the sync still writing to this row), but leaves "disconnect" available throughout, since
      * disconnecting is always a safe exit regardless of what a sync is doing.
      *
+     * Does nothing while another connect runs ([claimConnect]), or when it would disconnect another
+     * provider ([connectionReplacedBy]): replacing one needs the user's consent, which only [switchTo]
+     * carries. Both are checked again here because a UI decides from what it showed at the time: two rows
+     * tapped before either is drawn as disabled would otherwise both connect, and the one finishing last
+     * would disconnect the other.
+     *
      * @param type The cloud storage provider to connect to.
      * @param request What the user supplied first — the checked server address for a provider that
      *   [CloudStorageType.requiresServerUrl]; [CloudConnectRequest.NONE] otherwise.
      */
     fun connect(type: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) {
-        viewModelScope.launch {
-            val connected = try {
-                _connectingType.value = type
-                _connectFailedType.value = null
-                runConnectFlow(type, request)
-            } finally {
-                _connectingType.value = null
-            }
-            if (!connected) return@launch
-            _initialSyncingType.value = type
-            try {
-                syncLoggingFailure("Initial sync")
-            } finally {
-                _initialSyncingType.value = null
-            }
+        if (connectionReplacedBy(type) != null || !claimConnect(type)) return
+        viewModelScope.launch { runClaimedConnect(type, request) }
+    }
+
+    /**
+     * Takes [connectingType] for a connect to [type]; false when one is already running. Held until that
+     * connect has saved its selection or failed, so no second one can start from a state the first is
+     * about to change.
+     */
+    private fun claimConnect(type: CloudStorageType): Boolean = _connectingType.compareAndSet(null, type)
+
+    /**
+     * [connect]'s body, once [claimConnect] succeeded; releases that claim.
+     *
+     * @param replacing The connection to tear down first, which the user agreed to.
+     */
+    private suspend fun runClaimedConnect(
+        type: CloudStorageType,
+        request: CloudConnectRequest,
+        replacing: CloudStorageType? = null,
+    ) {
+        val connected = try {
+            if (replacing != null) tearDownConnection(replacing)
+            _connectFailedType.value = null
+            runConnectFlow(type, request)
+        } finally {
+            _connectingType.value = null
+        }
+        if (!connected) return
+        _initialSyncingType.value = type
+        try {
+            syncLoggingFailure("Initial sync")
+        } finally {
+            _initialSyncingType.value = null
         }
     }
 
@@ -369,7 +440,10 @@ class CloudSyncController(
                 // Saves the tokens and flushes the provider selection to disk before [connect]
                 // starts the initial sync — see CloudConnectionService.completeConnect.
                 withContext(dispatcher) { cloudConnectionService.completeConnect(type, result.value) }
-                _connectedType.value = type
+                // No teardown ran before a connect to the provider still selected but no longer shown as
+                // connected, and this authorization may be for another account.
+                forgetLastSyncedAt()
+                setConnectedType(type)
                 true
             }
             is Result.Err -> {
@@ -392,19 +466,71 @@ class CloudSyncController(
      */
     private suspend fun tearDownConnection(type: CloudStorageType) {
         withContext(dispatcher) { cloudConnectionService.tearDown(type) }
-        _connectedType.value = null
-        _lastSyncedAtText.value = null
+        forgetLastSyncedAt()
+        setConnectedType(null)
     }
 
     /**
-     * Disconnects the connected provider. [disconnecting] covers this whole call, because
+     * Drops the last-synced time, with every read of it already asked for: what is stored belongs to the
+     * connection that just ended or was replaced.
+     */
+    private fun forgetLastSyncedAt() {
+        lastSyncedAtRevision++
+        _lastSyncedAtText.value = null
+    }
+
+    /** The one writer of [_connectedType] after construction: every write moves [connectionRevision]. */
+    private fun setConnectedType(type: CloudStorageType?) {
+        connectionRevision++
+        _connectedType.value = type
+    }
+
+    /**
+     * Reads [CloudSession.connectedType] on [dispatcher], reading again for as long as the connection
+     * changed while the read ran: a connect or disconnect by this controller ([connectionRevision]),
+     * or a provider selection persisted by other code. A result read before such a change would
+     * otherwise land after it and put the old state back — a disconnected provider shown as
+     * connected, or a freshly connected one as not. The caller applies the result without suspending
+     * in between, so nothing on Main can change the connection after the check.
+     */
+    private suspend fun readSettledConnectedType(): CloudStorageType? {
+        while (true) {
+            val revision = connectionRevision
+            val selection = settingsRepository.localSettings.value.cloudStorageType
+            val type = withContext(dispatcher) { cloudSession.connectedType() }
+            if (revision == connectionRevision && selection == settingsRepository.localSettings.value.cloudStorageType) return type
+        }
+    }
+
+    /**
+     * The provider an action on the connected one applies to, or null when there is none: the one shown as
+     * connected, else the persisted selection. The fallback is for a row the user acted on while it was
+     * connected, with a confirmation or server dialog open since: a credential store that is briefly
+     * unavailable can read as empty (see "Token-store reads" in docs/error-design.md), so the post-sync
+     * read can clear [connectedType] under that dialog, and confirming it must not silently do nothing.
+     * Only a disconnect clears the selection.
+     */
+    private fun actionTarget(): CloudStorageType? =
+        _connectedType.value ?: CloudStorageType.fromId(settingsRepository.localSettings.value.cloudStorageType)
+
+    /**
+     * The provider that choosing [type] would disconnect, or null when there is none to replace. Both UIs
+     * ask for confirmation, naming it, and then call [switchTo] when there is one; otherwise they call
+     * [connect], which refuses to replace one. Decided from [actionTarget], not from [connectedType] alone:
+     * a provider that is still selected but briefly not shown as connected is replaced all the same, and
+     * that needs the user's consent.
+     */
+    fun connectionReplacedBy(type: CloudStorageType): CloudStorageType? = actionTarget()?.takeIf { it != type }
+
+    /**
+     * Disconnects the connected provider ([actionTarget]). [disconnecting] covers this whole call, because
      * [tearDownConnection] calls [SyncRepository.clearSyncFailureState], which takes the same
      * mutex a running sync holds (see "Skipping Unchanged Transfers" in sync-architecture.md) — so
      * disconnecting while a sync is in flight waits it out. Without a state to show for that wait,
      * the row would look exactly as stuck as the bug this whole feature exists to fix.
      */
     fun disconnect() {
-        val type = _connectedType.value ?: return
+        val type = actionTarget() ?: return
         viewModelScope.launch {
             _disconnecting.value = true
             try {
@@ -420,18 +546,15 @@ class CloudSyncController(
      * followed by a fresh [connect] to the same provider. Offered in place of a cloud-data reset
      * while [lastSyncAuthFailed] holds (see `CloudSyncTab`).
      *
-     * Disconnecting first is what makes this work rather than being a cosmetic wrapper around
-     * [connect]: on Android's Google Drive the disconnect is what clears Play services' cached
-     * access token, without which the connect would be answered from that cache and quietly
-     * succeed with a token the provider has already rejected (see
-     * `data/cloud/PlayServicesGoogleDriveAuth.kt`). The same shape as [switchTo], differing only in
+     * Disconnecting first keeps the rejected credentials, and the sync state that belongs to them, from
+     * outliving a connect that then fails or is cancelled. The same shape as [switchTo], differing only in
      * connecting back to the provider it just tore down.
      *
      * @param request As for [connect]. For a provider that [CloudStorageType.requiresServerUrl], the
      *   UI asks for the server again first, starting from [reconnectServerUrl].
      */
     fun reconnect(request: CloudConnectRequest = CloudConnectRequest.NONE) {
-        val type = _connectedType.value ?: return
+        val type = actionTarget() ?: return
         tearDownAndConnect(from = type, to = type, request = request)
     }
 
@@ -441,7 +564,7 @@ class CloudSyncController(
      * dialog with the address the user last connected to. A secure-store read, so on [dispatcher].
      */
     suspend fun reconnectServerUrl(): String? {
-        val type = _connectedType.value ?: return null
+        val type = actionTarget() ?: return null
         return withContext(dispatcher) { cloudSession.serverUrlOf(type) }
     }
 
@@ -451,7 +574,8 @@ class CloudSyncController(
      * [SyncRepository]); on success a new sync timestamp is shown.
      */
     fun resetCloudData() {
-        if (_connectedType.value == null) return
+        if (actionTarget() == null) return
+        val requestedAt = lastSyncedAtRevision
         viewModelScope.launch {
             _resetting.value = true
             try {
@@ -459,36 +583,40 @@ class CloudSyncController(
             } finally {
                 _resetting.value = false
             }
-            refreshLastSyncedAt()
+            refreshLastSyncedAt(requestedAt)
         }
     }
 
     /**
      * Switches from the currently connected provider to [newType]. Only ever called from the UI
-     * once a provider is already connected (`CloudSyncTab`'s onSelect routes a no-provider-yet
-     * selection through [connect] directly instead) — the guard below is a no-op for every real
-     * caller, matching [resetCloudData]'s own style.
+     * when there is one to replace ([connectionReplacedBy]; otherwise it calls [connect]) and the user
+     * confirmed it — the guard below is a no-op for every real caller, matching [resetCloudData]'s
+     * own style.
      *
      * @param request As for [connect]. The UI asks for it (the server dialog) only after the user
      *   confirmed the switch, and cancelling that dialog never reaches here — the old connection stays.
      */
     fun switchTo(newType: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) {
-        val oldType = _connectedType.value ?: return
+        val oldType = actionTarget() ?: return
         tearDownAndConnect(from = oldType, to = newType, request = request)
     }
 
-    /** Tears down the connection to [from], then [connect]s to [to] — shared by [reconnect] and [switchTo]. */
+    /** Tears down the connection to [from], then connects to [to] as [connect] does — shared by [reconnect] and [switchTo]. */
     private fun tearDownAndConnect(from: CloudStorageType, to: CloudStorageType, request: CloudConnectRequest) {
-        viewModelScope.launch {
-            _connectingType.value = to
-            tearDownConnection(from)
-            connect(to, request)
-        }
+        if (!claimConnect(to)) return
+        viewModelScope.launch { runClaimedConnect(to, request, replacing = from) }
     }
 
-    /** Re-reads the last successful sync time (a DB read, so on [dispatcher]) into [lastSyncedAtText]. */
-    private suspend fun refreshLastSyncedAt() {
-        _lastSyncedAtText.value = withContext(dispatcher) { syncRepository.lastSyncedAt() }?.let { formatTimestamp(it) }
+    /**
+     * Re-reads the last successful sync time (a DB read, so on [dispatcher]) into [lastSyncedAtText].
+     * Dropped when the connection ended or was replaced after the read was asked for ([revision], the
+     * [lastSyncedAtRevision] then) — while it ran, or before it started: the time belongs to the old
+     * connection, and [forgetLastSyncedAt] has already cleared it. Not read again either — the stored
+     * time outlives a disconnect, so a second read would only bring it back.
+     */
+    private suspend fun refreshLastSyncedAt(revision: Int) {
+        val lastSyncedAt = withContext(dispatcher) { syncRepository.lastSyncedAt() }
+        if (revision == lastSyncedAtRevision) _lastSyncedAtText.value = lastSyncedAt?.let { formatTimestamp(it) }
     }
 
     private companion object {

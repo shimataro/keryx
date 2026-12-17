@@ -35,7 +35,7 @@ class GoogleDriveReservedCreateTest {
     private val name = "ks-pointer.json"
     private val path = "/$name"
 
-    private fun storage(drive: DriveEmulator) = GoogleDriveStorage(drive.client(), accessTokenProvider = { "tok" })
+    private fun storage(drive: DriveEmulator) = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
 
     @Test
     fun reserveCreateGeneratesOneAppDataFileIdAndReturnsItAsARev() = runTest {
@@ -230,9 +230,9 @@ class GoogleDriveReservedCreateTest {
     fun theOtherProvidersMakeNoReservation() = runTest {
         val client = HttpClient(MockEngine { error("no request expected: ${it.url}") }) { expectSuccess = false }
         val storages: List<CloudStorage> = listOf(
-            DropboxStorage(client, accessTokenProvider = { "tok" }),
-            OneDriveStorage(client, accessTokenProvider = { "tok" }),
-            NextcloudStorage(client, credentialsProvider = { AppPasswordCredentials("https://cloud.example.com", "alice", "alice", "pw") }),
+            DropboxStorage(client, accessTokenProvider = { Result.Ok("tok") }),
+            OneDriveStorage(client, accessTokenProvider = { Result.Ok("tok") }),
+            NextcloudStorage(client, credentialsProvider = { Result.Ok(AppPasswordCredentials("https://cloud.example.com", "alice", "alice", "pw")) }),
         )
         for (storage in storages) {
             assertEquals(Result.Ok(null), storage.reserveCreate(path), storage::class.simpleName)

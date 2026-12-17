@@ -1092,7 +1092,13 @@ again" in [known-issues.md](known-issues.md).
   merged, so a new generation's files are ranked against the same value this device sends.
   The teardown runs to completion even if its caller is cancelled (`CloudConnectionService.tearDown`, under
   `NonCancellable`), and a new authorization clears the same state again before its credentials are saved
-  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. A
+  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. Choosing
+  another provider while one is selected asks for confirmation first, also while the selected one is not shown as
+  connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). As a
+  safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
+  teardown tries to delete the stored credentials and to revoke the grant, both best-effort: a store or file that
+  cannot be written can keep the credentials, and the grant can stay active at the provider (when the credentials
+  cannot be read, or the provider cannot be reached, for example). A
   teardown cancelled or cut short by the process ending after the tokens were deleted would otherwise leave
   `ks_generation` behind, and the first sync against the next provider's empty folder would
   take the "no pointer, own generation" branch ("Never pointed at again") for a generation that
@@ -1825,18 +1831,20 @@ Google Drive.
   no refresh token" branch and hand out a token that is already dead. The provider's
   `CloudSession.CredentialLifecycle.PlatformOwned` lifecycle replaces the token supply for exactly
   this case: each cloud request asks Play services again
-  (with `allowUserInteraction = false`, since a request — least of all the `WorkManager` background
+  (through `PlayServicesAuthorization.accessToken`, which never shows the consent screen, since a request — least of all the `WorkManager` background
   sync — must never open a consent screen on its own). The connect's token is still written to
   `KeystoreTokenStorage`, but only so `connectedType()` reports the account as connected after a
-  restart; its `expiresAtMillis` is `null` because Play services does not report an expiry and
+  restart — and Play services is asked only while that record is there and can be read, so a failed
+  read is reported as a `CloudStorageException` like any other provider's rather than letting the
+  request through on Play services' grant alone; its `expiresAtMillis` is `null` because Play services does not report an expiry and
   guessing one would be worse than admitting it is unknown.
 - **Re-consent.** When the user withdraws the grant in their Google account, sync starts failing
   with `CloudAuthException`, which the existing sync error path records in the notification center
   with a `ShowSettingsTab("cloud_sync")` action — the same treatment an expired Dropbox refresh
   token gets. Recovering from it needs more than pressing connect again, because a withdrawn grant
   leaves the stored tokens untouched: `connectedType()` still reports the account as connected, so
-  the row has no connect button in the first place. What repairs it is a disconnect — that is what
-  clears Play services' cached token (see **Disconnect** below) — followed by a connect.
+  the row has no connect button in the first place. What repairs it is a disconnect followed by a
+  connect, which drops Play services' cached token and asks for consent again (see below).
   `CloudSyncTab` offers exactly that as one action: while `SyncRepository.lastSyncAuthFailed` holds,
   the connected row's first action becomes **reconnect** (`SettingsViewModel.reconnect`, a teardown
   plus a fresh connect to the same provider) in place of *reset sync data*. The two swap rather than
@@ -1846,23 +1854,27 @@ Google Drive.
   recovery to offer while authorization is what broke. *Disconnect* stays beside it either way, so
   leaving is never gated on repairing first.
 
-  `PlayServicesConnectFlow` clears the cached token before requesting one for the same reason,
+  `PlayServicesConnectFlow` drops the cached token and asks again (`freshAccessToken`) for the same reason,
   covering the cases where the app is *not* connected but Play services' cache has outlived the
   grant anyway — a `clearToken` that failed during an earlier disconnect, a reinstall, or app data
   cleared while the Play services cache survived. Without it, connecting in that state silently
   succeeds with a dead token. It costs one extra Play services round trip on an explicit user
   action and changes nothing when the grant is healthy: a fresh token is minted and no consent
-  screen appears.
-- **Disconnect.** `PlayServicesGoogleDriveAuthManager.revoke` ignores the stored access token (an
-  hour old by then, so Google's revoke endpoint would reject it), fetches a fresh one without user
+  screen appears. A connect only accepts a token the user has just consented to, or one issued after the
+  cached one was dropped; when the cached token cannot be dropped, the connect fails and the user tries again.
+- **Disconnect.** `PlayServicesGrantRevoker.revoke` does not use the stored access token (an
+  hour old by then, so Google's revoke endpoint would reject it), so `CloudSession.disconnect` calls it
+  even when the token store cannot be read; skipping it would leave the grant in place. It fetches a fresh one without user
   interaction, and POSTs it to `GOOGLE_REVOKE_ENDPOINT` — the same endpoint desktop uses. If even
   that is unavailable it reports success rather than opening a consent screen in the middle of a
-  disconnect; `CloudSession.disconnect` clears the local tokens either way.
-  **It then calls `AuthorizationClient.clearToken` on that same token, and this step is required
-  rather than tidy-up.** The revoke above travels over plain HTTPS, outside Play services, so Play
-  services never learns the authorization it caches has died; it keeps answering `authorize()` from
-  that cache, successfully and with `hasResolution()` clear. Reconnecting then completes with no
-  consent screen and every Drive request afterwards fails with 401, with no in-app way back.
+  disconnect; `CloudSession.disconnect` clears the local tokens either way. A Play services task that
+  ends cancelled counts as a failure of that call, never as a cancellation of the disconnect (or of a
+  sync), which would stop it before the provider is deselected.
+  **It then calls `AuthorizationClient.clearToken` on that same token, best-effort.** The revoke
+  above travels over plain HTTPS, outside Play services, so Play services never learns the authorization it caches has died; it keeps answering `authorize()` from
+  that cache, successfully and with `hasResolution()` clear. A failure here does not leave the next connect
+  with that dead token: the connect drops the cached token itself before it accepts one (see **Re-consent**
+  above), and fails, for the user to try again, when it cannot.
   `AuthorizationClient.revokeAccess`
   looks like it should replace the HTTPS revoke outright, but it requires an `Account` this flow
   does not otherwise track and fails inside Play services without one
@@ -2016,7 +2028,9 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   done, and an occupied destination (412) is a storage error.
 - **Revocation.** The app password does not expire, so the provider's lifecycle is `Static`;
   disconnecting calls `DELETE /ocs/v2.php/core/apppassword` (with `OCS-APIREQUEST: true`), and the
-  local credentials are cleared whether or not that succeeds.
+  local credentials are cleared whether or not that succeeds. When the stored app password cannot be
+  read there is nothing to authenticate that call with, so it is not made; the entry then stays in the
+  server's Devices & sessions until the user removes it there.
 - **Scope.** The app password reaches the whole account, not just `/Keryx` — Nextcloud has no
   app-folder scope like the other providers'. The connect dialog and `PRIVACY.md` say so, along with
   how to revoke it and, on Nextcloud 36 or later, how to limit it to file access.
@@ -2033,7 +2047,9 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
 
 **Stored format.** Every store holds the provider's `CloudCredentials` (`data/cloud/CloudCredentials.kt`) as JSON through `CloudCredentialsSerializer`, which picks the shape from the keys (an `appPassword` key means `AppPasswordCredentials`, anything else `OAuthTokens`) and writes no class discriminator. `OAuthTokens` is therefore stored exactly as it was before `CloudCredentials` existed, and tokens saved by an older build keep loading. Do not switch to the default sealed-class serializer: it requires a `"type"` key, so every stored token would fail to decode and the user would silently find the provider disconnected.
 
-**Credential lifecycles.** Each `CloudSession.Provider` says how its stored credentials stay valid and are revoked through a `CloudSession.CredentialLifecycle`. `OAuth` (Dropbox, OneDrive, and Google Drive on desktop and Apple) renews an expired access token with the stored refresh token, saves the renewed tokens, and revokes the access token on disconnect. `PlatformOwned` (Google Drive on Android) asks the platform for a fresh access token on every request, never refreshes or saves anything, and revokes the stored access token on disconnect — see "Google Drive on Android". `Static` (Nextcloud) hands out credentials that never expire (an app password) exactly as stored and calls the provider's own revoke on disconnect — for Nextcloud, deleting the app password on the server; see "Nextcloud (Login Flow v2)".
+**Credential lifecycles.** Each `CloudSession.Provider` says how its stored credentials stay valid and are revoked through a `CloudSession.CredentialLifecycle`. `OAuth` (Dropbox, OneDrive, and Google Drive on desktop and Apple) renews an expired access token with the stored refresh token, saves the renewed tokens, and revokes the access token on disconnect. `PlatformOwned` (Google Drive on Android) asks the platform for a fresh access token on every request (once the stored credentials have been read), never refreshes or saves anything, and on disconnect asks the platform to end its own grant without using the stored credentials, so it tries even when they cannot be read; this is best-effort, since the platform may have no token to revoke or the revoke may fail — see "Google Drive on Android". `Static` (Nextcloud) hands out credentials that never expire (an app password) exactly as stored and calls the provider's own revoke on disconnect — for Nextcloud, deleting the app password on the server; see "Nextcloud (Login Flow v2)".
+
+A refresh failure is classified the same way: a transient token-endpoint failure (a dropped connection, a timeout, a 408 / 429 / 5xx, or a response that does not decode into usable tokens) becomes a `CloudStorageException` (the next sync retries), while a failure that rejects the stored credentials themselves (`invalid_grant`, `invalid_client`, a 401 / 403) becomes a `CloudAuthException` (the user has to reconnect). A token-store read that cannot complete is also treated as transient: `CloudSession` keeps the provider connected, lets a sync run, and reports the read failure as a `CloudStorageException` rather than telling the user to reconnect. The exception is a backend that cannot tell a read failure from a missing entry: on Windows, java-keyring raises the same `PasswordAccessException` for both, so `KeyringTokenStorage` reads either as nothing stored, and a transient failure there can show the provider as not connected (see "Token-store reads" in [error-design.md](error-design.md)).
 
 `KEYCHAIN_SERVICE` (`works.merc.keryx`, `data/cloud/KeychainCoordinates.kt`) is shared by every desktop OS.
 
@@ -2104,10 +2120,15 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
     created with `setUserAuthenticationRequired(false)` — the periodic `WorkManager` background
     sync must be able to decrypt tokens with the device locked, unlike a typical per-transaction
     secret.
-  - **Decryption failure and fallback.** Treated exactly like "nothing saved" rather than surfaced
-    as a crash (Keystore reset, a device/OS restore that cannot carry hardware-backed keys), and
-    the unreadable file is deleted so it doesn't linger; a device with no usable Keystore at all
-    falls back to the same plaintext `FileTokenStorage` desktop uses as its last resort.
+  - **Decryption failure and fallback.** A failure that can never succeed — the key permanently
+    invalidated, or the file not authenticating under it (Keystore reset, a device/OS restore that
+    cannot carry hardware-backed keys) — is treated exactly like "nothing saved" rather than surfaced
+    as a crash, and the unreadable file is deleted so it doesn't linger. Any other Keystore failure
+    may pass, so it is a read failure: the file is kept, the provider stays connected and the next
+    sync retries — except that before Android 12 an unreachable Keystore can look like a missing key, which
+    reads as not connected until the next read that reaches it (the file is still kept; see
+    [known-issues.md](known-issues.md#android-11-and-earlier-an-unreachable-keystore-can-read-as-not-connected)). A device with no usable Keystore at all falls back to the same plaintext
+    `FileTokenStorage` desktop uses as its last resort.
   - **Clear-on-success.** A successful encrypted save also clears that fallback file, and takes its
     `SECURE`/`PLAINTEXT_FILE` answer from what the clear itself reports: `TokenStorage.clear()`
     returns `TokenClearOutcome.CLEARED` or `DATA_MAY_REMAIN`, and `FileTokenStorage` decides that

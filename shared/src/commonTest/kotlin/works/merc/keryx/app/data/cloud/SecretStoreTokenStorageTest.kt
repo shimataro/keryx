@@ -1,9 +1,11 @@
 package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.Result
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertIs
 
 private val SOME_TOKENS = OAuthTokens(accessToken = "at", refreshToken = "rt", expiresAtMillis = 1_000L)
 
@@ -18,6 +20,7 @@ private class FakeSecretBackend(
     fallback: TokenStorage,
     private val storeResult: Boolean = true,
     private val loadResult: String? = null,
+    private val loadFailure: CloudStorageException? = null,
     private val clearResult: Boolean = true,
 ) : SecretStoreTokenStorage(fallback, Json { ignoreUnknownKeys = true }) {
     var storedPayload: String? = null
@@ -27,7 +30,8 @@ private class FakeSecretBackend(
         return storeResult
     }
 
-    override fun loadSecret(): String? = loadResult
+    override fun loadSecret(): Result<String?> =
+        loadFailure?.let { Result.Err(it) } ?: Result.Ok(loadResult)
 
     override fun clearSecret(): Boolean = clearResult
 }
@@ -73,7 +77,7 @@ class SecretStoreTokenStorageTest {
         val payload = Json.encodeToString(OAuthTokens.serializer(), SOME_TOKENS)
         val storage = FakeSecretBackend(fallback, loadResult = payload)
 
-        assertEquals(SOME_TOKENS, storage.load())
+        assertEquals(Result.Ok(SOME_TOKENS), storage.load())
     }
 
     @Test
@@ -82,7 +86,7 @@ class SecretStoreTokenStorageTest {
         fallback.save(SOME_TOKENS)
         val storage = FakeSecretBackend(fallback, loadResult = null)
 
-        assertEquals(SOME_TOKENS, storage.load())
+        assertEquals(Result.Ok(SOME_TOKENS), storage.load())
     }
 
     @Test
@@ -91,7 +95,30 @@ class SecretStoreTokenStorageTest {
         fallback.save(SOME_TOKENS)
         val storage = FakeSecretBackend(fallback, loadResult = "not json")
 
-        assertEquals(SOME_TOKENS, storage.load())
+        assertEquals(Result.Ok(SOME_TOKENS), storage.load())
+    }
+
+    /**
+     * A backend read failure with a usable fallback copy prefers that copy: it is the credentials
+     * that exist and work, and reporting the failure would skip a sync the fallback could serve.
+     */
+    @Test
+    fun loadPrefersTheFallbackWhenTheBackendCannotBeRead() {
+        val fallback = RecordingTokenStorage()
+        fallback.save(SOME_TOKENS)
+        val storage = FakeSecretBackend(fallback, loadFailure = CloudStorageException("Keychain is locked"))
+
+        assertEquals(Result.Ok(SOME_TOKENS), storage.load())
+    }
+
+    /** With no fallback copy either, a backend read failure is reported so the next attempt retries. */
+    @Test
+    fun loadPropagatesTheBackendsReadFailureWhenTheFallbackIsEmpty() {
+        val fallback = RecordingTokenStorage()
+        val storage = FakeSecretBackend(fallback, loadFailure = CloudStorageException("Keychain is locked"))
+
+        val error = assertIs<Result.Err>(storage.load()).exception
+        assertIs<CloudStorageException>(error)
     }
 
     @Test
@@ -99,7 +126,7 @@ class SecretStoreTokenStorageTest {
         val fallback = RecordingTokenStorage()
         val storage = FakeSecretBackend(fallback, loadResult = null)
 
-        assertNull(storage.load())
+        assertEquals(Result.Ok(null), storage.load())
     }
 
     @Test
@@ -143,6 +170,6 @@ class SecretStoreTokenStorageTest {
 
         val reader = FakeSecretBackend(RecordingTokenStorage(), loadResult = writer.storedPayload)
 
-        assertEquals(credentials, reader.load())
+        assertEquals(Result.Ok(credentials), reader.load())
     }
 }

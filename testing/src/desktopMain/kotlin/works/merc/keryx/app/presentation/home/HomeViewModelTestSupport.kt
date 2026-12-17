@@ -16,6 +16,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import works.merc.keryx.app.InMemoryFaviconMissStore
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
@@ -66,7 +67,7 @@ class HomeViewModelFixtureTokenStorage : TokenStorage {
         stored = credentials
         return TokenSaveOutcome.SECURE
     }
-    override fun load(): CloudCredentials? = stored
+    override fun load(): Result<CloudCredentials?> = Result.Ok(stored)
     override fun clear(): TokenClearOutcome {
         stored = null
         return TokenClearOutcome.CLEARED

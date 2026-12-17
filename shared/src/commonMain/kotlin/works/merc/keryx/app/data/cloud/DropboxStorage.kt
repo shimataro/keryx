@@ -36,12 +36,12 @@ private const val CONFLICT = "conflict"
 
 /**
  * [CloudStorage] backed by the Dropbox v2 REST API. [accessTokenProvider]
- * returns a currently-valid access token (refreshing it if needed); a null
- * result means the user is not connected.
+ * returns a currently-valid access token (refreshing it if needed); `Ok(null)` means the user is
+ * not connected, and an `Err` that the credential could not be obtained right now.
  */
 class DropboxStorage(
     private val client: HttpClient,
-    private val accessTokenProvider: suspend () -> String?,
+    private val accessTokenProvider: suspend () -> Result<String?>,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : CloudStorage {
 

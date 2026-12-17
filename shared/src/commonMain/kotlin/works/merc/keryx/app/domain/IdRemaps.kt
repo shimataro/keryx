@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,7 +128,7 @@ class IdRemaps(
     // publish and the initial load are ordered by who reads the table last.
     private val publishLock = Mutex()
 
-    init {
+    private val initialLoad: Job =
         CoroutineScope(SupervisorJob() + dispatcher).launch {
             try {
                 publishFromDb()
@@ -141,6 +143,16 @@ class IdRemaps(
             // Not reached on cancellation (rethrown above): a cancelled load is not a finished one.
             _loaded.value = true
         }
+
+    /**
+     * Stops the initial load, waiting for a read already in progress to finish: one not yet started never
+     * reads. For an owner that closes the database while the process keeps running (the Apple
+     * `KeryxSdk.close()`), which must not happen under a running query. Whatever calls [publishFromDb] is
+     * the caller's own to stop, and nothing may wait on [awaitLoaded] any more: a load stopped here never
+     * counts as finished.
+     */
+    suspend fun close() {
+        initialLoad.cancelAndJoin()
     }
 
     /**

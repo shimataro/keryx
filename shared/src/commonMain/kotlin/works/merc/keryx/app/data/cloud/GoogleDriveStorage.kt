@@ -45,7 +45,8 @@ private const val PROVIDER_NAME = "Google Drive"
  * analog to Dropbox's dedicated app folder, invisible in the user's regular Drive.
  *
  * [accessTokenProvider] returns a currently-valid access token (refreshing it if
- * needed); a null result means the user is not connected.
+ * needed); `Ok(null)` means the user is not connected, and an `Err` that the credential could not
+ * be obtained right now.
  *
  * Optimistic concurrency uses the opaque `rev` `<file id>:<version>`. `version` is a
  * monotonically increasing counter, but only per file: two files can carry the same one,
@@ -73,7 +74,7 @@ private const val PROVIDER_NAME = "Google Drive"
  */
 class GoogleDriveStorage(
     private val client: HttpClient,
-    private val accessTokenProvider: suspend () -> String?,
+    private val accessTokenProvider: suspend () -> Result<String?>,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : CloudStorage {
 

@@ -304,6 +304,7 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 | 操作 | 唯一の実装 | それを呼ぶ経路 |
 | --- | --- | --- |
 | 今すぐ同期 | `presentation/ManualSync.kt`（`canSyncNow` / `syncNow`。加えて、操作を出すかどうかの `connected` と、ツールチップが示す無効の理由 `disabledByAuth`）。実装は `CloudSyncController` | Home のツールバーのボタンとフィードメニュー（`HomeViewModel` 経由）、SwiftUI の `Commands`、設定 ▸ クラウド同期 |
+| クラウドのプロバイダーを選ぶ（すぐ接続するか、切り替えを確認するか） | `CloudSyncController.connectionReplacedBy`（接続が解除されるプロバイダー。確認に名前を出す。null なら通常の `connect`） | 設定 ▸ クラウド同期。Compose（`CloudSyncTab.kt`）と SwiftUI（`CloudSyncSettingsTab.swift`）の両方 |
 | Nextcloud への接続（サーバーのアドレス） | `presentation/settings/NextcloudServerController.kt`（正規化と `status.php` の確認 → `CloudConnectRequest`）。続けてその request で `SetupController.connect` / `CloudSyncController.connect` / `switchTo` / `reconnect` | セットアップと設定 ▸ クラウド同期（接続、確認後の切り替え、`reconnectServerUrl` を初期値にした再接続）。Compose（`NextcloudServerDialog`）と SwiftUI（`NextcloudServerSheet`）の両方 |
 | 設定を開く | `ui/navigation/SettingsOpenRequests.kt`（`request` / `requestIfReachable`。Home が表示されるまで保留し、解放するのは `App.kt` だけ。タブが `null` なら既定の入口 — Android はカテゴリ一覧、デスクトップは先頭タブ — で、通知・アップデート項目・OPML はタブを指定する） | アプリケーションメニューの「設定…」/ ⌘,（と Android のフィード一覧の設定行）、通知の `ShowSettingsTab` 行、トレイ / Help メニューの更新項目、OPML のインポート/エクスポート |
 | メニュー項目の有効/無効 | `presentation/menu/MenuState.kt` の `computeMenuUiState` → `MenuUiState` のフラグ | デスクトップのメニューバー（`AppMenuBar.kt`）と SwiftUI の `Commands`（`HomeCommands.swift`、`KeryxSdk.menuState` 経由） |
@@ -448,7 +449,7 @@ ATTACH DATABASE マージは**専用の JDBC コネクション 1 本**で行う
 `CloudSession.CredentialLifecycle.PlatformOwned` で供給し、リフレッシュは一切行わない — sync-architecture.ja.md の「Android での Google Drive」参照。
 各プロバイダーの `CloudSession.CredentialLifecycle` は次の 3 つのいずれか。`OAuth` は期限切れのアクセストークンを
 保存済みのリフレッシュトークンで更新し、切断時にアクセストークンを失効させる。`PlatformOwned` はリクエストのたびに
-プラットフォームから新しいアクセストークンをもらい、何もリフレッシュしない。`Static`（Nextcloud）は期限のない認証情報
+プラットフォームから新しいアクセストークンをもらい、何もリフレッシュせず、切断時は保存済みの認証情報を使わずにプラットフォーム側の許可の取り消しを求める（ベストエフォート。失敗する場合や、取り消すトークンがない場合がある）。`Static`（Nextcloud）は期限のない認証情報
 （アプリパスワード）を保存したまま渡し、切断時にプロバイダー自身の失効処理を呼ぶ。`CloudSession.serverUrlOf` はアプリパスワード
 方式のプロバイダーの接続先サーバーを読み、Nextcloud の再接続はそれを初期値として示す。
 sync-architecture.ja.md の「認証情報のライフサイクル」参照。
@@ -601,8 +602,8 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
 付く。このため本文は配信元サイトのスタイルシートにも到達できてしまう — 本文が持つ
 `<link rel="stylesheet">` からでも、本文中のスクリプトが `<head>` に追加したものからでも。この種の
 スタイルシートは初回描画の一拍あとに届き、カスケード上は後ろに来るため、共有の `<style>` ブロックに
-勝ってリーダーの体裁（余白・タイトル色・フォントスケール）を作り替えてしまう
-（[known-issues.ja.md](known-issues.ja.md) 参照）。そこで `articleDocument` は
+勝ってリーダーの体裁（余白・タイトル色・フォントスケール）を作り替えてしまう。
+そこで `articleDocument` は
 `<meta http-equiv="Content-Security-Policy" content="style-src 'unsafe-inline'">` を出力する。
 `style-src` に URL ソースを一切書かないので外部スタイルシートは決して取得されず、一方
 `'unsafe-inline'` によってアプリ自身の `<style>` ブロックと本文の `style=""` 属性は従来どおり効く。
@@ -1928,7 +1929,8 @@ Apple の actual はシステムライブラリだけを使う：CommonCrypto（
 Foundation/POSIX（ファイル）、AppKit/UIKit（URL を開く）、そしてシステムの sqlite3——アプリの DB には SQLDelight の
 `NativeSqliteDriver`、専用コネクションが必要な ATTACH マージと転送ファイル（全量送信の `VACUUM INTO` コピーを含む）には
 `platform/RawSqliteConnection.kt`（SQLiter の sqlite3 バインディング）を使う。**SQLite は同梱しない**：trigram トークナイザ付きの
-FTS5 と `VACUUM INTO` は macOS 14 / iOS 17（3.43）以降のシステム SQLite に含まれ、macOS と iOS シミュレータ上の `appleTest` で
+FTS5 と `VACUUM INTO` は、サポートするすべての OS のシステム SQLite に含まれ（確認した最も古いものは iOS 17.0 の 3.39.5 で、
+それより新しい機能は当てにできない）、macOS と iOS シミュレータ上の `appleTest` で
 確認している。トークンは Data Protection Keychain に保存する（`data/cloud/KeychainTokenStorage.kt`。初回ロック解除後に
 読み取り可能で、平文へのフォールバックはない。サービス・アカウントと、Compose 版の項目と分かれる仕組みは
 [sync-architecture.ja.md](sync-architecture.ja.md) の「トークン保存先」を参照。上の「配布と共存」も参照）。Google Drive は、
@@ -2469,16 +2471,15 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 インポートを要求するだけで、Home がそれを表示したときに設定 ▸ データが実行する。Apple アプリはこうした文書を
 その場で開く（`LSSupportsOpeningDocumentsInPlace`）ため、`AppModel.importOpenedOpml(url:)` は元のファイル（iCloud Drive 上の
 未ダウンロードのものもありうる）を `NSFileCoordinator` で読んでから、その内容を渡す。この読み取りはメインアクター外で行うため、
-ダウンロード待ちで UI が止まることはない。内容を渡すのは SDK の開始後である。`completeConnect(type, credentials)` と
-`tearDownConnection(type)` は、`domain/CloudConnectionService.kt`
-（どの UI の接続・切断も従うべき順序を保持し、Compose の設定画面・セットアップ画面とも共有している）を包む
-`suspend` 関数：`completeConnect` は認証情報を保存し、プロバイダーを選択し、同期を始める前にローカル設定を
+ダウンロード待ちで UI が止まることはない。内容を渡すのは SDK の開始後である。SDK は独自の接続・切断を
+提供しない。Swift は共有の `CloudSyncController` と `SetupController` を使う。前者は、置き換えの確認が必要かどうかを
+`connectionReplacedBy` で UI に伝える。後者にその判定はない。何も接続していない初回セットアップ専用だからである
+（macOS ではセットアップと並べて設定を開けるので、セットアップが終わるまでクラウド同期のタブを出さない —
+`SettingsNavigation.offersCloudSync`）。どちらも `domain/CloudConnectionService.kt`（どの UI の接続・切断も従うべき順序を保持する）を
+呼ぶ：`completeConnect` は別のプロバイダーがまだ選択されていればそれを切断し、認証情報を保存し、プロバイダーを選択し、同期を始める前にローカル設定を
 書き込む（セットアップ中なら、これで完了になる）。`tearDown` は切断（トークンを失効）し、同期失敗状態とプロバイダーごとの同期マーカーを消去し、
-プロバイダーの選択を解除する。対話的な OAuth フローの待機と初回同期の開始は各 UI に残る。
-`CloudConnectionService` 自体の呼び出しは Keychain でブロックしうるので——下記の `prepareSearchIndex()` と同様に
-——`KeryxSdk` がその実行を SDK 自身のバックグラウンドスコープに乗せて結果を待つ。生のサービスをそのまま渡して
-Swift の `@MainActor` 呼び出し元がメインスレッド外へのディスパッチ（Compose 側の `withContext(dispatcher)` に相当
-するもの）を自前で行うことは期待していない。`dataDirectory` は、
+プロバイダーの選択を解除する。その呼び出しは Keychain でブロックしうるので、各コントローラーが自身の `dispatcher` で
+実行する。`dataDirectory` は、
 すべてのアプリ用ディレクトリを指定したパスの下に置く（ユーザーの実データを開いてはならないプレビューやテスト向け）。
 `openAuthorization` は `((url: String, callbackScheme: String) -> Unit)?`——`null`（既定）ならシステムのブラウザに
 フォールバックする。これは、実際にプロバイダーへ接続することのないプレビューやテストが安全に無視できる値。

@@ -12,7 +12,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,7 +24,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -42,6 +47,8 @@ import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.domain.IdRemap
+import works.merc.keryx.app.domain.IdRemaps
 import works.merc.keryx.app.domain.OAuthCallbackParams
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
@@ -53,6 +60,7 @@ import works.merc.keryx.app.presentation.settings.OpmlRequest
 import works.merc.keryx.app.presentation.settings.OpmlResult
 import works.merc.keryx.app.presentation.startup.StartupFailureKind
 import kotlin.concurrent.AtomicInt
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -63,6 +71,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val FEED_URL = "https://example.com/feed.xml"
+
+/** A driver that reports being closed through [onClose], and passes everything through. */
+private class CloseReportingDriver(private val delegate: SqlDriver, private val onClose: () -> Unit) : SqlDriver by delegate {
+    override fun close() {
+        onClose()
+        delegate.close()
+    }
+}
 
 /**
  * A driver that fails every attempt to create the search index's virtual table with [failure],
@@ -266,6 +282,64 @@ class KeryxSdkTest {
             assertTrue(again.homeViewModel.feeds.value.isEmpty())
         } finally {
             again.close()
+        }
+    }
+
+    /**
+     * The id re-keys' initial load runs on a scope of its own. A start that succeeds has waited for it
+     * (prepareHomeLaunch), so the one close that can meet it mid-read is a start's own release when it is
+     * cancelled during that wait. Held in the middle of its read here, so the release is certain to meet
+     * it: the driver may only close once that read has finished.
+     *
+     * No time limit decides when the read is released. Once the load is seen cancelled, the release is
+     * either waiting for it or, if it did not wait, already past closing the driver.
+     */
+    @Test
+    fun aCancelledStartWaitsForTheIdRekeysInitialLoadBeforeClosingTheDatabase() = runBlocking {
+        val loadJob = CompletableDeferred<Job>()
+        val loadDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                loadJob.complete(context.job)
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val driverClosed = CompletableDeferred<Unit>()
+        val starting = launch(Dispatchers.Default) {
+            KeryxSdk.startWithModules(
+                newArticlesText = { count -> "$count new" },
+                postOsNotification = { _, _ -> },
+                dataDirectory = dir,
+                extraModules = listOf(
+                    module {
+                        single<SqlDriver> {
+                            CloseReportingDriver(DatabaseDriverFactory().create()) { driverClosed.complete(Unit) }
+                        }
+                        single {
+                            IdRemaps({
+                                reading.complete(Unit)
+                                // Blocks the thread as a query does: cancellation cannot interrupt it.
+                                while (!release.isCompleted) usleep(1_000u)
+                                IdRemap.EMPTY
+                            }, loadDispatcher)
+                        }
+                    },
+                ),
+            )
+        }
+        try {
+            reading.await()
+            val load = loadJob.await()
+            starting.cancel()
+            while (!load.isCancelled && !driverClosed.isCompleted) yield()
+
+            assertFalse(driverClosed.isCompleted, "the driver closed while the load was still reading")
+            release.complete(Unit)
+            starting.join()
+            assertTrue(driverClosed.isCompleted)
+        } finally {
+            release.complete(Unit)
         }
     }
 

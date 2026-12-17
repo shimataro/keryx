@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.Result
+
 /**
  * Minimal in-memory [TokenStorage] standing in for the plaintext fallback, shared by the
  * secure-store backend tests (desktop's `KeyringTokenStorageTest`/`LibSecretTokenStorageTest`, and
@@ -19,7 +21,7 @@ class RecordingTokenStorage(
         return outcome
     }
 
-    override fun load(): CloudCredentials? = stored
+    override fun load(): Result<CloudCredentials?> = Result.Ok(stored)
 
     override fun clear(): TokenClearOutcome {
         if (clearOutcome == TokenClearOutcome.CLEARED) stored = null

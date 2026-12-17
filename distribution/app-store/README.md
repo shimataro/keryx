@@ -26,8 +26,7 @@ Content derives from [`README.md`](../../README.md) and [`PRIVACY.md`](../../PRI
 Two metadata rules (App Review Guidelines 2.3.7 and 2.3.10) shape the text:
 
 - **Describe the Apple app only.** No other platform, store or download source is named — the Play
-  listing's "Android" / "Google Play services" / "GitHub for update checks" lines are deliberately
-  absent.
+  listing's "Android" / "Google Play services" lines are deliberately absent.
 - **No third-party brand in the keywords.** Dropbox / OneDrive / Google Drive / Nextcloud appear in the
   description only to name the services a user may connect, with a non-affiliation line.
 

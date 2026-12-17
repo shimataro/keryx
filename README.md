@@ -25,6 +25,7 @@ A local-first, cross-platform RSS reader
 
 ## Download
 
+<a href="https://play.google.com/store/apps/details?id=works.merc.keryx"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" alt="Get it on Google Play" height="80"></a>
 <a href="https://f-droid.org/packages/works.merc.keryx/"><img src="https://f-droid.org/badge/get-it-on.svg" alt="Get it on F-Droid" height="80"></a>
 <a href="https://snapcraft.io/keryx"><img src="https://snapcraft.io/static/images/badges/en/snap-store-black.svg" alt="Get it from the Snap Store" height="56"></a>
 <a href="https://apps.apple.com/app/keryx-rss-reader/id6821582850"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/download-on-the-app-store/black/en-us" alt="Download on the App Store" height="56"></a>
@@ -34,7 +35,7 @@ A local-first, cross-platform RSS reader
 | Windows | x86_64 | `.msi` / portable ZIP from the [Releases page][releases] |
 | macOS (native app) | macOS 14 (Sonoma) or later on Apple Silicon | `.dmg` from the [Releases page][releases] |
 | Linux | x86_64 / arm64 | [Snap Store](https://snapcraft.io/keryx), or `.deb` / `.rpm` / portable ZIP from the [Releases page][releases] |
-| Android | Android 8.0 or later | [F-Droid](https://f-droid.org/packages/works.merc.keryx/), or `.apk` from the [Releases page][releases] |
+| Android | Android 8.0 or later | [Google Play](https://play.google.com/store/apps/details?id=works.merc.keryx), [F-Droid](https://f-droid.org/packages/works.merc.keryx/), or `.apk` from the [Releases page][releases] |
 | iOS / iPadOS | iOS / iPadOS 17 or later | [App Store](https://apps.apple.com/app/keryx-rss-reader/id6821582850) |
 
 [releases]: https://github.com/shimataro/keryx/releases
@@ -46,10 +47,10 @@ The F-Droid build has no Google Drive sync (Dropbox, OneDrive and Nextcloud work
 > Windows SmartScreen shows a "Windows protected your PC" warning on first run. Click
 > "More info", then "Run anyway" to continue.
 >
-> **Android**: if you install from F-Droid, no extra steps are needed. The `.apk` from the Releases
-> page is distributed directly (sideloaded), so Android will ask you to allow installing from this
-> source the first time you install it from the app you used to open it (e.g. your file manager or
-> browser).
+> **Android**: if you install from Google Play or F-Droid, no extra steps are needed. The `.apk` from
+> the Releases page is distributed directly (sideloaded), so Android will ask you to allow installing
+> from this source the first time you install it from the app you used to open it (e.g. your file
+> manager or browser).
 
 Once Keryx is running, it can check for, download, and install newer releases on its own — from
 the notification center at the bottom of the feed list, the task tray, or Settings → Updates (on macOS, from **Keryx → Check for
@@ -63,9 +64,10 @@ In-app updates work for the macOS app, a Windows `.msi`/portable install, a Linu
 and an Android `.apk` from the Releases page. A Linux `.deb`/`.rpm` or Snap install instead opens the
 release page — Keryx still tells you a new version exists, just not by installing it itself there.
 Update a `.deb`/`.rpm` install through your package manager; a Snap install is updated automatically
-by the Snap Store, so there is nothing to download from that page. The F-Droid build leaves updates
-entirely to the F-Droid client, so it has no in-app update at all. The iOS/iPadOS app is updated by the
-App Store, so it has no in-app update either.
+by the Snap Store, so there is nothing to download from that page. If you installed
+Keryx from Google Play, Google Play updates it, so the in-app update is not shown. The F-Droid build
+leaves updates entirely to the F-Droid client, so it has no in-app update at all. The iOS/iPadOS app is
+updated by the App Store, so it has no in-app update either.
 
 ## Syncing with Nextcloud
 
@@ -100,3 +102,4 @@ See [PRIVACY.md](PRIVACY.md#nextcloud) for exactly what is sent where.
 - [License (MIT)](LICENSE)
 
 Apple, the Apple logo, and App Store are trademarks of Apple Inc.
+Google Play and the Google Play logo are trademarks of Google LLC.

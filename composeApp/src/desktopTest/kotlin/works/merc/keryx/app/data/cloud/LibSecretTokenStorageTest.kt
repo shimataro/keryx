@@ -1,9 +1,12 @@
 package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.Result
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 
 class LibSecretTokenStorageTest {
     /**
@@ -110,7 +113,7 @@ class LibSecretTokenStorageTest {
         libSecret.storedPassword = """{"accessToken":"SECRET_AT","refreshToken":"SECRET_RT"}"""
         val storage = LibSecretTokenStorage(fallback, CloudStorageType.DROPBOX.id, Json, libSecret)
 
-        assertEquals(OAuthTokens(accessToken = "SECRET_AT", refreshToken = "SECRET_RT"), storage.load())
+        assertEquals(Result.Ok(OAuthTokens(accessToken = "SECRET_AT", refreshToken = "SECRET_RT")), storage.load())
     }
 
     /**
@@ -127,7 +130,7 @@ class LibSecretTokenStorageTest {
         libSecret.storedPassword = "not valid json"
         val storage = LibSecretTokenStorage(fallback, CloudStorageType.DROPBOX.id, Json, libSecret)
 
-        assertEquals(OAuthTokens(accessToken = "FALLBACK_AT"), storage.load())
+        assertEquals(Result.Ok(OAuthTokens(accessToken = "FALLBACK_AT")), storage.load())
     }
 
     /**
@@ -140,7 +143,7 @@ class LibSecretTokenStorageTest {
         fallback.save(OAuthTokens(accessToken = "FALLBACK_AT"))
         val storage = LibSecretTokenStorage(fallback, CloudStorageType.DROPBOX.id, Json, FakeLibSecret())
 
-        assertEquals(OAuthTokens(accessToken = "FALLBACK_AT"), storage.load())
+        assertEquals(Result.Ok(OAuthTokens(accessToken = "FALLBACK_AT")), storage.load())
     }
 
     /** An unexpected exception out of `lookup` must not crash `load` — it falls through to the fallback. */
@@ -153,7 +156,31 @@ class LibSecretTokenStorageTest {
             FakeLibSecret(lookupThrows = RuntimeException("libsecret backend blew up")),
         )
 
-        assertEquals(OAuthTokens(accessToken = "FALLBACK_AT"), storage.load())
+        assertEquals(Result.Ok(OAuthTokens(accessToken = "FALLBACK_AT")), storage.load())
+    }
+
+    /** With no fallback copy either, a lookup failure is reported so the next attempt retries. */
+    @Test
+    fun loadReportsAnErrorWhenLibSecretLookupThrowsAndTheFallbackIsEmpty() {
+        val storage = LibSecretTokenStorage(
+            RecordingTokenStorage(), CloudStorageType.DROPBOX.id, Json,
+            FakeLibSecret(lookupThrows = RuntimeException("libsecret backend blew up")),
+        )
+
+        val error = assertIs<Result.Err>(storage.load()).exception
+        assertIs<CloudStorageException>(error)
+    }
+
+    /** With no fallback copy either, a lookup failure returned by libsecret is reported so the next attempt retries. */
+    @Test
+    fun loadReportsAnErrorWhenLibSecretLookupReturnsErrorAndFallbackIsEmpty() {
+        val storage = LibSecretTokenStorage(
+            RecordingTokenStorage(), CloudStorageType.DROPBOX.id, Json,
+            FakeLibSecret(lookupResult = Result.Err(CloudStorageException("portal unreachable"))),
+        )
+
+        val error = assertIs<Result.Err>(storage.load()).exception
+        assertIs<CloudStorageException>(error)
     }
 
     /**
@@ -218,12 +245,13 @@ class LibSecretTokenStorageTest {
         private val clearSucceeds: Boolean = true,
         private val storeThrows: Throwable? = null,
         private val lookupThrows: Throwable? = null,
+        private val lookupResult: Result<String?>? = null,
     ) : LibSecretAccess {
         var storedPassword: String? = null
 
-        override fun lookup(account: String): String? {
+        override fun lookup(account: String): Result<String?> {
             lookupThrows?.let { throw it }
-            return storedPassword
+            return lookupResult ?: Result.Ok(storedPassword)
         }
 
         override fun store(account: String, payload: String): Boolean {

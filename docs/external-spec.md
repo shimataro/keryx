@@ -42,7 +42,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   password. That app password can reach the **whole Nextcloud account**, unlike the other providers'
   app-only folders — the connect dialog says so and how to revoke or limit it — though Keryx only reads
   and writes the `Keryx` folder. Disconnecting asks the server to revoke the app password, best-effort:
-  if the server cannot be reached, the user revokes it on the server. Nextcloud is offered on every
+  if the server cannot be reached, or the stored app password cannot be read, the user revokes it on the server. Nextcloud is offered on every
   platform and in every build, F-Droid included. See "Nextcloud (Login Flow v2)" in
   [sync-architecture.md](sync-architecture.md).
 - Each device uploads only the changes it made, as small delta files that the other devices merge; the
@@ -119,7 +119,8 @@ Details are in [sync-architecture.md](sync-architecture.md).
 On first launch, choose local-only / cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud — on
 Android, Google Drive only under §4's condition). Choosing Nextcloud first asks for the server address
 (§4). When cloud is selected, after authentication, if existing data exists in the cloud it is
-automatically merged (imported) during the initial sync.
+automatically merged (imported) during the initial sync. Until Setup is done it is the only place to
+connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
 
 ## 7. Basic Features
 

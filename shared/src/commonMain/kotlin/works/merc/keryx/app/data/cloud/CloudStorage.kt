@@ -113,7 +113,7 @@ internal fun HttpResponse.serverNowMillis(): Long? = parseServerTime(headers[Htt
  * @throws CancellationException If the coroutine is cancelled while executing the operation.
  */
 internal suspend fun <T> withCloudToken(
-    accessTokenProvider: suspend () -> String?,
+    accessTokenProvider: suspend () -> Result<String?>,
     providerName: String,
     retryTransient: Boolean = false,
     block: suspend (String) -> Result<T>,
@@ -147,7 +147,9 @@ internal suspend fun <T> withCloudToken(
  * to the HTTP client's own timeouts. Rate-limit waits, which are meant to be waited out, do not count
  * towards it.
  *
- * @param credentialProvider Supplies the credential, or `null` when not connected.
+ * @param credentialProvider Supplies the credential, `Ok(null)` when not connected, or `Err` when
+ *   the credential could not be obtained (a token refresh or token-store read failed). An `Err` is
+ *   returned to the caller unchanged — it is never turned into the "not connected" auth error.
  * @param providerName The cloud provider name used in authentication and storage error messages.
  * @param retryTransient Whether [block] is a read, which may be run again after a transient failure.
  * @param random The jitter source; replaced by tests only.
@@ -157,7 +159,7 @@ internal suspend fun <T> withCloudToken(
  * @throws CancellationException If the coroutine is cancelled while executing the operation.
  */
 internal suspend fun <C : Any, T> withCloudCredential(
-    credentialProvider: suspend () -> C?,
+    credentialProvider: suspend () -> Result<C?>,
     providerName: String,
     retryTransient: Boolean = false,
     random: Random = Random.Default,
@@ -210,11 +212,17 @@ internal suspend fun <C : Any, T> withCloudCredential(
 
 /** One attempt of [withCloudCredential]. */
 private suspend fun <C : Any, T> runWithCredential(
-    credentialProvider: suspend () -> C?,
+    credentialProvider: suspend () -> Result<C?>,
     providerName: String,
     block: suspend (C) -> Result<T>,
 ): Result<T> {
-    val credential = credentialProvider() ?: return Result.Err(CloudAuthException("Not connected to $providerName"))
+    val credential = when (val supplied = credentialProvider()) {
+        // A failure to obtain the credential is the operation's failure, not "not connected": the
+        // caller must not ask the user to reconnect for a token refresh or token-store read that
+        // may work on the next sync.
+        is Result.Err -> return supplied
+        is Result.Ok -> supplied.value ?: return Result.Err(CloudAuthException("Not connected to $providerName"))
+    }
     return try {
         block(credential)
     } catch (e: CancellationException) {

@@ -5,6 +5,7 @@ import kotlinx.coroutines.awaitCancellation
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.cloud.CloudAuthManager
 import works.merc.keryx.app.data.cloud.CloudCredentials
@@ -33,6 +34,8 @@ import works.merc.keryx.app.domain.NotificationCenter
 class FakeTokenStorage(
     initial: CloudCredentials? = null,
     var outcome: TokenSaveOutcome = TokenSaveOutcome.SECURE,
+    /** When set, [load] reports this failure instead of the stored value. */
+    var loadFailure: KeryxException? = null,
 ) : TokenStorage {
     var stored: CloudCredentials? = initial
         private set
@@ -42,7 +45,8 @@ class FakeTokenStorage(
         return outcome
     }
 
-    override fun load(): CloudCredentials? = stored
+    override fun load(): Result<CloudCredentials?> =
+        loadFailure?.let { Result.Err(it) } ?: Result.Ok(stored)
 
     override fun clear(): TokenClearOutcome {
         stored = null
@@ -66,7 +70,7 @@ class SuspendingCloudConnectFlow : CloudConnectFlow {
  * Builds a [CloudSession] with a single provider ([type], default Dropbox) selected, for tests.
  * Pass an empty [clientId] to model a provider not configured in the build. The provider's
  * [CloudSession.CredentialLifecycle] is [CloudSession.CredentialLifecycle.OAuth] over [authManager]
- * unless [lifecycle] (or, for a platform-owned token, [accessTokenProvider]) says otherwise.
+ * unless [lifecycle] (or, for a platform-owned token, [accessTokenProvider] and [platformRevoke]) says otherwise.
  */
 fun singleProviderCloudSession(
     client: HttpClient,
@@ -76,11 +80,12 @@ fun singleProviderCloudSession(
     type: CloudStorageType = CloudStorageType.DROPBOX,
     clock: Clock = Clock { 0L },
     connectFlow: CloudConnectFlow = FakeCloudConnectFlow(),
-    createStorage: (suspend () -> CloudCredentials?) -> CloudStorage =
+    createStorage: (suspend () -> Result<CloudCredentials?>) -> CloudStorage =
         { credentials -> DropboxStorage(client, oauthAccessToken(credentials)) },
-    accessTokenProvider: (suspend () -> String?)? = null,
+    accessTokenProvider: (suspend () -> Result<String?>)? = null,
+    platformRevoke: suspend () -> Result<Unit> = { Result.Ok(Unit) },
     lifecycle: CloudSession.CredentialLifecycle = accessTokenProvider
-        ?.let { CloudSession.CredentialLifecycle.PlatformOwned(it, authManager) }
+        ?.let { CloudSession.CredentialLifecycle.PlatformOwned(it, platformRevoke) }
         ?: CloudSession.CredentialLifecycle.OAuth(clientId, authManager),
     selectedType: () -> CloudStorageType? = { type },
     notificationCenter: NotificationCenter = NotificationCenter(),

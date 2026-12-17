@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Dp
+import works.merc.keryx.app.core.Result
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -457,7 +458,7 @@ private class FeedListPaneTestTokenStorage : TokenStorage {
         stored = credentials
         return TokenSaveOutcome.SECURE
     }
-    override fun load(): CloudCredentials? = stored
+    override fun load(): Result<CloudCredentials?> = Result.Ok(stored)
     override fun clear(): TokenClearOutcome {
         stored = null
         return TokenClearOutcome.CLEARED

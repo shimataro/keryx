@@ -1,9 +1,12 @@
 package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.KEYCHAIN_COMMAND_TIMEOUT_MS
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrNull
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -65,6 +68,7 @@ internal class RealCommandRunner(
  * Results are cached in memory: [CloudSession] calls [load] on every access-token
  * fetch, and this is a single-instance desktop app with one writer, so caching
  * avoids spawning `security` (and re-triggering Keychain prompts) repeatedly.
+ * A read failure is deliberately **not** cached, so the next call tries again.
  *
  * The outcome composition (when a write earns [TokenSaveOutcome.SECURE], when the stale fallback
  * copy is cleared, how a failed decode is logged) is [SecretStoreTokenStorage]'s, shared with the
@@ -88,32 +92,30 @@ class SecurityCliTokenStorage private constructor(
         json: Json = Json { ignoreUnknownKeys = true },
     ) : this(fallback, RealCommandRunner(), json, account)
 
-    private var cached: CloudCredentials? = null
-    private var loaded: Boolean = false
+    private var cached: Result<CloudCredentials?>? = null
 
     @Synchronized
     override fun save(credentials: CloudCredentials): TokenSaveOutcome {
         val outcome = store.save(credentials)
         // The cache is updated either way — this session must use the credentials it was just
         // handed even when nothing could be persisted.
-        cached = credentials
-        loaded = true
+        cached = Result.Ok(credentials)
         return outcome
     }
 
     @Synchronized
-    override fun load(): CloudCredentials? {
-        if (loaded) return cached
-        cached = store.load()
-        loaded = true
-        return cached
+    override fun load(): Result<CloudCredentials?> {
+        cached?.let { return it }
+        val result = store.load()
+        // An Err is not cached: the next call retries the read.
+        if (result is Result.Ok) cached = result
+        return result
     }
 
     @Synchronized
     override fun clear(): TokenClearOutcome {
         val outcome = store.clear()
-        cached = null
-        loaded = true
+        cached = Result.Ok(null)
         return outcome
     }
 }
@@ -133,7 +135,7 @@ internal class SecurityKeychainStore(
 
     override fun storeSecret(payload: String): Boolean = writeToKeychainVerified(payload)
 
-    override fun loadSecret(): String? = readKeychainRaw()
+    override fun loadSecret(): Result<String?> = readKeychainRaw()
 
     override fun clearSecret(): Boolean {
         val result = runSecurity("delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, loginKeychain)
@@ -163,27 +165,31 @@ internal class SecurityKeychainStore(
             Log.warn(TOKEN_STORAGE_LOG_TAG, "security add-generic-password failed (${describe(add)}); using file storage")
             return false
         }
-        if (readKeychainRaw() != payload) {
+        if (readKeychainRaw().valueOrNull != payload) {
             Log.warn(TOKEN_STORAGE_LOG_TAG, "Keychain write could not be verified (add reported success but read-back mismatched); using file storage")
             return false
         }
         return true
     }
 
-    /** Reads the raw stored payload from the login Keychain, or null if absent/unreadable. */
-    private fun readKeychainRaw(): String? {
+    /**
+     * Reads the raw stored payload from the login Keychain: `Ok(null)` when there is no entry,
+     * `Err` when `security` could not run or reported another failure (a read that may succeed on
+     * the next attempt).
+     */
+    private fun readKeychainRaw(): Result<String?> {
         val result = runSecurity("find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w", loginKeychain)
         return when {
             result == null -> {
                 Log.warn(TOKEN_STORAGE_LOG_TAG, "security find-generic-password could not run; falling back to file storage")
-                null
+                Result.Err(CloudStorageException("security find-generic-password could not run"))
             }
-            result.exitCode == ITEM_NOT_FOUND -> null // normal "no entry" — quiet
+            result.exitCode == ITEM_NOT_FOUND -> Result.Ok(null) // normal "no entry" — quiet
             result.exitCode != 0 -> {
                 Log.warn(TOKEN_STORAGE_LOG_TAG, "security find-generic-password failed (exit ${result.exitCode}); falling back to file storage")
-                null
+                Result.Err(CloudStorageException("security find-generic-password failed (exit ${result.exitCode})"))
             }
-            else -> result.stdout.trim()
+            else -> Result.Ok(result.stdout.trim())
         }
     }
 

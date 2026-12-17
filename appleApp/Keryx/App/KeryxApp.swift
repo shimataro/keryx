@@ -63,7 +63,7 @@ struct KeryxApp: App {
                 SettingsView(
                     sdk: sdk, preferences: preferences, cloudSync: cloudSync,
                     oauthCoordinator: model.oauthCoordinator, opmlTransfer: opmlTransfer,
-                    settingsNavigation: model.settingsNavigation
+                    settingsNavigation: model.settingsNavigation, needsSetup: model.needsSetup
                 )
                 #if !MAC_APP_STORE
                 .environment(model.updater)
@@ -194,7 +194,7 @@ struct KeryxApp: App {
             SettingsView(
                 sdk: sdk, preferences: preferences, cloudSync: cloudSync,
                 oauthCoordinator: model.oauthCoordinator, opmlTransfer: opmlTransfer,
-                settingsNavigation: model.settingsNavigation
+                settingsNavigation: model.settingsNavigation, needsSetup: model.needsSetup
             )
             // No `.preferredColorScheme` of its own: the sheet inherits the window's
             // `overrideUserInterfaceStyle` (`WindowInterfaceStyle`), which also follows a theme change

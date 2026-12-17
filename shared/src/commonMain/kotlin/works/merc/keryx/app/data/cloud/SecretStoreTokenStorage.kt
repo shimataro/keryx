@@ -2,6 +2,7 @@ package works.merc.keryx.app.data.cloud
 
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
 
 /**
  * Shared save/load/clear contract for the secure-store backends that keep one secret per account
@@ -26,8 +27,11 @@ abstract class SecretStoreTokenStorage(
     /** Writes [payload] to the backend. Never throws — a failure is reported as `false`. */
     protected abstract fun storeSecret(payload: String): Boolean
 
-    /** Reads the backend's stored payload, or null if absent or unreachable. Never throws. */
-    protected abstract fun loadSecret(): String?
+    /**
+     * Reads the backend's stored payload. `Ok(null)` means the backend has nothing stored (or cannot
+     * tell "nothing" apart from a failure); `Err` means it could not be read right now. Never throws.
+     */
+    protected abstract fun loadSecret(): Result<String?>
 
     /**
      * Clears the backend's stored secret. Never throws; returns `true` only when the backend
@@ -59,17 +63,31 @@ abstract class SecretStoreTokenStorage(
         }
     }
 
-    final override fun load(): CloudCredentials? {
-        val decoded = loadSecret()?.let {
-            runCatching { json.decodeFromString(CloudCredentialsSerializer, it) }
-                // Logs only the exception's type, never the exception itself: kotlinx.serialization's
-                // JsonDecodingException embeds the offending input (i.e. the credential payload) in its
-                // own message, which Log.warn(tag, message, throwable) would otherwise write
-                // straight into the log file — defeating the whole point of a secure store.
-                .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Stored token payload could not be decoded (${e::class.simpleName})") }
-                .getOrNull()
+    final override fun load(): Result<CloudCredentials?> {
+        val backend = loadSecret()
+        val decoded = when (backend) {
+            is Result.Ok -> backend.value?.let {
+                runCatching { json.decodeFromString(CloudCredentialsSerializer, it) }
+                    // Logs only the exception's type, never the exception itself: kotlinx.serialization's
+                    // JsonDecodingException embeds the offending input (i.e. the credential payload) in its
+                    // own message, which Log.warn(tag, message, throwable) would otherwise write
+                    // straight into the log file — defeating the whole point of a secure store.
+                    .onFailure { e -> Log.warn(TOKEN_STORAGE_LOG_TAG, "Stored token payload could not be decoded (${e::class.simpleName})") }
+                    .getOrNull()
+            }
+            is Result.Err -> null
         }
-        return decoded ?: fallback.load()
+        if (decoded != null) return Result.Ok(decoded)
+        // Nothing usable from the backend (absent, undecodable, or unreadable). The plaintext
+        // fallback may still hold usable credentials, and must win when it does — even when the
+        // backend could not be read — since it is the copy that exists and works.
+        val fallbackLoad = fallback.load()
+        return when {
+            fallbackLoad is Result.Ok && fallbackLoad.value != null -> fallbackLoad
+            fallbackLoad is Result.Err -> fallbackLoad
+            backend is Result.Err -> backend
+            else -> Result.Ok(null)
+        }
     }
 
     final override fun clear(): TokenClearOutcome {

@@ -238,6 +238,19 @@ sealed class KeryxException(message: String) : Exception(message) {
     ダウンロードしたファイルの移行中の制約違反、外部・レガシースキーマ——ので、ローカルの孤児行がクラウド由来の違反を
     隠すことはない。それ以外（一時的な失敗、アプリのバグ、破損したローカル DB、ローカル DB に元からあった外部キー違反、
     確定できなかったもの）はそのまま再送出する。[sync-architecture.ja.md](sync-architecture.ja.md) の「マージ失敗の分類」を参照。
+  - **OAuth トークンのリフレッシュと資格情報の供給**（`data/cloud/OAuthTokens.kt`、`domain/CloudSession.kt`）。
+    リフレッシュやプラットフォームトークンの取得は、接続の途切れ・タイムアウト・トークンエンドポイントからの
+    408 / 429 / 5xx・利用可能なトークンにデコードできない応答などで一過性に失敗することも、資格情報そのものが拒否された
+    （`invalid_grant`、`invalid_client`、401 / 403）ことで失敗することもある。前者は `CloudStorageException` となり、
+    次の同期がやり直す。後者だけが `CloudAuthException` となり、ユーザーに再接続を促す。
+  - **トークンストアの読み出し**（`data/cloud/TokenStorage.kt`、`domain/CloudSession.kt`）。
+    読み出し失敗（Keychain がロックされている、Keystore に一時的に到達できない、ファイル I/O エラーなど）は「未接続」とは
+    区別する。これは `CloudStorageException` として報告され、プロバイダーは接続済みのまま次の同期がやり直せるようにする。
+    ストアが実際に空か、恒久的に読めない資格情報しか持たない場合だけが null を返し、未接続として扱う。一部のバックエンドは
+    項目の不在と読み出し失敗を区別できない（例：Windows 版 java-keyring は両方とも同じ `PasswordAccessException` を投げ、
+    Android 12 より前の Keystore はサービスに到達できないことを鍵の不在として報告する。
+    [known-issues.ja.md](known-issues.ja.md#android-11-以前-keystore-に到達できないと未接続と読まれることがある) 参照）。
+    そのようなプラットフォームでは、一時的な失敗が未接続として報告されることがある。
 - **Repository 層**: `Result` を受けてビジネスロジック（リトライ等）を適用。
 - **ViewModel 層**: `Result` を UI 状態へ変換。
 - **UI 層**: `ui/i18n/ErrorMessages.kt` の `userMessage(KeryxException)` は `KeryxException` を

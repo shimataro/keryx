@@ -2,10 +2,13 @@ package works.merc.keryx.app.data.cloud
 
 import com.github.javakeyring.PasswordAccessException
 import kotlinx.serialization.json.Json
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageType
+import works.merc.keryx.app.core.Result
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class KeyringTokenStorageTest {
@@ -80,11 +83,12 @@ class KeyringTokenStorageTest {
      */
     private class FakeKeyring(
         private val deletePasswordThrows: Throwable? = null,
+        private val getPasswordThrows: Throwable? = null,
     ) : KeyringAccess {
         var storedPassword: String? = null
 
         override fun getPassword(service: String, account: String): String =
-            throw PasswordAccessException("not used by these tests")
+            throw getPasswordThrows ?: PasswordAccessException("not used by these tests")
 
         override fun setPassword(service: String, account: String, password: String) {
             storedPassword = password
@@ -166,5 +170,19 @@ class KeyringTokenStorageTest {
     fun unexpectedThrowableIsNotExpected() {
         assertFalse(isExpectedKeyringMissingEntry(RuntimeException("driver blew up")))
         assertFalse(isExpectedKeyringMissingEntry(IllegalStateException()))
+    }
+
+    /**
+     * A genuine keyring read failure (not the expected "no entry" exception) must be propagated as
+     * a storage error so the caller retries instead of treating the provider as disconnected.
+     */
+    @Test
+    fun loadReportsStorageErrorWhenKeyringReadFailsUnexpectedly() {
+        val fallback = RecordingTokenStorage()
+        val keyring = FakeKeyring(getPasswordThrows = RuntimeException("keyring backend blew up"))
+        val storage = KeyringTokenStorage(fallback, CloudStorageType.DROPBOX.id, Json, keyring)
+
+        val error = assertIs<Result.Err>(storage.load()).exception
+        assertIs<CloudStorageException>(error)
     }
 }

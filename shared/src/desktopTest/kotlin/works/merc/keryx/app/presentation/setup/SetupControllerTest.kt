@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
@@ -181,7 +182,7 @@ class SetupControllerTest {
         assertEquals(SetupPhase.IDLE, vm.phase.value)
         assertFalse(vm.canCancelConnect.value)
         assertTrue(onDoneCalled)
-        assertEquals("AT", (tokenStorage.load() as? OAuthTokens)?.accessToken)
+        assertEquals("AT", (tokenStorage.load().valueOrNull as? OAuthTokens)?.accessToken)
         assertEquals("dropbox", store.load().cloudStorageType)
         assertTrue(store.isSetupComplete())
     }
@@ -220,7 +221,7 @@ class SetupControllerTest {
         assertEquals(SetupPhase.IDLE, vm.phase.value)
         assertFalse(vm.canCancelConnect.value)
         assertFalse(onDoneCalled)
-        assertNull(tokenStorage.load())
+        assertEquals(Result.Ok(null), tokenStorage.load())
         assertFalse(store.isSetupComplete())
     }
 
