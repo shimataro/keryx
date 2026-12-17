@@ -1096,8 +1096,9 @@ again" in [known-issues.md](known-issues.md).
   another provider while one is selected asks for confirmation first, also while the selected one is not shown as
   connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
-  teardown deletes the stored credentials; revoking the grant is best-effort, so it can stay active at the provider
-  (when the credentials cannot be read, or the provider cannot be reached, for example). A
+  teardown tries to delete the stored credentials and to revoke the grant, both best-effort: a store or file that
+  cannot be written can keep the credentials, and the grant can stay active at the provider (when the credentials
+  cannot be read, or the provider cannot be reached, for example). A
   teardown cancelled or cut short by the process ending after the tokens were deleted would otherwise leave
   `ks_generation` behind, and the first sync against the next provider's empty folder would
   take the "no pointer, own generation" branch ("Never pointed at again") for a generation that
