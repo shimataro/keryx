@@ -100,7 +100,7 @@ class CloudSyncController(
      */
     private var connectionRevision = 0
 
-    /** Counts the ends of a connection, so a last-synced read requested before one is dropped (see [forgetLastSyncedAt]). */
+    /** Counts teardowns, so a last-synced read requested before one is dropped (see [refreshLastSyncedAt]). */
     private var tearDownRevision = 0
 
     /** The provider whose connect flow is currently running, or null. */
@@ -367,26 +367,51 @@ class CloudSyncController(
      * race the sync still writing to this row), but leaves "disconnect" available throughout, since
      * disconnecting is always a safe exit regardless of what a sync is doing.
      *
+     * Does nothing while another connect runs ([claimConnect]), or when it would disconnect another
+     * provider ([connectionReplacedBy]): replacing one needs the user's consent, which only [switchTo]
+     * carries. Both are checked again here because a UI decides from what it showed at the time: two rows
+     * tapped before either is drawn as disabled would otherwise both connect, and the one finishing last
+     * would disconnect the other.
+     *
      * @param type The cloud storage provider to connect to.
      * @param request What the user supplied first — the checked server address for a provider that
      *   [CloudStorageType.requiresServerUrl]; [CloudConnectRequest.NONE] otherwise.
      */
     fun connect(type: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) {
-        viewModelScope.launch {
-            val connected = try {
-                _connectingType.value = type
-                _connectFailedType.value = null
-                runConnectFlow(type, request)
-            } finally {
-                _connectingType.value = null
-            }
-            if (!connected) return@launch
-            _initialSyncingType.value = type
-            try {
-                syncLoggingFailure("Initial sync")
-            } finally {
-                _initialSyncingType.value = null
-            }
+        if (connectionReplacedBy(type) != null || !claimConnect(type)) return
+        viewModelScope.launch { runClaimedConnect(type, request) }
+    }
+
+    /**
+     * Takes [connectingType] for a connect to [type]; false when one is already running. Held until that
+     * connect has saved its selection or failed, so no second one can start from a state the first is
+     * about to change.
+     */
+    private fun claimConnect(type: CloudStorageType): Boolean = _connectingType.compareAndSet(null, type)
+
+    /**
+     * [connect]'s body, once [claimConnect] succeeded; releases that claim.
+     *
+     * @param replacing The connection to tear down first, which the user agreed to.
+     */
+    private suspend fun runClaimedConnect(
+        type: CloudStorageType,
+        request: CloudConnectRequest,
+        replacing: CloudStorageType? = null,
+    ) {
+        val connected = try {
+            if (replacing != null) tearDownConnection(replacing)
+            _connectFailedType.value = null
+            runConnectFlow(type, request)
+        } finally {
+            _connectingType.value = null
+        }
+        if (!connected) return
+        _initialSyncingType.value = type
+        try {
+            syncLoggingFailure("Initial sync")
+        } finally {
+            _initialSyncingType.value = null
         }
     }
 
@@ -415,8 +440,6 @@ class CloudSyncController(
                 // Saves the tokens and flushes the provider selection to disk before [connect]
                 // starts the initial sync — see CloudConnectionService.completeConnect.
                 withContext(dispatcher) { cloudConnectionService.completeConnect(type, result.value) }
-                // It may have ended another connection itself, one no longer shown as connected.
-                forgetLastSyncedAt()
                 setConnectedType(type)
                 true
             }
@@ -440,16 +463,8 @@ class CloudSyncController(
      */
     private suspend fun tearDownConnection(type: CloudStorageType) {
         withContext(dispatcher) { cloudConnectionService.tearDown(type) }
-        forgetLastSyncedAt()
-        setConnectedType(null)
-    }
-
-    /**
-     * Drops the last-synced time, with every read of it already asked for: what is stored belongs to the
-     * connection that just ended.
-     */
-    private fun forgetLastSyncedAt() {
         tearDownRevision++
+        setConnectedType(null)
         _lastSyncedAtText.value = null
     }
 
@@ -490,9 +505,9 @@ class CloudSyncController(
     /**
      * The provider that choosing [type] would disconnect, or null when there is none to replace. Both UIs
      * ask for confirmation, naming it, and then call [switchTo] when there is one; otherwise they call
-     * [connect]. Decided from [actionTarget], not from [connectedType] alone: a provider that is still
-     * selected but briefly not shown as connected would be torn down by the connect all the same
-     * ([CloudConnectionService.completeConnect]), and that needs the user's consent.
+     * [connect], which refuses to replace one. Decided from [actionTarget], not from [connectedType] alone:
+     * a provider that is still selected but briefly not shown as connected is replaced all the same, and
+     * that needs the user's consent.
      */
     fun connectionReplacedBy(type: CloudStorageType): CloudStorageType? = actionTarget()?.takeIf { it != type }
 
@@ -575,20 +590,17 @@ class CloudSyncController(
         tearDownAndConnect(from = oldType, to = newType, request = request)
     }
 
-    /** Tears down the connection to [from], then [connect]s to [to] — shared by [reconnect] and [switchTo]. */
+    /** Tears down the connection to [from], then connects to [to] as [connect] does — shared by [reconnect] and [switchTo]. */
     private fun tearDownAndConnect(from: CloudStorageType, to: CloudStorageType, request: CloudConnectRequest) {
-        viewModelScope.launch {
-            _connectingType.value = to
-            tearDownConnection(from)
-            connect(to, request)
-        }
+        if (!claimConnect(to)) return
+        viewModelScope.launch { runClaimedConnect(to, request, replacing = from) }
     }
 
     /**
      * Re-reads the last successful sync time (a DB read, so on [dispatcher]) into [lastSyncedAtText].
      * Dropped when the connection ended after the read was asked for ([revision], the
      * [tearDownRevision] then) — while it ran, or before it started: the time belongs to the old
-     * connection, and [forgetLastSyncedAt] has already cleared it. Not read again either — the stored
+     * connection, and [tearDownConnection] has already cleared it. Not read again either — the stored
      * time outlives a disconnect, so a second read would only bring it back.
      */
     private suspend fun refreshLastSyncedAt(revision: Int) {

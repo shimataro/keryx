@@ -196,6 +196,18 @@ private class GatedTokenStorage(private val delegate: TokenStorage, private val 
     }
 }
 
+/** A [CloudConnectFlow] that succeeds with [credentials] once [gate] completes. */
+private class HeldConnectFlow(private val credentials: CloudCredentials) : CloudConnectFlow {
+    val entered = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+
+    override suspend fun connect(request: CloudConnectRequest): Result<CloudCredentials> {
+        entered.complete(Unit)
+        gate.await()
+        return Result.Ok(credentials)
+    }
+}
+
 /** A [CloudStorage] that holds every sync at its first call until [gate] completes, and then fails it. */
 private class HeldCloudStorage(private val delegate: CloudStorage = AlwaysFailingCloudStorage()) : CloudStorage by delegate {
     val entered = CompletableDeferred<Unit>()
@@ -285,8 +297,8 @@ class CloudSyncControllerTest {
      * `connectedType` from the session whenever `cloudStorageType` changes, so a selection pinned to
      * one provider would report the new one as disconnected.
      */
-    private fun settingsBackedSelection(initial: CloudStorageType): () -> CloudStorageType? {
-        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = initial.id))
+    private fun settingsBackedSelection(initial: CloudStorageType?): () -> CloudStorageType? {
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = initial?.id))
         return { CloudStorageType.fromId(createdSettingsRepository.getLocalSettings().cloudStorageType) }
     }
 
@@ -825,35 +837,67 @@ class CloudSyncControllerTest {
         }
     }
 
-    /** Likewise when the post-sync read no longer showed the old provider, so that it was replaced by a plain connect. */
+    /**
+     * A plain connect never replaces a connection, even one that is not shown: that needs the user's consent,
+     * which only a switch carries.
+     */
     @Test
-    fun lastSyncedTimeOfAProviderNoLongerShownIsNotShownForTheOneReplacingIt() {
-        db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, "1234567890123")
+    fun connectDoesNotReplaceAnotherSelectedProvider() {
         val dropboxTokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val googleDriveTokenStorage = FakeTokenStorage()
+        val activityCenter = ActivityCenter()
         val session = multiProviderCloudSession(
             client = okAuthClient(),
             dropboxTokenStorage = dropboxTokenStorage,
-            googleDriveTokenStorage = FakeTokenStorage(),
+            googleDriveTokenStorage = googleDriveTokenStorage,
             selectedType = settingsBackedSelection(CloudStorageType.DROPBOX),
             googleDriveConnectFlow = FakeCloudConnectFlow(Result.Ok(OAuthTokens("AT2"))),
         )
-        val cloud = HeldCloudStorage()
-        val activityCenter = ActivityCenter()
-        val controller = newController(cloudSession = session, activityCenter = activityCenter, syncCloudProvider = { cloud })
-        try {
-            awaitConditionBlocking { controller.lastSyncedAtText.value != null }
-            dropboxTokenStorage.clear()
-            trackObservedSync(activityCenter, controller)
-            awaitConditionBlocking { controller.connectedType.value == null }
+        val controller = newController(cloudSession = session, activityCenter = activityCenter)
+        dropboxTokenStorage.clear()
+        trackObservedSync(activityCenter, controller)
+        awaitConditionBlocking { controller.connectedType.value == null }
+        dropboxTokenStorage.save(OAuthTokens("AT"))
 
-            controller.connect(CloudStorageType.GOOGLE_DRIVE)
-            runBlocking { cloud.entered.await() }
+        controller.connect(CloudStorageType.GOOGLE_DRIVE)
 
-            assertEquals(CloudStorageType.GOOGLE_DRIVE, controller.connectedType.value)
-            assertNull(controller.lastSyncedAtText.value)
-        } finally {
-            cloud.gate.complete(Unit)
-        }
+        // Refused before anything was started, so there is nothing to wait for.
+        assertNull(controller.connectingType.value)
+        assertEquals(Result.Ok(OAuthTokens("AT")), dropboxTokenStorage.load())
+        assertEquals(Result.Ok(null), googleDriveTokenStorage.load())
+        assertEquals("dropbox", createdSettingsRepository.getLocalSettings().cloudStorageType)
+    }
+
+    /**
+     * Two providers chosen before either row was drawn as disabled: the second connect is not started, so it
+     * cannot disconnect the first when it completes.
+     */
+    @Test
+    fun aSecondConnectWhileOneRunsIsIgnored() {
+        val dropboxFlow = HeldConnectFlow(OAuthTokens("AT"))
+        val googleDriveFlow = HeldConnectFlow(OAuthTokens("AT2"))
+        val dropboxTokenStorage = FakeTokenStorage()
+        val googleDriveTokenStorage = FakeTokenStorage()
+        val session = multiProviderCloudSession(
+            client = okAuthClient(),
+            dropboxTokenStorage = dropboxTokenStorage,
+            googleDriveTokenStorage = googleDriveTokenStorage,
+            selectedType = settingsBackedSelection(null),
+            dropboxConnectFlow = dropboxFlow,
+            googleDriveConnectFlow = googleDriveFlow,
+        )
+        val controller = newController(cloudSession = session)
+
+        controller.connect(CloudStorageType.DROPBOX)
+        controller.connect(CloudStorageType.GOOGLE_DRIVE)
+        assertEquals(CloudStorageType.DROPBOX, controller.connectingType.value)
+        dropboxFlow.gate.complete(Unit)
+        awaitConditionBlocking { controller.connectedType.value == CloudStorageType.DROPBOX && controller.connectingType.value == null }
+        googleDriveFlow.gate.complete(Unit)
+
+        assertFalse(googleDriveFlow.entered.isCompleted)
+        assertEquals(Result.Ok(OAuthTokens("AT")), dropboxTokenStorage.load())
+        assertEquals(Result.Ok(null), googleDriveTokenStorage.load())
     }
 
     // Note: this test deliberately avoids `runTest`'s virtual scheduler, same reason as
