@@ -838,6 +838,34 @@ class CloudSyncControllerTest {
     }
 
     /**
+     * Connecting the selected provider again after the post-sync read stopped showing it involves no teardown,
+     * and may be for another account: the old connection's time must not appear on the new one.
+     */
+    @Test
+    fun lastSyncedTimeIsNotShownAfterConnectingTheSameProviderAgain() {
+        db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, "1234567890123")
+        val tokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val cloud = HeldCloudStorage()
+        val activityCenter = ActivityCenter()
+        val controller = newController(tokenStorage = tokenStorage, activityCenter = activityCenter, syncCloudProvider = { cloud })
+        try {
+            awaitConditionBlocking { controller.lastSyncedAtText.value != null }
+            tokenStorage.clear()
+            trackObservedSync(activityCenter, controller)
+            awaitConditionBlocking { controller.connectedType.value == null }
+
+            controller.connect(CloudStorageType.DROPBOX)
+            // Held there, the new connection's own sync has recorded no time yet.
+            runBlocking { cloud.entered.await() }
+
+            assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+            assertNull(controller.lastSyncedAtText.value)
+        } finally {
+            cloud.gate.complete(Unit)
+        }
+    }
+
+    /**
      * A plain connect never replaces a connection, even one that is not shown: that needs the user's consent,
      * which only a switch carries.
      */
