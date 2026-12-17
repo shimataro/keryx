@@ -504,9 +504,8 @@ class CloudSyncControllerTest {
     }
 
     /**
-     * Reports a sync to [activityCenter] that ends only once [controller]'s collector saw it start, and
-     * so has finished the reads of the sync before it. [onObserved] runs at that point: arming a
-     * [ReadGate] there gates this sync's own reads, never a leftover one.
+     * Reports a sync to [activityCenter] that ends only once [controller] showed it running, so that its
+     * end is seen too and the stored state read again. [onObserved] runs before that end.
      */
     private fun trackObservedSync(activityCenter: ActivityCenter, controller: CloudSyncController, onObserved: () -> Unit = {}) =
         runBlocking {
@@ -517,12 +516,76 @@ class CloudSyncControllerTest {
         }
 
     /**
+     * Returns once every post-sync read before this call has been applied: reads are served one at a time,
+     * so the next one's first query — of `sync_state`, stopped at [next] — comes after them.
+     */
+    private fun awaitEarlierReadsApplied(activityCenter: ActivityCenter, controller: CloudSyncController, next: ReadGate) {
+        next.arm()
+        trackObservedSync(activityCenter, controller)
+        next.awaitEntered()
+    }
+
+    /** Puts a [ReadGate] in front of every `sync_state` read of the controllers built from here on. */
+    private fun gateSyncStateReads(): ReadGate {
+        val gate = ReadGate()
+        driver = GatedSyncStateDriver(driver, gate)
+        db = KeryxDatabase(driver)
+        return gate
+    }
+
+    /** A credential read can wait on a Keychain dialog: the next sync's progress must show meanwhile. */
+    @Test
+    fun aSyncStartingDuringThePostSyncReadIsShownAtOnce() {
+        val gate = ReadGate()
+        val activityCenter = ActivityCenter()
+        val controller = newController(
+            tokenStorage = GatedTokenStorage(FakeTokenStorage(OAuthTokens("AT")), gate),
+            activityCenter = activityCenter,
+            dispatcher = Dispatchers.IO,
+        )
+        try {
+            trackObservedSync(activityCenter, controller) { gate.arm() }
+            gate.awaitEntered()
+
+            // Throws unless the controller shows this sync while the read is still held.
+            trackObservedSync(activityCenter, controller)
+            assertFalse(controller.syncing.value)
+        } finally {
+            gate.open()
+        }
+    }
+
+    /** A sync that ended while the previous one's read was still running gets a read of its own after it. */
+    @Test
+    fun aSyncEndingDuringThePostSyncReadIsReadAfterIt() {
+        val gate = ReadGate()
+        val tokenStorage = FakeTokenStorage(OAuthTokens("AT"))
+        val activityCenter = ActivityCenter()
+        val controller = newController(
+            tokenStorage = GatedTokenStorage(tokenStorage, gate),
+            activityCenter = activityCenter,
+            dispatcher = Dispatchers.IO,
+        )
+        try {
+            trackObservedSync(activityCenter, controller) { gate.arm() }
+            gate.awaitEntered()
+            trackObservedSync(activityCenter, controller) { tokenStorage.clear() }
+            gate.open()
+
+            awaitConditionBlocking { controller.connectedType.value == null }
+        } finally {
+            gate.open()
+        }
+    }
+
+    /**
      * The post-sync read of the connection found Dropbox, then a disconnect completed before the read
      * returned: its stale result must not bring the disconnected provider back.
      */
     @Test
     fun postSyncReadInFlightAcrossADisconnectDoesNotRestoreTheProvider() {
         val gate = ReadGate()
+        val next = gateSyncStateReads()
         val activityCenter = ActivityCenter()
         val controller = newController(
             tokenStorage = GatedTokenStorage(FakeTokenStorage(OAuthTokens("AT")), gate),
@@ -538,13 +601,12 @@ class CloudSyncControllerTest {
             controller.disconnect()
             awaitConditionBlocking { controller.connectedType.value == null && !controller.disconnecting.value }
             gate.open()
-            // The collector takes one sync at a time, so it has handled the gated read once it sees
-            // another start.
-            trackObservedSync(activityCenter, controller)
+            awaitEarlierReadsApplied(activityCenter, controller, next)
 
             assertEquals(listOf(CloudStorageType.DROPBOX, null), history.toList())
         } finally {
             gate.open()
+            next.open()
             recorder.cancel()
         }
     }
@@ -553,6 +615,7 @@ class CloudSyncControllerTest {
     @Test
     fun postSyncReadInFlightAcrossAConnectDoesNotDropTheProvider() {
         val gate = ReadGate()
+        val next = gateSyncStateReads()
         val activityCenter = ActivityCenter()
         val controller = newController(
             tokenStorage = GatedTokenStorage(FakeTokenStorage(), gate),
@@ -566,13 +629,18 @@ class CloudSyncControllerTest {
             gate.awaitEntered()
 
             controller.connect(CloudStorageType.DROPBOX)
-            awaitConditionBlocking { controller.connectedType.value == CloudStorageType.DROPBOX }
+            // Its initial sync too, which queries `sync_state` itself.
+            awaitConditionBlocking {
+                controller.connectedType.value == CloudStorageType.DROPBOX &&
+                    controller.connectingType.value == null && controller.initialSyncingType.value == null
+            }
             gate.open()
-            trackObservedSync(activityCenter, controller)
+            awaitEarlierReadsApplied(activityCenter, controller, next)
 
             assertEquals(listOf(null, CloudStorageType.DROPBOX), history.toList())
         } finally {
             gate.open()
+            next.open()
             recorder.cancel()
         }
     }
@@ -580,9 +648,9 @@ class CloudSyncControllerTest {
     /** Likewise for the last-synced time, which is stored across a disconnect but no longer shown after one. */
     @Test
     fun lastSyncedReadInFlightAcrossADisconnectIsNotShown() {
-        val gate = ReadGate()
-        driver = GatedSyncStateDriver(driver, gate)
-        db = KeryxDatabase(driver)
+        // In this order: a read held at [gate] is already past [next], so arming that stops only a later one.
+        val next = gateSyncStateReads()
+        val gate = gateSyncStateReads()
         db.sync_stateQueries.upsert(SYNC_STATE_LAST_SYNCED_AT, "1234567890123")
         val activityCenter = ActivityCenter()
         val controller = newController(
@@ -599,14 +667,16 @@ class CloudSyncControllerTest {
             controller.disconnect()
             awaitConditionBlocking { controller.connectedType.value == null && !controller.disconnecting.value }
             val recorder = CoroutineScope(Dispatchers.Unconfined).launch { controller.lastSyncedAtText.collect { history += it } }
+            // Armed before the gated read returns: the next read of the stored time would show it again.
+            next.arm()
             gate.open()
-            // As above: seeing the next sync start means the gated read was handled. Read the history
-            // inside that sync, since its end reads the stored time again.
-            trackObservedSync(activityCenter, controller) { recorder.cancel() }
+            awaitEarlierReadsApplied(activityCenter, controller, next)
+            recorder.cancel()
 
             assertEquals(listOf<String?>(null), history.toList())
         } finally {
             gate.open()
+            next.open()
         }
     }
 

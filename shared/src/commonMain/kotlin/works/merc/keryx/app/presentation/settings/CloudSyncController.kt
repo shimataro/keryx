@@ -164,6 +164,13 @@ class CloudSyncController(
     private val _syncing = MutableStateFlow(activityCenter.activity.value.syncing)
     val syncing = _syncing.asStateFlow()
 
+    /**
+     * Counts the times no sync was running, as [syncing]'s collector saw them: each asks for the stored
+     * state a sync may have changed to be read again. A count in a [StateFlow], so a request made while an
+     * earlier one is still being served is never lost, and any number of those become one read.
+     */
+    private val postSyncReads = MutableStateFlow(0)
+
     /** Mirrors [SyncRepository.syncPhase] — the step the current (or most recent) sync is on. */
     private val _syncPhase = MutableStateFlow(syncRepository.syncPhase.value)
     val syncPhase = _syncPhase.asStateFlow()
@@ -273,20 +280,28 @@ class CloudSyncController(
             // window. The replay is also what first fills [lastSyncedAtText]: construction does no
             // synchronous DB read of its own, so when no sync is running at subscription time the
             // replayed `false` triggers the initial (off-UI-thread) read.
+            //
+            // Only mirrors, never reads: a read can wait on a Keychain dialog, and the next sync's start
+            // would not show until it returned.
             activityCenter.activity.map { it.syncing }.distinctUntilChanged().collect { isSyncing ->
                 _syncing.value = isSyncing
-                if (!isSyncing) {
-                    // Guarded: a transient read failure must not kill this long-lived collector (which
-                    // would silently stop all future last-synced refreshes) or leak as an uncaught
-                    // exception. Best-effort UI state — log and carry on. Cancellation still propagates.
-                    runCatchingUnlessCancelled { refreshLastSyncedAt() }
-                        .onFailure { e -> Log.warn(TAG, "Failed to refresh last-synced time", e) }
-                    // A sync may have discovered the credentials are permanently gone (e.g.
-                    // invalid_grant) or that a previously-unreadable store is now empty. Re-read the
-                    // connection so the row does not stay stale until the next setting change.
-                    runCatchingUnlessCancelled { setConnectedType(readSettledConnectedType()) }
-                        .onFailure { e -> Log.warn(TAG, "Failed to reconcile connection state after sync", e) }
-                }
+                if (!isSyncing) postSyncReads.value++
+            }
+        }
+        viewModelScope.launch {
+            // One at a time, so an older read never lands after a newer one.
+            postSyncReads.collect { requested ->
+                if (requested == 0) return@collect
+                // Guarded: a transient read failure must not kill this long-lived collector (which
+                // would silently stop all future last-synced refreshes) or leak as an uncaught
+                // exception. Best-effort UI state — log and carry on. Cancellation still propagates.
+                runCatchingUnlessCancelled { refreshLastSyncedAt() }
+                    .onFailure { e -> Log.warn(TAG, "Failed to refresh last-synced time", e) }
+                // A sync may have discovered the credentials are permanently gone (e.g.
+                // invalid_grant) or that a previously-unreadable store is now empty. Re-read the
+                // connection so the row does not stay stale until the next setting change.
+                runCatchingUnlessCancelled { setConnectedType(readSettledConnectedType()) }
+                    .onFailure { e -> Log.warn(TAG, "Failed to reconcile connection state after sync", e) }
             }
         }
         viewModelScope.launch {
@@ -459,11 +474,8 @@ class CloudSyncController(
      * followed by a fresh [connect] to the same provider. Offered in place of a cloud-data reset
      * while [lastSyncAuthFailed] holds (see `CloudSyncTab`).
      *
-     * Disconnecting first is what makes this work rather than being a cosmetic wrapper around
-     * [connect]: on Android's Google Drive the disconnect is what clears Play services' cached
-     * access token, without which the connect would be answered from that cache and quietly
-     * succeed with a token the provider has already rejected (see
-     * `data/cloud/PlayServicesGoogleDriveAuth.kt`). The same shape as [switchTo], differing only in
+     * Disconnecting first keeps the rejected credentials, and the sync state that belongs to them, from
+     * outliving a connect that then fails or is cancelled. The same shape as [switchTo], differing only in
      * connecting back to the provider it just tore down.
      *
      * @param request As for [connect]. For a provider that [CloudStorageType.requiresServerUrl], the
