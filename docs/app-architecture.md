@@ -1305,7 +1305,8 @@ writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads 
   `SQLiteOpenHelper` lets one thread open and migrate it and has the others wait. `KeryxApplication` only opens it: what
   Home restores is read when a UI asks, since the process may be running for a background job alone. `FeedRefreshWorker`
   opens it through `AppStartup.openDatabaseAndAwait()`, which tries a failed open again, so a process with no UI
-  still releases what waits for `awaitDatabase()` (the search-index backfill) once the job's open succeeds.
+  still releases what waits for `awaitDatabase()` (the search-index backfill) once the job's open succeeds. It returns
+  as soon as the database is open, without waiting for a UI's later steps under the same lock (Home's preparation).
 - **Desktop** opens the database before any window exists (`openDatabaseOrExit`) and `main.kt` waits for
   `prepareHomeAndAwait()`, so its window never shows the waiting screen.
 - **The Apple app** does the same steps in two `suspend` functions that run them in the background: `KeryxSdk.start`

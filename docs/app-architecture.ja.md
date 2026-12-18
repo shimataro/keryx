@@ -1266,7 +1266,8 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
   `SQLiteOpenHelper` は 1 つのスレッドだけに開かせて（マイグレーションも行わせ）、ほかは待たせる。`KeryxApplication` は開くだけで、
   Home が復元する内容は UI が求めたときに読む。プロセスがバックグラウンドの処理のためだけに動いていることがあるからである。
   `FeedRefreshWorker` は `AppStartup.openDatabaseAndAwait()` を通して開き、失敗していたオープンもやり直す。そのため UI の
-  ないプロセスでも、ワーカーのオープンが成功すれば `awaitDatabase()` を待つ処理（検索索引の補完）が先へ進む。
+  ないプロセスでも、ワーカーのオープンが成功すれば `awaitDatabase()` を待つ処理（検索索引の補完）が先へ進む。DB が開いた
+  時点で戻り、同じロックの下で続く UI 側の段階（Home の準備）は待たない。
 - **デスクトップ**はウィンドウができる前にデータベースを開き（`openDatabaseOrExit`）、`main.kt` が `prepareHomeAndAwait()` を
   待つので、ウィンドウに待機画面が出ることはない。
 - **Apple アプリ**は同じ段階を、バックグラウンドで実行する 2 つの `suspend` 関数で行う。`KeryxSdk.start` がデータベースを開いて

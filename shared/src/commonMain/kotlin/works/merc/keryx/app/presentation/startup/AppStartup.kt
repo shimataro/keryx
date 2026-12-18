@@ -5,11 +5,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -115,15 +117,27 @@ class AppStartup(
      * it, so that work releases [awaitDatabase]'s waiters too rather than only the UI's request can. A
      * database step that failed earlier is tried again, as [retry] would — and with it whatever the UI
      * had asked for after it. Runs on [scope], so a caller that goes away does not stop the open halfway.
-     * Throws the cause if the database could not be opened.
+     *
+     * Returns as soon as the database is open, without waiting for the later steps that run under the
+     * same lock (a UI's Home preparation, say): this caller needs only the database. Throws the cause if
+     * the database could not be opened.
      */
     suspend fun openDatabaseAndAwait() {
-        scope.async(dispatcher) {
+        if (databaseOpen.value) return
+        val attempt = scope.async(dispatcher) {
             lock.withLock {
                 if (requested < Stage.DATABASE) requested = Stage.DATABASE
                 if (done < Stage.DATABASE) advance()
             }
-        }.await()
+        }
+        coroutineScope {
+            val opened = async { databaseOpen.first { it } }
+            select {
+                attempt.onAwait {}
+                opened.onAwait {}
+            }
+            opened.cancel()
+        }
         if (!databaseOpen.value) {
             throw (_state.value as? StartupState.Failed)?.cause ?: IllegalStateException("The database did not open")
         }

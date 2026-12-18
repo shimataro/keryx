@@ -240,6 +240,51 @@ class AppStartupTest {
         assertIs<StartupState.Failed>(startup.state.value)
     }
 
+    /**
+     * Home's preparation runs under the same lock, but a job that needs only the database does not wait
+     * for it: the read is held until after the job has returned, so a job that waited would time out.
+     */
+    @Test
+    fun aJobOpeningTheDatabaseDoesNotWaitForHomesPreparation() = test {
+        val reading = CountDownLatch(1)
+        val mayRead = CountDownLatch(1)
+        val startup = startup(read = {
+            reading.countDown()
+            check(mayRead.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            launch
+        })
+        startup.prepareHome()
+        check(reading.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+        startup.openDatabaseAndAwait()
+
+        mayRead.countDown()
+        startup.await<StartupState.HomeReady>()
+    }
+
+    /** Retrying a failed open with Home asked for returns once the database is open, before Home is prepared. */
+    @Test
+    fun aJobRetryingAFailedOpenReturnsBeforeHomeIsPrepared() = test {
+        var fail = true
+        val mayRead = CountDownLatch(1)
+        val startup = startup(
+            open = { if (fail) error("cannot open") },
+            read = {
+                check(mayRead.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+                launch
+            },
+        )
+        startup.prepareHome()
+        startup.await<StartupState.Failed>()
+
+        fail = false
+        startup.openDatabaseAndAwait()
+
+        assertTrue(startup.state.value !is StartupState.HomeReady)
+        mayRead.countDown()
+        startup.await<StartupState.HomeReady>()
+    }
+
     /** The job's own cancellation (WorkManager stopping it) does not stop the open halfway. */
     @Test
     fun cancellingAJobOpeningTheDatabaseDoesNotStopTheOpen() = test {
