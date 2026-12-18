@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
@@ -336,10 +337,16 @@ class SettingsRepository(
      * @param save `false` only stops the writer, writing nothing: for a graph given up before the app
      *   had started. The user has changed nothing yet, and an older build that cannot open a newer one's
      *   database would drop the settings it does not know from the file.
+     *
+     * A failed [flush] still stops the writer before its failure reaches the caller, so no queued write
+     * outlives the graph that owned it.
      */
     suspend fun close(save: Boolean = true) {
-        if (save) flush()
-        writeScope.coroutineContext.job.cancelAndJoin()
+        try {
+            if (save) flush()
+        } finally {
+            withContext(NonCancellable) { writeScope.coroutineContext.job.cancelAndJoin() }
+        }
     }
 
     fun isSetupComplete(): Boolean = store.isSetupComplete()

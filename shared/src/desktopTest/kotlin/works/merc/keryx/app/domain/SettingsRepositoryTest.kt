@@ -244,6 +244,29 @@ class SettingsRepositoryTest {
         }
     }
 
+    /** A close whose flush fails still stops the writer, so nothing queued writes after the graph is gone. */
+    @Test
+    fun aCloseWhoseFlushFailsStillStopsTheWriter() = runTest {
+        val (driver, db) = inMemoryDb()
+        try {
+            val store = RecordingLocalSettingsStore(dir, LocalSettings())
+            val repo = SettingsRepository(
+                db, store, SyncScheduler {}, Clock { 0L },
+                writeDispatcher = StandardTestDispatcher(testScheduler),
+            )
+            store.error = IllegalStateException("disk full")
+
+            assertFailsWith<IllegalStateException> { repo.close() }
+            val saves = store.saveCount
+
+            repo.saveLocalSettings(LocalSettings(themeMode = "dark"))
+            advanceUntilIdle()
+            assertEquals(saves, store.saveCount, "the writer saved after close")
+        } finally {
+            driver.close()
+        }
+    }
+
     // --- Before Setup is complete: the settings file's existence is what marks it so ---
 
     private fun undoSetup() = FileIO.delete(FileIO.join(dir, "local_settings.json"))
