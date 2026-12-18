@@ -624,7 +624,9 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 - **Android。** `KeryxApplication.onCreate` はこれを共有のアプリスコープ `CoroutineScope` 上で
   fire-and-forget で起動する — `Application.onCreate` をブロックすると Android の全コールド
   スタートが遅延してしまうため。完了前の短い間に検索が実行された場合は、失敗するのではなく
-  ヒット件数が少なめ（0件を含む）になるだけである。
+  ヒット件数が少なめ（0件を含む）になるだけである。これは `AppStartup` の DB オープンが成功してから
+  走るので、オープンが失敗したときは再試行を待つ。`FeedRefreshWorker` はそのオープンを待たずに自分で
+  DB を開くため、更新（索引付けにテーブルが要る）の前に自ら `ensureIndexedIfTableAbsent()` を呼ぶ。
 - **Apple。** `KeryxSdk.start` がテーブルを作る（`FtsManager.createTable()`。best effort で、失敗はログに
   残す）ので、前面に許可アラートが出るなどしてシーンが active にならない起動でもテーブルはある。そのあと
   シーンが active になると `AppModel` が `prepareSearchIndex()` を呼び、欠けている行を補完する。

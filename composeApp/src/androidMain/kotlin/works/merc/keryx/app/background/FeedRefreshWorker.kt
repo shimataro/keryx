@@ -10,6 +10,7 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SystemClock
 import works.merc.keryx.app.core.errorOrNull
+import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.RefreshCycleRunner
 import works.merc.keryx.app.domain.SyncTrigger
@@ -44,6 +45,12 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
 
     private suspend fun refresh(koin: Koin, settingsRepository: SettingsRepository): Result =
         try {
+            // The refresh indexes what it stores, which needs the search table. KeryxApplication's
+            // backfill creates it, but only once AppStartup's open has succeeded, and this worker opens
+            // the database on its own: after a failed open it would refresh against a missing table,
+            // failing after its feed writes and skipping the sync. A single sqlite_master lookup once
+            // the table exists.
+            koin.get<FtsManager>().ensureIndexedIfTableAbsent()
             // One RefreshCycleRunner cycle (refresh, notify, then sync if connected), so the gap
             // between the refresh and the sync isn't mistaken for idle (e.g. by a pull-to-refresh
             // joining this run). No `step` wrapper: an exception here is caught below and retried.

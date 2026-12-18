@@ -605,7 +605,10 @@ runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even
 - **Android.** `KeryxApplication.onCreate` instead launches `FtsManager.ensureIndexedIfTableAbsent()`
   fire-and-forget on the shared app-scope `CoroutineScope` — blocking `Application.onCreate` would
   delay every Android cold start instead of just the first window, and a search performed in the
-  brief window before it completes just returns fewer/no hits rather than failing.
+  brief window before it completes just returns fewer/no hits rather than failing. It runs once
+  `AppStartup`'s open has succeeded, so after a failed open it waits for the retry. `FeedRefreshWorker`
+  opens the database on its own rather than waiting for that open, so it calls
+  `ensureIndexedIfTableAbsent()` itself before its refresh, whose indexing needs the table.
 - **Apple.** `KeryxSdk.start` creates the table (`FtsManager.createTable()`, best effort, logged on failure),
   so it exists even for a launch whose scene never becomes active — a permission alert in front of it, say.
   `AppModel` then calls `prepareSearchIndex()` once the scene is active, which backfills the missing rows.
