@@ -2609,7 +2609,9 @@ own ".opml file association" handling): it only requests the import, which Setti
 once Home shows it. The Apple app opens such a document in place (`LSSupportsOpeningDocumentsInPlace`), so
 `AppModel.importOpenedOpml(url:)` reads the original file — which may live in iCloud Drive and not be
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
-so waiting for that download never freezes the UI; the text is handed over once the SDK has started.
+so waiting for that download never freezes the UI; the text is handed over once the SDK has started. Only the
+latest opened document waits for the start, in one slot (the controller keeps only the latest request anyway), so a
+slow or failed start never holds every file opened meanwhile.
 The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController`, whose
 `connectionReplacedBy` tells the UI when to confirm a replacement, and `SetupController`, which has no such check:
 it is for first-run Setup only, when nothing is connected yet (macOS can open Settings beside Setup, so its Cloud

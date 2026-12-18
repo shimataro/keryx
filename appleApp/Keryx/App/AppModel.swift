@@ -124,6 +124,12 @@ final class AppModel {
     }
 
     private var isInForeground = false
+    /// Counts opened `.opml` files, so a read that finishes after a newer file was opened is dropped.
+    private var openedDocumentGeneration = 0
+    /// The latest opened document's text waiting for the start (`.some(nil)`: it could not be read).
+    private var pendingOpenedDocument: String??
+    /// The one task waiting for the start to deliver `pendingOpenedDocument`.
+    private var openedDocumentDelivery: Task<Void, Never>?
 
     /// Reports whether the app is in front (`KeryxSdk.setAppForeground`), now or as soon as there is an
     /// SDK to tell: the latest state counts, not the one the start began with.
@@ -251,11 +257,32 @@ final class AppModel {
     /// not freeze the UI — and its text (or `nil`) is handed to the SDK back on the main actor, once
     /// there is one: opening the file may be what launched the app. It is read before that wait, while
     /// the access granted with the URL is certainly still valid.
+    ///
+    /// Only the latest document waits for the start, in one slot, as the controller keeps only the
+    /// latest request: an earlier one is dropped as soon as a newer file is opened, so a slow or failed
+    /// start never holds the contents of every file opened meanwhile.
     func importOpenedOpml(url: URL) {
+        openedDocumentGeneration += 1
+        let generation = openedDocumentGeneration
         Task {
             let xml = await Self.readOpenedDocument(url)
-            await startup.value()?.importOpenedOpml(xml: xml)
+            // A newer file was opened while this one was read: that one replaces it.
+            guard generation == openedDocumentGeneration else { return }
+            pendingOpenedDocument = .some(xml)
+            if openedDocumentDelivery == nil {
+                openedDocumentDelivery = Task { await deliverOpenedDocument() }
+            }
         }
+    }
+
+    /// Hands the waiting opened document to the SDK once it has started. One at a time
+    /// (`openedDocumentDelivery`); a document set while it waits is the one delivered.
+    private func deliverOpenedDocument() async {
+        let sdk = await startup.value()
+        openedDocumentDelivery = nil
+        guard let sdk, case .some(let xml) = pendingOpenedDocument else { return }
+        pendingOpenedDocument = nil
+        sdk.importOpenedOpml(xml: xml)
     }
 
     /// Reads an opened document off the main actor, keeping its security-scoped access active until
