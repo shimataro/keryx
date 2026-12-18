@@ -404,10 +404,15 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
                 .onFailure { Log.warn(TAG, "Reading the saved device-local settings failed; using the defaults", it) }
                 .getOrDefault(LocalSettings())
 
-        /** Releases what a failed start had built. Never throws: the start's own failure is the one to report. */
-        private suspend fun release(koin: Koin, databaseOpen: Boolean) {
+        /**
+         * Releases what a failed start had built. Never throws: the start's own failure is the one to report.
+         *
+         * @param settingsBuilt Whether [SettingsRepository] was built. When its construction failed it is not
+         *   resolved again here: that would only run the failing constructor a second time.
+         */
+        private suspend fun release(koin: Koin, databaseOpen: Boolean, settingsBuilt: Boolean) {
             // Without the database nothing that uses it was built, so there is only the graph to drop.
-            runCatching { if (databaseOpen) closeGraph(koin, saveSettings = false) }
+            runCatching { if (databaseOpen) closeGraph(koin, saveSettings = false, settingsBuilt = settingsBuilt) }
                 .onFailure { Log.warn(TAG, "Closing a failed start failed", it) }
             koin.close()
             AppDirs.rootOverride = null
@@ -415,20 +420,39 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
 
         /**
          * Stops the app scope's work, then closes the settings writer, the database and the HTTP client.
+         * Each step runs whether or not an earlier one failed, so the database is closed even when the
+         * settings writer could not be; the first failure is thrown once all have run, with the others
+         * suppressed into it. Cancellation is not a failure and propagates at once.
          *
          * @param saveSettings Whether to persist the device-local settings. Never for a failed start: see
          *   [SettingsRepository.close].
+         * @param settingsBuilt Whether [SettingsRepository] exists. Without it there is no writer to close.
          */
-        private suspend fun closeGraph(koin: Koin, saveSettings: Boolean) {
-            koin.get<CoroutineScope>().coroutineContext.job.cancelAndJoin()
+        private suspend fun closeGraph(koin: Koin, saveSettings: Boolean, settingsBuilt: Boolean = true) {
+            val failures = mutableListOf<Throwable>()
+            suspend fun step(block: suspend () -> Unit) {
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    failures += e
+                }
+            }
+            step { koin.get<CoroutineScope>().coroutineContext.job.cancelAndJoin() }
             // IdRemaps reads the database once in the background, on a scope of its own, from the moment
-            // SettingsRepository is created — so a close right after the start can find it still reading.
-            koin.get<IdRemaps>().close()
+            // it is created (as SettingsRepository's dependency) — so a close right after the start can find
+            // it still reading.
+            step { koin.get<IdRemaps>().close() }
             // SettingsRepository keeps its own writer scope; flush it and stop it before the database
             // closes and AppDirs is reset, so no late write lands outside this instance's data directory.
-            koin.get<SettingsRepository>().close(save = saveSettings)
-            koin.get<SqlDriver>().close()
-            koin.get<HttpClient>().close()
+            if (settingsBuilt) step { koin.get<SettingsRepository>().close(save = saveSettings) }
+            step { koin.get<SqlDriver>().close() }
+            step { koin.get<HttpClient>().close() }
+            failures.firstOrNull()?.let { first ->
+                failures.drop(1).forEach(first::addSuppressed)
+                throw first
+            }
         }
 
         /**
@@ -535,6 +559,7 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
                 modules(extraModules)
             }.koin
             var databaseOpen = false
+            var settingsBuilt = false
             try {
                 val homeLaunch = withContext(Dispatchers.Default) {
                     // Open the database now, so a too-new file is reported here, as a Swift error.
@@ -547,13 +572,17 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
                     // the start over; prepareSearchIndex() and the background refresh create the table again.
                     runCatchingUnlessCancelled { koin.get<FtsManager>().createTable() }
                         .onFailure { Log.warn(TAG, "Creating the search index failed", it) }
+                    // Built on its own first, so a failed start knows whether there is a settings writer to close:
+                    // its constructor reads local_settings.json and can fail.
+                    koin.get<SettingsRepository>()
+                    settingsBuilt = true
                     // Reads the global settings as it is built, so it is built here rather than by the UI.
                     koin.get<PreferencesController>()
                     prepareHomeLaunch(koin.get())
                 }
                 return KeryxSdk(koin, homeLaunch)
             } catch (e: Exception) {
-                withContext(NonCancellable) { release(koin, databaseOpen) }
+                withContext(NonCancellable) { release(koin, databaseOpen, settingsBuilt) }
                 // Unwrapped from Koin's own instance-creation wrapper, so the app can recognise it.
                 throw findDatabaseTooNew(e) ?: e
             }

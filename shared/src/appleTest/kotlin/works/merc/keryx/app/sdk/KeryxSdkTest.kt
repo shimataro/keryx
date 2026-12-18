@@ -10,6 +10,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.io.IOException
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.coroutines.CancellationException
@@ -67,6 +68,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -486,6 +488,35 @@ class KeryxSdkTest {
 
         assertEquals(LocalSettings(), KeryxSdk.savedLocalSettings(dir))
         assertTrue(SystemFileSystem.metadataOrNull(Path(settingsPath))?.isDirectory == true)
+    }
+
+    /**
+     * A start whose settings file cannot be read fails building SettingsRepository. Its release must not
+     * build that again (the same failure would skip the rest of the cleanup) and must close the database.
+     */
+    @Test
+    fun aStartFailingOnAnUnreadableSettingsFileStillClosesTheDatabase() = runBlocking {
+        SystemFileSystem.createDirectories(Path(FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)))
+        val closes = AtomicInt(0)
+
+        val failure = assertFails {
+            KeryxSdk.startWithModules(
+                newArticlesText = { count -> "$count new" },
+                postOsNotification = { _, _ -> },
+                dataDirectory = dir,
+                extraModules = listOf(
+                    module {
+                        single<SqlDriver> { CloseReportingDriver(DatabaseDriverFactory().create()) { closes.incrementAndGet() } }
+                    },
+                ),
+            )
+        }
+
+        assertTrue(
+            generateSequence(failure) { it.cause }.any { it is IOException },
+            "the start reports the settings read's own failure: $failure",
+        )
+        assertEquals(1, closes.value)
     }
 
     @Test
