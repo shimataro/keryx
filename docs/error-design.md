@@ -43,6 +43,10 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The Apple SDK's search-index setup (`KeryxSdk.start`'s `createTable()` and `prepareSearchIndex()`). A
   failure leaves search without the missing rows until the next launch or refresh creates and fills the
   table again; propagating it from `start` would keep the whole app from opening.
+- The Apple app's read of `local_settings.json` before the start (`KeryxSdk.savedLocalSettings`, for the
+  theme and "start minimized"). A failure uses the defaults for this launch, and `start`, which reads the
+  same file, reports it on the startup-failure screen; propagating it would end the app before that
+  screen, since it runs outside `start` through a call Swift cannot catch.
 - The selected article's body lookup (`HomeViewModel.applyHydratedSelection`). A failure shows the selection's
   header (`ReaderContent.Header`) without its body, so the list, toolbar and reader stay on the selection, and
   choosing it again retries. On desktop, propagating would leave the previous article under the new selection.

@@ -10,6 +10,8 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -471,6 +473,19 @@ class KeryxSdkTest {
         assertEquals("dark", saved.themeMode)
         assertTrue(saved.startMinimized)
         assertFalse(FileIO.exists(FileIO.join(dir, DB_FILE_NAME)))
+    }
+
+    /**
+     * The pre-start read runs outside [KeryxSdk.start]'s error handling, through a call Swift cannot
+     * catch, so a file it cannot read gives the defaults rather than ending the app.
+     */
+    @Test
+    fun anUnreadableSettingsFileGivesTheDefaultsBeforeStarting() {
+        val settingsPath = FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)
+        SystemFileSystem.createDirectories(Path(settingsPath))
+
+        assertEquals(LocalSettings(), KeryxSdk.savedLocalSettings(dir))
+        assertTrue(SystemFileSystem.metadataOrNull(Path(settingsPath))?.isDirectory == true)
     }
 
     @Test

@@ -391,9 +391,18 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
          * before [start] has finished (the theme, "start minimized"). Once it has, read
          * [settingsRepository] or [preferences] instead: this does not see their changes.
          *
+         * Best effort: a file that cannot be read (an I/O error, a directory at its path) is logged and the
+         * defaults are returned, for this launch's theme and "start minimized" only. It runs before
+         * [start], outside its error handling, so thrown it would end the app before the startup-failure
+         * screen could appear; [start] then reads the same file and reports the failure there, after a
+         * too-new database, which it checks first. Only reads: a failure writes nothing.
+         *
          * @param dataDirectory As for [start].
          */
-        fun savedLocalSettings(dataDirectory: String?): LocalSettings = LocalSettingsStore(dataDirectory).load()
+        fun savedLocalSettings(dataDirectory: String?): LocalSettings =
+            runCatchingUnlessCancelled { LocalSettingsStore(dataDirectory).load() }
+                .onFailure { Log.warn(TAG, "Reading the saved device-local settings failed; using the defaults", it) }
+                .getOrDefault(LocalSettings())
 
         /** Releases what a failed start had built. Never throws: the start's own failure is the one to report. */
         private suspend fun release(koin: Koin, databaseOpen: Boolean) {
