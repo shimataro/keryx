@@ -24,3 +24,12 @@ import org.koin.core.Koin
 fun requestOpenedOpmlImport(koin: Koin, xml: String?) {
     koin.get<OpmlTransferController>().request(OpmlRequest.ImportDocument(xml))
 }
+
+/**
+ * Drops an opened document still waiting for the Data tab, when a newer file is opened and its
+ * contents are still being read ([OpmlTransferController.withdrawDocumentRequest]): the newer file
+ * replaces it, as [requestOpenedOpmlImport] would once the read finishes.
+ */
+fun withdrawOpenedOpmlImport(koin: Koin) {
+    koin.get<OpmlTransferController>().withdrawDocumentRequest()
+}

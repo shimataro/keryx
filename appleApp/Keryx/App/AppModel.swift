@@ -259,14 +259,18 @@ final class AppModel {
     /// the access granted with the URL is certainly still valid.
     ///
     /// Only the latest document waits for the start, in one slot, as the controller keeps only the
-    /// latest request: an earlier one is dropped as soon as a newer file is opened, so a slow or failed
-    /// start never holds the contents of every file opened meanwhile.
+    /// latest request: an earlier one is dropped as soon as a newer file is opened — here, and in the
+    /// controller if it was already handed over (`withdrawOpenedOpml`) — so a slow or failed start never
+    /// holds the contents of every file opened meanwhile, and an older file is never imported once a
+    /// newer one has been opened, even if Setup finishes while the newer one is still being read.
     func importOpenedOpml(url: URL) {
         openedDocumentGeneration += 1
         let generation = openedDocumentGeneration
         // An earlier document already read and waiting is superseded now, not once this one is read:
-        // a start in between must not deliver it.
+        // a start in between must not deliver it, nor Settings take one already handed to the SDK
+        // (Setup holds it back until it is done).
         pendingOpenedDocument = nil
+        sdk?.withdrawOpenedOpml()
         Task {
             let xml = await Self.readOpenedDocument(url)
             // A newer file was opened while this one was read: that one replaces it.

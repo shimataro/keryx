@@ -872,6 +872,10 @@ class KeryxSdkTest {
             // An unreadable file is still requested, so the Data tab shows the failure.
             sdk.importOpenedOpml(null)
             assertEquals(OpmlRequest.ImportDocument(null), sdk.opmlController.pendingRequest.value)
+
+            // A newer file being read drops the one still waiting.
+            sdk.withdrawOpenedOpml()
+            assertNull(sdk.opmlController.pendingRequest.value)
         } finally {
             sdk.close()
         }

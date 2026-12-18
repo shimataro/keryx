@@ -2611,7 +2611,9 @@ once Home shows it. The Apple app opens such a document in place (`LSSupportsOpe
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
 so waiting for that download never freezes the UI; the text is handed over once the SDK has started. Only the
 latest opened document waits for the start, in one slot (the controller keeps only the latest request anyway), so a
-slow or failed start never holds every file opened meanwhile.
+slow or failed start never holds every file opened meanwhile. Opening a newer file also withdraws an older one
+already handed over and still waiting for Settings ▸ Data (`KeryxSdk.withdrawOpenedOpml`), so finishing Setup while
+the newer file is still being read never imports the older one.
 The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController`, whose
 `connectionReplacedBy` tells the UI when to confirm a replacement, and `SetupController`, which has no such check:
 it is for first-run Setup only, when nothing is connected yet (macOS can open Settings beside Setup, so its Cloud

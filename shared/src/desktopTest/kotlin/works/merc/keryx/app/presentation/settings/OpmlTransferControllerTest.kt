@@ -249,6 +249,27 @@ class OpmlTransferControllerTest {
     }
 
     @Test
+    fun withdrawingDropsAWaitingDocument() {
+        val controller = controller()
+        controller.request(OpmlRequest.ImportDocument("<opml/>"))
+
+        controller.withdrawDocumentRequest()
+
+        assertNull(controller.consumeRequest())
+    }
+
+    @Test
+    fun withdrawingLeavesAnotherWaitingRequestAlone() {
+        val controller = controller()
+        controller.request(OpmlRequest.ImportDocument("<opml/>"))
+        controller.request(OpmlRequest.ExportFile)
+
+        controller.withdrawDocumentRequest()
+
+        assertEquals(OpmlRequest.ExportFile, controller.consumeRequest())
+    }
+
+    @Test
     fun aRequestIsNotConsumableWhileBusy() {
         val controller = controller()
         controller.tryBegin(OpmlOperation.Importing)

@@ -68,6 +68,7 @@ import works.merc.keryx.app.presentation.settings.CloudSyncController
 import works.merc.keryx.app.presentation.settings.OpmlTransfer
 import works.merc.keryx.app.presentation.settings.OpmlTransferController
 import works.merc.keryx.app.presentation.settings.requestOpenedOpmlImport
+import works.merc.keryx.app.presentation.settings.withdrawOpenedOpmlImport
 import works.merc.keryx.app.presentation.settings.PreferencesController
 import works.merc.keryx.app.presentation.setup.SetupController
 import works.merc.keryx.app.presentation.startup.StartupFailureKind
@@ -306,6 +307,15 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
      */
     fun importOpenedOpml(xml: String?) {
         requestOpenedOpmlImport(koin, xml)
+    }
+
+    /**
+     * Drops an opened OPML document still waiting for Settings ▸ Data, because a newer file was opened
+     * and is still being read (see [withdrawOpenedOpmlImport]). A document already being imported is
+     * not affected.
+     */
+    fun withdrawOpenedOpml() {
+        withdrawOpenedOpmlImport(koin)
     }
 
     /**

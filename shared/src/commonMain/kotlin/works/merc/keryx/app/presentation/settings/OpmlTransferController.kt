@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
@@ -98,6 +99,15 @@ class OpmlTransferController(
     /** Asks the Data tab to carry out [request]; replaces a request still waiting. */
     fun request(request: OpmlRequest) {
         _pendingRequest.value = request
+    }
+
+    /**
+     * Drops a waiting [OpmlRequest.ImportDocument], leaving any other waiting request alone: a newer
+     * opened file replaces it before its own contents are read, so the older one cannot be taken in
+     * between. A document the Data tab has already taken is not affected.
+     */
+    fun withdrawDocumentRequest() {
+        _pendingRequest.update { if (it is OpmlRequest.ImportDocument) null else it }
     }
 
     /**
