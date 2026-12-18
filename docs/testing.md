@@ -1962,9 +1962,11 @@ by `OpmlTransferObservableTests`); confirm on macOS:
 
 ### Quitting during Setup
 
-With a scratch data directory (`KERYX_DATA_DIR` on macOS, a separate home directory on desktop), launch to Setup and quit
-without choosing anything; also after changing the theme in Settings (macOS) and after resizing the window (desktop). The
-next launch shows Setup again, and no `local_settings.json` exists. After "Use locally only", it opens Home.
+With a scratch data directory, launch to Setup and quit without choosing anything. The directory is set per platform,
+as `AppDirs` reads it: `KERYX_DATA_DIR` for the macOS app, `XDG_DATA_HOME` on Linux, `APPDATA` on Windows (a separate home
+directory isolates neither: both variables come first), and `-Duser.home` for the desktop build on macOS. Try it also after changing the theme
+in Settings (macOS) and after resizing the window (desktop). The next launch shows Setup again, and no
+`local_settings.json` exists. After "Use locally only", it opens Home.
 
 ### (SwiftUI) Setup on a small screen
 
