@@ -187,9 +187,10 @@ re-runs on configuration changes (e.g. rotation) that recreate the Activity with
 process.
 
 **The guard is set only once every step has been attempted, not before.** A call that returns early
-because setup isn't finished yet, or because `FeedRefreshWorker` currently holds the maintenance
-lock, does not consume this process's only chance to run `cleanUpArticleCacheIfDue`, which
-`FeedRefreshWorker` never runs itself. The sequence first waits for the database to open (`AppStartup`), so
+because setup isn't finished yet, or fails, does not consume this process's only chance to run
+`cleanUpArticleCacheIfDue`, which `FeedRefreshWorker` never runs itself. For the same reason the sequence
+waits, rather than being skipped, while `FeedRefreshWorker` holds the maintenance lock (a worker that
+started while the database was opening, say); the worker, in turn, is skipped while the sequence runs. The sequence first waits for the database to open (`AppStartup`), so
 Activities recreated meanwhile are all released at once; the guard is therefore checked with the lock held.
 
 New-article notifications reach the OS through `domain/OsNotificationSink.kt`, a `fun interface`
@@ -581,7 +582,7 @@ update check, FTS heal — lives in one place, commonMain's `domain/StartupMaint
 macOS-translocated app install, and cleaning up stale self-replace artifacts left behind by a
 previous in-app update install — then calls `runStartupMaintenance` for the rest. Android's
 `runAndroidStartupTasks` (see above) has no desktop-specific steps of its own to add; it wraps the
-same `runStartupMaintenance` call in a `MaintenanceGate` (once per process, never alongside the worker) instead (see
+same `runStartupMaintenance` call in a `MaintenanceGate` (once per process, never alongside the worker: it waits for a running one) instead (see
 its own KDoc for why):
 
 1. Cache cleanup (`cleanUpArticleCacheIfDue`, if 24+ hours since last run).

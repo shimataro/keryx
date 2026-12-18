@@ -38,6 +38,8 @@ suspend fun runAndroidStartupTasks(koin: Koin) {
     // count as this process's one run. Waits across a failed open and its retry.
     koin.get<AppStartup>().awaitDatabase()
     // A step that fails is logged and left for FeedRefreshWorker's own periodic run, except
-    // cleanUpArticleCacheIfDue, which only runs here and waits for the next process start.
+    // cleanUpArticleCacheIfDue, which only runs here and waits for the next process start. A worker that
+    // took the gate while the database was opening is waited for, not raced: skipping here would leave
+    // the cache cleanup undone in this process.
     maintenanceGate.runStartupOnce { runStartupMaintenance(koin) }
 }

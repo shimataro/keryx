@@ -179,9 +179,10 @@ FTS 処理と重複してしまう。プロセス内ガード（`domain/Maintena
 再生成される設定変更で `onCreate` が再度走ってもプロセス内で1回に保たれる。
 
 **ガードはすべてのステップを一通り試行し終えた後にのみセットされ、その前ではない。**
-セットアップが未完了、または `FeedRefreshWorker` がメンテナンスロックを保持中という理由で早期に
-return した呼び出しは、`FeedRefreshWorker` 自身が実行しない `cleanUpArticleCacheIfDue` を
-このプロセスで実行する唯一の機会を消費しない。この処理はまずデータベースが開くのを待つ（`AppStartup`）ので、
+セットアップが未完了という理由で早期に return した呼び出しや、失敗した呼び出しは、`FeedRefreshWorker` 自身が
+実行しない `cleanUpArticleCacheIfDue` をこのプロセスで実行する唯一の機会を消費しない。同じ理由で、
+`FeedRefreshWorker` がメンテナンスロックを保持している間（データベースを開いている最中に始まった Worker など）は、
+この処理は飛ばされずに待つ。逆に Worker は、この処理の実行中は飛ばされる。この処理はまずデータベースが開くのを待つ（`AppStartup`）ので、
 その間に再生成された Activity の分がすべて同時に動き出す。そのためガードの確認はロックを取ったあとに行う。
 
 新着記事の OS 通知は `domain/OsNotificationSink.kt`（`fun interface`、
@@ -600,7 +601,7 @@ favicon を持っていない場合に限って書き込む。
 translocated インストールの警告と、前回のアプリ内アップデートインストールが残した stale な
 self-replace 成果物の掃除——を足すだけで、残りは `runStartupMaintenance` を呼ぶ。Android の
 `runAndroidStartupTasks`（前述）にはデスクトップ固有のステップに相当するものは無く、代わりに同じ
-`runStartupMaintenance` 呼び出しを `MaintenanceGate`（プロセスにつき1回限り、Worker とは同時に走らない）で
+`runStartupMaintenance` 呼び出しを `MaintenanceGate`（プロセスにつき1回限り、Worker とは同時に走らず、実行中の Worker を待つ）で
 包むだけである（理由はそのファイル自身の KDoc を参照）:
 
 1. キャッシュ削除（`cleanUpArticleCacheIfDue`。前回から 24 時間以上経過時）。

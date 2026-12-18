@@ -31,21 +31,37 @@ class MaintenanceGateTest {
         assertEquals(1, runs)
     }
 
+    /**
+     * The worker took the gate while the Activity waited for the database: the startup sequence runs once
+     * the worker is done rather than being skipped, since only it cleans up the article cache.
+     */
     @Test
-    fun whoeverArrivesWhileTheOtherRunsIsSkipped() = runTest {
+    fun theStartupSequenceWaitsForARunningWorker() = runTest {
         val finish = CompletableDeferred<Unit>()
         val worker = launch { gate.runIfFree { finish.await() } }
         runCurrent()
 
-        gate.runStartupOnce { runs++ }
-        assertNull(gate.runIfFree { "never" })
-        assertEquals(0, runs)
+        val startup = launch { gate.runStartupOnce { runs++ } }
+        runCurrent()
+        assertEquals(0, runs, "not alongside the worker")
 
-        // A skipped call does not use up the process's one run.
         finish.complete(Unit)
         worker.join()
-        gate.runStartupOnce { runs++ }
+        startup.join()
         assertEquals(1, runs)
+    }
+
+    @Test
+    fun theWorkerIsSkippedWhileTheStartupSequenceRuns() = runTest {
+        val finish = CompletableDeferred<Unit>()
+        val startup = launch { gate.runStartupOnce { finish.await() } }
+        runCurrent()
+
+        assertNull(gate.runIfFree { "never" })
+
+        finish.complete(Unit)
+        startup.join()
+        assertEquals("free", gate.runIfFree { "free" })
     }
 
     @Test
