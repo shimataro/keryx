@@ -362,6 +362,19 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun exportOpmlReportsFailedAndWritesNothingWhenTheSubscriptionsCannotBeRead() = runTest {
+        val path = FileIO.join(dir, "export-unreadable.opml")
+        val vm = fx.newViewModel(fileSelector = FakeFileSelector(savePath = path))
+        fx.driver.execute(null, "DROP TABLE feed_tags", 0)
+
+        vm.exportOpml()
+
+        awaitConditionBlocking { vm.opmlResult.value != null }
+        assertEquals(OpmlResult.ExportFailed, vm.opmlResult.value)
+        assertFalse(FileIO.exists(path))
+    }
+
+    @Test
     fun exportOpmlRethrowsCancellationInsteadOfReportingFailure() = runTest {
         val path = FileIO.join(dir, "export-cancel.opml")
         val vm = fx.newViewModel(fileSelector = FakeFileSelector(savePath = path), dispatcher = CancellingDispatcher())

@@ -139,6 +139,15 @@ class OpmlOpenHandlerTest {
     }
 
     @Test
+    fun aNewerOpenWithdrawsTheWaitingDocumentBeforeItIsRead() {
+        requestOpenedOpmlImport(koin, OPML_ONE_FEED)
+
+        withdrawOpenedOpmlImport(koin)
+
+        assertNull(controller.consumeRequest(), "the older document is not imported while the newer one is read")
+    }
+
+    @Test
     fun nothingIsPostedToTheNotificationCenter() = runBlocking {
         requestOpenedOpmlImport(koin, OPML_ONE_FEED)
         val request = controller.consumeRequest() as OpmlRequest.ImportDocument

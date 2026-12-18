@@ -176,9 +176,7 @@ class StartupMaintenanceTasksTest {
             db.seedOneFeedWithOneExpirableArticle(now)
             val koin = testKoin(db, driver, now)
             koin.get<SettingsRepository>().setCacheRetentionDays(1)
-            // Any mutateLocalSettings call persists local_settings.json, which is exactly what
-            // isSetupComplete() checks for — so this also marks setup as finished.
-            koin.get<SettingsRepository>().mutateLocalSettings { it }
+            koin.get<SettingsRepository>().completeSetup()
 
             // The later steps (refreshCycle/updateCheck/ftsRebuild) all need dependencies this
             // test's Koin never registers (RefreshCycleRunner, FtsManager, SelfUpdateCheckSupport,

@@ -52,6 +52,7 @@ import works.merc.keryx.app.data.cloud.TokenStorage
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
@@ -229,6 +230,7 @@ class HomeViewModelTest {
 
     @BeforeTest
     fun setUp() {
+        SetUpSettingsStore(dir) // Home and the settings only exist once Setup is complete
         mainScheduler = TestCoroutineScheduler()
         Dispatchers.setMain(StandardTestDispatcher(mainScheduler))
         val (d, _) = inMemoryDb()

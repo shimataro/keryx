@@ -9,6 +9,8 @@ struct DataSettingsTab: View {
     @State private var isExporting = false
     @State private var isImporting = false
     @State private var exportDocument: OpmlDocument?
+    /// The export this tab last started, which its save panel and `onDisappear` report on.
+    @State private var exportID: OpmlTransferObservable.ExportID?
 
     var body: some View {
         Form {
@@ -80,14 +82,19 @@ struct DataSettingsTab: View {
             #endif
         }
         .settingsFormPadding()
+        // The overload with `onCancellation`: the export is busy while the panel is open, so dismissing
+        // it must end it.
         .fileExporter(
             isPresented: $isExporting,
             document: exportDocument,
-            contentType: opmlContentType,
+            contentTypes: [opmlContentType],
             defaultFilename: "keryx"
         ) { result in
-            opmlTransfer.reportExportResult(result)
+            opmlTransfer.reportExportResult(result, for: exportID)
+        } onCancellation: {
+            opmlTransfer.reportExportCancelled(for: exportID)
         }
+        .onDisappear { opmlTransfer.exportViewClosed(for: exportID) }
         // The multiple-selection overload, purely because it is the one with `onCancellation` — the
         // import has already begun (busy) when the panel opens, so dismissing it must end it.
         .fileImporter(
@@ -112,8 +119,15 @@ struct DataSettingsTab: View {
         // file) here, so it gets the same panel, spinner and result as the buttons above — matching
         // Compose's `DataTab`. Waits while another operation runs (`takeRequest()` is `nil` then); a
         // taken import the controller still refuses is put back by `importDocument(_:)`, never lost.
-        .task(id: RequestTrigger(pending: opmlTransfer.pendingRequest != nil, busy: opmlTransfer.isBusy)) {
-            guard let request = opmlTransfer.takeRequest() else { return }
+        // Also waits while this tab's own save panel is still up (the tab came back while it was open,
+        // after its export was released), since no export can start then: taken, the request would be
+        // dropped.
+        .task(id: RequestTrigger(
+            pending: opmlTransfer.pendingRequest != nil,
+            busy: opmlTransfer.isBusy,
+            panelUp: isExporting
+        )) {
+            guard !isExporting, let request = opmlTransfer.takeRequest() else { return }
             switch onEnum(of: request) {
             case .importFile: startImport()
             case .exportFile: startExport()
@@ -129,6 +143,7 @@ struct DataSettingsTab: View {
     private struct RequestTrigger: Equatable {
         let pending: Bool
         let busy: Bool
+        let panelUp: Bool
     }
 
     private func startImport() {
@@ -137,9 +152,15 @@ struct DataSettingsTab: View {
     }
 
     private func startExport() {
-        guard let document = opmlTransfer.prepareExport() else { return }
-        exportDocument = document
-        isExporting = true
+        // This view's panel is still up (its tab came back while the panel was open, after its export
+        // was released): one panel at a time, so its outcome stays its own export's.
+        guard !isExporting else { return }
+        let ticket = opmlTransfer.startExport { document in
+            exportDocument = document
+            isExporting = true
+        }
+        // Refused while another operation runs, which may be this tab's own export still being built.
+        if let ticket { exportID = ticket.id }
     }
 
     private var cacheRetentionBinding: Binding<Int?> {

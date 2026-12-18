@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
@@ -61,11 +62,11 @@ sealed interface OpmlRequest {
  *   [consumeRequest], which hands it out only while nothing is running (a request made mid-run is
  *   carried out afterwards). The last request wins.
  *
- * @param scope The app scope (`KeryxSdk.close()` cancels and joins it), where [importResult] runs
- *   the import, so closing the SDK waits for — and cancels — an import started from any UI, rather
+ * @param scope The app scope (`KeryxSdk.close()` cancels and joins it), where [importResult] and
+ *   [exportDocument] run, so closing the SDK waits for — and cancels — work started from any UI, rather
  *   than closing the database under one still running in a UI's own scope (a Swift `Task`).
- * @param dispatcher Where [importResult] runs the import (network fetches and DB writes), so a
- *   caller on the main thread (the SwiftUI app) never blocks it.
+ * @param dispatcher Where that work runs (network fetches and DB access), so a caller on the main
+ *   thread (the SwiftUI app) never blocks it.
  */
 class OpmlTransferController(
     private val transfer: OpmlTransfer,
@@ -98,6 +99,15 @@ class OpmlTransferController(
     /** Asks the Data tab to carry out [request]; replaces a request still waiting. */
     fun request(request: OpmlRequest) {
         _pendingRequest.value = request
+    }
+
+    /**
+     * Drops a waiting [OpmlRequest.ImportDocument], leaving any other waiting request alone: a newer
+     * opened file replaces it before its own contents are read, so the older one cannot be taken in
+     * between. A document the Data tab has already taken is not affected.
+     */
+    fun withdrawDocumentRequest() {
+        _pendingRequest.update { if (it is OpmlRequest.ImportDocument) null else it }
     }
 
     /**
@@ -134,23 +144,31 @@ class OpmlTransferController(
         _result.value = null
     }
 
-    /** Builds the OPML document of the current subscriptions (see [OpmlTransfer.exportOpml]). */
-    fun exportDocument(): String = transfer.exportOpml()
+    /**
+     * Builds the OPML document of the current subscriptions (see [OpmlTransfer.exportOpml]), without
+     * touching [busy]. `null` when it could not be read — an [OpmlResult.ExportFailed] for the caller to
+     * [finish] with; cancellation propagates. Runs like [importResult] (see [runOnAppScope]).
+     */
+    suspend fun exportDocument(): String? = runOnAppScope {
+        runCatchingUnlessCancelled {
+            withContext(dispatcher) { transfer.exportOpml() }
+        }.getOrElse { e ->
+            Log.warn(TAG, "Failed to build the OPML document", e)
+            null
+        }
+    }
 
     /**
      * Imports [xml] and maps the outcome to an [OpmlResult], without touching [busy] — the step
      * [importBegun] wraps (call that instead, so the operation is always finished). `null` [xml] (the file could not be read) and
      * any failure are [OpmlResult.ImportFailed]; cancellation propagates.
      *
-     * The import runs on the app [scope] (on [dispatcher]), not the caller's, so `KeryxSdk.close()` —
-     * which cancels and joins that scope — waits for and cancels an import started from any UI.
-     * A failure is mapped inside that coroutine, so it never reaches the scope's exception handler.
-     * When the caller is cancelled, this waits for the import to actually stop before rethrowing, so
-     * [importBegun]'s [finish] never releases [busy] while the import is still writing.
+     * Runs on the app scope (see [runOnAppScope]), so [importBegun]'s [finish] never releases [busy]
+     * while a cancelled import is still writing.
      */
     suspend fun importResult(xml: String?): OpmlResult {
         if (xml == null) return OpmlResult.ImportFailed
-        val job = scope.async {
+        return runOnAppScope {
             runCatchingUnlessCancelled {
                 val outcome = withContext(dispatcher) { transfer.importOpml(xml) }
                 OpmlResult.Imported(outcome.added, outcome.failed)
@@ -159,6 +177,16 @@ class OpmlTransferController(
                 OpmlResult.ImportFailed
             }
         }
+    }
+
+    /**
+     * Runs [work] on the app [scope], not the caller's, so `KeryxSdk.close()` — which cancels and joins
+     * that scope — waits for and cancels it, whichever UI started it. [work] maps its own failures, so
+     * none reaches the scope's exception handler. When the caller is cancelled, this waits for [work] to
+     * actually stop before rethrowing.
+     */
+    private suspend fun <T> runOnAppScope(work: suspend () -> T): T {
+        val job = scope.async { work() }
         return try {
             job.await()
         } catch (e: CancellationException) {

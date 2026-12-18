@@ -43,7 +43,7 @@ struct KeryxApp: App {
                 // of `.preferredColorScheme`: the latter reaches a presented sheet only when the
                 // sheet opens, so the open Settings sheet kept its old appearance after the theme
                 // was switched from it.
-                .background(WindowInterfaceStyle(style: interfaceStyle(for: model.preferences?.themeMode)))
+                .background(WindowInterfaceStyle(style: interfaceStyle(for: model.themeMode)))
         }
         // The OS wakes the app for this (see `BackgroundRefresh`); it cancels the closure at the
         // end of its time slot, which cancels the shared refresh with it.
@@ -100,8 +100,10 @@ struct KeryxApp: App {
                             #endif
                         })
                 }
+            } else if let failure = model.startupFailure {
+                StartupErrorView(failure: failure, onRetry: { model.retryStart() })
             } else {
-                StartupErrorView(error: model.startupError)
+                StartupWaitingView()
             }
         }
         // Handled at this level (not nested inside the Home-only branch above) so a document
@@ -116,11 +118,11 @@ struct KeryxApp: App {
         #if os(macOS)
         // Applies the in-app theme setting to every SwiftUI-rendered surface — Settings/About
         // scenes read it independently through their own environment inheritance. The preferences
-        // themselves are observed by `AppModel` for the app's whole lifetime, so this takes effect
-        // before Settings is ever opened. `NSApp.appearance` additionally covers the surfaces
+        // themselves are observed by `AppModel` for the app's whole lifetime (and the saved theme
+        // stands in until they exist), so this takes effect before Settings is ever opened. `NSApp.appearance` additionally covers the surfaces
         // `preferredColorScheme` does not reach: native menus, and any AppKit chrome outside this
         // scene's own view tree.
-        .preferredColorScheme(colorScheme(for: model.preferences?.themeMode))
+        .preferredColorScheme(colorScheme(for: model.themeMode))
         #endif
         #if os(iOS)
         .sheet(isPresented: Binding(
@@ -131,7 +133,7 @@ struct KeryxApp: App {
         }
         #endif
         #if os(macOS)
-        .onChange(of: model.preferences?.themeMode, initial: true) { _, mode in
+        .onChange(of: model.themeMode, initial: true) { _, mode in
             applyAppearance(mode)
         }
         #endif
@@ -150,7 +152,7 @@ struct KeryxApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
             // The app's "in front" state (an automatic refresh posts no new-article notification
             // while it is). macOS reports the main window's key state instead (`AppDelegate`).
-            model.sdk?.setAppForeground(inForeground: phase == .active)
+            model.setAppForeground(phase == .active)
             switch phase {
             case .active:
                 ExternalAppLaunch.shared.clear()

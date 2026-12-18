@@ -64,22 +64,21 @@ SwiftUI アプリの `backgroundUpdateLoop` はプロセスが動いている間
 `refreshIntervalMinutes` を Android と同じ `backgroundRefreshSchedule`（15 分の下限。「手動のみ」は
 リクエストの取り消し）に通し、リクエストの `earliestBeginDate` に設定する。リクエストは 1 回限りなので、
 シーンがバックグラウンドへ移るとき、設定が変わったとき、そしてバックグラウンド実行の開始時に毎回
-提出し直す。
+提出し直す。開始時の提出は SDK の開始を待つ前に行うので、長いマイグレーションの途中で実行枠が終わっても次の予定は残る。
 
 SwiftUI の `.backgroundTask(.appRefresh(…))` ハンドラが `AppModel.runBackgroundRefresh` を呼び、それが
 `KeryxSdk.runBackgroundRefresh` を呼ぶ。中身は `RefreshCycleRunner.runIfIdle` の 1 サイクル（更新、
 同じ `OsNotificationPoster` 経由の新着記事 OS 通知、接続中なら同期）。他の自動のサイクルと同じく、
 アプリが前面にある間は通知を出さない。iOS で前面にあるとはシーンフェーズが `active` の間のこと
-（上の `AppForeground` を参照）で、バックグラウンド実行中は決してそうならない。セットアップ完了前は何もしない——
-設定ファイルの存在がセットアップ完了の目印なので、設定の flush もしない。起動時シーケンス、アップデート確認、
+（上の `AppForeground` を参照）で、バックグラウンド実行中は決してそうならない。セットアップ完了前は何もしない。起動時シーケンス、アップデート確認、
 FTS の full rebuild は省く（バックグラウンドの実行枠は約 30 秒）。実行するのは
 `ensureIndexedIfTableAbsent` だけで、`KeryxSdk.start` がテーブルを作っていれば何もしない。フォアグラウンドでサイクルが走っている間は `runIfIdle` により何もしない。
 逆に、この自動のサイクルの実行中に引っ張るかすべて更新を実行すると、それに相乗りしてその結果を表示する
 （`joinAutomaticCycle`）。枠の終了でタスクがキャンセルされると、共有している処理もキャンセルされる。
 
-同じ理由で、`AppModel` は `startMaintenance()`（起動時シーケンスと更新ループ）を `init` ではなく
-シーンが最初にアクティブになったときに開始する（`init` はバックグラウンド起動でも実行されるため。
-メニューバーに常駐する macOS は従来どおり `init` で開始する）。更新ループが動くのはアプリが
+同じ理由で、`AppModel` は `startMaintenance()`（起動時シーケンスと更新ループ）を、SDK が開始した時点ではなく
+シーンが最初にアクティブになったときに開始する（SDK はバックグラウンド起動でも開始するため。
+メニューバーに常駐する macOS は SDK が開始した時点で始める）。更新ループが動くのはアプリが
 フォアグラウンドにある間だけで、シーンがバックグラウンドに入ると `AppModel` が止め
 （`KeryxSdk.stopRefreshLoop`）、次にアクティブになったときに新しい間隔で再開する。OS が停止中の
 プロセスをバックグラウンド更新のために起こしている間にループのタイマーが満了しても、更新チェックや
@@ -176,13 +175,15 @@ Wi-Fi につながったときに保留中の変更を同期するのはこの�
 これは意図的に `Application.onCreate` ではなく **Activity** 側に置いている:
 後者は `WorkManager` が `FeedRefreshWorker` を実行するためにプロセスを起こしたときにも走るため、
 バックグラウンド起床のたびに起動時処理一式を実行すると、Worker 自身が直前に行った更新/同期/更新確認/
-FTS 処理と重複してしまう。プロセス内ガード（`startupTasksRan`）により、画面回転など Activity だけが
+FTS 処理と重複してしまう。プロセス内ガード（`domain/MaintenanceGate`）により、画面回転など Activity だけが
 再生成される設定変更で `onCreate` が再度走ってもプロセス内で1回に保たれる。
 
 **ガードはすべてのステップを一通り試行し終えた後にのみセットされ、その前ではない。**
-セットアップが未完了、または `FeedRefreshWorker` がメンテナンスロックを保持中という理由で早期に
-return した呼び出しは、`FeedRefreshWorker` 自身が実行しない `cleanUpArticleCacheIfDue` を
-このプロセスで実行する唯一の機会を消費しない。
+セットアップが未完了という理由で早期に return した呼び出しや、失敗した呼び出しは、`FeedRefreshWorker` 自身が
+実行しない `cleanUpArticleCacheIfDue` をこのプロセスで実行する唯一の機会を消費しない。同じ理由で、
+`FeedRefreshWorker` がメンテナンスロックを保持している間（データベースを開いている最中に始まった Worker など）は、
+この処理は飛ばされずに待つ。逆に Worker は、この処理の実行中は飛ばされる。この処理はまずデータベースが開くのを待つ（`AppStartup`）ので、
+その間に再生成された Activity の分がすべて同時に動き出す。そのためガードの確認はロックを取ったあとに行う。
 
 新着記事の OS 通知は `domain/OsNotificationSink.kt`（`fun interface`、
 `post(message: String, count: Int)`）経由で届く。Android は
@@ -600,7 +601,7 @@ favicon を持っていない場合に限って書き込む。
 translocated インストールの警告と、前回のアプリ内アップデートインストールが残した stale な
 self-replace 成果物の掃除——を足すだけで、残りは `runStartupMaintenance` を呼ぶ。Android の
 `runAndroidStartupTasks`（前述）にはデスクトップ固有のステップに相当するものは無く、代わりに同じ
-`runStartupMaintenance` 呼び出しを `startupMaintenanceMutex` / プロセスにつき1回限りのガードで
+`runStartupMaintenance` 呼び出しを `MaintenanceGate`（プロセスにつき1回限り、Worker とは同時に走らず、実行中の Worker を待つ）で
 包むだけである（理由はそのファイル自身の KDoc を参照）:
 
 1. キャッシュ削除（`cleanUpArticleCacheIfDue`。前回から 24 時間以上経過時）。
@@ -623,7 +624,14 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 - **Android。** `KeryxApplication.onCreate` はこれを共有のアプリスコープ `CoroutineScope` 上で
   fire-and-forget で起動する — `Application.onCreate` をブロックすると Android の全コールド
   スタートが遅延してしまうため。完了前の短い間に検索が実行された場合は、失敗するのではなく
-  ヒット件数が少なめ（0件を含む）になるだけである。
+  ヒット件数が少なめ（0件を含む）になるだけである。これは `AppStartup` の DB オープンが成功してから
+  走るので、オープンが失敗したときは次のオープンを待つ。UI からの再試行か、`FeedRefreshWorker` である。
+  ワーカーは更新の前に `AppStartup.openDatabaseAndAwait()` で DB を開く（失敗していたオープンもやり直す）。
+  補完はそのワーカーと並んで走り、先に終わるとは限らないため、ワーカーは更新（索引付けにテーブルが要る）の
+  前に自らテーブルを作る。これは best effort で、失敗してもサイクルは止めない（[error-design.ja.md](error-design.ja.md)
+  を参照）。テーブルを自分で作ったときは、補完（`indexMissing()`）をアプリのスコープで始め、その完了は待たない。
+  同期のリセット後などの長い補完で、更新と同期を遅らせないためである。どちらもアプリのスコープで動く。テーブルが
+  できると以後の呼び出しは補完済みとみなすので、ワーカーの停止で、その 2 つの間に補完が止まってはならないからである。
 - **Apple。** `KeryxSdk.start` がテーブルを作る（`FtsManager.createTable()`。best effort で、失敗はログに
   残す）ので、前面に許可アラートが出るなどしてシーンが active にならない起動でもテーブルはある。そのあと
   シーンが active になると `AppModel` が `prepareSearchIndex()` を呼び、欠けている行を補完する。

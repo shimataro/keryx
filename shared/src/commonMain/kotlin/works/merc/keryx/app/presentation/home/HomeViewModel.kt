@@ -37,7 +37,6 @@ import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
 import works.merc.keryx.app.core.searchTerms
-import works.merc.keryx.app.core.decodeArticleFilter
 import works.merc.keryx.app.core.encode
 import works.merc.keryx.app.core.toDbFlag
 import works.merc.keryx.app.data.local.db.Articles
@@ -114,6 +113,13 @@ class HomeViewModel(
     // The tag/folder/feed id re-keys a merge publishes (see [IdRemapping]). The app's one instance in
     // production; by default the one [settingsRepository] observes, so both always agree.
     private val idRemaps: IdRemaps = settingsRepository.idRemaps,
+    // What the previous session left, read from the database ahead of time so that nothing in this
+    // construction — which runs on the UI thread — reads it. Production always passes it
+    // ([prepareHomeLaunch]); the default, which reads it right here, is for tests that build the
+    // ViewModel directly.
+    homeLaunch: HomeLaunch = readHomeLaunch(
+        HomeLaunchSources(feedRepository, articleRepository, tagRepository, folderRepository, settingsRepository, idRemaps),
+    ),
 ) : ViewModel() {
 
     // Eagerly (not WhileSubscribed) so these start populating as soon as the ViewModel is
@@ -208,42 +214,9 @@ class HomeViewModel(
         articleRepository.watchStarredUnreadCount().stateIn(viewModelScope, started, 0L)
 
     /**
-     * What [restoreFilter] decided: the [filter] to start on, whether the saved one was actually
-     * [reproduced], and whether its target was [validated] (read from the database) yet.
-     */
-    private data class RestoredFilter(val filter: ArticleFilter, val reproduced: Boolean, val validated: Boolean = true)
-
-    /**
-     * Restores the last-selected filter from local settings, falling back to
-     * [ArticleFilter.All] if it's missing, undecodable, or points at a feed/tag/folder that
-     * was deleted while the app was closed. A tag or folder id a merge or the v2->v3 migration has
-     * re-keyed is brought up to date first ([IdRemaps]); [RestoredFilter.reproduced] says
-     * whether the saved filter was actually reproduced (false for any of those fallbacks).
-     *
-     * The re-key map loads in the background ([IdRemaps.loaded]), and this runs on the UI
-     * thread, which must not wait for it. A tag or folder filter restored before the map has loaded
-     * is therefore taken as is, unvalidated ([RestoredFilter.validated] false): validating it now
-     * would read a re-keyed id as a deleted row and fall back to All. [validateRestoredFilterOnceRemapLoaded]
-     * finishes the job once the map is in.
-     */
-    private fun restoreFilter(): RestoredFilter {
-        val encoded = settingsRepository.getLocalSettings().lastFilter ?: return RestoredFilter(ArticleFilter.All, reproduced = false)
-        val decoded = decodeArticleFilter(encoded) ?: return RestoredFilter(ArticleFilter.All, reproduced = false)
-        // `loaded` first: it is set after the map, so a true here means the map read next is the loaded one.
-        val remapLoaded = idRemaps.loaded.value
-        val remapped = idRemaps.current.value.filter(decoded)
-        if (!remapLoaded && (remapped is ArticleFilter.Tag || remapped is ArticleFilter.Folder)) {
-            return RestoredFilter(remapped, reproduced = true, validated = false)
-        }
-        val validated = validateFilterTarget(remapped)
-        // A feed filter can come back under the id its feed has now (see validateFilterTarget).
-        return RestoredFilter(validated, reproduced = validated != ArticleFilter.All || remapped == ArticleFilter.All)
-    }
-
-    /**
-     * Finishes [restoreFilter] for a tag or folder filter restored before the re-key map had loaded:
+     * Finishes [readHomeLaunch] for a tag or folder filter restored before the re-key map had loaded:
      * waits for it (off the UI thread), brings the selection up to date, then validates its target as
-     * [restoreFilter] would have, falling back to All Feeds when it is gone. Does nothing once the
+     * [readHomeLaunch] would have, falling back to All Feeds when it is gone. Does nothing once the
      * user has selected anything else in the meantime — their choice stands.
      */
     private fun validateRestoredFilterOnceRemapLoaded() {
@@ -253,51 +226,15 @@ class HomeViewModel(
             catchUpIdRemap()
             val current = _filterSelection.value
             if (current.generation != restored.generation) return@launch
-            val validated = withContext(dispatcher) { validateFilterTarget(current.filter) }
+            val validated = withContext(dispatcher) {
+                validateFilterTarget(feedRepository, tagRepository, folderRepository, current.filter)
+            }
             if (validated != current.filter && _filterSelection.value == current) selectFilter(validated)
         }
     }
 
-    /**
-     * Falls back to [ArticleFilter.All] when [filter] references a feed/tag/folder that no longer
-     * exists (soft-deleted locally, or since [restoreFilter] read it). Filters with no target of
-     * their own pass through unchanged.
-     *
-     * A feed id is resolved from the database ([FeedRepository.getFeedByIdResolved], which resolves the id
-     * and reads the row in one statement, so a merge committing in between cannot leave the resolved id
-     * naming a row it has just deleted), so a feed a merge moved onto another id is restored under that id
-     * even before the published re-key map has loaded: the merged-away row is gone, and checking the saved
-     * id alone would fall back to All.
-     */
-    private fun validateFilterTarget(filter: ArticleFilter): ArticleFilter = when (filter) {
-        is ArticleFilter.Feed -> {
-            val feed = feedRepository.getFeedByIdResolved(filter.feedId)
-            when {
-                feed == null || feed.deleted_at != null -> ArticleFilter.All
-                feed.id == filter.feedId -> filter
-                else -> ArticleFilter.Feed(feed.id)
-            }
-        }
-        is ArticleFilter.Tag -> {
-            val tag = tagRepository.getTagById(filter.tagId)
-            if (tag != null && tag.deleted_at == null) filter else ArticleFilter.All
-        }
-        is ArticleFilter.Folder -> {
-            val folder = folderRepository.getFolderById(filter.folderId)
-            if (folder != null && folder.deleted_at == null) filter else ArticleFilter.All
-        }
-        ArticleFilter.All, ArticleFilter.Starred -> filter
-    }
-
-    // One-time migration: the persisted "unread" filter (removed as a selectable option) is
-    // folded into the unreadOnly toggle instead, so users who had it selected keep equivalent
-    // behavior after upgrading.
-    private val legacyUnreadFilter = settingsRepository.getLocalSettings().lastFilter == "unread"
-
-    private val launchFilter = restoreFilter()
-
     /** Whether the previous session's filter was restored at launch — see [initialHomePane]. */
-    val filterRestoredOnLaunch: Boolean = launchFilter.reproduced
+    val filterRestoredOnLaunch: Boolean = homeLaunch.filterReproduced
 
     /**
      * Identifies this ViewModel instance: unique per instance, and never the same in two processes.
@@ -307,7 +244,7 @@ class HomeViewModel(
      */
     val instanceToken: String = works.merc.keryx.app.domain.IdGenerator.newId()
 
-    private val _filterSelection = MutableStateFlow(FilterSelection(launchFilter.filter, generation = 0L))
+    private val _filterSelection = MutableStateFlow(FilterSelection(homeLaunch.filter, generation = 0L))
 
     /**
      * The selected filter together with its selection's generation — see [FilterSelection]. One flow,
@@ -364,13 +301,7 @@ class HomeViewModel(
         combine(searchState.barVisible, searchState.query) { visible, query -> visible && query.isNotEmpty() }
             .stateIn(viewModelScope, started, false)
 
-    private val _unreadOnly = MutableStateFlow(
-        legacyUnreadFilter ||
-            (
-                settingsRepository.getLocalSettings().lastUnreadOnly
-                    ?: settingsRepository.getArticleListDefaultUnreadOnly()
-                ),
-    )
+    private val _unreadOnly = MutableStateFlow(homeLaunch.unreadOnly)
 
     // Starred is scoped independently from every other filter: a user who keeps "unread only" on
     // while browsing feeds would otherwise see an almost-empty Starred view the moment they switch,
@@ -415,26 +346,10 @@ class HomeViewModel(
     val newestFirst: StateFlow<Boolean> = _newestFirst
 
     // The last-selected article, restored at launch (not via selectArticle(), to avoid re-marking it as
-    // read and clobbering another device's "mark as unread" sync via read_at last-write-wins). Looked
-    // up here, before [_pinnedReadStates] and the eagerly collected article list, so its pin is in
-    // place before that list first emits. A merged deletion can leave it no longer visible (deleted
-    // and not starred) while the app is closed, so the restored row is filtered by isVisible the same
-    // way selectArticle filters one a merge deleted concurrently — otherwise the next launch would
-    // select and pin deleted content.
-    //
-    // Best effort (docs/error-design.md): a failing lookup restores nothing. A selection whose body
-    // lookup failed is persisted too (see applyHydratedSelection), so a lookup that fails every time
-    // would otherwise throw out of this constructor on every launch and Home would never open.
-    private val restoredArticle: Articles? = settingsRepository.getLocalSettings().lastArticleId
-        ?.let { id ->
-            // Resolved: a feed merge made while the app was closed can have moved the saved article onto
-            // another id (articles.getByIdResolved), and the saved id's row is then gone.
-            runCatchingUnlessCancelled { articleRepository.getArticleByIdResolved(id) }.getOrElse { e ->
-                Log.warn(TAG, "Restoring the last selected article failed", e)
-                null
-            }
-        }
-        ?.takeIf { it.isVisible }
+    // read and clobbering another device's "mark as unread" sync via read_at last-write-wins). Known
+    // here, before [_pinnedReadStates] and the eagerly collected article list, so its pin is in
+    // place before that list first emits.
+    private val restoredArticle: Articles? = homeLaunch.article
 
     // Read state the user just set on an article while browsing the current filter: read (as a side
     // effect of selection, or an explicit "mark as read") or unread (an explicit "mark as unread"). The
@@ -2569,6 +2484,6 @@ class HomeViewModel(
     // Last in the class body: every property the re-key collector touches is initialized by now.
     init {
         idRemapping.collectIn(viewModelScope)
-        if (!launchFilter.validated) validateRestoredFilterOnceRemapLoaded()
+        if (!homeLaunch.filterValidated) validateRestoredFilterOnceRemapLoaded()
     }
 }

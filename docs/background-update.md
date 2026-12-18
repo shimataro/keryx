@@ -68,22 +68,22 @@ schedules a `BGAppRefreshTask` (`works.merc.keryx.refresh`; `UIBackgroundModes: 
 `refreshIntervalMinutes` through the same `backgroundRefreshSchedule` Android uses (15-minute floor;
 "Manual only" cancels the request) and sets it as the request's `earliestBeginDate`. A request is
 one-shot, so it is submitted again whenever the scene moves to the background, when the setting
-changes, and at the start of every background run.
+changes, and at the start of every background run — before waiting for the SDK to start, so a slot that ends during
+a long migration does not end the chain.
 
 The SwiftUI `.backgroundTask(.appRefresh(…))` handler calls `AppModel.runBackgroundRefresh`, which
 calls `KeryxSdk.runBackgroundRefresh`: one `RefreshCycleRunner.runIfIdle` cycle (refresh, the
 new-article OS notification through the same `OsNotificationPoster`, then sync if a provider is
 connected). Like every automatic cycle, it holds the notification back while the app is in front —
-on iOS, while the scene phase is `active` (see `AppForeground` above), which a background run never is. It does nothing before setup completes — without even flushing settings, since the
-settings file's existence is the setup-complete marker. It skips the startup sequence, the update
+on iOS, while the scene phase is `active` (see `AppForeground` above), which a background run never is. It does nothing before setup completes. It skips the startup sequence, the update
 check and the FTS full rebuild (a background slot lasts about 30 seconds); only
 `ensureIndexedIfTableAbsent` runs, which does nothing once `KeryxSdk.start` has created the table. `runIfIdle` makes it a no-op while a foreground cycle is running;
 conversely, a pull or Refresh All made while this automatic cycle runs joins it and shows its outcome
 (`joinAutomaticCycle`). Cancelling the task at the end of its slot cancels the shared work with it.
 
 For the same reason `AppModel` starts `startMaintenance()` (the startup sequence and the refresh
-loop) only when the scene first becomes active, not in `init`, which a background launch also runs
-(macOS, resident in the menu bar, still starts it in `init`). The refresh loop then runs only while
+loop) only when the scene first becomes active, not as soon as the SDK has started, which a background launch also
+does (macOS, resident in the menu bar, does start it then). The refresh loop then runs only while
 the app is in the foreground: `AppModel` stops it (`KeryxSdk.stopRefreshLoop`) when the scene enters the
 background and the next activation restarts it with a fresh interval, so a loop timer that expires while
 the OS has woken the suspended process for a background refresh cannot spend the slot on the update
@@ -182,14 +182,16 @@ sync step already covered by step 2.)
 This deliberately lives in the *Activity*, not `Application.onCreate`: the latter also runs when
 `WorkManager` wakes the process to run `FeedRefreshWorker`, and running the full startup sequence on
 every background wakeup would duplicate the refresh/sync/update-check/FTS work the worker itself just
-did. A process-local guard (`startupTasksRan`) keeps it to once per process even though `onCreate`
+did. A process-local guard (`domain/MaintenanceGate`) keeps it to once per process even though `onCreate`
 re-runs on configuration changes (e.g. rotation) that recreate the Activity without restarting the
 process.
 
 **The guard is set only once every step has been attempted, not before.** A call that returns early
-because setup isn't finished yet, or because `FeedRefreshWorker` currently holds the maintenance
-lock, does not consume this process's only chance to run `cleanUpArticleCacheIfDue`, which
-`FeedRefreshWorker` never runs itself.
+because setup isn't finished yet, or fails, does not consume this process's only chance to run
+`cleanUpArticleCacheIfDue`, which `FeedRefreshWorker` never runs itself. For the same reason the sequence
+waits, rather than being skipped, while `FeedRefreshWorker` holds the maintenance lock (a worker that
+started while the database was opening, say); the worker, in turn, is skipped while the sequence runs. The sequence first waits for the database to open (`AppStartup`), so
+Activities recreated meanwhile are all released at once; the guard is therefore checked with the lock held.
 
 New-article notifications reach the OS through `domain/OsNotificationSink.kt`, a `fun interface`
 (`post(message: String, count: Int)`) Android binds (in `platformModule`) to
@@ -580,7 +582,7 @@ update check, FTS heal — lives in one place, commonMain's `domain/StartupMaint
 macOS-translocated app install, and cleaning up stale self-replace artifacts left behind by a
 previous in-app update install — then calls `runStartupMaintenance` for the rest. Android's
 `runAndroidStartupTasks` (see above) has no desktop-specific steps of its own to add; it wraps the
-same `runStartupMaintenance` call in a `startupMaintenanceMutex`/once-per-process guard instead (see
+same `runStartupMaintenance` call in a `MaintenanceGate` (once per process, never alongside the worker: it waits for a running one) instead (see
 its own KDoc for why):
 
 1. Cache cleanup (`cleanUpArticleCacheIfDue`, if 24+ hours since last run).
@@ -603,7 +605,15 @@ runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even
 - **Android.** `KeryxApplication.onCreate` instead launches `FtsManager.ensureIndexedIfTableAbsent()`
   fire-and-forget on the shared app-scope `CoroutineScope` — blocking `Application.onCreate` would
   delay every Android cold start instead of just the first window, and a search performed in the
-  brief window before it completes just returns fewer/no hits rather than failing.
+  brief window before it completes just returns fewer/no hits rather than failing. It runs once
+  the database is open through `AppStartup`, so after a failed open it waits for another: the UI's retry, or
+  `FeedRefreshWorker`, which opens the database through `AppStartup.openDatabaseAndAwait()` before its
+  refresh (trying a failed open again). The backfill then runs beside the worker rather than before it, so the
+  worker creates the table itself before its refresh, whose indexing needs it — best effort, so a failure there
+  never keeps the cycle from running (see [error-design.md](error-design.md)). If it created the table, it starts
+  the backfill (`indexMissing()`) on the app scope without waiting for it, so the refresh and sync are not held up
+  by a long backfill (after a sync reset, say); both run on the app scope, since once the table exists every later
+  call takes the backfill as done, and stopping the worker must not stop the backfill between the two.
 - **Apple.** `KeryxSdk.start` creates the table (`FtsManager.createTable()`, best effort, logged on failure),
   so it exists even for a launch whose scene never becomes active — a permission alert in front of it, say.
   `AppModel` then calls `prepareSearchIndex()` once the scene is active, which backfills the missing rows.

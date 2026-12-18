@@ -4,6 +4,8 @@ import app.cash.sqldelight.db.SqlDriver
 import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -15,13 +17,17 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import org.koin.core.Koin
 import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
 import org.koin.dsl.koinApplication
+import platform.Foundation.NSError
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.CloudStorageAvailability
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.data.local.FtsManager
+import works.merc.keryx.app.data.local.LocalSettings
+import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.findDatabaseTooNew
 import works.merc.keryx.app.di.applePlatformModule
 import works.merc.keryx.app.di.presentationModule
@@ -52,8 +58,10 @@ import works.merc.keryx.app.domain.schemeOf
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.presentation.home.AddFeedController
 import works.merc.keryx.app.presentation.home.ArticleListMode
+import works.merc.keryx.app.presentation.home.HomeLaunch
 import works.merc.keryx.app.presentation.home.HomeViewModel
 import works.merc.keryx.app.presentation.home.NotificationAlerts
+import works.merc.keryx.app.presentation.home.prepareHomeLaunch
 import works.merc.keryx.app.presentation.menu.MenuUiState
 import works.merc.keryx.app.presentation.menu.computeMenuUiState
 import works.merc.keryx.app.presentation.settings.NextcloudServerController
@@ -61,8 +69,11 @@ import works.merc.keryx.app.presentation.settings.CloudSyncController
 import works.merc.keryx.app.presentation.settings.OpmlTransfer
 import works.merc.keryx.app.presentation.settings.OpmlTransferController
 import works.merc.keryx.app.presentation.settings.requestOpenedOpmlImport
+import works.merc.keryx.app.presentation.settings.withdrawOpenedOpmlImport
 import works.merc.keryx.app.presentation.settings.PreferencesController
 import works.merc.keryx.app.presentation.setup.SetupController
+import works.merc.keryx.app.presentation.startup.StartupFailureKind
+import works.merc.keryx.app.presentation.startup.startupFailureKind
 import kotlin.coroutines.cancellation.CancellationException
 
 private const val TAG = "KeryxSdk"
@@ -79,8 +90,47 @@ class KeryxSdk private constructor(private val koin: Koin) {
 
     private var homeViewModelCreated = false
 
-    /** The home screen's shared state holder (filter, selection, article list, search, …). */
-    val homeViewModel: HomeViewModel get() = koin.get<HomeViewModel>().also { homeViewModelCreated = true }
+    /** What Home restores, once [prepareHome] has read it. Readable by tests, never by Swift. */
+    internal var homeLaunch: HomeLaunch? = null
+        private set
+
+    /**
+     * The home screen's shared state holder (filter, selection, article list, search, …). Built on first
+     * use from what [prepareHome] read ahead, so that reads no database: use it on the main thread, right
+     * after [prepareHome] returns (its construction starts coroutines there that must not overlap it).
+     * Throws before [prepareHome] has succeeded.
+     */
+    val homeViewModel: HomeViewModel by lazy {
+        val launch = checkNotNull(homeLaunch) { "prepareHome() has not succeeded yet" }
+        koin.get<HomeViewModel> { parametersOf(launch) }.also { homeViewModelCreated = true }
+    }
+
+    /** The read [prepareHome] started and that has not failed, so a caller that went away is not read twice. */
+    private var homePreparation: Deferred<HomeLaunch>? = null
+
+    /**
+     * Reads what Home restores (`prepareHomeLaunch`: the filter, the article, the list mode, once the id
+     * re-keys are in), in the background, for [homeViewModel]. Separate from [start] so work that shows
+     * no Home — a background refresh — does not wait for it. Does nothing once it has succeeded; after a
+     * failure, calling it again tries again. Call it from the main thread, as [homeViewModel] is used.
+     *
+     * The read runs on the SDK's app scope, so [close] stops it and waits for it before closing the
+     * database; a caller that is cancelled stops waiting, and its next call waits for the same read.
+     */
+    @Throws(Exception::class, CancellationException::class)
+    suspend fun prepareHome() {
+        if (homeLaunch != null) return
+        val preparation = homePreparation
+            ?: koin.get<CoroutineScope>().async { prepareHomeLaunch(koin.get()) }.also { homePreparation = it }
+        try {
+            homeLaunch = preparation.await()
+        } catch (e: Throwable) {
+            // Failed (or stopped by close): the next call reads again. A caller cancelled while the read
+            // goes on leaves it for the next call to wait for.
+            if (preparation.isCompleted && homePreparation === preparation) homePreparation = null
+            throw e
+        }
+    }
 
     val notificationCenter: NotificationCenter get() = koin.get()
 
@@ -254,8 +304,7 @@ class KeryxSdk private constructor(private val koin: Koin) {
      * cycle). Unlike [startMaintenance] it neither runs the startup sequence nor rebuilds the FTS
      * index — a background slot is far too short for either.
      *
-     * Does nothing before setup completes (like `FeedRefreshWorker`), and then does not flush
-     * either: the settings file's existence *is* the setup-complete marker. Cancelling the caller
+     * Does nothing before setup completes (like `FeedRefreshWorker`). Cancelling the caller
      * cancels the work and waits for it to finish, so an expired background slot stops it before
      * this throws.
      *
@@ -292,6 +341,15 @@ class KeryxSdk private constructor(private val koin: Koin) {
      */
     fun importOpenedOpml(xml: String?) {
         requestOpenedOpmlImport(koin, xml)
+    }
+
+    /**
+     * Drops an opened OPML document still waiting for Settings ▸ Data, because a newer file was opened
+     * and is still being read (see [withdrawOpenedOpmlImport]). A document already being imported is
+     * not affected.
+     */
+    fun withdrawOpenedOpml() {
+        withdrawOpenedOpmlImport(koin)
     }
 
     /**
@@ -333,15 +391,7 @@ class KeryxSdk private constructor(private val koin: Koin) {
             cloudSyncController.viewModelScope.coroutineContext.job.cancelAndJoin()
         }
         if (notificationAlertsCreated) notificationAlerts.viewModelScope.coroutineContext.job.cancelAndJoin()
-        koin.get<CoroutineScope>().coroutineContext.job.cancelAndJoin()
-        // SettingsRepository keeps its own writer scope; flush it and stop it before AppDirs is
-        // reset below, so no late write lands outside this instance's data directory.
-        koin.get<SettingsRepository>().close()
-        // IdRemaps reads the database once in the background, on a scope of its own, from the moment
-        // SettingsRepository is created — so a close right after the start can find it still reading.
-        koin.get<IdRemaps>().close()
-        koin.get<SqlDriver>().close()
-        koin.get<HttpClient>().close()
+        closeGraph(koin, saveSettings = true)
         koin.close()
         AppDirs.rootOverride = null
     }
@@ -374,7 +424,88 @@ class KeryxSdk private constructor(private val koin: Koin) {
 
     companion object {
         /**
-         * Builds the shared object graph and opens the database.
+         * Why the start that threw [error] failed, reduced to what the user can do about it. A failure
+         * that did not come from Kotlin is [StartupFailureKind.OTHER].
+         */
+        fun startupFailureKind(error: NSError): StartupFailureKind =
+            (error.userInfo["KotlinException"] as? Throwable)?.let(::startupFailureKind) ?: StartupFailureKind.OTHER
+
+        /**
+         * The device-local settings as last saved, read from their file alone — for what has to be right
+         * before [start] has finished (the theme, "start minimized"). Once it has, read
+         * [settingsRepository] or [preferences] instead: this does not see their changes.
+         *
+         * Best effort: a file that cannot be read (an I/O error, a directory at its path) is logged and the
+         * defaults are returned, for this launch's theme and "start minimized" only. It runs before
+         * [start], outside its error handling, so thrown it would end the app before the startup-failure
+         * screen could appear; [start] then reads the same file and reports the failure there, after a
+         * too-new database, which it checks first. Only reads: a failure writes nothing.
+         *
+         * @param dataDirectory As for [start].
+         */
+        fun savedLocalSettings(dataDirectory: String?): LocalSettings =
+            runCatchingUnlessCancelled { LocalSettingsStore(dataDirectory).load() }
+                .onFailure { Log.warn(TAG, "Reading the saved device-local settings failed; using the defaults", it) }
+                .getOrDefault(LocalSettings())
+
+        /**
+         * Releases what a failed start had built. Never throws: the start's own failure is the one to report.
+         *
+         * @param settingsBuilt Whether [SettingsRepository] was built. When its construction failed it is not
+         *   resolved again here: that would only run the failing constructor a second time.
+         */
+        private suspend fun release(koin: Koin, databaseOpen: Boolean, settingsBuilt: Boolean) {
+            // Without the database nothing that uses it was built, so there is only the graph to drop.
+            runCatching { if (databaseOpen) closeGraph(koin, saveSettings = false, settingsBuilt = settingsBuilt) }
+                .onFailure { Log.warn(TAG, "Closing a failed start failed", it) }
+            koin.close()
+            AppDirs.rootOverride = null
+        }
+
+        /**
+         * Stops the app scope's work, then closes the settings writer, the database and the HTTP client.
+         * Each step runs whether or not an earlier one failed, so the database is closed even when the
+         * settings writer could not be; the first failure is thrown once all have run, with the others
+         * suppressed into it. Cancellation is not a failure and propagates at once.
+         *
+         * @param saveSettings Whether to persist the device-local settings. Never for a failed start: see
+         *   [SettingsRepository.close].
+         * @param settingsBuilt Whether [SettingsRepository] exists. Without it there is no writer to close.
+         */
+        private suspend fun closeGraph(koin: Koin, saveSettings: Boolean, settingsBuilt: Boolean = true) {
+            val failures = mutableListOf<Throwable>()
+            suspend fun step(block: suspend () -> Unit) {
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    failures += e
+                }
+            }
+            step { koin.get<CoroutineScope>().coroutineContext.job.cancelAndJoin() }
+            // IdRemaps reads the database once in the background, on a scope of its own, from the moment
+            // it is created (as SettingsRepository's dependency) — so a close right after the start can find
+            // it still reading.
+            step { koin.get<IdRemaps>().close() }
+            // SettingsRepository keeps its own writer scope; flush it and stop it before the database
+            // closes and AppDirs is reset, so no late write lands outside this instance's data directory.
+            if (settingsBuilt) step { koin.get<SettingsRepository>().close(save = saveSettings) }
+            step { koin.get<SqlDriver>().close() }
+            step { koin.get<HttpClient>().close() }
+            failures.firstOrNull()?.let { first ->
+                failures.drop(1).forEach(first::addSuppressed)
+                throw first
+            }
+        }
+
+        /**
+         * Builds the shared object graph and opens (creating or migrating) the database; what Home restores
+         * is read afterwards, by [prepareHome]. All database work runs in the background, so the main thread
+         * may call this: it is suspended, not blocked, however long a migration or another writer takes.
+         *
+         * A start that fails or is cancelled releases everything it had built, so the next one begins
+         * clean. Never run two at once: they would share the data directory override.
          *
          * @param newArticlesText Localized text of the new-articles OS notification for `count`.
          * @param postOsNotification Posts that notification (message, count); may do nothing.
@@ -401,10 +532,10 @@ class KeryxSdk private constructor(private val koin: Koin) {
          *   Keychain is the only thing keeping the two apps off each other's items (one's
          *   disconnect would revoke the other's refresh token).
          * @throws works.merc.keryx.app.data.local.DatabaseTooNewException if a newer build migrated
-         *   the database.
+         *   the database. [startupFailureKind] tells what to show for this or any other failure.
          */
-        @Throws(Exception::class)
-        fun start(
+        @Throws(Exception::class, CancellationException::class)
+        suspend fun start(
             newArticlesText: (count: Int) -> String,
             postOsNotification: (message: String, count: Int) -> Unit,
             dataDirectory: String?,
@@ -418,10 +549,6 @@ class KeryxSdk private constructor(private val koin: Koin) {
             extraModules = emptyList(),
         )
 
-        /**
-         * [start] with [extraModules] registered after the production modules, so they override its
-         * bindings — a test seam (e.g. a `MockEngine` `HttpClient`). `internal`, so Swift never sees it.
-         */
         /**
          * The [LoginPageLauncher] [start]'s [openLoginPage] / [closeLoginPage] closures describe: the
          * Swift app's own when [openLoginPage] is given, else the system browser (with nothing to
@@ -441,7 +568,11 @@ class KeryxSdk private constructor(private val koin: Koin) {
             }
         }
 
-        internal fun startWithModules(
+        /**
+         * [start] with [extraModules] registered after the production modules, so they override its
+         * bindings — a test seam (e.g. a `MockEngine` `HttpClient`). `internal`, so Swift never sees it.
+         */
+        internal suspend fun startWithModules(
             newArticlesText: (count: Int) -> String,
             postOsNotification: (message: String, count: Int) -> Unit,
             dataDirectory: String?,
@@ -471,25 +602,33 @@ class KeryxSdk private constructor(private val koin: Koin) {
                 // Last, so a test's module overrides the production binding of the same type.
                 modules(extraModules)
             }.koin
-            // Open the database now, so a too-new file is reported here, as a Swift error — unwrapped
-            // from Koin's own instance-creation wrapper so the app can recognise it. A failed start
-            // releases the graph and the directory override, so the next start begins clean.
+            var databaseOpen = false
+            var settingsBuilt = false
             try {
-                koin.get<SqlDriver>()
+                withContext(Dispatchers.Default) {
+                    // Open the database now, so a too-new file is reported here, as a Swift error.
+                    koin.get<SqlDriver>()
+                    databaseOpen = true
+                    // The search index's table is created here, with the database, rather than by the UI's
+                    // prepareSearchIndex(): that waits for the scene to become active, and a launch that
+                    // never gets there (a permission alert in front, say) would leave a feed subscription
+                    // indexing into a table that does not exist. Best effort — search is not worth failing
+                    // the start over; prepareSearchIndex() and the background refresh create the table again.
+                    runCatchingUnlessCancelled { koin.get<FtsManager>().createTable() }
+                        .onFailure { Log.warn(TAG, "Creating the search index failed", it) }
+                    // Built on its own first, so a failed start knows whether there is a settings writer to close:
+                    // its constructor reads local_settings.json and can fail.
+                    koin.get<SettingsRepository>()
+                    settingsBuilt = true
+                    // Reads the global settings as it is built, so it is built here rather than by the UI.
+                    koin.get<PreferencesController>()
+                }
+                return KeryxSdk(koin)
             } catch (e: Exception) {
-                koin.close()
-                AppDirs.rootOverride = null
+                withContext(NonCancellable) { release(koin, databaseOpen, settingsBuilt) }
+                // Unwrapped from Koin's own instance-creation wrapper, so the app can recognise it.
                 throw findDatabaseTooNew(e) ?: e
             }
-            // The search index's table is created here, with the database, rather than by the UI's
-            // prepareSearchIndex(): that waits for the scene to become active, and a launch that
-            // never gets there (a permission alert in front, say) would leave a feed subscription
-            // indexing into a table that does not exist. Best effort — a failure must not turn into
-            // a start failure (the app shows that as "database too new"); prepareSearchIndex() and
-            // the background refresh create the table again.
-            runCatchingUnlessCancelled { koin.get<FtsManager>().createTable() }
-                .onFailure { Log.warn(TAG, "Creating the search index failed", it) }
-            return KeryxSdk(koin)
         }
     }
 }

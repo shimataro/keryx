@@ -73,7 +73,8 @@
 - `user_version` がビルドのスキーマより新しいファイルは決して開かない: desktop は何も書き込む前に
   `DatabaseTooNewException`（`data/local/DatabaseSchemaGuard.kt`）を投げる。Apple の `createDriver` は
   `NativeSqliteDriver` でファイルを開く前に同じガード（`requireSupportedSchemaVersion`）を走らせ、`KeryxSdk.start()` が
-  それを取り出して（`findDatabaseTooNew`）Swift にエラーとして投げる。Android の open helper は既定でダウングレードを拒否する。
+  それを取り出して（`findDatabaseTooNew`）Swift にエラーとして投げる。Android の open helper は
+  `onDowngrade` から同じ例外を投げ、起動画面がそれを表示する。
 
 ## テーブル一覧
 
@@ -385,7 +386,9 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 ## local_settings.json（keryx.db 外・非同期）
 
 保存先: アプリデータディレクトリ直下（`AppDirs.appDataDir()`。macOS: `~/Library/Application Support/Keryx`）。
-セットアップ完了判定 = ファイル存在。
+セットアップ完了判定 = ファイル存在。そのため、セットアップが完了するまでは何も書かない。それまでの変更（テーマやウィンドウの大きさなど）は
+メモリに置き、このファイルを作る唯一の呼び出しである `SettingsRepository.completeSetup()` がまとめて書く。保存はそのつど
+`local_settings.json.part` に書いてからファイルへ置き換えるので、途中で失敗しても以前の設定が残る（ファイルが無かったなら、無いまま）。
 
 | キー | 型 | デフォルト |
 | --- | --- | --- |

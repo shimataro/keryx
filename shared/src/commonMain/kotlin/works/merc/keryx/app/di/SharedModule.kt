@@ -1,5 +1,6 @@
 package works.merc.keryx.app.di
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -8,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
 import org.koin.dsl.bind
 import org.koin.dsl.module
 import works.merc.keryx.app.core.AppInfo
@@ -51,14 +53,17 @@ import works.merc.keryx.app.platform.SelfUpdateCheckSupport
 import works.merc.keryx.app.platform.detectInstallLocation
 import works.merc.keryx.app.platform.platformNetworkConditionMonitor
 import works.merc.keryx.app.platform.selfUpdateCheckSupported
+import works.merc.keryx.app.presentation.home.HomeLaunchSources
 import works.merc.keryx.app.presentation.home.HomeViewModel
 import works.merc.keryx.app.presentation.home.NotificationAlerts
+import works.merc.keryx.app.presentation.home.prepareHomeLaunch
 import works.merc.keryx.app.presentation.settings.CloudSyncController
 import works.merc.keryx.app.presentation.ManualSync
 import works.merc.keryx.app.presentation.settings.OpmlTransfer
 import works.merc.keryx.app.presentation.settings.OpmlTransferController
 import works.merc.keryx.app.presentation.settings.PreferencesController
 import works.merc.keryx.app.presentation.setup.SetupController
+import works.merc.keryx.app.presentation.startup.AppStartup
 
 /**
  * Bindings every app built on :shared needs — database, repositories, sync, notifications.
@@ -194,10 +199,25 @@ fun updateModule(): Module = module {
  * Compose app's `appModule` and the Apple app's `KeryxSdk` both include it.
  */
 fun presentationModule(): Module = module {
-    single {
+    // Built with a HomeLaunch parameter (parametersOf), never without: whoever resolves it first must
+    // have run prepareHomeLaunch off the UI thread, or resolving it throws — it would otherwise read
+    // the database on the UI thread.
+    single { params ->
         HomeViewModel(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             pendingLocalWrites = get(), localWriteFailureReporter = get(), idRemaps = get(),
+            homeLaunch = params.get(),
+        )
+    }
+    single { HomeLaunchSources(get(), get(), get(), get(), get(), get()) }
+    single {
+        AppStartup(
+            scope = get(),
+            // Any statement opens the file, and creates or migrates it, where the driver does so lazily (Android).
+            openDatabase = { get<SqlDriver>().executeQuery(null, "SELECT 1", { QueryResult.Unit }, 0) },
+            prepareUi = { get<PreferencesController>() },
+            readHomeLaunch = { prepareHomeLaunch(get()) },
+            createHome = { launch -> get<HomeViewModel> { parametersOf(launch) } },
         )
     }
     single { SetupController(get(), get(), get(), get()) }

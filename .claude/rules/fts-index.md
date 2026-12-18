@@ -53,7 +53,7 @@ recompute-then-skip-pending order. On startup, `FtsManager.ensureIndexed()` crea
 run and backfills any missing rows. The Apple SDK's `KeryxSdk.start` creates the table (best effort, logged on
 failure) so it exists even when the scene never becomes active, and `prepareSearchIndex()` backfills the rows
 once it is. Android's `KeryxApplication.onCreate` calls the
-cheaper `FtsManager.ensureIndexedIfTableAbsent()` instead — it also runs on every
+cheaper `FtsManager.ensureIndexedIfTableAbsent()` instead, once `AppStartup` has opened the database — it also runs on every
 `WorkManager` wakeup, not just once per app launch like desktop's `main.kt`, so it
 skips `indexMissing()`'s `O(articles)` scan entirely (a single `sqlite_master` check)
 once the table has already been created and backfilled once; new articles keep

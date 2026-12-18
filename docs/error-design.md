@@ -42,17 +42,24 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   them; propagating the failure would turn a subscription that worked into an error for the caller.
 - The Apple SDK's search-index setup (`KeryxSdk.start`'s `createTable()` and `prepareSearchIndex()`). A
   failure leaves search without the missing rows until the next launch or refresh creates and fills the
-  table again; propagating it from `start` would be shown as the "database too new" screen.
+  table again; propagating it from `start` would keep the whole app from opening.
+- Android's search-index setup before a background refresh (`FeedRefreshWorker`'s
+  `createSearchTableIfAbsent()`, and the backfill it starts). A failure leaves the table for the next run or launch to create, as above;
+  propagating it would retry the whole cycle, skipping a refresh and sync that do not need the table.
+- The Apple app's read of `local_settings.json` before the start (`KeryxSdk.savedLocalSettings`, for the
+  theme and "start minimized"). A failure uses the defaults for this launch, and `start`, which reads the
+  same file, reports it on the startup-failure screen; propagating it would end the app before that
+  screen, since it runs outside `start` through a call Swift cannot catch.
 - The selected article's body lookup (`HomeViewModel.applyHydratedSelection`). A failure shows the selection's
   header (`ReaderContent.Header`) without its body, so the list, toolbar and reader stay on the selection, and
   choosing it again retries. On desktop, propagating would leave the previous article under the new selection.
 - The reader pager's body lookup for a page (`ArticleContentCache.request`, the pages either side of the one on
   screen). A failure leaves that page without its body; the next request for it (the page shown again, the
   selection moving) retries.
-- The launch-time restore of the previously selected article (`HomeViewModel`'s construction). A failure
+- The launch-time restore of the previously selected article (`readHomeLaunch`). A failure
   restores no article, as if none had been saved. A selection whose body lookup failed is saved for the
   next launch too, so a lookup that fails every time (a row too large for Android's `CursorWindow`, say)
-  would otherwise throw out of the ViewModel's construction on every launch, and Home would never open.
+  would otherwise fail every launch, and Home would never open.
 - The liveness check of an item this ViewModel deleted that a list still shows (`DeletedItemFallback`, wired
   in `HomeViewModel` through `getFeedById` / `getTagById` / `getFolderById`). A failure is treated as "not live": the
   pending selection fallback stays pending and the next list value decides it. The same holds for a failed
@@ -62,16 +69,17 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The `ks_id_remap` read that publishes a merge's tag, folder and feed re-keys (`IdRemaps.publishFromDb`, after a
   sync merge's commit and after a refresh's redirect merge), and its first load at startup, in the background. It feeds
   only ids held outside the database, and every write resolves a stale id itself; propagating would turn a committed
-  merge into a failed sync. A failed startup load still opens the `loaded` gate with an empty map,
-  so a restored tag or folder selection under a since-moved id falls back to All Feeds, as one whose item is gone does (a feed selection is resolved
-  from the database and is not affected). That fallback is saved as the selection, so a later publish or launch does
+  merge into a failed sync. A failed startup load still opens the `loaded` gate with an empty map; `prepareHomeLaunch`
+  reads it once more before restoring the selection, and only if that fails too, a restored tag or folder selection
+  under a since-moved id falls back to All Feeds, as one whose item is gone does (a feed selection is resolved from the
+  database and is not affected). That fallback is saved as the selection, so a later publish or launch does
   not bring the old one back.
   See "Id re-keys" in [app-architecture.md](app-architecture.md).
 - Saving `local_settings.json` (`SettingsRepository.saveLoggingFailure`, the background writer behind
   `saveLocalSettings` / `mutateLocalSettings` and a re-key's rewrite). The in-memory value the UI and `getLocalSettings`
   read is already updated and the next save writes the latest again, so a failure is logged and the writer carries on
-  — escaping would end its loop and no save would reach the disk again. `SettingsRepository.flush` (setup completion,
-  the shutdown hook) is not best-effort: its failure reaches its caller.
+  — escaping would end its loop and no save would reach the disk again. `SettingsRepository.completeSetup` (setup
+  completion) and `flush` (quitting) are not best-effort: their failure reaches their caller.
 - The "last synced" read behind the long-deferral warning (`SyncRepository.warnIfDeferredLong`'s
   `lastSyncedAt()`). It runs inside the deferral lock while a deferral is recorded, and only decides whether
   `NotificationText.SyncDeferredLong` is posted. A failure is logged and skips the warning, and the next deferral
@@ -155,6 +163,16 @@ again — unless the user has acted on the same item since, in which case that n
   changed since. Should reading the stored value fail too, the read is tried again on the settings writer
   (`SettingsRepository.retryOnWriter`, waiting 1 s at first and doubling up to 30 s) until it succeeds or a newer
   change of the same setting makes it moot, so the shown value does not stay on one that was never saved.
+
+## Startup Failures
+
+The database could not be opened or migrated, or the state Home restores could not be read. There is no UI to
+put a notification in, so a screen of its own replaces the app (Compose's `ui/startup/StartupGate`, SwiftUI's `StartupErrorView`), saying
+why and what to do. `presentation/startup/startupFailureKind` decides the kind from the exception type or the SQLite
+result code: `DATABASE_TOO_NEW` (update the app; no retry, since it cannot help), `DISK_FULL` (free up space, then
+retry) and `OTHER` (retry, then restart the device). A failed migration has been rolled back, so a retry starts from
+the same file. Desktop reports a too-new database in a message box before its first window and treats any other
+startup failure as an exception.
 
 ## Error Types (`core/KeryxException.kt`, `core/Result.kt`)
 

@@ -4,6 +4,7 @@ import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.Dispatchers
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.SyncScheduler
@@ -29,6 +30,7 @@ class FeedListExpansionTest {
 
     @BeforeTest
     fun setUp() {
+        SetUpSettingsStore(dir) // Home and the settings only exist once Setup is complete
         val (d, database) = inMemoryDb()
         driver = d
         db = database

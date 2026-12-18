@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
@@ -50,9 +51,13 @@ import works.merc.keryx.app.data.local.db.KeryxDatabase
  * updates the in-memory [localSettings] synchronously (so the UI and [getLocalSettings] see the
  * new value instantly) and signals a background writer to persist it. Writes are coalesced (a
  * burst of rapid saves collapses to a single disk write) and serialized on a single-thread
- * dispatcher, so `local_settings.json` is never written concurrently (`FileIO.writeText` is not
- * atomic). Call [flush] to force a synchronous persist before the process exits or when
- * durability matters immediately (setup completion — see `isSetupComplete`).
+ * dispatcher, so `local_settings.json` is never written concurrently. Call [flush] to force a
+ * synchronous persist before the process exits.
+ *
+ * **Nothing is written before Setup is complete**: the file's existence is what marks it so
+ * ([isSetupComplete]), and a write for any other reason — quitting, a moved window, a changed theme,
+ * a re-key — would make the next launch skip Setup. Until then every change stays in memory;
+ * [completeSetup] writes them all, and only it creates the file.
  *
  * [writeDispatcher] must be single-threaded (the default is [Dispatchers.Default] limited to
  * parallelism 1) so the background writer and [flush] can't interleave; tests pass
@@ -87,6 +92,10 @@ class SettingsRepository(
 
     private val writeScope = CoroutineScope(SupervisorJob() + writeDispatcher)
 
+    // Whether settings may be written (see the class KDoc). Touched only on [writeDispatcher] after
+    // construction, so a save never runs between the first write and this becoming true.
+    private var setupComplete = store.isSetupComplete()
+
     // A save signal; the writer always persists the *latest* _localSettings.value, so a burst of
     // saves that outpaces the disk collapses to one write (DROP_OLDEST keeps only the newest signal).
     private val saveSignals = Channel<Unit>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -111,12 +120,16 @@ class SettingsRepository(
      */
     private fun saveLoggingFailure() {
         try {
-            store.save(_localSettings.value)
+            saveIfSetupComplete()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             Log.error(TAG, "Failed to persist local settings", e)
         }
+    }
+
+    private fun saveIfSetupComplete() {
+        if (setupComplete) store.save(_localSettings.value)
     }
 
     /**
@@ -175,7 +188,7 @@ class SettingsRepository(
     /**
      * The persisted filter [encoded] with its tag, folder or feed id brought up to date. A string that does
      * not decode, and a filter the map does not change, are returned as they are — not re-encoded, so
-     * the legacy `unread` value (read by `HomeViewModel.legacyUnreadFilter`) is not rewritten to `all`.
+     * the legacy `unread` value (read by `readHomeLaunch`) is not rewritten to `all`.
      */
     private fun IdRemap.encodedFilter(encoded: String): String {
         val decoded = decodeArticleFilter(encoded) ?: return encoded
@@ -247,7 +260,7 @@ class SettingsRepository(
     /**
      * Replaces the in-memory settings wholesale and schedules an off-thread, coalesced disk write.
      * The disk write may lag the return; call [flush] when the value must be on disk before the
-     * process can exit (see [flush]'s call sites: the JVM shutdown hook and setup completion).
+     * process can exit (its call sites are the ways the app quits).
      *
      * Only for writing a settings object that was not derived from the current one. To change some
      * fields and keep the rest, use [mutateLocalSettings] — see there for why.
@@ -292,12 +305,24 @@ class SettingsRepository(
      * Persists the current settings synchronously, serialized with the background writer (both run
      * on [writeDispatcher]). Suspends until the write completes — and, since [writeDispatcher] runs
      * its work in order, until every global-setting write queued before this call has landed too.
-     * Called from the JVM shutdown hook
-     * (so no pending debounced/coalesced write is lost on quit) and right after setup completes (so
-     * `isSetupComplete`'s file-existence check is durable even if the app is closed immediately).
+     * Called when the app quits, so no pending debounced/coalesced write is lost. Writes nothing while
+     * Setup is incomplete (see the class KDoc).
      */
     suspend fun flush() {
-        withContext(writeDispatcher) { store.save(_localSettings.value) }
+        withContext(writeDispatcher) { saveIfSetupComplete() }
+    }
+
+    /**
+     * Marks Setup as complete by writing the current settings, including every change made since the
+     * launch; later changes are then persisted as usual. The user's choice is on disk when this
+     * returns, so an immediate quit does not lose it. A failed write reaches the caller and leaves
+     * Setup incomplete. Once Setup is complete this is the same as [flush].
+     */
+    suspend fun completeSetup() {
+        withContext(writeDispatcher) {
+            store.save(_localSettings.value)
+            setupComplete = true
+        }
     }
 
     /**
@@ -305,11 +330,23 @@ class SettingsRepository(
      * write already in progress to finish. The repository must not be used afterwards: later saves
      * still update [localSettings] in memory but never reach disk. For an owner that tears the object
      * graph down while the process keeps running (the Apple `KeryxSdk.close()`), so the writer
-     * neither outlives the graph nor writes into a data directory that is no longer in use.
+     * neither outlives the graph nor writes into a data directory that is no longer in use. Stopping the
+     * re-key map's initial load is the owner's ([IdRemaps.close]), done before this: a load stopped there
+     * never finishes, so this does not wait for it.
+     *
+     * @param save `false` only stops the writer, writing nothing: for a graph given up before the app
+     *   had started. The user has changed nothing yet, and an older build that cannot open a newer one's
+     *   database would drop the settings it does not know from the file.
+     *
+     * A failed [flush] still stops the writer before its failure reaches the caller, so no queued write
+     * outlives the graph that owned it.
      */
-    suspend fun close() {
-        flush()
-        writeScope.coroutineContext.job.cancelAndJoin()
+    suspend fun close(save: Boolean = true) {
+        try {
+            if (save) flush()
+        } finally {
+            withContext(NonCancellable) { writeScope.coroutineContext.job.cancelAndJoin() }
+        }
     }
 
     fun isSetupComplete(): Boolean = store.isSetupComplete()

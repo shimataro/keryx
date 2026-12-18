@@ -46,27 +46,29 @@ struct HomeCommands: Commands {
         #endif
         #endif
 
+        // Never empty, only disabled until Home exists: macOS takes a File menu left without items at
+        // launch out of the menu bar, and items added later do not bring it back.
         CommandGroup(replacing: .newItem) {
-            if model.home != nil, let state {
-                Button(L("menu_file_add_feed")) { model.sidebarDialogs.isAddingFeed = true }
-                    .keyboardShortcut("n", modifiers: .command)
-                    .disabled(!state.addItemsEnabled)
-                Button(L("menu_file_add_folder")) { model.sidebarDialogs.isAddingFolder = true }
-                    .disabled(!state.addItemsEnabled)
-                Button(L("menu_file_add_tag")) { model.sidebarDialogs.isAddingTag = true }
-                    .disabled(!state.addItemsEnabled)
-                #if os(macOS)
-                Divider()
-                // Both only ask; `OpmlRequestPresenter` (Home) then shows Settings ▸ Data, which
-                // carries the request out with its own panel, spinner and result.
-                Button(L("menu_file_import_opml")) { model.opmlTransfer?.request(OpmlRequestImportFile.shared) }
-                    .keyboardShortcut("i", modifiers: .command)
-                    .disabled(!state.opmlEnabled)
-                Button(L("menu_file_export_opml")) { model.opmlTransfer?.request(OpmlRequestExportFile.shared) }
-                    .keyboardShortcut("e", modifiers: .command)
-                    .disabled(!state.opmlEnabled)
-                #endif
-            }
+            let addItemsEnabled = state?.addItemsEnabled ?? false
+            Button(L("menu_file_add_feed")) { model.sidebarDialogs.isAddingFeed = true }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(!addItemsEnabled)
+            Button(L("menu_file_add_folder")) { model.sidebarDialogs.isAddingFolder = true }
+                .disabled(!addItemsEnabled)
+            Button(L("menu_file_add_tag")) { model.sidebarDialogs.isAddingTag = true }
+                .disabled(!addItemsEnabled)
+            #if os(macOS)
+            let opmlEnabled = state?.opmlEnabled ?? false
+            Divider()
+            // Both only ask; `OpmlRequestPresenter` (Home) then shows Settings ▸ Data, which
+            // carries the request out with its own panel, spinner and result.
+            Button(L("menu_file_import_opml")) { model.opmlTransfer?.request(OpmlRequestImportFile.shared) }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!opmlEnabled)
+            Button(L("menu_file_export_opml")) { model.opmlTransfer?.request(OpmlRequestExportFile.shared) }
+                .keyboardShortcut("e", modifiers: .command)
+                .disabled(!opmlEnabled)
+            #endif
         }
 
         CommandGroup(after: .toolbar) {

@@ -15,6 +15,8 @@ import Testing
 final class FakeOpmlTransferring: OpmlTransferring, @unchecked Sendable {
     private let importOutcome: OpmlResult
     private let importDelayNanoseconds: UInt64
+    private let exportedDocument: String?
+    private let exportDelayNanoseconds: UInt64
     private let lock = NSLock()
     private var running: OpmlOperation?
     private var lastResult: OpmlResult?
@@ -22,18 +24,28 @@ final class FakeOpmlTransferring: OpmlTransferring, @unchecked Sendable {
     private var _importedXml: [String?] = []
     private var _finishedResults: [OpmlResult?] = []
     private var _clearCount = 0
+    private var _exportCalls = 0
 
     var importedXml: [String?] { lock.withLock { _importedXml } }
     var finishedResults: [OpmlResult?] { lock.withLock { _finishedResults } }
     var clearCount: Int { lock.withLock { _clearCount } }
+    /// How many times `exportDocument()` has been entered.
+    var exportCalls: Int { lock.withLock { _exportCalls } }
     var isRunning: Bool { lock.withLock { running != nil } }
     var currentlyBusy: Bool { isRunning }
     var currentResult: OpmlResult? { lock.withLock { lastResult } }
     var currentPendingRequest: OpmlRequest? { lock.withLock { pending } }
 
-    init(importOutcome: OpmlResult = OpmlResultImported(added: 0, failed: 0), importDelayNanoseconds: UInt64 = 0) {
+    init(
+        importOutcome: OpmlResult = OpmlResultImported(added: 0, failed: 0),
+        importDelayNanoseconds: UInt64 = 0,
+        exportedDocument: String? = "<opml/>",
+        exportDelayNanoseconds: UInt64 = 0
+    ) {
         self.importOutcome = importOutcome
         self.importDelayNanoseconds = importDelayNanoseconds
+        self.exportedDocument = exportedDocument
+        self.exportDelayNanoseconds = exportDelayNanoseconds
     }
 
     func tryBegin(operation: OpmlOperation) -> Bool {
@@ -53,7 +65,15 @@ final class FakeOpmlTransferring: OpmlTransferring, @unchecked Sendable {
         }
     }
 
-    func exportDocument() -> String { "<opml/>" }
+    /// Waits `exportDelayNanoseconds` before answering, throwing if cancelled meanwhile — as the real one
+    /// does, whose read stops when the caller is cancelled.
+    func exportDocument() async throws -> String? {
+        lock.withLock { _exportCalls += 1 }
+        if exportDelayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: exportDelayNanoseconds)
+        }
+        return exportedDocument
+    }
 
     /// The real `importBegun`'s shape: imports, then always finishes — with no result when cancelled
     /// (during the delay), rethrowing the cancellation.
@@ -105,7 +125,7 @@ struct OpmlTransferObservableTests {
 
         #expect(observable.beginImport())
         #expect(observable.isBusy, "busy from the moment the open panel is shown")
-        #expect(observable.prepareExport() == nil, "a second operation is refused")
+        #expect(observable.startExport { _ in Issue.record("no panel") } == nil, "a second operation is refused")
 
         await observable.importOpml(from: url).value
 
@@ -127,18 +147,181 @@ struct OpmlTransferObservableTests {
         #expect(observable.result == nil)
     }
 
+    private static let savedFile = URL(fileURLWithPath: "/tmp/keryx.opml")
+
+    /// Starts an export and waits until its document has been handed to the panel (or it has ended).
+    private func export(
+        _ observable: OpmlTransferObservable
+    ) async throws -> (id: OpmlTransferObservable.ExportID, document: OpmlDocument?) {
+        var presented: OpmlDocument?
+        let ticket = try #require(observable.startExport { presented = $0 })
+        #expect(observable.isBusy, "busy while the document is built")
+        await ticket.task.value
+        return (ticket.id, presented)
+    }
+
     @Test
-    func anExportIsRecordedWhenTheSavePanelReportsBack() {
+    func anExportIsBusyUntilTheSavePanelReportsBack() async throws {
         let fake = FakeOpmlTransferring()
         let observable = OpmlTransferObservable(controller: fake)
 
-        #expect(observable.prepareExport() != nil)
-        observable.reportExportResult(.success(URL(fileURLWithPath: "/tmp/keryx.opml")))
+        let export = try await export(observable)
+        #expect(export.document?.text == "<opml/>")
+        #expect(observable.isBusy, "busy while the save panel is shown")
+        #expect(!observable.beginImport(), "a second operation is refused")
+        observable.reportExportResult(.success(Self.savedFile), for: export.id)
 
         #expect(!observable.isBusy)
         #expect(!fake.isRunning)
-        let result = try? #require(observable.result)
-        #expect(result.map { !OpmlTransferObservable.statusText(for: $0).1 } == true)
+        #expect(observable.result is OpmlResultExported)
+    }
+
+    @Test
+    func aFailedSaveEndsAsExportFailed() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let export = try await export(observable)
+        observable.reportExportResult(.failure(CocoaError(.fileWriteOutOfSpace)), for: export.id)
+
+        #expect(!fake.isRunning)
+        #expect(observable.result is OpmlResultExportFailed)
+    }
+
+    @Test
+    func dismissingTheSavePanelEndsTheExportWithNothingToShow() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let export = try await export(observable)
+        observable.reportExportCancelled(for: export.id)
+
+        #expect(!observable.isBusy)
+        #expect(!fake.isRunning)
+        #expect(observable.result == nil)
+        #expect(try await self.export(observable).document != nil, "the next export can start")
+    }
+
+    @Test
+    func aDocumentThatCannotBeBuiltEndsAsExportFailedWithoutAPanel() async throws {
+        let fake = FakeOpmlTransferring(exportedDocument: nil)
+        let observable = OpmlTransferObservable(controller: fake)
+
+        #expect(try await export(observable).document == nil)
+
+        #expect(!fake.isRunning)
+        #expect(observable.result is OpmlResultExportFailed)
+    }
+
+    /// The tab closes while the build is suspended waiting for the document: the cancellation reaches
+    /// the build, which ends at once rather than when the document would have been ready (an hour away).
+    @Test(.timeLimit(.minutes(1)))
+    func closingTheTabWhileTheDocumentIsBuiltEndsTheExportWithoutAPanel() async throws {
+        let fake = FakeOpmlTransferring(exportDelayNanoseconds: 3_600_000_000_000)
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let ticket = try #require(observable.startExport { _ in Issue.record("no view is left to show the panel") })
+        while fake.exportCalls == 0 { await Task.yield() }
+        #expect(fake.isRunning, "still building")
+        observable.exportViewClosed(for: ticket.id)
+        await ticket.task.value
+
+        #expect(!observable.isBusy)
+        #expect(!fake.isRunning)
+        #expect(observable.result == nil, "a cancellation is not an ExportFailed")
+        #expect(fake.finishedResults.count == 1)
+    }
+
+    /// The tab closes before the build has even started: it still ends, once, with no panel.
+    @Test
+    func closingTheTabBeforeTheBuildStartsEndsTheExportWithoutAPanel() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let ticket = try #require(observable.startExport { _ in Issue.record("no view is left to show the panel") })
+        observable.exportViewClosed(for: ticket.id)
+        await ticket.task.value
+
+        #expect(!observable.isBusy)
+        #expect(!fake.isRunning)
+        #expect(observable.result == nil, "a cancellation is not an ExportFailed")
+        #expect(fake.finishedResults.count == 1)
+    }
+
+    @Test
+    func closingTheTabWithThePanelUpReleasesTheExportAndALateReportEndsNothingElse() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let export = try await export(observable)
+        observable.exportViewClosed(for: export.id)
+        #expect(!fake.isRunning, "not left busy for a panel that may never report")
+
+        // The panel did report after all: shown while nothing else runs, else left alone.
+        observable.reportExportResult(.success(Self.savedFile), for: export.id)
+        #expect(observable.result is OpmlResultExported)
+        #expect(observable.beginImport())
+        observable.reportExportResult(.success(Self.savedFile), for: export.id)
+        observable.reportExportCancelled(for: export.id)
+        #expect(observable.isBusy, "the import still runs")
+    }
+
+    @Test
+    func aReleasedExportsLateReportLeavesTheNextExportAlone() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        // A's tab closes with its panel up; B starts and reaches its own panel.
+        let first = try await export(observable)
+        observable.exportViewClosed(for: first.id)
+        let second = try await export(observable)
+        #expect(second.document != nil)
+
+        // A's panel reports late, and A's view closes again: none of it is B's.
+        observable.reportExportResult(.success(Self.savedFile), for: first.id)
+        observable.reportExportCancelled(for: first.id)
+        observable.exportViewClosed(for: first.id)
+        observable.exportViewClosed(for: nil)
+        #expect(fake.isRunning, "B is still busy while its panel is up")
+        #expect(observable.result == nil)
+        #expect(!observable.beginImport(), "no other operation can start before B's panel reports")
+
+        observable.reportExportResult(.success(Self.savedFile), for: second.id)
+        #expect(!fake.isRunning)
+        #expect(observable.result is OpmlResultExported)
+    }
+
+    @Test
+    func aReleasedExportsLateReportDoesNotReplaceAFinishedNewerResult() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        // A's tab closes with its panel up; B then runs and fails.
+        let first = try await export(observable)
+        observable.exportViewClosed(for: first.id)
+        let second = try await export(observable)
+        observable.reportExportResult(.failure(CocoaError(.fileWriteUnknown)), for: second.id)
+        #expect(observable.result is OpmlResultExportFailed)
+
+        // A's panel reports late: B's result stays.
+        observable.reportExportResult(.success(Self.savedFile), for: first.id)
+        #expect(!fake.isRunning)
+        #expect(observable.result is OpmlResultExportFailed)
+    }
+
+    @Test
+    func aReleasedExportsLateReportDoesNotReplaceAFinishedImport() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let first = try await export(observable)
+        observable.exportViewClosed(for: first.id)
+        let task = try #require(observable.importDocument(document(nil)))
+        await task.value
+        #expect(observable.result is OpmlResultImportFailed)
+
+        observable.reportExportResult(.success(Self.savedFile), for: first.id)
+        #expect(observable.result is OpmlResultImportFailed)
     }
 
     private func document(_ xml: String?) -> OpmlRequestImportDocument {

@@ -25,7 +25,7 @@ import works.merc.keryx.app.data.cloud.TokenSaveOutcome
 import works.merc.keryx.app.data.cloud.TokenStorage
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
-import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.local.SetUpSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
@@ -187,6 +187,12 @@ fun newHomeViewModel(
     // The directory holding `local_settings.json`. Null (the default) uses a fresh, unique one; a test
     // that models a process restart passes the previous fixture's, so the saved state is restored.
     settingsDir: String? = null,
+    // What the feed/article/tag/folder repositories run on — overridable so a test can tell their
+    // list queries (off the constructing thread in production) from a read the constructor makes itself.
+    repositoryDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    // Reads the restored state the ViewModel is built with. A test can let something happen between
+    // that read and the construction, or read it on another thread as production does.
+    prepareLaunch: (HomeLaunchSources) -> HomeLaunch = ::readHomeLaunch,
 ): HomeViewModelFixture {
     // A fresh, unique directory per call (not a fixed name shared across every test in this file):
     // LocalSettingsStore persists lastFilter/collapsedFolderIds/etc. to a JSON file there, and a
@@ -198,18 +204,18 @@ fun newHomeViewModel(
     try {
         val fetcherClient = notFoundHttpClient().also { client -> cleanupOnFailure += { client.close() } }
         val faviconClient = notFoundHttpClient().also { client -> cleanupOnFailure += { client.close() } }
-        val articleRepository = ArticleRepository(db, FtsSearch(driver), syncScheduler, clock, Dispatchers.Unconfined)
+        val articleRepository = ArticleRepository(db, FtsSearch(driver), syncScheduler, clock, repositoryDispatcher)
         val feedRepository = FeedRepository(
             db, FeedFetcher(fetcherClient), FaviconResolver(faviconClient), articleRepository,
             ftsManagerIndexed(driver), syncScheduler, NotificationCenter(),
-            clock, Dispatchers.Unconfined,
+            clock, repositoryDispatcher,
             faviconMisses = InMemoryFaviconMissStore(),
             driver = driver,
         )
-        val tagRepository = TagRepository(db, syncScheduler, clock, Dispatchers.Unconfined)
-        val folderRepository = FolderRepository(db, feedRepository, syncScheduler, clock, Dispatchers.Unconfined)
+        val tagRepository = TagRepository(db, syncScheduler, clock, repositoryDispatcher)
+        val folderRepository = FolderRepository(db, feedRepository, syncScheduler, clock, repositoryDispatcher)
         val settingsRepository = SettingsRepository(
-            db, LocalSettingsStore(dirOverride = dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined,
+            db, SetUpSettingsStore(dir), syncScheduler, clock, writeDispatcher = Dispatchers.Unconfined,
             idRemaps = idRemaps,
         )
         cleanupOnFailure += { syncScope.cancel() }
@@ -254,6 +260,11 @@ fun newHomeViewModel(
             syncRepository, activityCenter, clock, refreshCycleRunner, effectiveManualSync,
             dispatcher, dbWriteDispatcher, pendingLocalWrites,
             localWriteFailureReporter = localWriteFailureReporter,
+            homeLaunch = prepareLaunch(
+                HomeLaunchSources(
+                    feedRepository, articleRepository, tagRepository, folderRepository, settingsRepository, idRemaps,
+                ),
+            ),
         )
         return HomeViewModelFixture(
             vm, driver, syncScope, listOf(fetcherClient, faviconClient, authClient), ownedManualSync,

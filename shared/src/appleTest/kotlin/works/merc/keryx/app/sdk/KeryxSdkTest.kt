@@ -1,6 +1,7 @@
 package works.merc.keryx.app.sdk
 
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import io.ktor.client.HttpClient
@@ -9,12 +10,17 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.io.IOException
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,14 +36,21 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.koin.core.error.InstanceCreationException
 import org.koin.dsl.module
+import platform.Foundation.NSError
+import platform.posix.pthread_self
 import platform.posix.usleep
+import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.DB_FILE_NAME
+import works.merc.keryx.app.core.LOCAL_SETTINGS_FILE_NAME
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.local.DatabaseDriverFactory
 import works.merc.keryx.app.data.local.DatabaseTooNewException
 import works.merc.keryx.app.data.local.FtsManager
+import works.merc.keryx.app.data.local.LocalSettings
+import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.IdRemap
 import works.merc.keryx.app.domain.IdRemaps
@@ -50,13 +63,18 @@ import works.merc.keryx.app.presentation.home.ArticleListMode
 import works.merc.keryx.app.tempFilePath
 import works.merc.keryx.app.presentation.settings.OpmlRequest
 import works.merc.keryx.app.presentation.settings.OpmlResult
+import works.merc.keryx.app.presentation.startup.StartupFailureKind
+import kotlin.concurrent.AtomicInt
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -93,6 +111,30 @@ private class FtsCreateFailingDriver(private val delegate: SqlDriver) : SqlDrive
     }
 }
 
+/** Reports every statement to [onSql] before passing it through. */
+private class ObservedDriver(private val delegate: SqlDriver, private val onSql: (String) -> Unit) : SqlDriver by delegate {
+    override fun execute(
+        identifier: Int?,
+        sql: String,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<Long> {
+        onSql(sql)
+        return delegate.execute(identifier, sql, parameters, binders)
+    }
+
+    override fun <R> executeQuery(
+        identifier: Int?,
+        sql: String,
+        mapper: (SqlCursor) -> QueryResult<R>,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<R> {
+        onSql(sql)
+        return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class KeryxSdkTest {
 
@@ -111,11 +153,12 @@ class KeryxSdkTest {
         FileSystemExtras.deleteRecursively(dir)
     }
 
-    private fun start() = KeryxSdk.start(
+    /** A started SDK with Home prepared, as the app has it once its startup screen is gone. */
+    private suspend fun start() = KeryxSdk.start(
         newArticlesText = { count -> "$count new" },
         postOsNotification = { _, _ -> },
         dataDirectory = dir,
-    )
+    ).also { it.prepareHome() }
 
     private var serverItems = 1
 
@@ -133,7 +176,7 @@ class KeryxSdkTest {
     }
 
     /** An SDK whose HTTP client serves [serverItems] articles at [url] instead of using the network. */
-    private fun startWithFeedServer(url: String): KeryxSdk {
+    private suspend fun startWithFeedServer(url: String): KeryxSdk {
         val client = HttpClient(
             MockEngine { request ->
                 check(request.url.toString() == url) { "unexpected request ${request.url}" }
@@ -152,7 +195,7 @@ class KeryxSdkTest {
             postOsNotification = { _, _ -> onNotify() },
             dataDirectory = dir,
             extraModules = listOf(module { single<HttpClient> { client } }),
-        )
+        ).also { it.prepareHome() }
     }
 
     @Test
@@ -179,7 +222,7 @@ class KeryxSdkTest {
     private lateinit var failingFtsDriver: FtsCreateFailingDriver
 
     /** An SDK whose search index table cannot be created, as if the statement failed at run time. */
-    private fun startWithFailingFtsTable() = KeryxSdk.startWithModules(
+    private suspend fun startWithFailingFtsTable() = KeryxSdk.startWithModules(
         newArticlesText = { count -> "$count new" },
         postOsNotification = { _, _ -> },
         dataDirectory = dir,
@@ -252,26 +295,25 @@ class KeryxSdkTest {
     }
 
     /**
-     * The id re-keys' initial load runs on a scope of its own. Held in the middle of its read here, so
-     * close() is certain to meet it: the driver may only close once that read has finished.
-     *
-     * No time limit decides when the read is released. close() runs on this test's own (single) thread,
-     * which it gives up only by suspending, so once the load is seen cancelled, close() is either waiting
-     * for it or, if it did not wait, already past closing the driver.
+     * An SDK whose id re-keys' initial load signals [reading] and then holds the thread, as a query
+     * does, until [release] completes; [loadJob] is the load's own job. [driverClosed] completes when
+     * the database closes.
      */
-    @Test
-    fun closeWaitsForTheIdRekeysInitialLoadBeforeClosingTheDatabase() = runBlocking {
-        val loadJob = CompletableDeferred<Job>()
+    private suspend fun startWithHeldIdRekeyLoad(
+        reading: CompletableDeferred<Unit>,
+        release: CompletableDeferred<Unit>,
+        loadJob: CompletableDeferred<Job> = CompletableDeferred(),
+        driverClosed: CompletableDeferred<Unit> = CompletableDeferred(),
+        loaded: IdRemap = IdRemap.EMPTY,
+        appScope: CoroutineScope? = null,
+    ): KeryxSdk {
         val loadDispatcher = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
                 loadJob.complete(context.job)
                 Dispatchers.Default.dispatch(context, block)
             }
         }
-        val reading = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val driverClosed = CompletableDeferred<Unit>()
-        val sdk = KeryxSdk.startWithModules(
+        return KeryxSdk.startWithModules(
             newArticlesText = { count -> "$count new" },
             postOsNotification = { _, _ -> },
             dataDirectory = dir,
@@ -285,17 +327,151 @@ class KeryxSdkTest {
                             reading.complete(Unit)
                             // Blocks the thread as a query does: cancellation cannot interrupt it.
                             while (!release.isCompleted) usleep(1_000u)
-                            IdRemap.EMPTY
+                            loaded
                         }, loadDispatcher)
                     }
+                    if (appScope != null) single<CoroutineScope> { appScope }
                 },
             ),
         )
+    }
+
+    /**
+     * Runs nothing it is given until [runQueued] runs it on the caller's thread, or [pump] hands it on:
+     * a test can see a coroutine run as far as it goes without anything else.
+     */
+    private class HoldingDispatcher : CoroutineDispatcher() {
+        private val queue = Channel<Runnable>(Channel.UNLIMITED)
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.trySend(block)
+        }
+
+        /** Runs every task queued so far, and those they queue, on this thread. */
+        fun runQueued() {
+            while (true) (queue.tryReceive().getOrNull() ?: return).run()
+        }
+
+        /** Runs every task as it arrives, until cancelled. */
+        suspend fun pump() {
+            for (task in queue) task.run()
+        }
+    }
+
+    /**
+     * The start does not wait for the id re-keys' initial load, so neither does a background refresh, which
+     * shows no Home. The load is held in the middle of its read until both have returned.
+     */
+    @Test
+    fun startAndBackgroundRefreshDoNotWaitForTheIdRekeys() = runBlocking<Unit> {
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         try {
-            sdk.settingsRepository
+            val sdk = startWithHeldIdRekeyLoad(reading, release)
+            try {
+                reading.await()
+                assertEquals(0L, sdk.runBackgroundRefresh())
+                assertFailsWith<IllegalStateException> { sdk.homeViewModel }
+            } finally {
+                // Before closing: the close waits for the held load.
+                release.complete(Unit)
+                sdk.close()
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    /**
+     * What Home restores waits for the id re-keys' initial load. The SDK's scope runs nothing on its own
+     * here, so the preparation is run as far as it goes while the load is held, before the load is
+     * released; the load's map re-keys the saved tag filter, which a preparation that did not wait would
+     * have read as the stale id, unvalidated.
+     */
+    @Test
+    fun prepareHomeWaitsForTheIdRekeys() = runBlocking<Unit> {
+        start().close()
+        RawSqliteConnection.open(FileIO.join(dir, DB_FILE_NAME)).use {
+            it.exec("INSERT INTO tags (id, name, sort_order, deleted_at, updated_at, created_at) VALUES ('t-new', 'News', 0, NULL, 0, 0)")
+        }
+        LocalSettingsStore(dir).save(LocalSettings(lastFilter = "tag:t-old"))
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val app = HoldingDispatcher()
+        var pumping: Job? = null
+        try {
+            val sdk = startWithHeldIdRekeyLoad(
+                reading, release,
+                loaded = IdRemap(tagIds = mapOf("t-old" to "t-new"), folderIds = emptyMap()),
+                appScope = CoroutineScope(SupervisorJob() + app),
+            )
+            try {
+                reading.await()
+                val preparing = async(start = CoroutineStart.UNDISPATCHED) { sdk.prepareHome() }
+                app.runQueued()
+
+                release.complete(Unit)
+                pumping = launch(Dispatchers.Default) { app.pump() }
+                preparing.await()
+
+                val prepared = assertNotNull(sdk.homeLaunch)
+                assertEquals(ArticleFilter.Tag("t-new"), prepared.filter)
+                assertTrue(prepared.filterValidated)
+            } finally {
+                release.complete(Unit)
+                if (pumping == null) pumping = launch(Dispatchers.Default) { app.pump() }
+                sdk.close()
+            }
+        } finally {
+            release.complete(Unit)
+            pumping?.cancel()
+        }
+    }
+
+    /** A close while Home is being prepared stops the preparation and waits for it before closing the database. */
+    @Test
+    fun aCloseStopsAPreparationOfHomeThatIsStillWaiting() = runBlocking<Unit> {
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val driverClosed = CompletableDeferred<Unit>()
+        try {
+            val sdk = startWithHeldIdRekeyLoad(reading, release, driverClosed = driverClosed)
+            reading.await()
+            // Undispatched: the preparation has begun (and is waiting for the load) before the close starts.
+            val preparing = async(start = CoroutineStart.UNDISPATCHED) { runCatching { sdk.prepareHome() } }
+            val closing = launch(Dispatchers.Default) { sdk.close() }
+            // The load is still held: only the close's cancellation can end the preparation now.
+            val outcome = preparing.await()
+            assertIs<CancellationException>(outcome.exceptionOrNull())
+            assertFalse(driverClosed.isCompleted, "the driver closed while the load was still reading")
+            release.complete(Unit)
+
+            closing.join()
+            assertTrue(driverClosed.isCompleted)
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    /**
+     * The id re-keys' initial load runs on a scope of its own, and the start does not wait for it, so a
+     * close right after the start can meet it mid-read. Held in the middle of its read here, so the close
+     * is certain to meet it: the driver may only close once that read has finished.
+     *
+     * No time limit decides when the read is released. Once the load is seen cancelled, the close is
+     * either waiting for it or, if it did not wait, already past closing the driver.
+     */
+    @Test
+    fun aCloseWaitsForTheIdRekeysInitialLoadBeforeClosingTheDatabase() = runBlocking {
+        val loadJob = CompletableDeferred<Job>()
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val driverClosed = CompletableDeferred<Unit>()
+        try {
+            val sdk = startWithHeldIdRekeyLoad(reading, release, loadJob, driverClosed)
             reading.await()
             val load = loadJob.await()
-            val closing = launch { sdk.close() }
+            val closing = launch(Dispatchers.Default) { sdk.close() }
             while (!load.isCancelled && !driverClosed.isCompleted) yield()
 
             assertFalse(driverClosed.isCompleted, "the driver closed while the load was still reading")
@@ -308,7 +484,7 @@ class KeryxSdkTest {
     }
 
     @Test
-    fun aDatabaseFromANewerBuildIsReportedByStart() {
+    fun aDatabaseFromANewerBuildIsReportedByStart() = runTest {
         FileIO.writeBytes(FileIO.join(dir, "placeholder"), ByteArray(0))
         RawSqliteConnection.open(FileIO.join(dir, DB_FILE_NAME), create = true).use { it.exec("PRAGMA user_version = 99") }
 
@@ -333,6 +509,151 @@ class KeryxSdkTest {
             again.close()
         }
         assertNull(AppDirs.rootOverride)
+    }
+
+    /** The production driver wrapped by [onSql], which sees every statement on the thread that runs it. */
+    private suspend fun startObservingSql(onSql: (String) -> Unit): KeryxSdk = KeryxSdk.startWithModules(
+        newArticlesText = { count -> "$count new" },
+        postOsNotification = { _, _ -> },
+        dataDirectory = dir,
+        extraModules = listOf(
+            module {
+                single<SqlDriver> {
+                    onSql("open")
+                    ObservedDriver(DatabaseDriverFactory().create(), onSql)
+                }
+            },
+        ),
+    )
+
+    @Test
+    fun startAndPrepareHomeOpenAndReadTheDatabaseOffTheCallingThread() = runBlocking {
+        val caller = pthread_self()
+        val onCaller = AtomicInt(0)
+        val elsewhere = AtomicInt(0)
+        val sdk = startObservingSql { (if (pthread_self() == caller) onCaller else elsewhere).incrementAndGet() }
+        try {
+            sdk.prepareHome()
+            assertEquals(0, onCaller.value)
+            assertTrue(elsewhere.value > 0)
+        } finally {
+            sdk.close()
+        }
+    }
+
+    @Test
+    fun aStartFailingAfterTheDatabaseOpenedLeavesSetupUndoneAndAllowsAnotherStart() = runTest {
+        // Wrapped by Koin, whose definition was running.
+        assertFailsWith<InstanceCreationException> {
+            startObservingSql { sql -> check("global_settings" !in sql) { "simulated read failure" } }
+        }
+        assertNull(AppDirs.rootOverride)
+        // The settings file's existence is what marks Setup as complete.
+        assertFalse(FileIO.exists(FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)))
+
+        val again = start()
+        try {
+            assertFalse(again.settingsRepository.isSetupComplete())
+        } finally {
+            again.close()
+        }
+    }
+
+    @Test
+    fun aStartCancelledWhileTheDatabaseOpensReleasesEverything() = runBlocking {
+        val opening = CompletableDeferred<Unit>()
+        val mayOpen = CompletableDeferred<Unit>()
+        val starting = async(start = CoroutineStart.UNDISPATCHED) {
+            startObservingSql { sql ->
+                if (sql == "open") {
+                    opening.complete(Unit)
+                    runBlocking { mayOpen.await() }
+                }
+            }
+        }
+        opening.await()
+        starting.cancel()
+        mayOpen.complete(Unit)
+        starting.join()
+        assertTrue(starting.isCancelled)
+        assertNull(AppDirs.rootOverride)
+
+        start().close()
+    }
+
+    @Test
+    fun theSavedFilterIsRestoredByTheTimeHomeIsBuilt() = runTest {
+        LocalSettingsStore(dir).save(LocalSettings(lastFilter = "starred"))
+        val sdk = start()
+        try {
+            assertEquals(ArticleFilter.Starred, sdk.homeViewModel.filter.value)
+        } finally {
+            sdk.close()
+        }
+    }
+
+    private fun nsError(cause: Throwable?) =
+        NSError("KotlinException", 0, cause?.let { mapOf<Any?, Any?>("KotlinException" to it) })
+
+    @Test
+    fun aFailureReachingSwiftIsReducedToWhatTheUserCanDo() {
+        assertEquals(StartupFailureKind.DATABASE_TOO_NEW, KeryxSdk.startupFailureKind(nsError(DatabaseTooNewException(99, 3))))
+        assertEquals(StartupFailureKind.OTHER, KeryxSdk.startupFailureKind(nsError(IllegalStateException("x"))))
+        assertEquals(StartupFailureKind.OTHER, KeryxSdk.startupFailureKind(nsError(null)))
+    }
+
+    @Test
+    fun theSavedSettingsAreReadWithoutStarting() {
+        assertEquals(LocalSettings(), KeryxSdk.savedLocalSettings(dir))
+        assertFalse(FileIO.exists(FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)))
+
+        LocalSettingsStore(dir).save(LocalSettings(themeMode = "dark", startMinimized = true))
+        val saved = KeryxSdk.savedLocalSettings(dir)
+        assertEquals("dark", saved.themeMode)
+        assertTrue(saved.startMinimized)
+        assertFalse(FileIO.exists(FileIO.join(dir, DB_FILE_NAME)))
+    }
+
+    /**
+     * The pre-start read runs outside [KeryxSdk.start]'s error handling, through a call Swift cannot
+     * catch, so a file it cannot read gives the defaults rather than ending the app.
+     */
+    @Test
+    fun anUnreadableSettingsFileGivesTheDefaultsBeforeStarting() {
+        val settingsPath = FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)
+        SystemFileSystem.createDirectories(Path(settingsPath))
+
+        assertEquals(LocalSettings(), KeryxSdk.savedLocalSettings(dir))
+        assertTrue(SystemFileSystem.metadataOrNull(Path(settingsPath))?.isDirectory == true)
+    }
+
+    /**
+     * A start whose settings file cannot be read fails building SettingsRepository. Its release must not
+     * build that again (the same failure would skip the rest of the cleanup) and must close the database.
+     */
+    @Test
+    fun aStartFailingOnAnUnreadableSettingsFileStillClosesTheDatabase() = runBlocking {
+        SystemFileSystem.createDirectories(Path(FileIO.join(dir, LOCAL_SETTINGS_FILE_NAME)))
+        val closes = AtomicInt(0)
+
+        val failure = assertFails {
+            KeryxSdk.startWithModules(
+                newArticlesText = { count -> "$count new" },
+                postOsNotification = { _, _ -> },
+                dataDirectory = dir,
+                extraModules = listOf(
+                    module {
+                        single<SqlDriver> { CloseReportingDriver(DatabaseDriverFactory().create()) { closes.incrementAndGet() } }
+                    },
+                ),
+            )
+        }
+
+        assertTrue(
+            generateSequence(failure) { it.cause }.any { it is IOException },
+            "the start reports the settings read's own failure: $failure",
+        )
+        assertEquals(1, closes.value)
     }
 
     @Test
@@ -397,11 +718,27 @@ class KeryxSdkTest {
         }
     }
 
+    /** Quitting macOS flushes the settings; during Setup that must not make the next launch skip it. */
+    @Test
+    fun quittingDuringSetupShowsSetupAgain() = runTest {
+        val sdk = start()
+        sdk.preferences.setThemeMode("dark")
+        sdk.settingsRepository.flush()
+        sdk.close()
+
+        val again = start()
+        try {
+            assertFalse(again.settingsRepository.isSetupComplete())
+        } finally {
+            again.close()
+        }
+    }
+
     @Test
     fun backgroundRefreshAfterSetupRunsACycleAndReturnsTheUnreadCount() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             assertTrue(sdk.settingsRepository.isSetupComplete())
             // The app creates the search index at launch; subscribing indexes into it.
             sdk.prepareSearchIndex()
@@ -420,7 +757,7 @@ class KeryxSdkTest {
     fun cancellingBackgroundRefreshReturnsOnlyAfterTheWorkHasStopped() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             sdk.prepareSearchIndex()
             assertTrue(sdk.feedRepository.subscribeFeed(FEED_URL) is Result.Ok)
 
@@ -473,7 +810,7 @@ class KeryxSdkTest {
     fun anInterruptedStartupSequenceRerunsOnTheNextStartMaintenance() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             sdk.prepareSearchIndex()
             assertTrue(sdk.feedRepository.subscribeFeed(FEED_URL) is Result.Ok)
 
@@ -506,7 +843,7 @@ class KeryxSdkTest {
     fun aCompletedStartupSequenceIsNotRerunAfterTheLoopRestarts() = runBlocking {
         val sdk = startWithFeedServer(FEED_URL)
         try {
-            sdk.settingsRepository.flush()
+            sdk.settingsRepository.completeSetup()
             sdk.prepareSearchIndex()
             assertTrue(sdk.feedRepository.subscribeFeed(FEED_URL) is Result.Ok)
 
@@ -672,6 +1009,10 @@ class KeryxSdkTest {
             // An unreadable file is still requested, so the Data tab shows the failure.
             sdk.importOpenedOpml(null)
             assertEquals(OpmlRequest.ImportDocument(null), sdk.opmlController.pendingRequest.value)
+
+            // A newer file being read drops the one still waiting.
+            sdk.withdrawOpenedOpml()
+            assertNull(sdk.opmlController.pendingRequest.value)
         } finally {
             sdk.close()
         }

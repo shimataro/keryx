@@ -588,6 +588,13 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
   creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.
 - deferred reading-state syncs (`SyncRepositoryTest.kt`): `scheduleDeferredSync` waits the long window while `scheduleSync` uses the short one and returns to it after expiring, a structural change shortening a pending deferred window into one sync, `flushPendingSync` syncing only when changes are pending and waiting out a sync in flight, and waiting (up to its bound) for local writes still queued (`PendingLocalWrites`, counted by `SettingsRepositoryTest` / `SerialWriteQueueTest` through success, failure and a dropped write, and `HomeViewModelTest` for read/star writes), `flushOnLeavingForeground` skipping the app's own launch mark (`ExternalAppLaunchTest`), and the unsynced-changes flag surviving an error result, an exception and a cancellation and being re-armed by a change made mid-sync; `SyncSchedulerTest` for the default `scheduleDeferredSync` delegation; `ArticleRepositoryTest` for read/star writes that change nothing stamping and scheduling nothing; `RefreshCycleRunnerTest` for the startup cycle's post-refresh `scheduleSync`
+- no settings file before Setup is complete: `SettingsRepositoryTest` (a change, a re-key, `flush` and `close` write
+  nothing until `completeSetup`, which writes what was changed before it; a save queued ahead of it; a failed one leaves
+  Setup incomplete), `LocalSettingsStoreTest` (a failed save keeps the previous file, or none) and `KeryxSdkTest`
+  (quitting during Setup shows it again). A desktopTest that needs settings persisted starts from
+  `SetUpSettingsStore` (`testing/src/desktopMain`, JVM only); a commonTest or Apple test, which cannot use it, writes the
+  file first with `LocalSettingsStore(dir).save(...)` or calls `SettingsRepository.completeSetup()`, as `KeryxSdkTest`
+  does.
 - local write failures (see "Local Write Failures" in `error-design.md`): `LocalWriteFailureDesktopTest` (BUSY / DISK_FULL / OTHER from the real JDBC driver's exceptions — a lost write lock, `max_page_count` exhausted, a read-only connection — plus a wrapped cause and a non-SQLite failure), `LocalWriteFailureAppleTest` (the result-code mapping, extended codes included) and `LocalWriteFailureDeviceTest` (androidDeviceTest: synthetic `android.database.sqlite` exceptions, as `MergeFailureClassificationDeviceTest`); `LocalWriteFailureReporterTest` (the notification's level, text and `ShowInfoDialog` action per kind, one coalesced entry per kind, `runLocalWrite`'s result and cancellation passing through unreported); `NotificationTextsTest` (rows and dialog bodies resolve); `SerialWriteQueueTest` (a failed write runs only its `onFailure`, the next write still runs, nothing is uncaught, the pending count returns to zero); `HomeViewModelWriteFailureTest` (mark unread, selection, a selection still loading, unstar under Starred and mark all read each put pins, selection and intents back to the DB's values and post one notification; a newer star made before the revert applied is not overwritten, nor is a mark all read of the whole filter that landed between the revert's re-read and its applying); `FeedListActionsTest` and `HomeViewModelTest` (a folder/tag delete changes the filter, the selected row and the collapsed/expanded state only once its write has landed, and one that fails changes none of them and is reported; likewise an unsubscribe, which also keeps the open article when it fails); `TagRepositoryTest` / `FolderRepositoryTest` (`createTagAndAttach` / `createFolderAndMoveFeed` leave nothing behind when the assignment fails, place the feed first in a new folder and after the feeds a reactivated one holds); `SettingsRepositoryTest` / `PreferencesControllerTest` (a failed global write is reported and runs only its `onFailed`, the shown value goes back to the stored one — once it can be read, when the re-read fails too — and a newer change of the same setting is not overwritten, nor kept waiting on by a pending re-read)
 - creating a folder or tag by name (`FolderRepositoryTest` / `TagRepositoryTest`): a same-named row another writer — a sync merge, a concurrent create — inserts in the middle of the call (`SameNameInsertingDriver` in `testing/`, which inserts right after the first lookup by name, unless one exists already) is reused rather than doubled, for `createFolder` / `createTag` and their create-and-assign variants; which row of a name is reused — the canonical one, alive over deleted, then earliest `created_at`, then smallest id — when several same-named rows exist; and a rename landing on a name an alive or deleted row holds (no UNIQUE(name) forbids it any more); plus the values a create keeps: a new folder appended to the end, an active folder's name moving it to the end, a reactivated tag keeping its sort order and `created_at`, and a given color replacing the old one while a null one keeps it
 - a delete and its undoing within one millisecond (`TagRepositoryTest` / `FolderRepositoryTest` for a tag or folder deleted and recreated, `FeedRepositoryTest` for an unsubscribe and resubscribe, all at a fixed clock): the stamps (`updated_at`, `deleted_updated_at`) still strictly increase; `DeletedItemFallbackTest` / `HomeViewModelTest` for a delete's pending selection fallback being dropped — checked at the request as well as on each newer list value — when the item is recreated in that same millisecond or already shown recreated when the fallback is requested, so a later deletion from elsewhere leaves the selection alone
@@ -1464,6 +1471,19 @@ confirmation, on all three desktop platforms (build with `createDistributable`/`
 - (Android) "Open with Keryx" on an `.opml` from a file manager behaves the same: Settings ▸ Data
   opens and imports it (after Setup on a fresh install).
 
+### (Android) A slow or failed database open at startup
+
+`AppStartupTest` (which thread each step runs on, one open however many ask, cancellation, retry, a background job's open releasing what waits for the database), `HomeLaunchTest` (no
+query on the constructing thread, and a merge forced between the read and the construction), `StartupGateTest` and
+`DatabaseDriverFactoryDeviceTest` (concurrent first queries migrate once, a newer file is refused) cover the logic. On a
+device or emulator, with a debug build: replace `databases/keryx.db` (`run-as works.merc.keryx`) with a large file of an
+older schema version (a few hundred thousand articles make the migration take seconds), then start the app.
+
+- The launch icon gives way to "Preparing your data…" with a moving spinner, never a frozen screen.
+- Rotating, sharing a link to Keryx and opening an `.opml` meanwhile all work: the request is carried out once Home shows.
+- Home opens on the saved filter. An ordinary start shows no waiting screen.
+- With `PRAGMA user_version` set above the build's, the screen asks to update and offers no retry.
+
 ### (Android) The overlay scroll indicator
 
 `ScrollIndicatorGeometryTest.kt` covers the thumb-fraction arithmetic in isolation, and
@@ -1854,6 +1874,21 @@ images, run Keryx from Xcode:
 - With VoiceOver on, repeat the first step, then scroll the restored article with a three-finger swipe before
   its images finish loading: the page is not pulled back to the restored position.
 
+### (SwiftUI) A slow or failed start
+
+`StartupGateTests` covers what waits for the start and how each wait ends, and `KeryxSdkTest` the thread the database is
+opened on, the cleanup after a failed or cancelled start, and that the start and a background refresh do not wait for
+the id re-keys' initial load while `prepareHome` does (and restores a re-keyed tag filter validated), and that a close
+stops a `prepareHome` still waiting. On macOS, point `KERYX_DATA_DIR` at a scratch directory
+holding a `keryx.db` of an older schema version with a few hundred thousand articles, then launch the app binary:
+
+- "Preparing your data…" appears and the window stays responsive; Home then opens on the saved filter and article.
+- The saved theme and "start minimized" apply from the first moment, also while waiting.
+- An `.opml` opened while waiting is imported once Home shows.
+- The menu bar has its File menu while waiting (its items disabled), after any start, and once Home shows (enabled).
+- With `PRAGMA user_version` set above the build's, the screen asks to update and offers no retry; with a database that
+  cannot be read, "Try again" opens Home once the file has been repaired.
+
 ### (SwiftUI) Copy URL feedback
 
 Every article "Copy URL" route in the SwiftUI app goes through `HomeObservable.copyArticleUrl`
@@ -1920,6 +1955,20 @@ by `OpmlTransferObservableTests`); confirm on macOS:
   spinner and the result text (both counts when some feeds failed) appear on the Data tab. Export
   (⌘E) likewise ends with the result text on the Data tab.
 - While an import runs, File ▸ Import/Export are disabled.
+- While the export's save panel is open, both buttons are disabled; after Cancel (on iOS, also after swiping the panel
+  down) they work again, no result text appears, and the next export opens the panel.
+- While another process keeps the database from being read, Export shows the spinner and the window stays responsive; the
+  panel opens once it is released, or not at all if the window was closed meanwhile. With a scratch database, a POSIX
+  write lock on bytes 120–127 of `keryx.db-shm` (SQLite's WAL locks; Python's `fcntl.lockf`) does this — `BEGIN
+  EXCLUSIVE` does not, since it never blocks a reader in WAL mode.
+
+### Quitting during Setup
+
+With a scratch data directory, launch to Setup and quit without choosing anything. The directory is set per platform,
+as `AppDirs` reads it: `KERYX_DATA_DIR` for the macOS app, `XDG_DATA_HOME` on Linux, `APPDATA` on Windows (a separate home
+directory isolates neither: both variables come first), and `-Duser.home` for the desktop build on macOS. Try it also after changing the theme
+in Settings (macOS) and after resizing the window (desktop). The next launch shows Setup again, and no
+`local_settings.json` exists. After "Use locally only", it opens Home.
 
 ### (SwiftUI) Setup on a small screen
 

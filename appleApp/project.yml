@@ -223,6 +223,7 @@ targets:
     # inside Keryx.app. Revisit if a test genuinely needs the running app.
     sources:
       - path: KeryxTests
+      - path: Keryx/App/StartupGate.swift
       - path: Keryx/Home/ReaderNavigationGate.swift
       - path: Keryx/Home/ReaderRebuildThrottle.swift
       - path: Keryx/Home/ReaderFontScale.swift

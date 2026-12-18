@@ -65,7 +65,8 @@ actuals — see "Apple targets in `:shared`" below.
                   color-picker's shared 8-color palette), article/ (ArticleWebViewHtml —
                   the reader's HTML document, CSP and theme CSS; ReaderScrollRestoration — where the
                   reader scrolls a document back to after loading it again, the one rule the Compose
-                  and SwiftUI readers both follow), setup/ (SetupController — choosing
+                  and SwiftUI readers both follow), startup/ (AppStartup — opens the database and prepares
+                  Home off the UI thread, see "Startup" below; StartupFailureKind), setup/ (SetupController — choosing
                   local-only vs. a cloud provider and running the connect flow through to the initial
                   sync), settings/ (CloudSyncController — connect/disconnect/switch/reconnect/reset/
                   sync-now and `canSyncNow`, re-reading the connected provider whenever
@@ -351,8 +352,8 @@ directory; the sandboxed SwiftUI app never shares it — see "Apple Native Apps 
 refuses it before writing anything: `requireSupportedSchemaVersion` (`data/local/DatabaseSchemaGuard.kt`)
 throws `DatabaseTooNewException`, and `main.kt` opens the driver eagerly right after Koin starts so
 the failure surfaces once, as a localized message box (`DatabaseTooNewDialog.kt`), before the app
-exits. Android needs no guard of its own: `SupportSQLiteOpenHelper.Callback.onDowngrade` already
-throws by default.
+exits. On Android the open helper's `onDowngrade` throws the same exception, which the startup screen
+reports ("Startup: nothing reads the database on the UI thread" below).
 
 The Android `actual` creates an `AndroidSqliteDriver`, which drives `Schema.create`/`migrate`
 automatically via its own `onCreate`/`onUpgrade` callbacks — no manual `PRAGMA user_version`
@@ -1282,6 +1283,44 @@ spinner over it while that body is on its way). A body lookup that fails (best e
 coming until the article is chosen again, so the reader's loading indicator goes rather than staying up for it
 (see "Reader loading indicator" above); every `selectArticle` (choosing it again retries the lookup), the body
 landing, `selectFilter` and a lookup finding the row no longer visible clear the failure.
+
+### Startup: nothing reads the database on the UI thread
+
+Opening the database can mean migrating it, and even an open one can keep a reader waiting behind another
+writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads it while being built:
+
+- **`presentation/startup/AppStartup`** (a Koin single, Compose app) runs three steps off the UI thread, once
+  each, under one lock, on the app scope: open the database, build `PreferencesController`, then read what Home
+  restores (`prepareHomeLaunch` → `HomeLaunch`: filter, article, list mode) and build `HomeViewModel` from it.
+  Composition stops at `ui/startup/StartupGate` until the state allows it, so an Activity recreated meanwhile just
+  waits on the same state.
+- **The restored state is read ahead rather than filled in later**: `filterRestoredOnLaunch`, `initialHomePane` and
+  the article list's first emission are fixed at construction, so Home's first frame is already the final one. The
+  Koin definition of `HomeViewModel` requires the `HomeLaunch` parameter, so resolving it too early throws instead of
+  quietly reading on the UI thread.
+- **`HomeViewModel` itself is built on the main thread**: coroutines it starts there use properties initialized further
+  down, so building it elsewhere would let them see it half-built. A write committed between the read and the
+  construction is picked up by the collectors that handle one committed right after it.
+- **Whoever queries first opens the file.** On Android that may be a background job instead of `AppStartup`;
+  `SQLiteOpenHelper` lets one thread open and migrate it and has the others wait. `KeryxApplication` only opens it: what
+  Home restores is read when a UI asks, since the process may be running for a background job alone. `FeedRefreshWorker`
+  opens it through `AppStartup.openDatabaseAndAwait()`, which tries a failed open again, so a process with no UI
+  still releases what waits for `awaitDatabase()` (the search-index backfill) once the job's open succeeds. It returns
+  as soon as the database is open, without waiting for a UI's later steps under the same lock (Home's preparation).
+- **Desktop** opens the database before any window exists (`openDatabaseOrExit`) and `main.kt` waits for
+  `prepareHomeAndAwait()`, so its window never shows the waiting screen.
+- **The Apple app** does the same steps in two `suspend` functions that run them in the background: `KeryxSdk.start`
+  opens the database and builds the graph, then `KeryxSdk.prepareHome` reads what Home restores with the same
+  `prepareHomeLaunch`. `AppModel` awaits both, then builds `homeViewModel` and every observable in one main-actor
+  turn, so no view sees a half-built model. What arrives earlier waits in `App/StartupGate.swift` rather than being
+  dropped: an opened `.opml` outlasts a failed start and its retry, while a background refresh gives up on a failure or
+  when its slot ends. The background refresh waits for `start` alone, in a gate of its own, since it shows no Home and
+  its slot must not go on reading what Home restores; a retry after `prepareHome` failed prepares Home again on the
+  SDK already started. `prepareHome`'s read runs on the SDK's app scope, so `KeryxSdk.close()` stops it and waits for
+  it before closing the database. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
+  exists. The theme and "start minimized" are needed sooner, so they come from `local_settings.json` alone
+  (`KeryxSdk.savedLocalSettings`). A failed start stops its own work before closing the database, and never writes
+  that file: an older build that cannot open a newer one's database would drop the settings it does not know.
 
 ### Id re-keys
 
@@ -2546,10 +2585,11 @@ exists. What was measured on the iOS 27.1 simulator, and what follows from it:
 ### `KeryxSdk`: the Swift entry point
 
 `sdk/KeryxSdk.kt` (appleMain) is the only thing the Swift app constructs:
-`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`
-builds the object graph (`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`, Koin
+`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`,
+a `suspend` function whose database work never runs on the caller's thread (see "Startup" above), builds the object graph (`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`, Koin
 kept internal),
-opens the database — a `DatabaseTooNewException` surfaces here as a Swift error — and hands out
+opens the database — a failure surfaces here as a Swift error, which `startupFailureKind(error:)` reduces
+to what the startup-failure screen shows — and hands out
 `homeViewModel`, `notificationCenter`, `newArticleNotifier` (the new-articles text of every refresh
 that found some, also passed to the OS notification sink), `syncRepository`, `settingsRepository`,
 `cloudSession`, `availableCloudTypes` (the cloud providers configured in this build, in display
@@ -2559,7 +2599,9 @@ screens now wrap rather than reimplement — `setupController`, `cloudSyncContro
 `preferences` (`PreferencesController`), `opml` (`OpmlTransfer`), `opmlController`
 (`OpmlTransferController`, mirrored by Swift's `OpmlTransferObservable`; the SwiftUI File menu only
 requests, and a Home-only `OpmlRequestPresenter` shows Settings on the Data tab, which carries the
-request out), `notificationAlerts`, and
+request out; like an import, an export reads the database on the SDK's scope, never on the main thread, and is busy
+until its save panel reports back or the tab closes; each report names its export, so a late one from a released
+export never ends the next, and is shown only if no other operation has begun since its release), `notificationAlerts`, and
 `menuState(…)` (a direct passthrough to `presentation/menu/computeMenuUiState` for a
 `Commands`/menu item's enabled/checked state). `startMaintenance()` starts
 `domain/StartupMaintenanceTasks.kt`'s `runStartupMaintenance` and `domain/BackgroundRefreshLoop.kt`'s
@@ -2574,14 +2616,18 @@ own ".opml file association" handling): it only requests the import, which Setti
 once Home shows it. The Apple app opens such a document in place (`LSSupportsOpeningDocumentsInPlace`), so
 `AppModel.importOpenedOpml(url:)` reads the original file — which may live in iCloud Drive and not be
 downloaded yet — through `NSFileCoordinator` before handing its text over. The read runs off the main actor,
-so waiting for that download never freezes the UI.
+so waiting for that download never freezes the UI; the text is handed over once the SDK has started. Only the
+latest opened document waits for the start, in one slot (the controller keeps only the latest request anyway), so a
+slow or failed start never holds every file opened meanwhile. Opening a newer file also withdraws an older one
+already handed over and still waiting for Settings ▸ Data (`KeryxSdk.withdrawOpenedOpml`), so finishing Setup while
+the newer file is still being read never imports the older one.
 The SDK offers no connect or disconnect of its own: Swift goes through the shared `CloudSyncController`, whose
 `connectionReplacedBy` tells the UI when to confirm a replacement, and `SetupController`, which has no such check:
 it is for first-run Setup only, when nothing is connected yet (macOS can open Settings beside Setup, so its Cloud
 Sync tab is left out until Setup is done — `SettingsNavigation.offersCloudSync`). Both call
 `domain/CloudConnectionService.kt` — the ordering every UI's connect/disconnect must follow:
-`completeConnect` tears down a different provider still selected, saves the credentials, selects the provider and flushes the local settings before any
-sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
+`completeConnect` tears down a different provider still selected, saves the credentials, selects the provider and writes the local settings (completing Setup, if
+it is under way) before any sync may start, and `tearDown` disconnects (revoking the tokens), clears the sync failure state and
 per-provider sync markers, and clears the provider selection. Its calls may block on the Keychain, so the
 controllers run them on their `dispatcher`. `dataDirectory` puts every app directory
 under a given path, for previews and tests that must not open the user's real data.

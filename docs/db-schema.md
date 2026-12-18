@@ -77,7 +77,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   `DatabaseTooNewException` (`data/local/DatabaseSchemaGuard.kt`) before writing anything; Apple's `createDriver`
   runs the same guard (`requireSupportedSchemaVersion`) before `NativeSqliteDriver` opens the file, and
   `KeryxSdk.start()` unwraps it (`findDatabaseTooNew`) so it reaches Swift as a thrown error; Android's open helper
-  refuses a downgrade by default.
+  throws the same exception from `onDowngrade`, shown by the startup screen.
 
 ## Table List
 
@@ -366,7 +366,10 @@ for that filter (its asymmetries included — see "Search is orthogonal to `Arti
 ## local_settings.json (outside keryx.db, non-sync)
 
 Location: directly under the app data directory (`AppDirs.appDataDir()`. macOS: `~/Library/Application Support/Keryx`).
-Setup completion = file exists.
+Setup completion = file exists. So nothing is written before Setup is complete: a change made until then (a theme, the
+window's size) stays in memory, and `SettingsRepository.completeSetup()` — the only call that creates the file — writes
+it all. Each save writes `local_settings.json.part` and renames it over the file, so a save that fails partway leaves
+the previous settings, or no file if there was none.
 
 | Key | Type | Default |
 | --- | --- | --- |

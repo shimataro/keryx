@@ -58,7 +58,8 @@
                   ドロップにおけるドロップ先の判定で、Compose と Apple アプリが共有する。TagColors——
                   TAG_COLOR_PALETTE。タグの色選択が共有する 8 色のパレット）、article/（ArticleWebViewHtml——
                   リーダーの HTML 文書・CSP・テーマ CSS。ReaderScrollRestoration——文書を読み込み直した後に
-                  リーダーがどこまでスクロールして戻すか。Compose と SwiftUI の両リーダーが従う唯一の規則）、setup/（SetupController——ローカルのみかクラウド
+                  リーダーがどこまでスクロールして戻すか。Compose と SwiftUI の両リーダーが従う唯一の規則）、startup/（AppStartup——データベースを開き、Home の
+                  準備を UI スレッドの外で行う。下記「起動」参照。StartupFailureKind）、setup/（SetupController——ローカルのみかクラウド
                   プロバイダーかを選び、接続フローから初回同期までを走らせる）、settings/（CloudSyncController——
                   接続・切断・切り替え・再接続・リセット・今すぐ同期と `canSyncNow`。接続中のプロバイダは
                   `cloudStorageType` が変わるたびに読み直すので、セットアップでの接続も反映される。これは
@@ -334,8 +335,8 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 動かした場合。サンドボックス化された SwiftUI アプリがこれを共有することはない——下記「Apple ネイティブアプリ（SwiftUI）」参照）。desktop の `actual` は
 何も書き込む前にこれを拒否する：`requireSupportedSchemaVersion`（`data/local/DatabaseSchemaGuard.kt`）が
 `DatabaseTooNewException` を投げる。`main.kt` は Koin の起動直後にドライバを先に開くので、この失敗は 1 回だけ、
-ローカライズされたメッセージボックス（`DatabaseTooNewDialog.kt`）として表示され、その後アプリは終了する。Android には
-独自のガードは不要：`SupportSQLiteOpenHelper.Callback.onDowngrade` が既定で例外を投げる。
+ローカライズされたメッセージボックス（`DatabaseTooNewDialog.kt`）として表示され、その後アプリは終了する。Android では
+open helper の `onDowngrade` が同じ例外を投げ、起動画面がそれを知らせる（下記「起動：UI スレッドではデータベースを読まない」）。
 
 Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `onCreate`/`onUpgrade` コールバックで
 `Schema.create`/`migrate` を自動的に駆動するため、desktop のような `PRAGMA user_version` の手動管理は
@@ -1245,6 +1246,41 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
 選び直すまで本文は来ないので、リーダーの読み込みインジケーターはそれを待たずに消える（前述の「リーダーの読み込み
 表示」を参照）。失敗の記録は、すべての `selectArticle`（選び直しが読み込みの再試行になる）、本文の到着、
 `selectFilter`、行が表示されなくなったことの検出で消える。
+
+### 起動：UI スレッドではデータベースを読まない
+
+データベースを開くときはマイグレーションが走ることがあり、開いたあとでも、別の書き込み（`WorkManager` の更新やマージ）の
+後ろで読み取りが待たされることがある。そこで UI は、組み立ての途中でデータベースを開くことも読むこともしない:
+
+- **`presentation/startup/AppStartup`**（Koin single、Compose アプリ）が、3 つの段階を UI スレッドの外で、それぞれ 1 回だけ、
+  1 つのロックの下、アプリのスコープで実行する: データベースを開く、`PreferencesController` を作る、Home が復元する内容を読んで
+  （`prepareHomeLaunch` → `HomeLaunch`: フィルター・記事・一覧のモード）それから `HomeViewModel` を作る。コンポジションは状態が
+  許すまで `ui/startup/StartupGate` で止まるので、その間に再生成された Activity も同じ状態を待つだけでよい。
+- **復元する内容は、あとから埋めるのではなく先に読む。** `filterRestoredOnLaunch`・`initialHomePane`・記事一覧の最初の値は
+  構築時に決まるので、Home の最初のフレームがそのまま最終形になる。`HomeViewModel` の Koin 定義は引数に `HomeLaunch` を
+  要求するため、早すぎる解決は、UI スレッドで黙って読むのではなく例外になる。
+- **`HomeViewModel` の構築そのものはメインスレッドで行う。** 構築中にメインスレッドで起動したコルーチンは、後ろのほうで
+  初期化されるプロパティを使うので、別のスレッドで構築すると組み立て途中の状態が見えてしまう。読み取りと構築の間に
+  コミットされた書き込みは、構築の直後にコミットされたものと同じ仕組みで反映される。
+- **最初にクエリを実行した側がファイルを開く。** Android ではそれが `AppStartup` ではなくバックグラウンドの処理のこともある。
+  `SQLiteOpenHelper` は 1 つのスレッドだけに開かせて（マイグレーションも行わせ）、ほかは待たせる。`KeryxApplication` は開くだけで、
+  Home が復元する内容は UI が求めたときに読む。プロセスがバックグラウンドの処理のためだけに動いていることがあるからである。
+  `FeedRefreshWorker` は `AppStartup.openDatabaseAndAwait()` を通して開き、失敗していたオープンもやり直す。そのため UI の
+  ないプロセスでも、ワーカーのオープンが成功すれば `awaitDatabase()` を待つ処理（検索索引の補完）が先へ進む。DB が開いた
+  時点で戻り、同じロックの下で続く UI 側の段階（Home の準備）は待たない。
+- **デスクトップ**はウィンドウができる前にデータベースを開き（`openDatabaseOrExit`）、`main.kt` が `prepareHomeAndAwait()` を
+  待つので、ウィンドウに待機画面が出ることはない。
+- **Apple アプリ**は同じ段階を、バックグラウンドで実行する 2 つの `suspend` 関数で行う。`KeryxSdk.start` がデータベースを開いて
+  オブジェクトグラフを組み立て、続いて `KeryxSdk.prepareHome` が同じ `prepareHomeLaunch` で Home が復元する内容を読む。
+  `AppModel` は両方を待ち、`homeViewModel` とすべての observable をメインアクターの 1 回の処理で組み立てるので、組み立て途中の
+  モデルはどのビューからも見えない。それより前に届いたものは捨てずに `App/StartupGate.swift` で待たせる: 開かれた `.opml` は
+  起動の失敗と再試行をまたいで待ち、バックグラウンド更新は失敗したときまたは実行枠が終わったときに諦める。バックグラウンド
+  更新は専用のゲートで `start` だけを待つ。Home を表示しないので、Home が復元する内容の読み込みに実行枠を使ってはならない
+  からである。`prepareHome` が失敗したあとの再試行は、起動済みの SDK のまま Home の準備だけをやり直す。`prepareHome` の
+  読み込みは SDK のアプリスコープで動くので、`KeryxSdk.close()` はそれを止め、終わるのを待ってからデータベースを閉じる。シーンフェーズ（iOS）とキーウィンドウの状態（macOS）は覚えておき、SDK ができたときに
+  反映する。テーマと「最小化で起動」はもっと早く要るので、`local_settings.json` だけから読む
+  （`KeryxSdk.savedLocalSettings`）。失敗した起動は、自分の処理を止めてからデータベースを閉じ、このファイルは決して
+  書かない。新しいビルドのデータベースを開けない古いビルドが、自分の知らない設定を落としてしまうからである。
 
 ### id の振り直し
 
@@ -2417,9 +2453,9 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 
 `sdk/KeryxSdk.kt`（appleMain）は、Swift アプリが生成する唯一のもの：
 `KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`
-がオブジェクトグラフ
+は `suspend` 関数で、データベースの処理を呼び出し元のスレッドでは行わない（上の「起動」参照）。オブジェクトグラフ
 （`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`。Koin は内部に隠す）を構築し、DB を開き——
-`DatabaseTooNewException` はここで Swift のエラーとして現れる——`homeViewModel`・`notificationCenter`・
+失敗はここで Swift のエラーとして現れ、`startupFailureKind(error:)` が起動失敗画面に出す種類へ直す——`homeViewModel`・`notificationCenter`・
 `newArticleNotifier`（新着記事が見つかった更新ごとの新着テキスト。OS 通知の送り先にも渡される）・`syncRepository`・
 `settingsRepository`・`cloudSession`・`availableCloudTypes`（このビルドで設定済みの
 クラウドプロバイダー。表示順。`CloudStorageAvailability.available`）・`newAddFeedController()`・`handleOAuthRedirect(url)`、
@@ -2427,7 +2463,9 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 ——`setupController`・`cloudSyncController`・`preferences`（`PreferencesController`）・`opml`
 （`OpmlTransfer`）・`opmlController`（`OpmlTransferController`。Swift の `OpmlTransferObservable` が
 ミラーする。SwiftUI のファイルメニューは要求を出すだけで、Home 専用の `OpmlRequestPresenter` が設定を
-データタブで開き、そのタブが要求を実行する）・`notificationAlerts`・`menuState(…)`（`presentation/menu/computeMenuUiState` への直接
+データタブで開き、そのタブが要求を実行する。エクスポートもインポートと同じく、データベースをメインスレッドではなく SDK のスコープで読み、
+保存パネルが結果を返すかタブが閉じるまで実行中のままである。報告にはどのエクスポートのものかが付くので、解放済みのエクスポートの遅れた報告が
+次のエクスポートを終わらせることはなく、解放後にほかの操作が始まっていれば表示もしない）・`notificationAlerts`・`menuState(…)`（`presentation/menu/computeMenuUiState` への直接
 パススルーで、`Commands`／メニュー項目の有効・チェック状態を返す）——を提供する。`startMaintenance()` は、
 `domain/StartupMaintenanceTasks.kt` の `runStartupMaintenance` と `domain/BackgroundRefreshLoop.kt` の
 `backgroundUpdateLoop` を SDK 自身のバックグラウンドスコープで開始する——アプリがアクティブになるたびに呼ぶ。
@@ -2440,13 +2478,17 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 インポートを要求するだけで、Home がそれを表示したときに設定 ▸ データが実行する。Apple アプリはこうした文書を
 その場で開く（`LSSupportsOpeningDocumentsInPlace`）ため、`AppModel.importOpenedOpml(url:)` は元のファイル（iCloud Drive 上の
 未ダウンロードのものもありうる）を `NSFileCoordinator` で読んでから、その内容を渡す。この読み取りはメインアクター外で行うため、
-ダウンロード待ちで UI が止まることはない。SDK は独自の接続・切断を
+ダウンロード待ちで UI が止まることはない。内容を渡すのは SDK の開始後である。開始を待つのは最後に開いた文書だけで、
+1 つの枠に置く（コントローラーも最新の要求しか持たない）。そのため、開始が遅れても失敗しても、その間に開いたファイルを
+すべてメモリーに抱えることはない。新しいファイルを開いたときは、すでに渡されて設定 ▸ データを待っている古い文書も
+取り下げる（`KeryxSdk.withdrawOpenedOpml`）。そのため、新しいファイルを読んでいる間にセットアップを終えても、
+古いほうが取り込まれることはない。SDK は独自の接続・切断を
 提供しない。Swift は共有の `CloudSyncController` と `SetupController` を使う。前者は、置き換えの確認が必要かどうかを
 `connectionReplacedBy` で UI に伝える。後者にその判定はない。何も接続していない初回セットアップ専用だからである
 （macOS ではセットアップと並べて設定を開けるので、セットアップが終わるまでクラウド同期のタブを出さない —
 `SettingsNavigation.offersCloudSync`）。どちらも `domain/CloudConnectionService.kt`（どの UI の接続・切断も従うべき順序を保持する）を
 呼ぶ：`completeConnect` は別のプロバイダーがまだ選択されていればそれを切断し、認証情報を保存し、プロバイダーを選択し、同期を始める前にローカル設定を
-フラッシュする。`tearDown` は切断（トークンを失効）し、同期失敗状態とプロバイダーごとの同期マーカーを消去し、
+書き込む（セットアップ中なら、これで完了になる）。`tearDown` は切断（トークンを失効）し、同期失敗状態とプロバイダーごとの同期マーカーを消去し、
 プロバイダーの選択を解除する。その呼び出しは Keychain でブロックしうるので、各コントローラーが自身の `dispatcher` で
 実行する。`dataDirectory` は、
 すべてのアプリ用ディレクトリを指定したパスの下に置く（ユーザーの実データを開いてはならないプレビューやテスト向け）。

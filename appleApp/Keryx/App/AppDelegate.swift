@@ -78,10 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, @pre
             (NSWindow.didResignKeyNotification, false),
         ].map { name, isKey in
             NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.model?.sdk?.setAppForeground(inForeground: isKey) }
+                MainActor.assumeIsolated { self?.model?.setAppForeground(isKey) }
             }
         }
-        model?.sdk?.setAppForeground(inForeground: window.isKeyWindow)
+        model?.setAppForeground(window.isKeyWindow)
     }
 
     /// Turning "close" into "hide" for the main window only — About/Settings should still close for
@@ -138,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, @pre
     }
 
     private func applyStartMinimizedIfNeeded() {
-        guard model?.sdk?.settingsRepository.getLocalSettings().startMinimized == true else { return }
+        guard model?.startsMinimized == true else { return }
         setDockIconVisible(false)
         DispatchQueue.main.async {
             for window in NSApp.windows where window.isAppContentWindow { window.orderOut(nil) }
