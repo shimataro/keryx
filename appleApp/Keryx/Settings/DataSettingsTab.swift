@@ -119,8 +119,15 @@ struct DataSettingsTab: View {
         // file) here, so it gets the same panel, spinner and result as the buttons above — matching
         // Compose's `DataTab`. Waits while another operation runs (`takeRequest()` is `nil` then); a
         // taken import the controller still refuses is put back by `importDocument(_:)`, never lost.
-        .task(id: RequestTrigger(pending: opmlTransfer.pendingRequest != nil, busy: opmlTransfer.isBusy)) {
-            guard let request = opmlTransfer.takeRequest() else { return }
+        // Also waits while this tab's own save panel is still up (the tab came back while it was open,
+        // after its export was released), since no export can start then: taken, the request would be
+        // dropped.
+        .task(id: RequestTrigger(
+            pending: opmlTransfer.pendingRequest != nil,
+            busy: opmlTransfer.isBusy,
+            panelUp: isExporting
+        )) {
+            guard !isExporting, let request = opmlTransfer.takeRequest() else { return }
             switch onEnum(of: request) {
             case .importFile: startImport()
             case .exportFile: startExport()
@@ -136,6 +143,7 @@ struct DataSettingsTab: View {
     private struct RequestTrigger: Equatable {
         let pending: Bool
         let busy: Bool
+        let panelUp: Bool
     }
 
     private func startImport() {
