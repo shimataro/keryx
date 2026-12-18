@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,8 +58,8 @@ fun StartupState.isPending(needsHome: Boolean): Boolean = when (this) {
  *
  * Each step runs once, in order, under one lock, on the app-wide [scope]: a caller that goes away (an
  * Activity recreated by a rotation) cancels nothing, and its successor sees the same [state]. Work
- * that uses the database without going through here (a `WorkManager` job) is safe beside it: the
- * driver itself lets one caller open the file and has the others wait.
+ * with no UI that uses the database (a `WorkManager` job) opens it through [openDatabaseAndAwait], so
+ * an open it achieves counts here too.
  *
  * @param openDatabase Opens the database, creating or migrating it. Runs on [dispatcher].
  * @param prepareUi Builds the state holders outside Home that read the database. Runs on [dispatcher].
@@ -107,6 +108,25 @@ class AppStartup(
     /** Suspends until the database is open — across a failure and its [retry]. */
     suspend fun awaitDatabase() {
         databaseOpen.first { it }
+    }
+
+    /**
+     * Opens the database for work that uses it with no UI of its own (a `WorkManager` job), and waits for
+     * it, so that work releases [awaitDatabase]'s waiters too rather than only the UI's request can. A
+     * database step that failed earlier is tried again, as [retry] would — and with it whatever the UI
+     * had asked for after it. Runs on [scope], so a caller that goes away does not stop the open halfway.
+     * Throws the cause if the database could not be opened.
+     */
+    suspend fun openDatabaseAndAwait() {
+        scope.async(dispatcher) {
+            lock.withLock {
+                if (requested < Stage.DATABASE) requested = Stage.DATABASE
+                if (done < Stage.DATABASE) advance()
+            }
+        }.await()
+        if (!databaseOpen.value) {
+            throw (_state.value as? StartupState.Failed)?.cause ?: IllegalStateException("The database did not open")
+        }
     }
 
     /** [prepareHome], then waits for it. Throws the cause if it fails. */

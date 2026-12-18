@@ -606,9 +606,10 @@ runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even
   fire-and-forget on the shared app-scope `CoroutineScope` — blocking `Application.onCreate` would
   delay every Android cold start instead of just the first window, and a search performed in the
   brief window before it completes just returns fewer/no hits rather than failing. It runs once
-  `AppStartup`'s open has succeeded, so after a failed open it waits for the retry. `FeedRefreshWorker`
-  opens the database on its own rather than waiting for that open, so it calls
-  `ensureIndexedIfTableAbsent()` itself before its refresh, whose indexing needs the table — best effort, so a
+  the database is open through `AppStartup`, so after a failed open it waits for another: the UI's retry, or
+  `FeedRefreshWorker`, which opens the database through `AppStartup.openDatabaseAndAwait()` before its
+  refresh (trying a failed open again). The backfill then runs beside the worker rather than before it, so the
+  worker calls `ensureIndexedIfTableAbsent()` itself before its refresh, whose indexing needs the table — best effort, so a
   failure there never keeps the cycle from running (see [error-design.md](error-design.md)). It runs on the app
   scope and the worker waits for it: once the table exists, every later call takes the backfill as done, so
   stopping the worker must not stop it between creating the table and backfilling it.

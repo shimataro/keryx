@@ -205,6 +205,59 @@ class AppStartupTest {
         startup.await<StartupState.UiReady>()
     }
 
+    /** A background job's open releases what waits for the database, even after the UI's open failed. */
+    @Test
+    fun aJobOpeningTheDatabaseTriesAFailedOpenAgainAndReleasesItsWaiters() = test {
+        var fail = true
+        val startup = startup(open = { if (fail) error("cannot open") })
+        val databaseWaiter = scope.launch { startup.awaitDatabase() }
+        startup.openDatabase()
+        startup.await<StartupState.Failed>()
+
+        fail = false
+        startup.openDatabaseAndAwait()
+
+        databaseWaiter.join()
+        assertEquals(listOf("open", "open"), steps.map { it.substringBefore('@') })
+    }
+
+    @Test
+    fun aJobOpeningAnOpenDatabaseOpensNothingAgain() = test {
+        val startup = startup()
+        startup.prepareUi()
+        startup.await<StartupState.UiReady>()
+
+        startup.openDatabaseAndAwait()
+
+        assertEquals(listOf("open", "ui"), steps.map { it.substringBefore('@') })
+    }
+
+    @Test
+    fun aJobOpeningTheDatabaseThrowsTheCause() = test {
+        val startup = startup(open = { throw IllegalArgumentException("broken") })
+
+        assertEquals("broken", assertFailsWith<IllegalArgumentException> { startup.openDatabaseAndAwait() }.message)
+        assertIs<StartupState.Failed>(startup.state.value)
+    }
+
+    /** The job's own cancellation (WorkManager stopping it) does not stop the open halfway. */
+    @Test
+    fun cancellingAJobOpeningTheDatabaseDoesNotStopTheOpen() = test {
+        val opening = CountDownLatch(1)
+        val mayOpen = CountDownLatch(1)
+        val startup = startup(open = {
+            opening.countDown()
+            check(mayOpen.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        })
+        val job = scope.launch { startup.openDatabaseAndAwait() }
+        check(opening.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+        job.cancelAndJoin()
+        mayOpen.countDown()
+
+        startup.awaitDatabase()
+    }
+
     @Test
     fun aDatabaseFromANewerBuildCannotBeRetried() = test {
         val cause = DatabaseTooNewException(databaseVersion = 99, supportedVersion = 3)

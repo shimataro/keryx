@@ -625,8 +625,10 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
   fire-and-forget で起動する — `Application.onCreate` をブロックすると Android の全コールド
   スタートが遅延してしまうため。完了前の短い間に検索が実行された場合は、失敗するのではなく
   ヒット件数が少なめ（0件を含む）になるだけである。これは `AppStartup` の DB オープンが成功してから
-  走るので、オープンが失敗したときは再試行を待つ。`FeedRefreshWorker` はそのオープンを待たずに自分で
-  DB を開くため、更新（索引付けにテーブルが要る）の前に自ら `ensureIndexedIfTableAbsent()` を呼ぶ。これは
+  走るので、オープンが失敗したときは次のオープンを待つ。UI からの再試行か、`FeedRefreshWorker` である。
+  ワーカーは更新の前に `AppStartup.openDatabaseAndAwait()` で DB を開く（失敗していたオープンもやり直す）。
+  補完はそのワーカーと並んで走り、先に終わるとは限らないため、ワーカーは更新（索引付けにテーブルが要る）の
+  前に自ら `ensureIndexedIfTableAbsent()` を呼ぶ。これは
   best effort で、失敗してもサイクルは止めない（[error-design.ja.md](error-design.ja.md) を参照）。この呼び出しは
   アプリのスコープで動き、ワーカーはその完了を待つ。テーブルができると以後の呼び出しは補完済みとみなすので、
   ワーカーの停止で、テーブルを作ってから補完するまでの間に止まってはならないためである。

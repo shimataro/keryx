@@ -21,6 +21,7 @@ import works.merc.keryx.app.domain.checkForUpdateAndNotify
 import works.merc.keryx.app.domain.maybeRebuildFtsIndex
 import works.merc.keryx.app.domain.shouldCheckForUpdate
 import works.merc.keryx.app.maintenanceGate
+import works.merc.keryx.app.presentation.startup.AppStartup
 
 private const val LOG_TAG = "FeedRefreshWorker"
 
@@ -48,15 +49,17 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
 
     private suspend fun refresh(koin: Koin, settingsRepository: SettingsRepository): Result =
         try {
+            // Opened through AppStartup, so an open this job achieves also releases what waits for it —
+            // KeryxApplication's search-index backfill — even after AppStartup's own open failed. A
+            // failure is caught below and retried, as when the cycle's first statement failed to open it.
+            koin.get<AppStartup>().openDatabaseAndAwait()
             // The refresh indexes what it stores, which needs the search table. KeryxApplication's
-            // backfill creates it, but only once AppStartup's open has succeeded, and this worker opens
-            // the database on its own: after a failed open it would refresh against a missing table,
-            // failing after its feed writes and skipping the sync. A single sqlite_master lookup once
-            // the table exists. Best effort: a failure is logged and the cycle still runs, since a
-            // refresh that indexes nothing and the sync do not need the table. It runs on the app
-            // scope, as KeryxApplication's does: the table's existence is what tells every later
-            // call the backfill is done, so stopping this worker between creating the table and
-            // backfilling it must not stop the backfill too.
+            // backfill creates it, but runs beside this job rather than before it, so this job may get
+            // to its refresh first. A single sqlite_master lookup once the table exists. Best effort: a
+            // failure is logged and the cycle still runs, since a refresh that indexes nothing and the
+            // sync do not need the table. It runs on the app scope, as KeryxApplication's does: the
+            // table's existence is what tells every later call the backfill is done, so stopping this
+            // worker between creating the table and backfilling it must not stop the backfill too.
             runCatchingUnlessCancelled {
                 koin.get<CoroutineScope>().async { koin.get<FtsManager>().ensureIndexedIfTableAbsent() }.await()
             }.onFailure { Log.warn(LOG_TAG, "Could not prepare the search index; refreshing anyway", it) }

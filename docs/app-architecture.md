@@ -1303,7 +1303,9 @@ writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads 
   construction is picked up by the collectors that handle one committed right after it.
 - **Whoever queries first opens the file.** On Android that may be a background job instead of `AppStartup`;
   `SQLiteOpenHelper` lets one thread open and migrate it and has the others wait. `KeryxApplication` only opens it: what
-  Home restores is read when a UI asks, since the process may be running for a background job alone.
+  Home restores is read when a UI asks, since the process may be running for a background job alone. `FeedRefreshWorker`
+  opens it through `AppStartup.openDatabaseAndAwait()`, which tries a failed open again, so a process with no UI
+  still releases what waits for `awaitDatabase()` (the search-index backfill) once the job's open succeeds.
 - **Desktop** opens the database before any window exists (`openDatabaseOrExit`) and `main.kt` waits for
   `prepareHomeAndAwait()`, so its window never shows the waiting screen.
 - **The Apple app** does the same steps in `KeryxSdk.start`, a `suspend` function that runs them in the background with

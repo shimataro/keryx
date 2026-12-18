@@ -1265,6 +1265,8 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
 - **最初にクエリを実行した側がファイルを開く。** Android ではそれが `AppStartup` ではなくバックグラウンドの処理のこともある。
   `SQLiteOpenHelper` は 1 つのスレッドだけに開かせて（マイグレーションも行わせ）、ほかは待たせる。`KeryxApplication` は開くだけで、
   Home が復元する内容は UI が求めたときに読む。プロセスがバックグラウンドの処理のためだけに動いていることがあるからである。
+  `FeedRefreshWorker` は `AppStartup.openDatabaseAndAwait()` を通して開き、失敗していたオープンもやり直す。そのため UI の
+  ないプロセスでも、ワーカーのオープンが成功すれば `awaitDatabase()` を待つ処理（検索索引の補完）が先へ進む。
 - **デスクトップ**はウィンドウができる前にデータベースを開き（`openDatabaseOrExit`）、`main.kt` が `prepareHomeAndAwait()` を
   待つので、ウィンドウに待機画面が出ることはない。
 - **Apple アプリ**は同じ段階を `KeryxSdk.start` で行う。これは `suspend` 関数で、同じ `prepareHomeLaunch` を使って
