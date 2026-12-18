@@ -628,10 +628,10 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
   走るので、オープンが失敗したときは次のオープンを待つ。UI からの再試行か、`FeedRefreshWorker` である。
   ワーカーは更新の前に `AppStartup.openDatabaseAndAwait()` で DB を開く（失敗していたオープンもやり直す）。
   補完はそのワーカーと並んで走り、先に終わるとは限らないため、ワーカーは更新（索引付けにテーブルが要る）の
-  前に自ら `ensureIndexedIfTableAbsent()` を呼ぶ。これは
-  best effort で、失敗してもサイクルは止めない（[error-design.ja.md](error-design.ja.md) を参照）。この呼び出しは
-  アプリのスコープで動き、ワーカーはその完了を待つ。テーブルができると以後の呼び出しは補完済みとみなすので、
-  ワーカーの停止で、テーブルを作ってから補完するまでの間に止まってはならないためである。
+  前に自らテーブルを作る。これは best effort で、失敗してもサイクルは止めない（[error-design.ja.md](error-design.ja.md)
+  を参照）。テーブルを自分で作ったときは、補完（`indexMissing()`）をアプリのスコープで始め、その完了は待たない。
+  同期のリセット後などの長い補完で、更新と同期を遅らせないためである。どちらもアプリのスコープで動く。テーブルが
+  できると以後の呼び出しは補完済みとみなすので、ワーカーの停止で、その 2 つの間に補完が止まってはならないからである。
 - **Apple。** `KeryxSdk.start` がテーブルを作る（`FtsManager.createTable()`。best effort で、失敗はログに
   残す）ので、前面に許可アラートが出るなどしてシーンが active にならない起動でもテーブルはある。そのあと
   シーンが active になると `AppModel` が `prepareSearchIndex()` を呼び、欠けている行を補完する。

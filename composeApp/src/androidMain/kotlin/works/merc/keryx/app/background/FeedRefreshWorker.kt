@@ -6,6 +6,7 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import org.koin.core.Koin
 import org.koin.mp.KoinPlatform
 import works.merc.keryx.app.core.CloudStorageException
@@ -55,14 +56,11 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
             koin.get<AppStartup>().openDatabaseAndAwait()
             // The refresh indexes what it stores, which needs the search table. KeryxApplication's
             // backfill creates it, but runs beside this job rather than before it, so this job may get
-            // to its refresh first. A single sqlite_master lookup once the table exists. Best effort: a
-            // failure is logged and the cycle still runs, since a refresh that indexes nothing and the
-            // sync do not need the table. It runs on the app scope, as KeryxApplication's does: the
-            // table's existence is what tells every later call the backfill is done, so stopping this
-            // worker between creating the table and backfilling it must not stop the backfill too.
-            runCatchingUnlessCancelled {
-                koin.get<CoroutineScope>().async { koin.get<FtsManager>().ensureIndexedIfTableAbsent() }.await()
-            }.onFailure { Log.warn(LOG_TAG, "Could not prepare the search index; refreshing anyway", it) }
+            // to its refresh first. It waits for the table alone: a single sqlite_master lookup once the
+            // table exists. Best effort: a failure is logged and the cycle still runs, since a refresh
+            // that indexes nothing and the sync do not need the table.
+            runCatchingUnlessCancelled { createSearchTableIfAbsent(koin) }
+                .onFailure { Log.warn(LOG_TAG, "Could not prepare the search index; refreshing anyway", it) }
             // One RefreshCycleRunner cycle (refresh, notify, then sync if connected), so the gap
             // between the refresh and the sync isn't mistaken for idle (e.g. by a pull-to-refresh
             // joining this run). No `step` wrapper: an exception here is caught below and retried.
@@ -90,4 +88,23 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
             Log.error(LOG_TAG, "Background feed refresh failed", e)
             Result.retry()
         }
+}
+
+/**
+ * Creates the search table if it does not exist yet, and starts backfilling it on the app scope without
+ * waiting for that. Both run on the app scope: the table's existence is what tells every later call the
+ * backfill is done, so stopping the worker must not stop the backfill once the table is there.
+ */
+private suspend fun createSearchTableIfAbsent(koin: Koin) {
+    val scope = koin.get<CoroutineScope>()
+    val fts = koin.get<FtsManager>()
+    scope.async {
+        if (fts.exists()) return@async
+        fts.createTable()
+        // Not a child of this async: the worker waits for the table, not for the backfill.
+        scope.launch {
+            runCatchingUnlessCancelled { fts.indexMissing() }
+                .onFailure { Log.warn(LOG_TAG, "Backfilling the search index failed", it) }
+        }
+    }.await()
 }
