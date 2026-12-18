@@ -264,6 +264,9 @@ final class AppModel {
     func importOpenedOpml(url: URL) {
         openedDocumentGeneration += 1
         let generation = openedDocumentGeneration
+        // An earlier document already read and waiting is superseded now, not once this one is read:
+        // a start in between must not deliver it.
+        pendingOpenedDocument = nil
         Task {
             let xml = await Self.readOpenedDocument(url)
             // A newer file was opened while this one was read: that one replaces it.
