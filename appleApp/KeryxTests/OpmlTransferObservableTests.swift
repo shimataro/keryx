@@ -291,6 +291,39 @@ struct OpmlTransferObservableTests {
         #expect(observable.result is OpmlResultExported)
     }
 
+    @Test
+    func aReleasedExportsLateReportDoesNotReplaceAFinishedNewerResult() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        // A's tab closes with its panel up; B then runs and fails.
+        let first = try await export(observable)
+        observable.exportViewClosed(for: first.id)
+        let second = try await export(observable)
+        observable.reportExportResult(.failure(CocoaError(.fileWriteUnknown)), for: second.id)
+        #expect(observable.result is OpmlResultExportFailed)
+
+        // A's panel reports late: B's result stays.
+        observable.reportExportResult(.success(Self.savedFile), for: first.id)
+        #expect(!fake.isRunning)
+        #expect(observable.result is OpmlResultExportFailed)
+    }
+
+    @Test
+    func aReleasedExportsLateReportDoesNotReplaceAFinishedImport() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let first = try await export(observable)
+        observable.exportViewClosed(for: first.id)
+        let task = try #require(observable.importDocument(document(nil)))
+        await task.value
+        #expect(observable.result is OpmlResultImportFailed)
+
+        observable.reportExportResult(.success(Self.savedFile), for: first.id)
+        #expect(observable.result is OpmlResultImportFailed)
+    }
+
     private func document(_ xml: String?) -> OpmlRequestImportDocument {
         OpmlRequestImportDocument(xml: xml)
     }

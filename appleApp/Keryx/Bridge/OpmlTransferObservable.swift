@@ -114,6 +114,10 @@ final class OpmlTransferObservable {
 
     @ObservationIgnored private var exportStage = ExportStage.none
     @ObservationIgnored private var lastExportID: UInt64 = 0
+    /// The export released with its save panel still up (`exportViewClosed(for:)`), whose late report
+    /// may still be shown — until any operation begins here, after which its result would replace a
+    /// newer one's.
+    @ObservationIgnored private var releasedExportID: ExportID?
 
     /// Whether a waiting request should open Settings ▸ Data now — Kotlin's
     /// `shouldPresentOpmlRequest`, the same rule Compose's `App.kt` uses.
@@ -169,6 +173,7 @@ final class OpmlTransferObservable {
         let begun = controller.tryBegin(operation: .exporting)
         syncFromController()
         guard begun else { return nil }
+        releasedExportID = nil
         let controller = self.controller
         lastExportID += 1
         let id = ExportID(value: lastExportID)
@@ -199,8 +204,9 @@ final class OpmlTransferObservable {
         case .none:
             // Released already: its tab reported closing while the panel was still up
             // (`exportViewClosed(for:)`). The outcome is still worth showing, unless another operation
-            // has begun since.
-            guard id != nil, controller.tryBegin(operation: .exporting) else { return }
+            // has begun since — running, or already finished with a result of its own.
+            guard let id, id == releasedExportID, controller.tryBegin(operation: .exporting) else { return }
+            releasedExportID = nil
         default:
             // Another export holds the controller now: this outcome is not its own.
             return
@@ -224,7 +230,9 @@ final class OpmlTransferObservable {
         switch exportStage {
         case .none: break
         case .building(_, let task): task?.cancel()
-        case .panel: finishExport(nil)
+        case .panel:
+            finishExport(nil)
+            releasedExportID = id
         }
     }
 
@@ -239,6 +247,7 @@ final class OpmlTransferObservable {
     func beginImport() -> Bool {
         let begun = controller.tryBegin(operation: .importing)
         syncFromController()
+        if begun { releasedExportID = nil }
         return begun
     }
 
@@ -284,6 +293,7 @@ final class OpmlTransferObservable {
             syncFromController()
             return nil
         }
+        releasedExportID = nil
         return runImport(xml: request.xml)
     }
 

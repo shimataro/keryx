@@ -2459,7 +2459,7 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 ミラーする。SwiftUI のファイルメニューは要求を出すだけで、Home 専用の `OpmlRequestPresenter` が設定を
 データタブで開き、そのタブが要求を実行する。エクスポートもインポートと同じく、データベースをメインスレッドではなく SDK のスコープで読み、
 保存パネルが結果を返すかタブが閉じるまで実行中のままである。報告にはどのエクスポートのものかが付くので、解放済みのエクスポートの遅れた報告が
-次のエクスポートを終わらせることはない）・`notificationAlerts`・`menuState(…)`（`presentation/menu/computeMenuUiState` への直接
+次のエクスポートを終わらせることはなく、解放後にほかの操作が始まっていれば表示もしない）・`notificationAlerts`・`menuState(…)`（`presentation/menu/computeMenuUiState` への直接
 パススルーで、`Commands`／メニュー項目の有効・チェック状態を返す）——を提供する。`startMaintenance()` は、
 `domain/StartupMaintenanceTasks.kt` の `runStartupMaintenance` と `domain/BackgroundRefreshLoop.kt` の
 `backgroundUpdateLoop` を SDK 自身のバックグラウンドスコープで開始する——アプリがアクティブになるたびに呼ぶ。
