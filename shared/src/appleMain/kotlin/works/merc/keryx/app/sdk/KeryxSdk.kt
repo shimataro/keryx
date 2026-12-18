@@ -85,17 +85,34 @@ private const val TAG = "KeryxSdk"
  * Every call that can fail for a reason other than cancellation is declared `@Throws`, so it reaches
  * Swift as a thrown `Error` instead of terminating the process.
  */
-class KeryxSdk private constructor(private val koin: Koin, private val homeLaunch: HomeLaunch) {
+class KeryxSdk private constructor(private val koin: Koin) {
 
     private var homeViewModelCreated = false
 
+    /** What Home restores, once [prepareHome] has read it. */
+    private var homeLaunch: HomeLaunch? = null
+
     /**
      * The home screen's shared state holder (filter, selection, article list, search, …). Built on first
-     * use from what [start] read ahead, so that reads no database: use it on the main thread, right after
-     * [start] returns (its construction starts coroutines there that must not overlap it).
+     * use from what [prepareHome] read ahead, so that reads no database: use it on the main thread, right
+     * after [prepareHome] returns (its construction starts coroutines there that must not overlap it).
+     * Throws before [prepareHome] has succeeded.
      */
     val homeViewModel: HomeViewModel by lazy {
-        koin.get<HomeViewModel> { parametersOf(homeLaunch) }.also { homeViewModelCreated = true }
+        val launch = checkNotNull(homeLaunch) { "prepareHome() has not succeeded yet" }
+        koin.get<HomeViewModel> { parametersOf(launch) }.also { homeViewModelCreated = true }
+    }
+
+    /**
+     * Reads what Home restores (`prepareHomeLaunch`: the filter, the article, the list mode, once the id
+     * re-keys are in), in the background, for [homeViewModel]. Separate from [start] so work that shows
+     * no Home — a background refresh — does not wait for it. Does nothing once it has succeeded; after a
+     * failure, calling it again tries again. Call it from the main thread, as [homeViewModel] is used.
+     */
+    @Throws(Exception::class, CancellationException::class)
+    suspend fun prepareHome() {
+        if (homeLaunch != null) return
+        homeLaunch = withContext(Dispatchers.Default) { prepareHomeLaunch(koin.get()) }
     }
 
     val notificationCenter: NotificationCenter get() = koin.get()
@@ -466,9 +483,9 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
         }
 
         /**
-         * Builds the shared object graph, opens (creating or migrating) the database and reads what Home
-         * restores. All database work runs in the background, so the main thread may call this: it is
-         * suspended, not blocked, however long a migration or another writer takes.
+         * Builds the shared object graph and opens (creating or migrating) the database; what Home restores
+         * is read afterwards, by [prepareHome]. All database work runs in the background, so the main thread
+         * may call this: it is suspended, not blocked, however long a migration or another writer takes.
          *
          * A start that fails or is cancelled releases everything it had built, so the next one begins
          * clean. Never run two at once: they would share the data directory override.
@@ -571,7 +588,7 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
             var databaseOpen = false
             var settingsBuilt = false
             try {
-                val homeLaunch = withContext(Dispatchers.Default) {
+                withContext(Dispatchers.Default) {
                     // Open the database now, so a too-new file is reported here, as a Swift error.
                     koin.get<SqlDriver>()
                     databaseOpen = true
@@ -588,9 +605,8 @@ class KeryxSdk private constructor(private val koin: Koin, private val homeLaunc
                     settingsBuilt = true
                     // Reads the global settings as it is built, so it is built here rather than by the UI.
                     koin.get<PreferencesController>()
-                    prepareHomeLaunch(koin.get())
                 }
-                return KeryxSdk(koin, homeLaunch)
+                return KeryxSdk(koin)
             } catch (e: Exception) {
                 withContext(NonCancellable) { release(koin, databaseOpen, settingsBuilt) }
                 // Unwrapped from Koin's own instance-creation wrapper, so the app can recognise it.

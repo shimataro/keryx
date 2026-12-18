@@ -21,8 +21,14 @@ final class AppModel {
     private(set) var notifications: NotificationCenterObservable?
     /// Why the last start failed; `nil` while one is running or has succeeded.
     private(set) var startupFailure: StartupFailureKind?
-    /// Who waits for the start — see `StartupGate`.
+    /// Who waits for the start, Home included — see `StartupGate`.
     private let startup = StartupGate<KeryxSdk, StartupFailureKind>()
+    /// Who waits for the SDK alone, without Home (`KeryxSdk.prepareHome`): a background refresh, which
+    /// shows no Home and so must not spend its slot on reading what Home restores.
+    private let sdkStartup = StartupGate<KeryxSdk, StartupFailureKind>()
+    /// The SDK once `KeryxSdk.start` has returned, before Home is prepared: a retry after Home's
+    /// preparation failed prepares it again on the same SDK rather than starting another.
+    private var startedSdk: KeryxSdk?
     /// The device-local settings as saved by the previous run, read from their file alone: what has to
     /// be right before the database is open (the theme, "start minimized").
     private let savedSettings = KeryxSdk.companion.savedLocalSettings(dataDirectory: AppModel.dataDirectory)
@@ -54,11 +60,20 @@ final class AppModel {
     /// Whether the app was set to start hidden in the menu bar, as of this launch.
     var startsMinimized: Bool { savedSettings.startMinimized }
 
-    /// Starts the shared code in the background. The app's lifetime bounds it, not a view's.
+    /// Starts the shared code in the background, then prepares Home. The app's lifetime bounds it, not a
+    /// view's.
     private func start() {
         Task {
             do {
-                let sdk = try await Self.startSdk(oauthCoordinator: oauthCoordinator)
+                let sdk: KeryxSdk
+                if let started = startedSdk {
+                    sdk = started
+                } else {
+                    sdk = try await Self.startSdk(oauthCoordinator: oauthCoordinator)
+                    startedSdk = sdk
+                    sdkStartup.started(sdk)
+                }
+                try await sdk.prepareHome()
                 // Nothing suspends from here on, so no view ever sees a half-built model, and Home is
                 // built right after its saved state was read.
                 adopt(sdk)
@@ -67,13 +82,16 @@ final class AppModel {
                 let failure = KeryxSdk.companion.startupFailureKind(error: error as NSError)
                 startupFailure = failure
                 startup.failed(failure)
+                if startedSdk == nil { sdkStartup.failed(failure) }
             }
         }
     }
 
-    /// Tries a failed start again. Does nothing while one is running, however often it is asked.
+    /// Tries a failed start again — only Home's preparation, if the SDK itself had started. Does nothing
+    /// while one is running, however often it is asked.
     func retryStart() {
         guard startup.retry() else { return }
+        _ = sdkStartup.retry()
         startupFailure = nil
         start()
     }
@@ -233,13 +251,14 @@ final class AppModel {
     #if os(iOS)
     /// The iOS background refresh: schedules the next run (a request is one-shot), runs one
     /// refresh cycle, then shows the unread count on the app icon. The OS may have launched the app for
-    /// this alone, so it waits for the start — the next run is scheduled first, since the slot can
-    /// expire (which cancels the wait, not the start) during a long migration.
+    /// this alone, so it waits for the SDK's start, but not for Home's preparation, which it does not
+    /// use — the next run is scheduled first, since the slot can expire (which cancels the wait, not the
+    /// start) during a long migration.
     func runBackgroundRefresh() async {
         BackgroundRefresh.schedule(
             refreshIntervalMinutes: preferences?.refreshIntervalMinutes ?? savedSettings.refreshIntervalMinutes
         )
-        guard let sdk = await startup.valueUnlessFailed() else { return }
+        guard let sdk = await sdkStartup.valueUnlessFailed() else { return }
         guard let unread = try? await sdk.runBackgroundRefresh() else { return }
         updateAppIconBadge(unreadCount: unread.int64Value)
     }

@@ -1308,11 +1308,14 @@ writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads 
   still releases what waits for `awaitDatabase()` (the search-index backfill) once the job's open succeeds.
 - **Desktop** opens the database before any window exists (`openDatabaseOrExit`) and `main.kt` waits for
   `prepareHomeAndAwait()`, so its window never shows the waiting screen.
-- **The Apple app** does the same steps in `KeryxSdk.start`, a `suspend` function that runs them in the background with
-  the same `prepareHomeLaunch`. `AppModel` awaits it, then builds `homeViewModel` and every observable in one
-  main-actor turn, so no view sees a half-built model. What arrives earlier waits in `App/StartupGate.swift` rather
-  than being dropped: an opened `.opml` outlasts a failed start and its retry, while a background refresh gives up on a
-  failure or when its slot ends. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
+- **The Apple app** does the same steps in two `suspend` functions that run them in the background: `KeryxSdk.start`
+  opens the database and builds the graph, then `KeryxSdk.prepareHome` reads what Home restores with the same
+  `prepareHomeLaunch`. `AppModel` awaits both, then builds `homeViewModel` and every observable in one main-actor
+  turn, so no view sees a half-built model. What arrives earlier waits in `App/StartupGate.swift` rather than being
+  dropped: an opened `.opml` outlasts a failed start and its retry, while a background refresh gives up on a failure or
+  when its slot ends. The background refresh waits for `start` alone, in a gate of its own, since it shows no Home and
+  its slot must not go on reading what Home restores; a retry after `prepareHome` failed prepares Home again on the
+  SDK already started. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
   exists. The theme and "start minimized" are needed sooner, so they come from `local_settings.json` alone
   (`KeryxSdk.savedLocalSettings`). A failed start stops its own work before closing the database, and never writes
   that file: an older build that cannot open a newer one's database would drop the settings it does not know.

@@ -1473,7 +1473,7 @@ confirmation, on all three desktop platforms (build with `createDistributable`/`
 
 ### (Android) A slow or failed database open at startup
 
-`AppStartupTest` (which thread each step runs on, one open however many ask, cancellation, retry), `HomeLaunchTest` (no
+`AppStartupTest` (which thread each step runs on, one open however many ask, cancellation, retry, a background job's open releasing what waits for the database), `HomeLaunchTest` (no
 query on the constructing thread, and a merge forced between the read and the construction), `StartupGateTest` and
 `DatabaseDriverFactoryDeviceTest` (concurrent first queries migrate once, a newer file is refused) cover the logic. On a
 device or emulator, with a debug build: replace `databases/keryx.db` (`run-as works.merc.keryx`) with a large file of an
@@ -1877,7 +1877,8 @@ images, run Keryx from Xcode:
 ### (SwiftUI) A slow or failed start
 
 `StartupGateTests` covers what waits for the start and how each wait ends, and `KeryxSdkTest` the thread the database is
-opened on and the cleanup after a failed or cancelled start. On macOS, point `KERYX_DATA_DIR` at a scratch directory
+opened on, the cleanup after a failed or cancelled start, and that the start and a background refresh do not wait for
+the id re-keys' initial load while `prepareHome` does. On macOS, point `KERYX_DATA_DIR` at a scratch directory
 holding a `keryx.db` of an older schema version with a few hundred thousand articles, then launch the app binary:
 
 - "Preparing your data…" appears and the window stays responsive; Home then opens on the saved filter and article.

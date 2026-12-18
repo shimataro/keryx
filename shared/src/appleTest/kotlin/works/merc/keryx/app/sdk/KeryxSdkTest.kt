@@ -149,11 +149,12 @@ class KeryxSdkTest {
         FileSystemExtras.deleteRecursively(dir)
     }
 
+    /** A started SDK with Home prepared, as the app has it once its startup screen is gone. */
     private suspend fun start() = KeryxSdk.start(
         newArticlesText = { count -> "$count new" },
         postOsNotification = { _, _ -> },
         dataDirectory = dir,
-    )
+    ).also { it.prepareHome() }
 
     private var serverItems = 1
 
@@ -190,7 +191,7 @@ class KeryxSdkTest {
             postOsNotification = { _, _ -> onNotify() },
             dataDirectory = dir,
             extraModules = listOf(module { single<HttpClient> { client } }),
-        )
+        ).also { it.prepareHome() }
     }
 
     @Test
@@ -290,57 +291,98 @@ class KeryxSdkTest {
     }
 
     /**
-     * The id re-keys' initial load runs on a scope of its own. A start that succeeds has waited for it
-     * (prepareHomeLaunch), so the one close that can meet it mid-read is a start's own release when it is
-     * cancelled during that wait. Held in the middle of its read here, so the release is certain to meet
-     * it: the driver may only close once that read has finished.
-     *
-     * No time limit decides when the read is released. Once the load is seen cancelled, the release is
-     * either waiting for it or, if it did not wait, already past closing the driver.
+     * An SDK whose id re-keys' initial load signals [reading] and then holds the thread, as a query
+     * does, until [release] completes; [loadJob] is the load's own job. [driverClosed] completes when
+     * the database closes.
      */
-    @Test
-    fun aCancelledStartWaitsForTheIdRekeysInitialLoadBeforeClosingTheDatabase() = runBlocking {
-        val loadJob = CompletableDeferred<Job>()
+    private suspend fun startWithHeldIdRekeyLoad(
+        reading: CompletableDeferred<Unit>,
+        release: CompletableDeferred<Unit>,
+        loadJob: CompletableDeferred<Job> = CompletableDeferred(),
+        driverClosed: CompletableDeferred<Unit> = CompletableDeferred(),
+    ): KeryxSdk {
         val loadDispatcher = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
                 loadJob.complete(context.job)
                 Dispatchers.Default.dispatch(context, block)
             }
         }
+        return KeryxSdk.startWithModules(
+            newArticlesText = { count -> "$count new" },
+            postOsNotification = { _, _ -> },
+            dataDirectory = dir,
+            extraModules = listOf(
+                module {
+                    single<SqlDriver> {
+                        CloseReportingDriver(DatabaseDriverFactory().create()) { driverClosed.complete(Unit) }
+                    }
+                    single {
+                        IdRemaps({
+                            reading.complete(Unit)
+                            // Blocks the thread as a query does: cancellation cannot interrupt it.
+                            while (!release.isCompleted) usleep(1_000u)
+                            IdRemap.EMPTY
+                        }, loadDispatcher)
+                    }
+                },
+            ),
+        )
+    }
+
+    /**
+     * What Home restores waits for the id re-keys' initial load ([KeryxSdk.prepareHome]); the start does
+     * not, so a background refresh, which shows no Home, is not held up by it. The load is held in the
+     * middle of its read, so nothing that waits for it can finish before it is released.
+     */
+    @Test
+    fun startAndBackgroundRefreshDoNotWaitForTheIdRekeysButPrepareHomeDoes() = runBlocking {
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            val sdk = startWithHeldIdRekeyLoad(reading, release)
+            try {
+                reading.await()
+                assertEquals(0L, sdk.runBackgroundRefresh())
+                val preparing = async(Dispatchers.Default) { sdk.prepareHome() }
+                assertFailsWith<IllegalStateException> { sdk.homeViewModel }
+                assertFalse(preparing.isCompleted, "Home was prepared before the id re-keys had loaded")
+
+                release.complete(Unit)
+                preparing.await()
+
+                assertEquals(ArticleFilter.All, sdk.homeViewModel.filter.value)
+            } finally {
+                sdk.close()
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    /**
+     * The id re-keys' initial load runs on a scope of its own, and the start does not wait for it, so a
+     * close right after the start can meet it mid-read. Held in the middle of its read here, so the close
+     * is certain to meet it: the driver may only close once that read has finished.
+     *
+     * No time limit decides when the read is released. Once the load is seen cancelled, the close is
+     * either waiting for it or, if it did not wait, already past closing the driver.
+     */
+    @Test
+    fun aCloseWaitsForTheIdRekeysInitialLoadBeforeClosingTheDatabase() = runBlocking {
+        val loadJob = CompletableDeferred<Job>()
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val driverClosed = CompletableDeferred<Unit>()
-        val starting = launch(Dispatchers.Default) {
-            KeryxSdk.startWithModules(
-                newArticlesText = { count -> "$count new" },
-                postOsNotification = { _, _ -> },
-                dataDirectory = dir,
-                extraModules = listOf(
-                    module {
-                        single<SqlDriver> {
-                            CloseReportingDriver(DatabaseDriverFactory().create()) { driverClosed.complete(Unit) }
-                        }
-                        single {
-                            IdRemaps({
-                                reading.complete(Unit)
-                                // Blocks the thread as a query does: cancellation cannot interrupt it.
-                                while (!release.isCompleted) usleep(1_000u)
-                                IdRemap.EMPTY
-                            }, loadDispatcher)
-                        }
-                    },
-                ),
-            )
-        }
         try {
+            val sdk = startWithHeldIdRekeyLoad(reading, release, loadJob, driverClosed)
             reading.await()
             val load = loadJob.await()
-            starting.cancel()
+            val closing = launch(Dispatchers.Default) { sdk.close() }
             while (!load.isCancelled && !driverClosed.isCompleted) yield()
 
             assertFalse(driverClosed.isCompleted, "the driver closed while the load was still reading")
             release.complete(Unit)
-            starting.join()
+            closing.join()
             assertTrue(driverClosed.isCompleted)
         } finally {
             release.complete(Unit)
@@ -391,12 +433,13 @@ class KeryxSdkTest {
     )
 
     @Test
-    fun startOpensAndReadsTheDatabaseOffTheCallingThread() = runBlocking {
+    fun startAndPrepareHomeOpenAndReadTheDatabaseOffTheCallingThread() = runBlocking {
         val caller = pthread_self()
         val onCaller = AtomicInt(0)
         val elsewhere = AtomicInt(0)
         val sdk = startObservingSql { (if (pthread_self() == caller) onCaller else elsewhere).incrementAndGet() }
         try {
+            sdk.prepareHome()
             assertEquals(0, onCaller.value)
             assertTrue(elsewhere.value > 0)
         } finally {
