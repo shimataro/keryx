@@ -22,6 +22,10 @@ final class StartupGate<Started, Failure> {
     private var waiters: [(id: Int, waiter: Waiter)] = []
     private var nextId = 0
 
+    /// How many waits are registered and not yet resumed — for tests, to know a wait has been queued
+    /// before they start, fail or cancel it.
+    var waiterCount: Int { waiters.count }
+
     func started(_ value: Started) {
         state = .started(value)
         resume { _ in true }
