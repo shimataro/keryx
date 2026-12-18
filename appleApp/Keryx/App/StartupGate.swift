@@ -52,6 +52,8 @@ final class StartupGate<Started, Failure> {
     func valueUnlessFailed() async -> Started? { await wait(outlastsFailure: false) }
 
     private func wait(outlastsFailure: Bool) async -> Started? {
+        // A cancelled caller gets nothing, whatever the state: it has stopped waiting.
+        guard !Task.isCancelled else { return nil }
         switch state {
         case .started(let value): return value
         case .failed where !outlastsFailure: return nil
@@ -69,8 +71,10 @@ final class StartupGate<Started, Failure> {
         } onCancel: {
             Task { @MainActor in self.cancel(id) }
         }
-        // `started` is final, so it still holds however much later this runs.
-        guard isStarted, case .started(let value) = state else { return nil }
+        // `started` is final, so it still holds however much later this runs. A start that resumed the
+        // wait in the same turn as its cancellation (whose handler had not run yet) is not delivered
+        // either: the caller has given up on it.
+        guard isStarted, !Task.isCancelled, case .started(let value) = state else { return nil }
         return value
     }
 

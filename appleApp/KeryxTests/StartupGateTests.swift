@@ -101,13 +101,26 @@ struct StartupGateTests {
         #expect(await task.value == nil)
     }
 
-    /// Cancelled in the same turn as the start: each waiter is resumed exactly once.
-    @Test func aCancellationRacingTheStartResumesTheWaitOnce() async {
+    /// Cancelled in the same turn as the start: the wait is resumed exactly once, and with nothing — its
+    /// caller has given up.
+    @Test func aCancellationRacingTheStartResumesTheWaitOnceWithNothing() async {
         let gate = Gate()
         let task = await waiting(on: gate) { await gate.value() }
         task.cancel()
         gate.started("sdk")
-        #expect(await task.value == "sdk")
+        #expect(await task.value == nil)
         for _ in 0..<10 { await Task.yield() }
+    }
+
+    /// A cancelled task asking after the start gets nothing either, rather than the started value.
+    @Test func aCancelledTaskGetsNothingFromAStartedGate() async {
+        let gate = Gate()
+        gate.started("sdk")
+        let task = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await gate.value()
+        }
+        task.cancel()
+        #expect(await task.value == nil)
     }
 }
