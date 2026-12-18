@@ -4,6 +4,7 @@ import app.cash.sqldelight.db.SqlDriver
 import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -89,8 +90,9 @@ class KeryxSdk private constructor(private val koin: Koin) {
 
     private var homeViewModelCreated = false
 
-    /** What Home restores, once [prepareHome] has read it. */
-    private var homeLaunch: HomeLaunch? = null
+    /** What Home restores, once [prepareHome] has read it. Readable by tests, never by Swift. */
+    internal var homeLaunch: HomeLaunch? = null
+        private set
 
     /**
      * The home screen's shared state holder (filter, selection, article list, search, …). Built on first
@@ -103,16 +105,31 @@ class KeryxSdk private constructor(private val koin: Koin) {
         koin.get<HomeViewModel> { parametersOf(launch) }.also { homeViewModelCreated = true }
     }
 
+    /** The read [prepareHome] started and that has not failed, so a caller that went away is not read twice. */
+    private var homePreparation: Deferred<HomeLaunch>? = null
+
     /**
      * Reads what Home restores (`prepareHomeLaunch`: the filter, the article, the list mode, once the id
      * re-keys are in), in the background, for [homeViewModel]. Separate from [start] so work that shows
      * no Home — a background refresh — does not wait for it. Does nothing once it has succeeded; after a
      * failure, calling it again tries again. Call it from the main thread, as [homeViewModel] is used.
+     *
+     * The read runs on the SDK's app scope, so [close] stops it and waits for it before closing the
+     * database; a caller that is cancelled stops waiting, and its next call waits for the same read.
      */
     @Throws(Exception::class, CancellationException::class)
     suspend fun prepareHome() {
         if (homeLaunch != null) return
-        homeLaunch = withContext(Dispatchers.Default) { prepareHomeLaunch(koin.get()) }
+        val preparation = homePreparation
+            ?: koin.get<CoroutineScope>().async { prepareHomeLaunch(koin.get()) }.also { homePreparation = it }
+        try {
+            homeLaunch = preparation.await()
+        } catch (e: Throwable) {
+            // Failed (or stopped by close): the next call reads again. A caller cancelled while the read
+            // goes on leaves it for the next call to wait for.
+            if (preparation.isCompleted && homePreparation === preparation) homePreparation = null
+            throw e
+        }
     }
 
     val notificationCenter: NotificationCenter get() = koin.get()

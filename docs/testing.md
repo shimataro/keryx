@@ -1878,7 +1878,8 @@ images, run Keryx from Xcode:
 
 `StartupGateTests` covers what waits for the start and how each wait ends, and `KeryxSdkTest` the thread the database is
 opened on, the cleanup after a failed or cancelled start, and that the start and a background refresh do not wait for
-the id re-keys' initial load while `prepareHome` does. On macOS, point `KERYX_DATA_DIR` at a scratch directory
+the id re-keys' initial load while `prepareHome` does (and restores a re-keyed tag filter validated), and that a close
+stops a `prepareHome` still waiting. On macOS, point `KERYX_DATA_DIR` at a scratch directory
 holding a `keryx.db` of an older schema version with a few hundred thousand articles, then launch the app binary:
 
 - "Preparing your data…" appears and the window stays responsive; Home then opens on the saved filter and article.

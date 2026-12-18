@@ -1316,7 +1316,8 @@ writer (a `WorkManager` refresh, a merge). So the UI neither opens it nor reads 
   dropped: an opened `.opml` outlasts a failed start and its retry, while a background refresh gives up on a failure or
   when its slot ends. The background refresh waits for `start` alone, in a gate of its own, since it shows no Home and
   its slot must not go on reading what Home restores; a retry after `prepareHome` failed prepares Home again on the
-  SDK already started. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
+  SDK already started. `prepareHome`'s read runs on the SDK's app scope, so `KeryxSdk.close()` stops it and waits for
+  it before closing the database. The scene phase (iOS) or key state (macOS) is remembered and applied when the SDK
   exists. The theme and "start minimized" are needed sooner, so they come from `local_settings.json` alone
   (`KeryxSdk.savedLocalSettings`). A failed start stops its own work before closing the database, and never writes
   that file: an older build that cannot open a newer one's database would drop the settings it does not know.

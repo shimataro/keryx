@@ -71,6 +71,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -300,6 +302,7 @@ class KeryxSdkTest {
         release: CompletableDeferred<Unit>,
         loadJob: CompletableDeferred<Job> = CompletableDeferred(),
         driverClosed: CompletableDeferred<Unit> = CompletableDeferred(),
+        loaded: IdRemap = IdRemap.EMPTY,
     ): KeryxSdk {
         val loadDispatcher = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
@@ -321,7 +324,7 @@ class KeryxSdkTest {
                             reading.complete(Unit)
                             // Blocks the thread as a query does: cancellation cannot interrupt it.
                             while (!release.isCompleted) usleep(1_000u)
-                            IdRemap.EMPTY
+                            loaded
                         }, loadDispatcher)
                     }
                 },
@@ -332,28 +335,63 @@ class KeryxSdkTest {
     /**
      * What Home restores waits for the id re-keys' initial load ([KeryxSdk.prepareHome]); the start does
      * not, so a background refresh, which shows no Home, is not held up by it. The load is held in the
-     * middle of its read, so nothing that waits for it can finish before it is released.
+     * middle of its read until the start and the background refresh have returned, and its map re-keys the
+     * saved tag filter: a preparation that did not wait for the load would restore the stale id unvalidated.
      */
     @Test
-    fun startAndBackgroundRefreshDoNotWaitForTheIdRekeysButPrepareHomeDoes() = runBlocking {
+    fun startAndBackgroundRefreshDoNotWaitForTheIdRekeysButPrepareHomeDoes() = runBlocking<Unit> {
+        start().close()
+        RawSqliteConnection.open(FileIO.join(dir, DB_FILE_NAME)).use {
+            it.exec("INSERT INTO tags (id, name, sort_order, deleted_at, updated_at, created_at) VALUES ('t-new', 'News', 0, NULL, 0, 0)")
+        }
+        LocalSettingsStore(dir).save(LocalSettings(lastFilter = "tag:t-old"))
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         try {
-            val sdk = startWithHeldIdRekeyLoad(reading, release)
+            val sdk = startWithHeldIdRekeyLoad(
+                reading, release, loaded = IdRemap(tagIds = mapOf("t-old" to "t-new"), folderIds = emptyMap()),
+            )
             try {
                 reading.await()
                 assertEquals(0L, sdk.runBackgroundRefresh())
-                val preparing = async(Dispatchers.Default) { sdk.prepareHome() }
                 assertFailsWith<IllegalStateException> { sdk.homeViewModel }
-                assertFalse(preparing.isCompleted, "Home was prepared before the id re-keys had loaded")
+                val preparing = async(Dispatchers.Default) { sdk.prepareHome() }
 
                 release.complete(Unit)
                 preparing.await()
 
-                assertEquals(ArticleFilter.All, sdk.homeViewModel.filter.value)
+                // Read under the loaded map, not taken as is for HomeViewModel to fix up later.
+                val launch = assertNotNull(sdk.homeLaunch)
+                assertEquals(ArticleFilter.Tag("t-new"), launch.filter)
+                assertTrue(launch.filterValidated)
+                assertEquals(ArticleFilter.Tag("t-new"), sdk.homeViewModel.filter.value)
             } finally {
+                // Before closing: the close waits for the held load.
+                release.complete(Unit)
                 sdk.close()
             }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    /** A close while Home is being prepared stops the preparation and waits for it before closing the database. */
+    @Test
+    fun aCloseStopsAPreparationOfHomeThatIsStillWaiting() = runBlocking<Unit> {
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val driverClosed = CompletableDeferred<Unit>()
+        try {
+            val sdk = startWithHeldIdRekeyLoad(reading, release, driverClosed = driverClosed)
+            reading.await()
+            // Undispatched: the preparation has begun (and is waiting for the load) before the close starts.
+            val preparing = async(start = CoroutineStart.UNDISPATCHED) { runCatching { sdk.prepareHome() } }
+            val closing = launch(Dispatchers.Default) { sdk.close() }
+            release.complete(Unit)
+
+            closing.join()
+            assertTrue(driverClosed.isCompleted)
+            assertIs<CancellationException>(preparing.await().exceptionOrNull())
         } finally {
             release.complete(Unit)
         }
