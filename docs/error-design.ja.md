@@ -40,6 +40,9 @@
 - Apple SDK の検索インデックスの準備（`KeryxSdk.start` の `createTable()` と `prepareSearchIndex()`）。
   失敗しても、次の起動か更新がテーブルを作り直して補完するまで、検索に欠ける行が出るだけである。
   `start` から伝播させると、アプリ全体が開かなくなってしまう。
+- Android のバックグラウンド更新の前に行う検索インデックスの準備（`FeedRefreshWorker` の
+  `ensureIndexedIfTableAbsent()`）。失敗しても、上と同じく次の実行か起動がテーブルを作る。伝播させると
+  サイクル全体が再試行になり、テーブルを必要としない更新と同期まで飛ばしてしまう。
 - Apple アプリが起動前に行う `local_settings.json` の読み込み（`KeryxSdk.savedLocalSettings`。テーマと
   「最小化して起動」に使う）。失敗したときは、この起動では既定値を使い、同じファイルを読む `start` が起動失敗の
   画面で失敗を伝える。伝播させると、その画面より前にアプリが終了してしまう。`start` の外で、Swift が捕捉できない

@@ -608,7 +608,8 @@ runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even
   brief window before it completes just returns fewer/no hits rather than failing. It runs once
   `AppStartup`'s open has succeeded, so after a failed open it waits for the retry. `FeedRefreshWorker`
   opens the database on its own rather than waiting for that open, so it calls
-  `ensureIndexedIfTableAbsent()` itself before its refresh, whose indexing needs the table.
+  `ensureIndexedIfTableAbsent()` itself before its refresh, whose indexing needs the table — best effort, so a
+  failure there never keeps the cycle from running (see [error-design.md](error-design.md)).
 - **Apple.** `KeryxSdk.start` creates the table (`FtsManager.createTable()`, best effort, logged on failure),
   so it exists even for a launch whose scene never becomes active — a permission alert in front of it, say.
   `AppModel` then calls `prepareSearchIndex()` once the scene is active, which backfills the missing rows.
