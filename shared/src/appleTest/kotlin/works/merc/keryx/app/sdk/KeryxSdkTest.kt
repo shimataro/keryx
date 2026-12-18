@@ -17,8 +17,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -303,6 +305,7 @@ class KeryxSdkTest {
         loadJob: CompletableDeferred<Job> = CompletableDeferred(),
         driverClosed: CompletableDeferred<Unit> = CompletableDeferred(),
         loaded: IdRemap = IdRemap.EMPTY,
+        appScope: CoroutineScope? = null,
     ): KeryxSdk {
         val loadDispatcher = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
@@ -327,44 +330,48 @@ class KeryxSdkTest {
                             loaded
                         }, loadDispatcher)
                     }
+                    if (appScope != null) single<CoroutineScope> { appScope }
                 },
             ),
         )
     }
 
     /**
-     * What Home restores waits for the id re-keys' initial load ([KeryxSdk.prepareHome]); the start does
-     * not, so a background refresh, which shows no Home, is not held up by it. The load is held in the
-     * middle of its read until the start and the background refresh have returned, and its map re-keys the
-     * saved tag filter: a preparation that did not wait for the load would restore the stale id unvalidated.
+     * Runs nothing it is given until [runQueued] runs it on the caller's thread, or [pump] hands it on:
+     * a test can see a coroutine run as far as it goes without anything else.
+     */
+    private class HoldingDispatcher : CoroutineDispatcher() {
+        private val queue = Channel<Runnable>(Channel.UNLIMITED)
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.trySend(block)
+        }
+
+        /** Runs every task queued so far, and those they queue, on this thread. */
+        fun runQueued() {
+            while (true) (queue.tryReceive().getOrNull() ?: return).run()
+        }
+
+        /** Runs every task as it arrives, until cancelled. */
+        suspend fun pump() {
+            for (task in queue) task.run()
+        }
+    }
+
+    /**
+     * The start does not wait for the id re-keys' initial load, so neither does a background refresh, which
+     * shows no Home. The load is held in the middle of its read until both have returned.
      */
     @Test
-    fun startAndBackgroundRefreshDoNotWaitForTheIdRekeysButPrepareHomeDoes() = runBlocking<Unit> {
-        start().close()
-        RawSqliteConnection.open(FileIO.join(dir, DB_FILE_NAME)).use {
-            it.exec("INSERT INTO tags (id, name, sort_order, deleted_at, updated_at, created_at) VALUES ('t-new', 'News', 0, NULL, 0, 0)")
-        }
-        LocalSettingsStore(dir).save(LocalSettings(lastFilter = "tag:t-old"))
+    fun startAndBackgroundRefreshDoNotWaitForTheIdRekeys() = runBlocking<Unit> {
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         try {
-            val sdk = startWithHeldIdRekeyLoad(
-                reading, release, loaded = IdRemap(tagIds = mapOf("t-old" to "t-new"), folderIds = emptyMap()),
-            )
+            val sdk = startWithHeldIdRekeyLoad(reading, release)
             try {
                 reading.await()
                 assertEquals(0L, sdk.runBackgroundRefresh())
                 assertFailsWith<IllegalStateException> { sdk.homeViewModel }
-                val preparing = async(Dispatchers.Default) { sdk.prepareHome() }
-
-                release.complete(Unit)
-                preparing.await()
-
-                // Read under the loaded map, not taken as is for HomeViewModel to fix up later.
-                val launch = assertNotNull(sdk.homeLaunch)
-                assertEquals(ArticleFilter.Tag("t-new"), launch.filter)
-                assertTrue(launch.filterValidated)
-                assertEquals(ArticleFilter.Tag("t-new"), sdk.homeViewModel.filter.value)
             } finally {
                 // Before closing: the close waits for the held load.
                 release.complete(Unit)
@@ -372,6 +379,52 @@ class KeryxSdkTest {
             }
         } finally {
             release.complete(Unit)
+        }
+    }
+
+    /**
+     * What Home restores waits for the id re-keys' initial load. The SDK's scope runs nothing on its own
+     * here, so the preparation is run as far as it goes while the load is held, before the load is
+     * released; the load's map re-keys the saved tag filter, which a preparation that did not wait would
+     * have read as the stale id, unvalidated.
+     */
+    @Test
+    fun prepareHomeWaitsForTheIdRekeys() = runBlocking<Unit> {
+        start().close()
+        RawSqliteConnection.open(FileIO.join(dir, DB_FILE_NAME)).use {
+            it.exec("INSERT INTO tags (id, name, sort_order, deleted_at, updated_at, created_at) VALUES ('t-new', 'News', 0, NULL, 0, 0)")
+        }
+        LocalSettingsStore(dir).save(LocalSettings(lastFilter = "tag:t-old"))
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val app = HoldingDispatcher()
+        var pumping: Job? = null
+        try {
+            val sdk = startWithHeldIdRekeyLoad(
+                reading, release,
+                loaded = IdRemap(tagIds = mapOf("t-old" to "t-new"), folderIds = emptyMap()),
+                appScope = CoroutineScope(SupervisorJob() + app),
+            )
+            try {
+                reading.await()
+                val preparing = async(start = CoroutineStart.UNDISPATCHED) { sdk.prepareHome() }
+                app.runQueued()
+
+                release.complete(Unit)
+                pumping = launch(Dispatchers.Default) { app.pump() }
+                preparing.await()
+
+                val prepared = assertNotNull(sdk.homeLaunch)
+                assertEquals(ArticleFilter.Tag("t-new"), prepared.filter)
+                assertTrue(prepared.filterValidated)
+            } finally {
+                release.complete(Unit)
+                if (pumping == null) pumping = launch(Dispatchers.Default) { app.pump() }
+                sdk.close()
+            }
+        } finally {
+            release.complete(Unit)
+            pumping?.cancel()
         }
     }
 
@@ -387,11 +440,14 @@ class KeryxSdkTest {
             // Undispatched: the preparation has begun (and is waiting for the load) before the close starts.
             val preparing = async(start = CoroutineStart.UNDISPATCHED) { runCatching { sdk.prepareHome() } }
             val closing = launch(Dispatchers.Default) { sdk.close() }
+            // The load is still held: only the close's cancellation can end the preparation now.
+            val outcome = preparing.await()
+            assertIs<CancellationException>(outcome.exceptionOrNull())
+            assertFalse(driverClosed.isCompleted, "the driver closed while the load was still reading")
             release.complete(Unit)
 
             closing.join()
             assertTrue(driverClosed.isCompleted)
-            assertIs<CancellationException>(preparing.await().exceptionOrNull())
         } finally {
             release.complete(Unit)
         }
