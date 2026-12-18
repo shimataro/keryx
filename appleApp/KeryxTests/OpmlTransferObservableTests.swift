@@ -24,10 +24,13 @@ final class FakeOpmlTransferring: OpmlTransferring, @unchecked Sendable {
     private var _importedXml: [String?] = []
     private var _finishedResults: [OpmlResult?] = []
     private var _clearCount = 0
+    private var _exportCalls = 0
 
     var importedXml: [String?] { lock.withLock { _importedXml } }
     var finishedResults: [OpmlResult?] { lock.withLock { _finishedResults } }
     var clearCount: Int { lock.withLock { _clearCount } }
+    /// How many times `exportDocument()` has been entered.
+    var exportCalls: Int { lock.withLock { _exportCalls } }
     var isRunning: Bool { lock.withLock { running != nil } }
     var currentlyBusy: Bool { isRunning }
     var currentResult: OpmlResult? { lock.withLock { lastResult } }
@@ -62,7 +65,10 @@ final class FakeOpmlTransferring: OpmlTransferring, @unchecked Sendable {
         }
     }
 
+    /// Waits `exportDelayNanoseconds` before answering, throwing if cancelled meanwhile — as the real one
+    /// does, whose read stops when the caller is cancelled.
     func exportDocument() async throws -> String? {
+        lock.withLock { _exportCalls += 1 }
         if exportDelayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: exportDelayNanoseconds)
         }
@@ -207,22 +213,39 @@ struct OpmlTransferObservableTests {
         #expect(observable.result is OpmlResultExportFailed)
     }
 
-    @Test
+    /// The tab closes while the build is suspended waiting for the document: the cancellation reaches
+    /// the build, which ends at once rather than when the document would have been ready (an hour away).
+    @Test(.timeLimit(.minutes(1)))
     func closingTheTabWhileTheDocumentIsBuiltEndsTheExportWithoutAPanel() async throws {
-        // Cancelled while waiting for the document, and (with no delay to cancel) just as it is completed.
-        for delay: UInt64 in [5_000_000_000, 0] {
-            let fake = FakeOpmlTransferring(exportDelayNanoseconds: delay)
-            let observable = OpmlTransferObservable(controller: fake)
+        let fake = FakeOpmlTransferring(exportDelayNanoseconds: 3_600_000_000_000)
+        let observable = OpmlTransferObservable(controller: fake)
 
-            let ticket = try #require(observable.startExport { _ in Issue.record("no view is left to show the panel") })
-            observable.exportViewClosed(for: ticket.id)
-            await ticket.task.value
+        let ticket = try #require(observable.startExport { _ in Issue.record("no view is left to show the panel") })
+        while fake.exportCalls == 0 { await Task.yield() }
+        #expect(fake.isRunning, "still building")
+        observable.exportViewClosed(for: ticket.id)
+        await ticket.task.value
 
-            #expect(!observable.isBusy)
-            #expect(!fake.isRunning)
-            #expect(observable.result == nil, "a cancellation is not an ExportFailed")
-            #expect(fake.finishedResults.count == 1)
-        }
+        #expect(!observable.isBusy)
+        #expect(!fake.isRunning)
+        #expect(observable.result == nil, "a cancellation is not an ExportFailed")
+        #expect(fake.finishedResults.count == 1)
+    }
+
+    /// The tab closes before the build has even started: it still ends, once, with no panel.
+    @Test
+    func closingTheTabBeforeTheBuildStartsEndsTheExportWithoutAPanel() async throws {
+        let fake = FakeOpmlTransferring()
+        let observable = OpmlTransferObservable(controller: fake)
+
+        let ticket = try #require(observable.startExport { _ in Issue.record("no view is left to show the panel") })
+        observable.exportViewClosed(for: ticket.id)
+        await ticket.task.value
+
+        #expect(!observable.isBusy)
+        #expect(!fake.isRunning)
+        #expect(observable.result == nil, "a cancellation is not an ExportFailed")
+        #expect(fake.finishedResults.count == 1)
     }
 
     @Test
