@@ -155,7 +155,9 @@ class HomeLaunchTest {
 
         // Its pin (restored because it was read) would otherwise keep it on the list.
         vm.setUnreadOnly(true)
-        awaitCondition { vm.articleListBody.value != null && vm.articles.value.none { it.id == "a1" } }
+        // Content, not just non-null: the body is Pending until the list has emitted, and before that the
+        // list is empty, so "a1 is absent" would hold without anything having been decided.
+        awaitCondition { vm.articleListBody.value == ArticleListBody.Content && vm.articles.value.none { it.id == "a1" } }
     }
 
     @Test
