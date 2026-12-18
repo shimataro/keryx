@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import org.koin.core.Koin
 import org.koin.mp.KoinPlatform
 import works.merc.keryx.app.core.CloudStorageException
@@ -51,9 +53,13 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
             // the database on its own: after a failed open it would refresh against a missing table,
             // failing after its feed writes and skipping the sync. A single sqlite_master lookup once
             // the table exists. Best effort: a failure is logged and the cycle still runs, since a
-            // refresh that indexes nothing and the sync do not need the table.
-            runCatchingUnlessCancelled { koin.get<FtsManager>().ensureIndexedIfTableAbsent() }
-                .onFailure { Log.warn(LOG_TAG, "Could not prepare the search index; refreshing anyway", it) }
+            // refresh that indexes nothing and the sync do not need the table. It runs on the app
+            // scope, as KeryxApplication's does: the table's existence is what tells every later
+            // call the backfill is done, so stopping this worker between creating the table and
+            // backfilling it must not stop the backfill too.
+            runCatchingUnlessCancelled {
+                koin.get<CoroutineScope>().async { koin.get<FtsManager>().ensureIndexedIfTableAbsent() }.await()
+            }.onFailure { Log.warn(LOG_TAG, "Could not prepare the search index; refreshing anyway", it) }
             // One RefreshCycleRunner cycle (refresh, notify, then sync if connected), so the gap
             // between the refresh and the sync isn't mistaken for idle (e.g. by a pull-to-refresh
             // joining this run). No `step` wrapper: an exception here is caught below and retried.

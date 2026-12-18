@@ -627,7 +627,9 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
   ヒット件数が少なめ（0件を含む）になるだけである。これは `AppStartup` の DB オープンが成功してから
   走るので、オープンが失敗したときは再試行を待つ。`FeedRefreshWorker` はそのオープンを待たずに自分で
   DB を開くため、更新（索引付けにテーブルが要る）の前に自ら `ensureIndexedIfTableAbsent()` を呼ぶ。これは
-  best effort で、失敗してもサイクルは止めない（[error-design.ja.md](error-design.ja.md) を参照）。
+  best effort で、失敗してもサイクルは止めない（[error-design.ja.md](error-design.ja.md) を参照）。この呼び出しは
+  アプリのスコープで動き、ワーカーはその完了を待つ。テーブルができると以後の呼び出しは補完済みとみなすので、
+  ワーカーの停止で、テーブルを作ってから補完するまでの間に止まってはならないためである。
 - **Apple。** `KeryxSdk.start` がテーブルを作る（`FtsManager.createTable()`。best effort で、失敗はログに
   残す）ので、前面に許可アラートが出るなどしてシーンが active にならない起動でもテーブルはある。そのあと
   シーンが active になると `AppModel` が `prepareSearchIndex()` を呼び、欠けている行を補完する。
