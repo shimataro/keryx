@@ -83,16 +83,37 @@ final class OpmlTransferObservable {
     private(set) var statusMessage: String?
     private(set) var statusIsError = false
 
+    /// Names one export, so what a save panel or a view reports ends only the export it belongs to —
+    /// never a later one that began after the earlier one was released (`exportViewClosed(for:)`).
+    struct ExportID: Hashable, Sendable {
+        fileprivate let value: UInt64
+    }
+
+    /// A started export: its `id`, for the view to report the panel's outcome with, and the `task` that
+    /// builds its document.
+    struct ExportTicket {
+        let id: ExportID
+        let task: Task<Void, Never>
+    }
+
     /// The export this class holds the controller's busy state for, if any.
     private enum ExportStage {
         case none
         /// Building the document; ends itself, also when cancelled.
-        case building(Task<Void, Never>?)
+        case building(ExportID, Task<Void, Never>?)
         /// The save panel has the document; ends with what the panel reports.
-        case panel
+        case panel(ExportID)
+
+        var exportID: ExportID? {
+            switch self {
+            case .none: nil
+            case .building(let id, _), .panel(let id): id
+            }
+        }
     }
 
     @ObservationIgnored private var exportStage = ExportStage.none
+    @ObservationIgnored private var lastExportID: UInt64 = 0
 
     /// Whether a waiting request should open Settings ▸ Data now — Kotlin's
     /// `shouldPresentOpmlRequest`, the same rule Compose's `App.kt` uses.
@@ -142,14 +163,16 @@ final class OpmlTransferObservable {
     /// Begins an export and builds its document in the background, then hands it to `present`, which
     /// shows the save panel. Busy from here until the panel reports back, as in Compose. Does nothing
     /// (returning `nil`) while another operation is running; a document that cannot be built ends as an
-    /// export failure, with no panel.
+    /// export failure, with no panel. The view reports the panel's outcome with the returned ticket's id.
     @discardableResult
-    func startExport(present: @escaping @MainActor (OpmlDocument) -> Void) -> Task<Void, Never>? {
+    func startExport(present: @escaping @MainActor (OpmlDocument) -> Void) -> ExportTicket? {
         let begun = controller.tryBegin(operation: .exporting)
         syncFromController()
         guard begun else { return nil }
         let controller = self.controller
-        exportStage = .building(nil)
+        lastExportID += 1
+        let id = ExportID(value: lastExportID)
+        exportStage = .building(id, nil)
         // Not the view's `.task`: one cancelled before it started would never end the export.
         let task = Task {
             let text: String?
@@ -161,19 +184,26 @@ final class OpmlTransferObservable {
             // The tab may have closed just as the document was completed: no view would show the panel.
             guard !Task.isCancelled else { return finishExport(nil) }
             guard let text else { return finishExport(OpmlResultExportFailed.shared) }
-            exportStage = .panel
+            exportStage = .panel(id)
             present(OpmlDocument(text: text))
         }
-        exportStage = .building(task)
-        return task
+        exportStage = .building(id, task)
+        return ExportTicket(id: id, task: task)
     }
 
-    /// The save panel closed after saving, or failing to.
-    func reportExportResult(_ outcome: Swift.Result<URL, any Error>) {
-        // Not held any more if the tab reported closing while its panel was still up (`exportViewClosed()`):
-        // the outcome is still worth showing, unless another operation has begun since.
-        if case .panel = exportStage {} else {
-            guard controller.tryBegin(operation: .exporting) else { return }
+    /// Export `id`'s save panel closed after saving, or failing to.
+    func reportExportResult(_ outcome: Swift.Result<URL, any Error>, for id: ExportID?) {
+        switch exportStage {
+        case .panel(let current) where current == id:
+            break
+        case .none:
+            // Released already: its tab reported closing while the panel was still up
+            // (`exportViewClosed(for:)`). The outcome is still worth showing, unless another operation
+            // has begun since.
+            guard id != nil, controller.tryBegin(operation: .exporting) else { return }
+        default:
+            // Another export holds the controller now: this outcome is not its own.
+            return
         }
         switch outcome {
         case .success: finishExport(OpmlResultExported.shared)
@@ -181,18 +211,19 @@ final class OpmlTransferObservable {
         }
     }
 
-    /// The save panel was dismissed: the export ends with nothing to show.
-    func reportExportCancelled() {
-        guard case .panel = exportStage else { return }
+    /// Export `id`'s save panel was dismissed: the export ends with nothing to show.
+    func reportExportCancelled(for id: ExportID?) {
+        guard case .panel(let current) = exportStage, current == id else { return }
         finishExport(nil)
     }
 
-    /// The view that shows the save panel is gone, so an export it started ends with nothing to show
+    /// The view that shows export `id`'s save panel is gone, so the export ends with nothing to show
     /// rather than staying busy for a panel that may never open or report.
-    func exportViewClosed() {
+    func exportViewClosed(for id: ExportID?) {
+        guard let id, exportStage.exportID == id else { return }
         switch exportStage {
         case .none: break
-        case .building(let task): task?.cancel()
+        case .building(_, let task): task?.cancel()
         case .panel: finishExport(nil)
         }
     }

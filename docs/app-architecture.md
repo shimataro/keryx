@@ -2593,7 +2593,8 @@ screens now wrap rather than reimplement — `setupController`, `cloudSyncContro
 (`OpmlTransferController`, mirrored by Swift's `OpmlTransferObservable`; the SwiftUI File menu only
 requests, and a Home-only `OpmlRequestPresenter` shows Settings on the Data tab, which carries the
 request out; like an import, an export reads the database on the SDK's scope, never on the main thread, and is busy
-until its save panel reports back or the tab closes), `notificationAlerts`, and
+until its save panel reports back or the tab closes; each report names its export, so a late one from a released
+export never ends the next), `notificationAlerts`, and
 `menuState(…)` (a direct passthrough to `presentation/menu/computeMenuUiState` for a
 `Commands`/menu item's enabled/checked state). `startMaintenance()` starts
 `domain/StartupMaintenanceTasks.kt`'s `runStartupMaintenance` and `domain/BackgroundRefreshLoop.kt`'s

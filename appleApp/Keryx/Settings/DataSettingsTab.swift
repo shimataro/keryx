@@ -9,6 +9,8 @@ struct DataSettingsTab: View {
     @State private var isExporting = false
     @State private var isImporting = false
     @State private var exportDocument: OpmlDocument?
+    /// The export this tab last started, which its save panel and `onDisappear` report on.
+    @State private var exportID: OpmlTransferObservable.ExportID?
 
     var body: some View {
         Form {
@@ -88,11 +90,11 @@ struct DataSettingsTab: View {
             contentTypes: [opmlContentType],
             defaultFilename: "keryx"
         ) { result in
-            opmlTransfer.reportExportResult(result)
+            opmlTransfer.reportExportResult(result, for: exportID)
         } onCancellation: {
-            opmlTransfer.reportExportCancelled()
+            opmlTransfer.reportExportCancelled(for: exportID)
         }
-        .onDisappear { opmlTransfer.exportViewClosed() }
+        .onDisappear { opmlTransfer.exportViewClosed(for: exportID) }
         // The multiple-selection overload, purely because it is the one with `onCancellation` — the
         // import has already begun (busy) when the panel opens, so dismissing it must end it.
         .fileImporter(
@@ -142,10 +144,15 @@ struct DataSettingsTab: View {
     }
 
     private func startExport() {
-        opmlTransfer.startExport { document in
+        // This view's panel is still up (its tab came back while the panel was open, after its export
+        // was released): one panel at a time, so its outcome stays its own export's.
+        guard !isExporting else { return }
+        let ticket = opmlTransfer.startExport { document in
             exportDocument = document
             isExporting = true
         }
+        // Refused while another operation runs, which may be this tab's own export still being built.
+        if let ticket { exportID = ticket.id }
     }
 
     private var cacheRetentionBinding: Binding<Int?> {
