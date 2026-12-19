@@ -230,6 +230,17 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
+ * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
+ * pointed at by nothing and unmarked, a file of which is older than the pointer ("Orphaned generations" under "Stale
+ * Generations and Archives" in `docs/sync-architecture.md`). A generation still being created has its pointer write
+ * revision-checked right after its check, within one request's time; this wait, far longer than any request
+ * ([REQUEST_TIMEOUT_MS]), lets such a write land first, so a sync never receives from or marks a generation that is
+ * about to become current. Only delays when an orphan's changes reach the other devices: its files stay until a device
+ * that received them marks it.
+ */
+const val KS_ORPHAN_SETTLE_MS = 60 * 60 * 1000L
+
+/**
  * The most files of retired generations and archives one sync deletes; the rest go in later syncs, each taking up
  * where the last one left off ([SYNC_STATE_KS_STALE_DELETE_AFTER]), so a large backlog never holds the sync's mutex
  * for long and files whose delete keeps failing never starve the ones after them.
@@ -472,9 +483,10 @@ const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
  * transport files this device has already seen (JSON, `domain/TrailingReceiveRecord`). Every later sync goes on
  * receiving what is listed there and not yet seen (the trailing receive, `domain/DeltaSync`), so a delta that reached
  * the generation after this device left it — or that the listing it left by did not show — still reaches the new
- * generation, and keeps that generation's files from its own deletion. Started by the join that leaves the generation,
- * ended once the generation's files may be deleted and nothing listed is left to receive, or when the device joins
- * that generation. Its `ks_` prefix clears it on a disconnect.
+ * generation, and keeps that generation's files from its own deletion. Started by the join that leaves the generation
+ * — or, for an orphaned generation (pointed at by nothing and unmarked, "Orphaned generations" under "Stale Generations
+ * and Archives"), by the sync whose listing shows it — ended once the generation's files may be deleted and nothing
+ * listed is left to receive, or when the device joins that generation. Its `ks_` prefix clears it on a disconnect.
  */
 const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
 

@@ -1,0 +1,323 @@
+package works.merc.keryx.app.domain
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
+import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
+import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.insertFeed
+
+/**
+ * Orphaned generations ("Orphaned generations" under "Stale Generations and Archives" in `docs/sync-architecture.md`):
+ * Google Drive's revision check is not atomic, so two devices replacing the pointer at once — a move from transport
+ * format 3, a self-repair, a reset — can both succeed, and the overwritten generation is then pointed at by nothing.
+ * What only it holds — its writer's full state, a delta a device that read the pointer while it named it sent there —
+ * reaches every device although neither of those devices ever syncs again: every other device receives from it, and
+ * only once one has received every file of it does its marker let its files go. Each race is forced
+ * ([FakeCloudStorage.skipNextRevisionCheck], from inside the winner's sync at [SyncHookPoint.BEFORE_POINTER_REPLACE]).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
+
+    /**
+     * Rewrites [cloud]'s current generation as an earlier build (transport format 3) would hold it — its files migrated
+     * down and named with 12-digit hashes, a format-3 pointer — and each of [devices] as an earlier build leaves it: the
+     * pointer revision under the earlier builds' key, no record of this build's and no base cache.
+     */
+    private fun downgradeToFormatThree(cloud: FakeCloudStorage, devices: List<SyncDevice>): String {
+        val generation = generationOf(cloud)
+        val renames = mutableMapOf<String, String>()
+        for (name in cloud.transportNames().filter { it.generation == generation }) {
+            val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName)))
+            try {
+                TransportFixtures.exec(plain, *TransportFixtures.DOWN_TO_VERSION_THREE)
+                val renamed = name.copy(hash = SyncFiles.sha256Hex(plain).take(12))
+                cloud.files.remove(name.fileName)
+                cloud.put(renamed.fileName, SyncFiles.gzip(plain))
+                renames[name.fileName] = renamed.fileName
+            } finally {
+                plain.delete()
+            }
+        }
+        cloud.put(SYNC_POINTER_PATH, """{"format":3,"generation":"$generation"}""".encodeToByteArray())
+        for (d in devices) {
+            assertNull(d.state(SYNC_STATE_KS_ATTEMPT), "${d.label}: nothing pending before the downgrade")
+            for ((old, new) in renames) {
+                d.driver.execute(null, "UPDATE sync_applied SET name = '$new' WHERE name = '$old'", 0)
+                d.state(SYNC_STATE_KS_OWN_LISTED)?.let { d.db.sync_stateQueries.upsert(SYNC_STATE_KS_OWN_LISTED, it.replace(old, new)) }
+            }
+            d.pointerRev()?.let { d.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_REV_EARLIER, it) }
+            d.db.sync_stateQueries.delete(SYNC_STATE_KS_POINTER)
+            d.db.sync_stateQueries.delete(SYNC_STATE_KS_BASES)
+        }
+        return generation
+    }
+
+    private fun pointerFormat(cloud: FakeCloudStorage): Long =
+        (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value.format
+
+    /**
+     * a and b move from format 3 at once: a moves completely (its unsent change folded into its new generation's base) while
+     * b is about to write its pointer; c, still in the format-3 generation, follows a into a's generation and sends a delta
+     * there; then b's write overwrites a's pointer unnoticed. Neither a nor c ever syncs again. b, and a device joining
+     * later, receive every change a's generation holds; no device deletes that generation's files, even past the grace
+     * period, before one has received them, and once marked they go 30 days later.
+     */
+    @Test
+    fun anOverwrittenMoveFromFormatThreeIsReceivedByTheRemainingDevices() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        val c = device("c", cloud)
+        a.db.insertFeed("f0", now = 1)
+        for (d in listOf(a, b, c)) d.syncOk()
+        val old = downgradeToFormatThree(cloud, listOf(a, b, c))
+        now += 1_000
+        a.db.insertFeed("a1", now = now)
+        b.db.insertFeed("b1", now = now)
+        c.db.insertFeed("c1", now = now)
+
+        var ga: String? = null
+        var inside: (suspend () -> Unit)? = {
+            now += 1_000
+            a.syncOk()
+            ga = generationOf(cloud)
+            assertEquals(ga, a.generation(), "a moved")
+            now += 1_000
+            c.syncOk()
+            assertEquals(ga, c.generation(), "c followed a")
+            now += 1_000
+            c.db.insertFeed("c2", now = now)
+            c.syncOk()
+            now += 1_000
+            cloud.skipNextRevisionCheck = true
+        }
+        b.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) inside?.let { inside = null; it() }
+        }
+        b.syncOk()
+        b.repo.testHook = null
+        val orphan = checkNotNull(ga)
+        val gb = generationOf(cloud)
+        assertNotEquals(orphan, gb, "b's write overwrote a's pointer")
+        assertNotEquals(old, gb)
+        assertEquals(gb, b.generation())
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud))
+        val orphanFiles = transportsOf(cloud, orphan)
+        assertTrue(orphanFiles.size >= 3, "a's base, c's base and c's delta: $orphanFiles")
+        assertFalse(b.db.hasFeed("a1") || b.db.hasFeed("c2"), "only the overwritten generation holds them")
+        // a and c never sync again.
+
+        // Long past the grace period, a device that never was in either generation joins and collects: nothing of the
+        // orphaned generation goes before it is received.
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(gb, d.generation())
+        assertEquals(orphanFiles, transportsOf(cloud, orphan), "nothing of the orphaned generation is deleted before it is received")
+        val expected = setOf("f0", "a1", "b1", "c1", "c2")
+        assertEquals(expected, feedIds(d), "d received what only the overwritten generation held")
+        assertTrue(StaleCloudFiles.markerName(orphan) in markersIn(cloud), "d marks it once received: ${markersIn(cloud)}")
+
+        now += 1_000
+        b.syncOk()
+        assertEquals(expected, feedIds(b), "b received it too")
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { downloaded += it }
+        now += 1_000
+        d.syncOk()
+        b.syncOk()
+        cloud.downloadHook = null
+        assertTrue(downloaded.none { it in orphanFiles }, "nothing of the orphaned generation is received twice: $downloaded")
+        assertEquals(orphanFiles, transportsOf(cloud, orphan), "the marker is young yet")
+
+        // Once the marker is past the grace period, the files go and the receive from the generation ends.
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        repeat(2) {
+            now += 1_000
+            d.syncOk()
+            b.syncOk()
+        }
+        assertTrue(transportsOf(cloud, orphan).isEmpty(), "the received generation's files go: ${transportsOf(cloud, orphan)}")
+        for (x in listOf(b, d)) {
+            assertFalse(x.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(orphan), "${x.label}: receiving from it ended")
+            assertEquals(expected, feedIds(x), x.label)
+        }
+    }
+
+    /**
+     * x and y reset g1 at once: y's reset (g3) lands between x's revision check and x's write, which overwrites it
+     * unnoticed. z joins g3 and sends there. Neither y nor z ever syncs again: x receives from g3 all the same — the pointer
+     * names g1 as replaced, which x's reset discards and nobody receives from — and a device joining later gets z's change.
+     */
+    @Test
+    fun anOverwrittenResetIsReceivedByTheRemainingDevices() = slowTest {
+        val cloud = FakeCloudStorage()
+        var duringWrite: (suspend () -> Unit)? = null
+        val x = device("x", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) duringWrite?.let { duringWrite = null; it() }
+        })
+        val y = device("y", cloud)
+        val z = device("z", cloud)
+        x.db.insertFeed("fx", now = 1)
+        x.syncOk()
+        y.db.insertFeed("fy", now = 2)
+        y.syncOk()
+        x.syncOk()
+        val g1 = generationOf(cloud)
+        var g3: String? = null
+        duringWrite = {
+            now += 60_000
+            assertIs<Result.Ok<Unit>>(y.repo.resetCloudData())
+            g3 = generationOf(cloud)
+            now += 1_000
+            z.db.insertFeed("fz", now = 3)
+            z.syncOk()
+            assertEquals(g3, z.generation())
+            now += 1_000
+            z.db.insertFeed("fzLast", now = 4)
+            z.syncOk()
+            now += 1_000
+            cloud.skipNextRevisionCheck = true
+        }
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(x.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        val orphan = checkNotNull(g3)
+        assertTrue(g2 != g1 && g2 != orphan, "x's write overwrote y's pointer")
+        val orphanFiles = transportsOf(cloud, orphan)
+        // y and z never sync again. Within the hour, x takes the overwritten generation for one still being created.
+        now += 60_000
+        x.syncOk()
+        assertFalse(x.db.hasFeed("fzLast"), "not taken up while the pointer is younger than an hour")
+
+        now += KS_ORPHAN_SETTLE_MS
+        x.syncOk()
+        val expected = setOf("fx", "fy", "fz", "fzLast")
+        assertEquals(expected, feedIds(x), "x received the overwritten reset's generation")
+        assertTrue(StaleCloudFiles.markerName(orphan) in markersIn(cloud), "and marked it once received: ${markersIn(cloud)}")
+        assertFalse(x.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(g1), "the generation the reset discarded is not received from")
+        assertEquals(orphanFiles, transportsOf(cloud, orphan))
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g2, c.generation())
+        assertEquals(expected, feedIds(c), "z's change reached a device joining later")
+        assertEquals(g2, generationOf(cloud), "no further replacement")
+    }
+
+    /**
+     * a and b self-repair g1 at once: b's repair (g3) lands inside a's, whose write overwrites it unnoticed; z joins g3 and
+     * sends there. Neither b nor z ever syncs again: a receives from g3, and a device joining later gets z's change.
+     */
+    @Test
+    fun anOverwrittenSelfRepairIsReceivedByTheRemainingDevices() = slowTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        val a = device("a", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) inside?.let { inside = null; it() }
+        })
+        val b = device("b", cloud)
+        val z = device("z", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        b.db.insertFeed("fb", now = 2)
+        b.syncOk()
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.plantMarker(g1)
+
+        var g3: String? = null
+        inside = {
+            now += 60_000
+            b.syncOk()
+            g3 = generationOf(cloud)
+            assertEquals(g3, b.generation(), "b repaired g1")
+            now += 1_000
+            z.db.insertFeed("fz", now = 3)
+            z.syncOk()
+            assertEquals(g3, z.generation(), "z joined b's generation")
+            now += 1_000
+            z.db.insertFeed("fzLast", now = 4)
+            z.syncOk()
+            now += 1_000
+            cloud.skipNextRevisionCheck = true
+        }
+        now += 60_000
+        a.syncOk()
+        assertNull(inside, "b repaired inside a's repair")
+        val g2 = generationOf(cloud)
+        val orphan = checkNotNull(g3)
+        assertTrue(g2 != g1 && g2 != orphan, "a's write overwrote b's pointer")
+        // b and z never sync again.
+
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        a.syncOk()
+        val expected = setOf("fa", "fb", "fz", "fzLast")
+        assertEquals(expected, feedIds(a), "a received the overwritten repair's generation")
+        assertTrue(StaleCloudFiles.markerName(orphan) in markersIn(cloud), "and marked it once received: ${markersIn(cloud)}")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g2, c.generation())
+        assertEquals(expected, feedIds(c), "z's change reached a device joining later")
+        assertEquals(g2, generationOf(cloud), "no further replacement")
+    }
+
+    /**
+     * A generation still being created — a reset's, its base uploaded and its pointer write still to come — is newer than
+     * the pointer in place, so another device syncing meanwhile, even with that pointer long settled, neither takes it up
+     * nor marks it: the reset's write then makes it current, and no device repairs it as retired.
+     */
+    @Test
+    fun aGenerationStillBeingCreatedIsNotTakenForAnOrphan() = slowTest {
+        val cloud = FakeCloudStorage()
+        var duringWrite: (suspend () -> Unit)? = null
+        val x = device("x", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) duringWrite?.let { duringWrite = null; it() }
+        })
+        val y = device("y", cloud)
+        x.db.insertFeed("fx", now = 1)
+        x.syncOk()
+        y.db.insertFeed("fy", now = 2)
+        y.syncOk()
+        x.syncOk()
+        val g1 = generationOf(cloud)
+        duringWrite = {
+            // The pointer in place is well past the settling time; only the base of x's generation is newer than it.
+            now += KS_ORPHAN_SETTLE_MS + 60_000
+            y.syncOk()
+            assertEquals(g1, y.generation())
+            now += 1_000
+        }
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(x.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertFalse(StaleCloudFiles.markerName(g2) in markersIn(cloud), "the generation being created is not marked: ${markersIn(cloud)}")
+        assertFalse(y.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(g2), "nor received from")
+
+        now += 60_000
+        y.syncOk()
+        assertEquals(g2, y.generation(), "y joined the reset's generation")
+        x.syncOk()
+        assertEquals(g2, generationOf(cloud), "nothing was repaired")
+        assertEquals(setOf("fx", "fy"), feedIds(y))
+    }
+}

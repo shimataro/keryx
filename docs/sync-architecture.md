@@ -397,7 +397,7 @@ pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's o
 named it any more, or because a pointer that did not replace it by a reset — a created one, or one whose `"replaced"` names another generation or none — named another one (step 1's "Never pointed at again"), or that a reset left for the same reason — its pointer naming another generation, or none found while no pointer was known to have named it — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
 it — same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
-"When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
+"When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, or took up as an orphaned one ("Orphaned generations" under "Stale Generations and Archives"), with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
 its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of, and, for every other file of it a listing showed and this device has not seen, the revisions of every copy of it learned of — kept until its files may be deleted, every file listed there has
 been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); "Receiving afterwards" under "Never pointed at again"), `ks_departure_copies` (JSON: this device's own generation it is leaving, with, per file name of it, the revisions of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it reached through a download's fallback by name or a failed download's lookup by name found — recorded as each is found, a fallback's before its contents are requested — so a failed or stopped attempt keeps them; cleared by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions that record holds for its unseen files with the transport schema version of each file awaiting an update — those recorded without a revision by name alone — so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — back in a generation it left, say — its ordinary receive records the copies of every file it holds (known copies and files awaiting an update alike) the same way — every listing entry before any download, and the copies its downloads, and compaction's, reach by name or a failed download's lookup by name finds — so the receive that leaves the generation again asks after them too; one naming another generation is ignored — same section), `ks_legacy_stub_rev`, `sync_index_pending` (present
@@ -507,8 +507,10 @@ Everything below runs under `SyncRepository`'s `mutex`.
    created and recorded as lost (`ks_retire_lost`), the sync receives what that generation's files hold, replaces it as
    a reset does and ends there, before the ordinary receive ("Self-repair" under "Stale Generations and Archives").
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
-   afterwards" under "Never pointed at again").
-4. **Send** (see "Sending").
+   afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
+   for that receive first ("Orphaned generations" under "Stale Generations and Archives").
+4. **Send** (see "Sending"); then mark every generation this device receives from that is unmarked and has been
+   received in full ("Orphaned generations").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
 7. Record `last_synced_at`.
@@ -832,7 +834,8 @@ promise that nothing is deleted.
   `ks-<gen>-<new>-retired.json`), and reads only that form; this build reads both. Either form retires the generation —
   it sets off the self-repair below and dates the retirement — but only this build's form lets a file of transport
   format 4 or later go ("What" below): this build places a marker only once what the generation holds has reached
-  the current generation (received before leaving it) or is discarded by a reset, while an earlier build, which cannot
+  the current generation (received before leaving it, or received in full and sent as an orphaned generation's, below) or
+  is discarded by a reset, while an earlier build, which cannot
   read that format's file names, marks a format-4 generation having received nothing from it whenever its name lookup
   misses the pointer ("Moving from transport format 3"). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
@@ -1116,7 +1119,8 @@ promise that nothing is deleted.
     next attempt reads the winner's generation, which carries no marker, and joins it — so repairs never alternate.
     On Google Drive both writes can pass (the duplicate-pointer case above); everyone then reads the later pointer,
     whose `"replaced"` does not name the earlier one's generation, so a device in that generation receives from it and
-    marks it before joining, as with two resets.
+    marks it before joining, as with two resets. Should no device that was in it ever sync again, every other device
+    takes it up as an orphaned generation (below).
   - **Network.** The repair is a full send, so an automatic sync that may not make a bulk transfer stops before it
     ("Network Gate") and changes nothing in the cloud; and its receive stops, changing nothing, before a base download
     the network does not allow (the network can change between the two checks). A manual sync always repairs.
@@ -1125,6 +1129,51 @@ promise that nothing is deleted.
     clock" below).
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
     does not name the new generation) and the repair runs again.
+- **Orphaned generations.** Google Drive's revision check is not atomic, so two devices replacing the pointer at once
+  — a move from transport format 3, a self-repair, a reset — can both succeed ("Google Drive: an upload can overwrite
+  another device's upload unnoticed" in [known-issues.md](known-issues.md)). The overwritten write's generation is then
+  pointed at by nothing and has no marker, yet may hold changes no other device has: its writer's full state (a move
+  folds the writer's unsent changes into that base) and any delta a device that read the pointer while it named that
+  generation sent there. A device that was in it receives from it before leaving (the winning pointer's `"replaced"`
+  does not name it), but if none of them ever syncs again, only the other devices can carry it over. So every device
+  takes up such a generation (`DeltaSync.orphanedGenerations`): one its listing shows that
+  - has a transport file of the current format (a 32-digit hash) — an earlier build's generation (a 12-digit hash
+    alone) keeps that build's rules, and what earlier builds left unmarked stays for good;
+  - has no retirement marker of this build's form (`-v4`; an earlier build's marker alone shows nothing was received);
+  - is neither the generation the pointer names, one this device already receives from, the generation the pointer
+    names in `"replaced"` (a reset discards it; a pointer read without its download is downloaded for that field only
+    when such a generation is listed), nor one this device is retiring itself (`ks_retire_lost`, a reset's pending or
+    confirmed retirement — it places their markers);
+  - has a file older than the pointer this sync read, by the server's clock (`serverModifiedMillis`), with the pointer
+    listed at that revision alone and at least `KS_ORPHAN_SETTLE_MS` (one hour) old. Every pointer write is
+    revision-checked against the pointer its writer read before uploading the new generation's base, so a generation
+    still being created — a first device's, a reset's, a self-repair's, a move's, before its pointer write — has only
+    files newer than the pointer in place, or its write fails; and such a write lands within one request's time of its
+    check, far less than the hour. A generation about to become current is thus neither taken up nor marked. (Should
+    Drive's non-atomic check still make one current after a device marked it, the self-repair above replaces it after
+    receiving from it: a needless switch, nothing lost.)
+
+  Such a generation is recorded in `ks_trailing_receive` with nothing seen, in that sync, before its receive (step 3 of
+  "Sync Flow"), and from then on it is received from exactly as a generation this device left ("Receiving afterwards"
+  under "Never pointed at again"): every file once, each name recorded as seen with its merge — so nothing is
+  received twice —, merged with capture on, so what it holds goes out with this sync's send; bases wait for a network
+  that allows a bulk transfer; unusable files and files of a newer transport schema are handled as there. Once every
+  file the listing showed there has been received — recorded as seen, nothing awaiting an update, no other unseen file
+  recorded — and after this sync's send has gone out, the device places the fixed-form marker `ks-<gen>-v4-retired.json`
+  (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync); the same applies to any generation this
+  device receives from whose listing shows no marker of this build's form, such as one an earlier build left
+  ("Moving from transport format 3"). Only that marker lets a file of the current format go ("What" below), so no file of
+  an orphaned generation is deleted before a device has received it and sent what it holds; the marker sets the usual
+  30 days going, and the marking device goes on receiving from the generation until its files may go, so a file listed
+  only later is still carried over. A device that sees the marker before taking the generation up does not take it up:
+  what the generation held reaches it through the marking device's send.
+
+  What it costs: every device downloads an orphaned generation's files once (at least its writer's full base), an
+  hour or more after the race; devices taking it up at the same time each send what changed for them, a duplicate the
+  merge's idempotence makes harmless; and two devices marking it place the same marker. A generation that never
+  becomes orphaned costs nothing but a comparison on the listing — except a reset's replaced generation whose marker
+  was never placed, for which every sync downloads the pointer (a few bytes) to read its `"replaced"`. Should every device that syncs stop for good with an
+  orphaned generation's files unreceived, those files stay, unmarked, in the cloud storage.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
   this sync read from the pointer — a file of transport format 4 or later (a 32-digit hash) only when one of the
   generation's markers is of this build's form (`-v4`; an earlier build's alone keeps it, see "Retirement marker"
@@ -1269,7 +1318,11 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    under "Never pointed at again"): what an earlier build sent there just before the move still reaches the new
    generation. The old generation is retired and, like any replaced one, kept for about 30 days.
 5. Losing the pointer write (another device moved first) marks the generation just made as lost; the next attempt
-   joins the winner's.
+   joins the winner's. On Google Drive both writes can pass unnoticed: the overwritten move's generation then holds its
+   writer's unsent changes, folded into its base, and whatever another device that followed it sent there. Its writer
+   receives from it at its next sync (the winning pointer carries `"replaced":null`), and every other device takes it
+   up as an orphaned generation ("Orphaned generations" under "Stale Generations and Archives") an hour later, so its
+   changes reach every device even if neither of those devices syncs again.
 
 An earlier build reads the pointer only when it can find it. This build leaves no pointer revision where an earlier
 build looks for one (below), so an earlier build run again on a device that has moved to format 4 finds the pointer by
@@ -1301,10 +1354,11 @@ generation it left sees nothing to wait for, so it ends once the generation's fi
   the pointer name it.
 
 What it costs: the earlier build's switch is followed by another (the self-repair or move above), each with a full send
-and receive; the device taken up again downloads the left generation's files once more; and a format-4 generation only
-an earlier build marked — no device of this build that was in it syncs again — stays in the cloud storage until removed
-by hand (see "Delta sync: an earlier build that misses a format-4 pointer leaves its generation unreceived" in
-[known-issues.md](known-issues.md)).
+and receive; and the device taken up again downloads the left generation's files once more. A format-4 generation only
+an earlier build marked — no device of this build that was in it syncs again — is an orphaned generation to every
+device of this build ("Orphaned generations" under "Stale Generations and Archives"): one of them receives from it and
+places this build's marker, and its files go 30 days later (see "Delta sync: an earlier build that misses a format-4
+pointer leaves its generation unreceived" in [known-issues.md](known-issues.md)).
 
 An interruption at any step leaves the next sync to start the move again from the pointer. A pointer creation an
 earlier build left pending (`ks_pointer_pending` without a format field) is settled with format 3, so its generation is

@@ -6,7 +6,8 @@ import works.merc.keryx.app.core.Log
 
 /**
  * `sync_state.ks_trailing_receive` ([works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE]): per generation this
- * device left after receiving from it ("Never pointed at again" in `docs/sync-architecture.md`), the names of that
+ * device left after receiving from it ("Never pointed at again" in `docs/sync-architecture.md`), or took up as an orphaned
+ * one ("Orphaned generations" there), the names of that
  * generation's transport files it has already seen — merged, covered by a base merged, found gone, or found unusable by
  * a trailing receive (left behind; only a file shown unusable on its own — a merge of several files that found the data
  * unusable is retried one file at a time). Nothing else is

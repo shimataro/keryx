@@ -505,13 +505,24 @@ the content, so two files with one name are the same file.
 
 ### What can be lost
 
-- **The pointer** (`keryx-sync.json`): two devices resetting the cloud data at once can both replace it. The
-  losing device's generation is simply never used; on its next sync it sees the winning generation and rejoins
-  with its full state, so nothing is lost. Another device may already have joined the losing reset's generation and
-  sent into it: the winning pointer names in `"replaced"` the generation its writer replaced, not the overwritten one,
-  so every device in the overwritten reset's generation receives from it before leaving and marks it ("Cloud File
-  Structure" in [sync-architecture.md](sync-architecture.md)), and a change sent there reaches the winning generation
-  even when the device that sent it never syncs again. Two first devices creating the pointer at once resolve the same way.
+- **The pointer** (`keryx-sync.json`): every pointer replacement is revision-checked — a reset, a self-repair of a
+  retired generation, and the move from transport format 3, which every device of this build makes on its own, so two
+  devices updated at about the same time can race in ordinary sync — and two devices replacing it at once can both
+  succeed. The overwritten write's generation is then pointed at by nothing, yet may hold what no other generation does:
+  its writer's full state (a move folds the writer's unsent changes into it) and any delta a device that read the
+  pointer while it named that generation sent there. Nothing is lost: no file of it is deleted until a device of this
+  build has received it, and it reaches every device even when neither its writer nor the device that sent there ever
+  syncs again. The winning pointer names in `"replaced"` only the generation its writer replaced (a move's and a
+  self-repair's name none), so every device in the overwritten generation receives from it before leaving and marks it
+  ("Cloud File Structure" in [sync-architecture.md](sync-architecture.md)); and every other device takes it up as an
+  orphaned generation — unmarked, pointed at by nothing, a file of it older than the pointer — receives every file of
+  it once and sends what it holds, and only then marks it, which starts the usual 30 days ("Orphaned generations" under
+  "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). What remains is cost: every device
+  downloads the overwritten generation's files once (at least one full base), an hour or more after the race, since a
+  generation is taken up only once the pointer is an hour old, so a generation still being created is never taken for
+  an orphaned one; and should Drive's check let such a generation become current after a device marked it anyway, the
+  self-repair replaces it once more (a needless switch, with its full sends). Two first devices creating the pointer at
+  once resolve the same way.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
@@ -558,10 +569,13 @@ the content, so two files with one name are the same file.
     reset creates a second pointer next to it, and only that pointer is retired by nothing: the reset marks no
     generation that pointer names, since it never learned it. This device's own generation is recorded to be marked
     only once a later sync reads the pointer naming the reset's generation, so a creation that only seemed to win marks
-    nothing wrongly. The generation the hidden pointer names then stays in the cloud unmarked, and its files are never
-    deleted. Its data is not at stake: the created pointer names as replaced only the reset's own generation (or none,
-    `"replaced":null`), so a device in the hidden pointer's generation that reads it receives from its own generation
-    before leaving it, and one that reads the hidden pointer stays where it is. Storage, not data, is what this costs,
+    nothing wrongly. The generation the hidden pointer names then stays in the cloud unmarked until a device that does
+    not read that pointer takes it up as an orphaned generation, receives from it and marks it ("Orphaned generations"
+    in [sync-architecture.md](sync-architecture.md)) — while the listing shows both pointers, no device does, and its
+    files are not deleted. Its data is not at stake: the created pointer names as replaced only the reset's own
+    generation (or none, `"replaced":null`), so a device in the hidden pointer's generation that reads it receives from
+    its own generation before leaving it, and one that reads the hidden pointer stays where it is (should it find the
+    marker, it repairs the generation after receiving from it). Storage and transfers, not data, are what this costs,
     and only on Drive. A real fix needs the lookup by name to be
     consistent, or a create-if-absent on Drive.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
@@ -787,7 +801,9 @@ and leaves it, or the earlier build's device once updated, which takes the gener
 (`ks_pointer_record` names it while `ks_generation` names another). The cost: each such miss adds one or two
 generation switches, with a full send and receive on every device; the updated device downloads the left
 generation's files once more; and when no device of this build that was in the generation syncs again, only the
-earlier build's marker is there, so the generation's files stay in the cloud storage until removed by hand.
+earlier build's marker is there, so every other device of this build takes the generation up as an orphaned one
+("Orphaned generations" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)),
+downloading its files once, and the first to have received them all places this build's marker.
 
 ### Ruled out
 

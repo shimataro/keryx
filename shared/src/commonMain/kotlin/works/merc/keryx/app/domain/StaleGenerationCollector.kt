@@ -271,6 +271,15 @@ internal class StaleGenerationCollector(
      */
     fun isRecordedLost(generation: String): Boolean = generation in retireLost()
 
+    /**
+     * The generations this device itself is retiring: those recorded in [SYNC_STATE_KS_RETIRE_LOST], and the old
+     * generation of a reset's (or a self-repair's) retirement still pending or confirmed and unmarked. This device places
+     * their markers itself — a reset discards its replaced generation, and one a self-repair replaced it receives from
+     * already — so none of them is an orphaned generation for it to take up ([DeltaSync]).
+     */
+    fun generationsBeingRetired(): Set<String> =
+        retireLost() + retireConfirmed().map { it.first } + listOfNotNull(pendingPair()?.first)
+
     private fun retireLost(): Set<String> =
         db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull()
             ?.split(LIST_SEPARATOR)

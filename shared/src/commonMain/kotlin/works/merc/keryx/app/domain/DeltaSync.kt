@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
+import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
 import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.KeryxException
@@ -51,6 +52,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
+import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.valueOrElse
@@ -275,6 +278,11 @@ internal class DeltaSync(
             val replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
             /** The pointer's `format`, [SYNC_POINTER_FORMAT] or [SYNC_POINTER_FORMAT_EARLIER] ([SyncPointer.Parsed]). */
             val format: Long = SYNC_POINTER_FORMAT,
+            /**
+             * Whether [created] and [replaced] were read from the pointer itself (or this device's record of its own
+             * creation); `false` when its download was skipped for an unchanged revision, so they are the defaults.
+             */
+            val fieldsRead: Boolean = true,
         ) : Pointer {
             /** Whether [generation] is an earlier build's, which this build moves from ([moveFromEarlierFormat]). */
             val earlierFormat: Boolean get() = format < SYNC_POINTER_FORMAT
@@ -321,6 +329,12 @@ internal class DeltaSync(
         val duplicatePointer: Boolean = false,
         val revs: Map<TransportFileName, Set<String>> = emptyMap(),
         val baseCopies: Map<TransportFileName, List<CloudFileEntry>> = emptyMap(),
+        /**
+         * The orphaned generations this listing shows ([orphanedGenerations]) that this device does not receive from
+         * yet: [syncAttempt] records each for the trailing receive before receiving, and [trailing] already holds their
+         * files.
+         */
+        val orphans: Set<String> = emptySet(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
 
@@ -340,7 +354,10 @@ internal class DeltaSync(
      * deduplicated as [Listing]'s, the revisions of every entry the listing shows per name ([revs], duplicates included —
      * the copies of one name Google Drive can hold, which the deduplication keeps one of), and whether that listing lets
      * its files be deleted ([StaleCloudFiles.generationMayGo]), which is what ends the trailing receive. [copies]: every
-     * listing entry of each listed delta, as [Listing.copies].
+     * listing entry of each listed delta, as [Listing.copies]. [markable]: the listing shows no retirement marker of this
+     * build's form for the generation, and one of its files is older than the pointer this sync read, by the server's
+     * clock ([generationsPredatingPointer]) — so once every listed file has been received, this device places that marker
+     * ([markReceivedGenerations]).
      */
     private class TrailingFiles(
         val deltas: Map<TransportFileName, CloudFileEntry>,
@@ -348,6 +365,7 @@ internal class DeltaSync(
         val mayGo: Boolean,
         val copies: Map<TransportFileName, List<CloudFileEntry>>,
         val revs: Map<TransportFileName, Set<String>> = emptyMap(),
+        val markable: Boolean = false,
     ) {
         val names: Set<String> get() = (deltas.keys + bases.keys).mapTo(mutableSetOf()) { it.fileName }
     }
@@ -592,8 +610,10 @@ internal class DeltaSync(
             return deferred("the pre-delta file")
         }
 
-        val listing = list(cloud, generation).valueOrElse { return it }
+        val listing = list(cloud, generation, orphanFilter = { candidates -> orphansAmong(cloud, pointer, candidates) })
+            .valueOrElse { return it }
         if (listing.currentRetired) return repairRetiredGeneration(cloud, generation, bulkTransferAllowed)
+        recordOrphans(listing.orphans)
         // Only a listed file may be reused: anything else is gone from the cloud, of another
         // generation (but one this device still receives from), or a download that never completed.
         val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
@@ -677,6 +697,8 @@ internal class DeltaSync(
             exceptPath?.let(::deleteDbBestEffort)
             exceptPath = null
             if (sent != null) listing.deltaNames += sent
+            // Only now that what the trailing receive merged has gone out with the send.
+            markReceivedGenerations(cloud, listing)
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -934,9 +956,9 @@ internal class DeltaSync(
     // ---- The trailing receive ----
 
     /**
-     * The trailing receive ("Never pointed at again"): for every generation this device left after receiving from it
-     * and still records ([SYNC_STATE_KS_TRAILING_RECEIVE]), merges the files [listing] shows there that it has not seen
-     * — a delta that reached the generation after the receive before leaving listed it, or one that listing did not
+     * The trailing receive ("Never pointed at again"): for every generation this device left after receiving from it, or
+     * took up as an orphaned one ([recordOrphans]), and still records ([SYNC_STATE_KS_TRAILING_RECEIVE]), merges the files
+     * [listing] shows there that it has not seen — a delta that reached the generation after the receive before leaving listed it, or one that listing did not
      * show yet — so a change only a device that has since stopped syncing sent there still reaches the current
      * generation. The merge runs with capture on ([mergeTrailing]): what it changes is recorded in the outbox and goes
      * out with this sync's send, as the pre-delta merge's changes do.
@@ -1939,7 +1961,7 @@ internal class DeltaSync(
         // A revision recorded without its format (by an earlier build) is read again: its pointer may name an
         // earlier-format generation, which this build has to move from.
         if (own != null && known != null && location.rev == known.rev && known.format == SYNC_POINTER_FORMAT) {
-            return Result.Ok(Pointer.Present(own, location.rev))
+            return Result.Ok(Pointer.Present(own, location.rev, fieldsRead = false))
         }
         val downloaded = downloadPointer(cloud, location.listed).valueOrElse { return it }
         if (downloaded.generation == own) recordPointerRev(downloaded.rev, downloaded.format)
@@ -2572,12 +2594,21 @@ internal class DeltaSync(
      * generations' files and archives old enough to delete in step 6 ([StaleCloudFiles.deletable]), and
      * tells whether [generation] itself is retired ([Listing.currentRetired]).
      */
-    private suspend fun list(cloud: CloudStorage, generation: String): Result<Listing> {
+    private suspend fun list(
+        cloud: CloudStorage,
+        generation: String,
+        orphanFilter: (suspend (Set<String>) -> Set<String>)? = null,
+    ): Result<Listing> {
         val entries = cloud.list("").valueOrElse {
             Log.error(TAG, "Sync: listing failed: ${it.exception.message}")
             return it
         }
-        val trailingGenerations = trailingRecord().keys - generation
+        val pointerRev = knownPointerRev()
+        val recorded = trailingRecord().keys - generation
+        val orphans = orphanFilter?.let { filter ->
+            (orphanedGenerations(entries, generation, pointerRev) - recorded).takeIf { it.isNotEmpty() }?.let { filter(it) }
+        }.orEmpty()
+        val trailingGenerations = recorded + orphans
         val deltas = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         val bases = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         // Every listed revision per name, by generation, before the deduplication below keeps one entry per name.
@@ -2600,7 +2631,9 @@ internal class DeltaSync(
                 baseCopies.getOrPut(name) { mutableListOf() } += entry
             }
         }
-        val pointerRev = knownPointerRev()
+        val currentFormMarked = entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }
+            .mapNotNullTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it.name) }
+        val predating = generationsPredatingPointer(entries, pointerRev)
         return Result.Ok(
             Listing(
                 deltas = deltas[generation].orEmpty(),
@@ -2623,13 +2656,142 @@ internal class DeltaSync(
                         mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev),
                         copies = copies[left].orEmpty(),
                         revs = revs[left].orEmpty(),
+                        markable = left !in currentFormMarked && left in predating,
                     )
                 },
                 duplicatePointer = StaleCloudFiles.hasDuplicatePointer(entries),
                 revs = revs[generation].orEmpty(),
                 baseCopies = baseCopies,
+                orphans = orphans,
             ),
         )
+    }
+
+    /**
+     * The generations [entries] (a listing of the whole folder) shows files of, other than [generation], whose earliest
+     * listed transport file is older than the pointer this sync read ([pointerRev]), by the server's clock: the listing
+     * shows the pointer, at that revision alone, with a known modification time, and the file's time is known and
+     * strictly earlier. Every pointer write is revision-checked against a pointer its writer read before uploading the
+     * new generation's base, so a generation still being created (a first device's, a reset's, a self-repair's, a move's,
+     * before its pointer write) has only files newer than the pointer in place — its writer read that pointer before
+     * uploading them, or its write cannot succeed (it is checked against an older revision). A generation with a file
+     * older than the pointer therefore never becomes current through a write still to come (Google Drive's non-atomic
+     * check excepted, which would replace the generation the pointer names — repaired as any retired generation made
+     * current is). Only once the pointer is [KS_ORPHAN_SETTLE_MS] old by the server's clock, too: such a write lands within
+     * one request's time of its check, so by then it has either landed — the pointer is then newer — or never will. Empty
+     * while the listing shows no pointer, another revision, two revisions, no time or age for it, or one younger than
+     * that.
+     */
+    private fun generationsPredatingPointer(entries: List<CloudFileEntry>, pointerRev: String?): Set<String> {
+        if (pointerRev == null) return emptySet()
+        val pointers = entries.filter { it.name == cloudFileName(SYNC_POINTER_PATH) }
+        if (pointers.isEmpty() || pointers.any { it.rev != pointerRev }) return emptySet()
+        if (pointers.any { (it.serverAgeMillis ?: return emptySet()) < KS_ORPHAN_SETTLE_MS }) return emptySet()
+        val pointerTime = pointers.map { it.serverModifiedMillis ?: return emptySet() }.min()
+        return entries.mapNotNullTo(mutableSetOf()) { entry ->
+            val modified = entry.serverModifiedMillis ?: return@mapNotNullTo null
+            TransportFileName.parse(entry.name)?.generation?.takeIf { modified < pointerTime }
+        }
+    }
+
+    /**
+     * The **orphaned** generations [entries] shows ("Orphaned generations" under "Stale Generations and Archives"): a
+     * generation other than [generation] that has a file of the current transport format (a hash of
+     * [TRANSPORT_HASH_HEX_DIGITS] digits — an earlier build's generation keeps that build's rules), no retirement marker of
+     * this build's form, and a file older than the pointer this sync read ([generationsPredatingPointer]). Google Drive's
+     * non-atomic revision check can let two pointer writes both succeed (a move from format 3, a self-repair, a reset), so
+     * the overwritten one's generation is pointed at by nothing, while it may hold changes no other device has — the
+     * writer's full state, a delta another device sent there while the pointer named it. Only a device that was in it
+     * would otherwise receive from it ([Pointer.Present.leavesAfterReceiving]); every device now does, through the
+     * trailing receive, until one that has received every file of it places its marker ([markReceivedGenerations]). No
+     * file of it is deleted before then: only a marker of this build's form lets a file of this format go
+     * ([StaleCloudFiles.deletable]).
+     */
+    private fun orphanedGenerations(entries: List<CloudFileEntry>, generation: String, pointerRev: String?): Set<String> {
+        val predating = generationsPredatingPointer(entries, pointerRev)
+        if (predating.isEmpty()) return emptySet()
+        val marked = entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }
+            .mapNotNullTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it.name) }
+        return entries.mapNotNullTo(mutableSetOf()) { entry ->
+            TransportFileName.parse(entry.name)
+                ?.takeIf { it.hash.length == TRANSPORT_HASH_HEX_DIGITS }
+                ?.generation
+                ?.takeIf { it != generation && it !in marked && it in predating }
+        }
+    }
+
+    /**
+     * Of the orphaned generations [candidates] ([orphanedGenerations]) this device does not receive from yet, those it
+     * takes up: all but the ones it is retiring itself ([StaleGenerationCollector.generationsBeingRetired] — it places
+     * their markers, and a reset it made discards the generation it replaced) and the generation [pointer] names as the
+     * one a reset replaced (`"replaced"`), which that reset discards, as a device in it leaving it without a receive does.
+     * A pointer read without its download (its revision unchanged, [Pointer.Present.fieldsRead]) is downloaded for that
+     * field; a download that fails, or finds another revision, takes up nothing this sync — the next one tries again,
+     * and the orphans' files stay meanwhile (no marker of this build's form is on them).
+     */
+    private suspend fun orphansAmong(cloud: CloudStorage, pointer: Pointer, candidates: Set<String>): Set<String> {
+        val remaining = candidates - stale.generationsBeingRetired()
+        if (remaining.isEmpty()) return emptySet()
+        val read = when (pointer) {
+            Pointer.Absent -> null
+            is Pointer.Present -> if (pointer.fieldsRead) {
+                pointer
+            } else {
+                when (val downloaded = downloadPointer(cloud)) {
+                    is Result.Err -> {
+                        Log.warn(TAG, "Sync: reading the pointer for an orphaned generation failed; trying again next sync: ${downloaded.exception.message}")
+                        return emptySet()
+                    }
+                    is Result.Ok -> downloaded.value.takeIf { it.rev == pointer.rev && it.generation == pointer.generation }
+                        ?: return emptySet()
+                }
+            }
+        }
+        val discarded = (read?.replaced as? SyncPointer.Replaced.Generation)?.generation
+        return remaining - setOfNotNull(discarded)
+    }
+
+    /**
+     * Records [orphans] ([Listing.orphans]) for the trailing receive with nothing seen, in one transaction, so this
+     * sync's [receiveTrailing] merges their files — with capture on, so what they hold goes out with this sync's send —
+     * and this device's own deletions leave them alone until that receive is over. One recorded meanwhile stays as it is.
+     */
+    private fun recordOrphans(orphans: Set<String>) {
+        if (orphans.isEmpty()) return
+        db.transaction {
+            val trailing = trailingRecordFull()
+            val seen = trailing.seen.toMutableMap()
+            for (orphan in orphans.sorted()) {
+                if (orphan in seen) continue
+                Log.warn(TAG, "Sync: generation $orphan is pointed at by nothing and unmarked; receiving from it")
+                seen[orphan] = emptySet()
+            }
+            saveTrailingRecord(trailing.copy(seen = seen))
+        }
+    }
+
+    /**
+     * After this sync's send: places the retirement marker `ks-<gen>-v4-retired.json` of every generation this device
+     * receives from ([Listing.trailing]) that the listing shows unmarked by this build's form and with a file older than
+     * the pointer ([TrailingFiles.markable]), once every file the listing showed there has been received — recorded as
+     * seen, with no file awaiting an update and no other unseen file recorded. What those files hold has then gone out
+     * with the send, so the marker — which lets every device delete the generation's files 30 days on — never comes before
+     * the changes reached the current generation. This device goes on receiving from the generation until its files may go
+     * ([endTrailingIfDone]), so a file the listing did not show yet is still received. Best effort: a failure is logged and
+     * the next sync tries again.
+     */
+    private suspend fun markReceivedGenerations(cloud: CloudStorage, listing: Listing) {
+        for ((generation, files) in listing.trailing.entries.sortedBy { it.key }) {
+            if (!files.markable || files.names.isEmpty()) continue
+            val record = trailingRecordFull()
+            val seen = record.seen[generation] ?: continue
+            val complete = files.names.all { it in seen } &&
+                record.pending[generation].isNullOrEmpty() &&
+                record.known[generation].isNullOrEmpty()
+            if (!complete) continue
+            Log.info(TAG, "Sync: every listed file of generation $generation is received; marking it retired")
+            stale.markRetiredBestEffort(cloud, generation)
+        }
     }
 
     /**
