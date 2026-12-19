@@ -6,6 +6,7 @@ import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.MergeSchema
 import works.merc.keryx.app.domain.ServerSeen
 import works.merc.keryx.app.domain.TableSpec
+import works.merc.keryx.app.domain.TransportChain
 import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportFixtures
 import works.merc.keryx.app.domain.TransportFixtures.DEV_A
@@ -129,6 +130,7 @@ class TransportFilesTest {
 
     /** A file of version 1, as an earlier build wrote it: no `v2_id` columns and no identity edge tables (`feed_edges` included). */
     private fun versionOneFile(name: TransportFileName = delta): File = validFile(name).also { file ->
+        exec(file, *TransportFixtures.DOWN_TO_VERSION_THREE)
         exec(
             file,
             "DROP TABLE folder_v2_edges",
@@ -138,6 +140,29 @@ class TransportFilesTest {
             "ALTER TABLE tags DROP COLUMN v2_id",
             "PRAGMA user_version = 1",
         )
+    }
+
+    /**
+     * Test 10: a base of transport format 3, as an earlier build wrote it, validates and migrates in place — its vector
+     * with unknown chains — and can be received from (folded without coverage), but never folded into a current base.
+     */
+    @Test
+    fun aFormatThreeBaseIsValidAndReceivableButNeverFoldedIntoABase() {
+        val base = baseName(DEV_B, 2)
+        val file = validFile(base)
+        exec(file, *TransportFixtures.DOWN_TO_VERSION_THREE)
+        exec(file, "INSERT INTO ks_vector (device, seq) VALUES ('$DEV_A', 4)", "INSERT INTO ks_covered (name) VALUES ('${deltaName(DEV_A, 5).fileName}')")
+        assertEquals(TransportValidation.Valid, validate(file, base))
+        val coverage = TransportFiles.readCoverage(file.absolutePath, base)
+        assertEquals(mapOf(DEV_A to TransportChain.UNKNOWN), coverage.chains)
+        assertEquals(emptySet(), coverage.forks)
+
+        val received = TransportFixtures.accumulator()
+        TransportFiles.fold(received.absolutePath, file.absolutePath, base, extendVector = false, coverage = false)
+        assertEquals(TransportFixtures.dump(file), TransportFixtures.dump(received), "its rows are received")
+
+        val acc = TransportFixtures.accumulator()
+        assertFailsWith<IllegalStateException> { TransportFiles.fold(acc.absolutePath, file.absolutePath, base) }
     }
 
     @Test
@@ -441,7 +466,7 @@ class TransportFilesTest {
 
         // A base whose vector covers delta 3 closes the gap: the vector then extends over 4.
         val base = baseName(DEV_B, 1)
-        val baseFile = transportFile(base, "INSERT INTO ks_vector (device, seq) VALUES ('$DEV_A', 3)")
+        val baseFile = transportFile(base, *TransportFixtures.chainedRows(deltaName(DEV_A, 1), deltaName(DEV_A, 2), deltaName(DEV_A, 3)))
         TransportFiles.fold(acc.absolutePath, baseFile.absolutePath, base)
         assertEquals(listOf("$DEV_A|4"), TransportFixtures.dump(acc, coverage = true).getValue("ks_vector"))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(acc.absolutePath, ValidationTarget.Transport(baseName(DEV_A, 1))))
@@ -488,7 +513,7 @@ class TransportFilesTest {
     fun finalizeBaseKeepsEveryDuplicateOfACloneListed() {
         val acc = TransportFixtures.accumulator(createdAt = 2_000 + KS_DELTA_GRACE_MS)
         val first = deltaName(DEV_A, 1)
-        val duplicate = first.copy(hash12 = "ba9876543210")
+        val duplicate = first.copy(hash = "ba9876543210")
         TransportFiles.fold(acc.absolutePath, transportFile(first).absolutePath, first, extendVector = false)
         TransportFiles.fold(acc.absolutePath, transportFile(duplicate).absolutePath, duplicate, extendVector = false)
 
@@ -806,6 +831,7 @@ class TransportFilesTest {
     @Test
     fun aVersionTwoFileIsMigratedWithAnEmptyFeedEdgesTableAndValidates() {
         val file = validFile()
+        exec(file, *TransportFixtures.DOWN_TO_VERSION_THREE)
         exec(file, "DROP TABLE feed_edges", "PRAGMA user_version = 2")
         assertEquals(TransportValidation.Valid, validate(file))
         assertEquals(expectedInfo(TransportSchema.EDGE_TABLES.first { it.name == "feed_edges" }), tableInfo(file, "feed_edges"))

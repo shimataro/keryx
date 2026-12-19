@@ -391,7 +391,10 @@ class ServerClockSyncTest {
         val e = coverageOf(cloud, eName)
         assertTrue(e.createdAt < o.createdAt, "E is dated before O: ${e.createdAt} >= ${o.createdAt}")
         assertTrue(x.fileName in e.covered, "E names X: $e")
-        assertTrue(o.dominates(e) { ServerSeen.Unlisted }, "with X unlisted, O would dominate E")
+        // In transport format 3, with X unlisted O would dominate E. X is not the copy of (shared, 2) O's chain went
+        // through, so E names it as a fork, and O, which does not know it, never dominates E.
+        assertTrue(x.fileName in e.forks, "E names X as a fork: $e")
+        assertFalse(o.dominates(e) { ServerSeen.Unlisted }, "with X unlisted, O does not dominate E")
 
         // Past the grace period, garbage collection with nothing to fold, twice.
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
@@ -403,17 +406,18 @@ class ServerClockSyncTest {
         assertTrue(x in deltasOf(cloud), "X, only named, is not collected: ${deltasOf(cloud)}")
         assertTrue(eName in basesOf(cloud), "E stays: ${basesOf(cloud)}")
 
-        // A later fold drops X's name and implies it by its vector. Once F is old, E and O go in one collection, while
-        // X is still listed, and X after them.
+        // A later fold keeps naming X as a fork (in transport format 3 it dropped X's name, implied X by its vector, and
+        // X was collected once F was old): a clone's duplicate is never implied, so it stays. Once F is old, E and O go
+        // in one collection.
         val f = collector.foldWithBulk(cloud, "z")
         val fCoverage = coverageOf(cloud, f)
-        assertFalse(x.fileName in fCoverage.covered, "F no longer names X: $fCoverage")
-        assertTrue(fCoverage.impliesByVector(x, ServerSeen.Listed(x.createdAt + lag)), "F implies X by its vector: $fCoverage")
+        assertTrue(x.fileName in fCoverage.forks, "F still names X as a fork: $fCoverage")
+        assertFalse(fCoverage.impliesByVector(x, ServerSeen.Listed(x.createdAt + lag)), "F never implies X: $fCoverage")
         assertTrue(eName in basesOf(cloud), "F is new: E stays: ${basesOf(cloud)}")
-        assertTrue(x in deltasOf(cloud), "F is new: X is not collected yet: ${deltasOf(cloud)}")
+        assertTrue(x in deltasOf(cloud), "F is new: X is not collected: ${deltasOf(cloud)}")
         collector.collectOnceBasesAreOld()
         assertEquals(listOf(f), basesOf(cloud), "O and E went once F was old")
-        assertFalse(x in deltasOf(cloud), "X is collected in the same collection: ${deltasOf(cloud)}")
+        assertTrue(x in deltasOf(cloud), "X, a fork, is never collected: ${deltasOf(cloud)}")
         val fresh = device("fresh", cloud)
         fresh.syncOk()
         assertTrue((0 until 10).all { fresh.db.hasFeed("fc$it") }, "X's change")
@@ -571,7 +575,8 @@ class ServerClockSyncTest {
         val acc = File.createTempFile("keryx-old-base-", ".db")
         try {
             TransportFiles.createEmpty(acc.absolutePath, meta)
-            for (input in cloud.transportNames().sortedBy { it.kind != TransportFileKind.BASE }) {
+            val inputs = cloud.transportNames().sortedBy { it.kind != TransportFileKind.BASE }
+            for (input in inputs) {
                 val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(input.fileName)))
                 try {
                     TransportFiles.fold(acc.absolutePath, plain.absolutePath, input, extendVector = false)
@@ -579,7 +584,11 @@ class ServerClockSyncTest {
                     plain.delete()
                 }
             }
-            TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
+            // The device-time rules alone: every folded delta listed as seen by the server long before any cutoff, so
+            // its server time never stops the vector (and the copies it went through are kept as seen, as a fold
+            // with a listing keeps them).
+            val listed = inputs.filter { it.kind == TransportFileKind.DELTA }.associate { it.fileName to 0L }
+            TransportFiles.finalizeBase(acc.absolutePath, serverModified = listed)
             val name = meta.fileName(SyncFiles.sha256Hex(acc).take(12))
             cloud.put(name.fileName, SyncFiles.gzip(acc))
             return name
@@ -1153,14 +1162,15 @@ class ServerClockSyncTest {
         folder.syncOk()
         assertEquals(listOf(oName), basesOf(cloud), "nothing folded yet: ${basesOf(cloud)}")
 
-        // Past the grace period by the server's clock, the folder folds B: X is old, so B implies it by its vector.
-        // Deleting O fails.
+        // Past the grace period by the server's clock, the folder folds B. X is old, and in transport format 3 B implied
+        // it by its vector; X is not the copy of (shared, 2) O's chain went through, so B names it as a fork instead and
+        // never implies it. Deleting O fails.
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
         folderFolds = true
         val bName = folder.foldWithBulk(cloud, "b")
         val b = coverageOf(cloud, bName)
-        assertFalse(x.fileName in b.covered, "B implies X by its vector rather than naming it: $b")
-        assertTrue(b.impliesByVector(x, ServerSeen.Listed(x.createdAt)), "B implies X: $b")
+        assertTrue(x.fileName in b.forks, "B names X as a fork: $b")
+        assertFalse(b.impliesByVector(x, ServerSeen.Listed(x.createdAt)), "B never implies X: $b")
         assertTrue(oName in basesOf(cloud), "deleting O failed: ${basesOf(cloud)}")
 
         // e's listing does not show B yet: it folds C from O.
@@ -1268,5 +1278,92 @@ class ServerClockSyncTest {
         val fresh = device("fresh", cloud)
         fresh.syncOk()
         assertTrue(feeds.all { fresh.db.feedsQueries.getById(it).executeAsOne().custom_title == "r11" }, "the latest change of every feed")
+    }
+
+    /**
+     * The loss path transport format 3 had (a clone's duplicate that one listing misses implied without being folded):
+     * a clone writes X, a duplicate of a `(device, seq)` the old base O already implies; B folds O and X, and in format 3
+     * implied X by its vector alone. A single fold whose listing misses both X and B builds C from O, which implied X by
+     * its vector too without having folded it. With chained vectors B names X as a fork and C, which never folded X,
+     * cannot replace B: neither B nor X is deleted on C's account, X's change reaches a device joining afterwards, and
+     * the next fold names X.
+     */
+    @Test
+    fun aCloneDuplicateThatOneFoldsListingMissesTogetherWithTheBaseHoldingItIsNotLost() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val shared = a.deviceId()
+        val copyFile = File.createTempFile("keryx-clone-", ".db").also(tempFiles::add)
+        Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        a.churn("x", 3) // deltas 2..4 of the shared identity
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        a.churn("y", 1) // O: its vector implies 2..4
+        a.collectOnceBasesAreOld() // the originals are collected
+        val oName = basesOf(cloud).single()
+        assertTrue((coverageOf(cloud, oName).vector[shared] ?: 0L) >= 4L)
+
+        // The clone, whose listing shows nothing written so far, sends X: its own delta 2. It never syncs again.
+        val unseen = cloud.names()
+        val copy = device("copy", LaggingListing(cloud) { it in unseen }, compactionAllowed = { false }, existingDbFile = copyFile)
+        now += 1_000
+        repeat(10) { copy.db.insertFeed("fc$it", now = now) }
+        copy.syncOk()
+        val x = deltasOf(cloud, shared).single { it.number == 2L }
+
+        var dFolds = false
+        var hiddenFromD: (String) -> Boolean = { false }
+        val d = device("d", LaggingListing(cloud) { hiddenFromD(it) }, compactionAllowed = { dFolds })
+        now += 1_000
+        d.syncOk()
+        var folderFolds = false
+        val folder = device("folder", cloud, compactionAllowed = { folderFolds })
+        now += 1_000
+        folder.syncOk()
+
+        // Past the grace period, the folder folds B from O and X. In transport format 3 B implied X by its vector alone;
+        // X is not the copy of (shared, 2) O's chain went through, so B names it as a fork and never implies it.
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        folderFolds = true
+        val bName = folder.foldWithBulk(cloud, "b")
+        val b = coverageOf(cloud, bName)
+        assertTrue(x.fileName in b.forks, "B names X as a fork: $b")
+        assertFalse(b.impliesByVector(x, ServerSeen.Listed(x.createdAt)), "B never implies X: $b")
+        folderFolds = false
+
+        // One fold of d's lists neither X nor B: it builds C from O.
+        hiddenFromD = { it == x.fileName || it == bName.fileName }
+        dFolds = true
+        now += 1_000
+        val cName = d.foldWithBulk(cloud, "e")
+        hiddenFromD = { false }
+        dFolds = false
+
+        // Every base becomes old; every device collects.
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        d.syncOk()
+        now += 1_000
+        folder.syncOk()
+        now += 1_000
+        a.syncOk()
+
+        assertTrue(
+            bName in basesOf(cloud) || x in deltasOf(cloud),
+            "B or X, which alone hold X's change, stays: bases ${basesOf(cloud)}, C $cName, deltas ${deltasOf(cloud)}",
+        )
+        val fresh = device("fresh", cloud)
+        fresh.syncOk()
+        assertTrue((0 until 10).all { fresh.db.hasFeed("fc$it") }, "X's change reaches a device joining now")
+        assertTrue(fresh.db.hasFeed("b0"))
+        assertTrue(fresh.db.hasFeed("e0"))
+
+        // The next fold names X, a copy off the chain the other bases went through, as a fork.
+        folderFolds = true
+        val next = coverageOf(cloud, folder.foldWithBulk(cloud, "n"))
+        assertTrue(x.fileName in next.forks, "the next fold names X as a fork: $next")
+        val later = device("later", cloud)
+        later.syncOk()
+        assertTrue((0 until 10).all { later.db.hasFeed("fc$it") }, "X's change after the next fold")
     }
 }

@@ -57,33 +57,37 @@ fun listedCopiesOldEnough(copies: Collection<CloudFileEntry>): Boolean =
     copies.isNotEmpty() && copies.all { (it.serverAgeMillis ?: return false) >= KS_DELTA_GRACE_MS }
 
 /**
- * What a base covers — its `ks_vector`, its explicit `ks_covered` names and its creation time — as
- * read from a validated base file. See "Transport schema" and "Bases and Garbage Collection" in
- * `docs/sync-architecture.md`.
+ * What a base covers — its `ks_vector` with each device's chain, its explicit `ks_covered` names (forks marked), its
+ * `ks_seen` copies, its checkpoints and its creation time — as read from a validated base file. See "Transport schema"
+ * and "Bases and Garbage Collection" in `docs/sync-architecture.md`.
  *
- * A base covers a delta `(device, seq)` either **explicitly** (its name is in [covered]) or **by its
- * vector** (`seq <= vector[device]`). The vector implies a delta only if the delta was created at or
- * before [vectorCutoff] — the base folded every delta it implies before that time, so a file of an
- * implied `(device, seq)` created later (a cloned database's duplicate, a send uploaded late) is one
- * it never saw — and only while [covered] names no delta of the same `(device, seq)`: when two files
- * share a `(device, seq)` the base lists every one it folded, so a duplicate it never saw is not implied.
+ * A base covers a delta `(device, seq)` either **explicitly** (its name is in [covered]) or **by its vector**
+ * (`seq <= vector[device]`). The vector vouches only for the copies on its chain ([TransportChain]), so:
  *
- * On top of those device-time rules, a delta the listing in hand shows ([ServerSeen.Listed]) is implied only if
- * its server-side modification time is known and at or before [vectorCutoff] too. A base this build folds is
- * dated by the earlier of the server's time of the listing it folded from ([listingServerNow]) and the folding
- * device's clock — never later than that clock, so an earlier build, which reads the cutoff by the device-time
- * rules alone, implies no more through it than through a base dated by the clock. With the folding device's clock
- * not behind, that compares two server times and does not depend on the writing device's clock; for a base dated
- * by a device's clock (an older one, or one folded under a clock running behind), it can only make the vector
- * imply less. A delta the listing does not show ([ServerSeen.Unlisted]) is judged by
- * the device-time rules alone. Coverage by name is unaffected.
+ * - a delta the listing in hand shows ([ServerSeen.Listed]) is implied only if this base folded that very copy — its
+ *   name is one of [seen]'s — and, as before, only if it was created at or before [vectorCutoff] and its server-side
+ *   modification time is known and at or before that cutoff too;
+ * - a delta the listing does not show ([ServerSeen.Unlisted]) — gone, or one a base names — is judged by the
+ *   device-time rule alone, and is implied only while [covered] names no copy of its `(device, seq)` (a fork among
+ *   them): a `(device, seq)` with a copy off the chain is vouched for by name only.
+ *
+ * A base this build folds is dated by the earlier of the server's time of the listing it folded from
+ * ([listingServerNow]) and the folding device's clock. Coverage by name is unaffected.
  */
 @Serializable
 data class BaseCoverage(
     val name: String,
     val vector: Map<String, Long>,
-    /** Explicitly covered delta names, each with its creation time (`null` when unknown). */
+    /** Per device of [vector], its head's chain ([TransportChain.UNKNOWN] for a base migrated from version 3). */
+    val chains: Map<String, String>,
+    /** Explicitly covered delta names, each with its creation time (`null` when unknown); [forks] among them. */
     val covered: Map<String, Long?>,
+    /** The names of [covered] that are forks: copies at a `seq` the vector reaches that are not on its chain. */
+    val forks: Set<String>,
+    /** The copies on the chains that the fold's listing showed, with the chain after each. */
+    val seen: Set<SeenCopy>,
+    /** The heads of the listed bases this base folded (and the losing heads of lineages it met). */
+    val checkpoints: Set<VectorHead>,
     val createdAt: Long,
 ) {
     /** The parsed [name] (bases are only ever recorded under a name that parsed). */
@@ -96,9 +100,17 @@ data class BaseCoverage(
      */
     val vectorCutoff: Long get() = createdAt - KS_DELTA_GRACE_MS
 
-    /** The `(device, seq)` pairs named explicitly by [covered]. */
+    /** The `(device, seq)` pairs named explicitly by [covered] (forks included). */
     private val explicitSeqs: Set<Pair<String, Long>> by lazy {
         covered.keys.mapNotNullTo(mutableSetOf()) { TransportFileName.parse(it)?.let { n -> n.device to n.number } }
+    }
+
+    /** The names of [seen]. */
+    private val seenNames: Set<String> by lazy { seen.mapTo(mutableSetOf()) { it.name } }
+
+    /** Each device's head: its [vector] component with its chain. */
+    val heads: Set<VectorHead> by lazy {
+        vector.mapTo(mutableSetOf()) { (device, seq) -> VectorHead(device, seq, chains[device] ?: TransportChain.UNKNOWN) }
     }
 
     /**
@@ -111,33 +123,28 @@ data class BaseCoverage(
 
     /**
      * Whether this base's vector implies [delta], which the listing in hand shows as [seen] — [covers] without
-     * coverage by name (see the class KDoc). Never true for a delta this base names: [covered] naming it, or any
-     * copy of its `(device, seq)`, stops the vector implying that `(device, seq)`.
+     * coverage by name (see the class KDoc): never while [covered] names a copy of its `(device, seq)` (a fork beside
+     * it, or a copy the vector could not imply), and then a listed delta only by its name in [BaseCoverage.seen].
      */
     fun impliesByVector(delta: TransportFileName, seen: ServerSeen): Boolean {
         if (delta.kind != TransportFileKind.DELTA) return false
-        val impliedByDeviceTime = delta.number <= (vector[delta.device] ?: 0L) && delta.createdAt <= vectorCutoff &&
-            (delta.device to delta.number) !in explicitSeqs
-        if (!impliedByDeviceTime) return false
+        if (delta.number > (vector[delta.device] ?: 0L) || delta.createdAt > vectorCutoff) return false
+        if ((delta.device to delta.number) in explicitSeqs) return false
         return when (seen) {
             ServerSeen.Unlisted -> true
-            is ServerSeen.Listed -> seen.modified != null && seen.modified <= vectorCutoff
+            is ServerSeen.Listed -> delta.fileName in seenNames && seen.modified != null && seen.modified <= vectorCutoff
         }
     }
 
     /**
      * Whether this base lets garbage collection delete [delta], which the listing in hand shows as [seen]: its vector
-     * implies it ([impliesByVector]) and it was created, by the time in its name, at or before [cutoff].
+     * implies it ([impliesByVector]) — for a listed delta, so this base folded that very copy ([BaseCoverage.seen]) —
+     * and it was created, by the time in its name, at or before [cutoff].
      *
-     * A delta this base only names ([covered]) is never collectable through it. Once such a delta is deleted, a
-     * name no listing shows is judged by the device-time rules ([ServerSeen.Unlisted]) when one base is weighed
-     * against another ([dominates]), so an older base whose vector implies it by device time alone — never by the
-     * server's — could dominate the one that names it, and the delta's change would be in neither. Left in place, it
-     * is deleted once a later fold, listing it, drops its name and extends its vector over it: that same garbage
-     * collection, the delta still listed, lets the later base dominate the one naming it by the server-time rule
-     * first. The naming base can still stay — its deletion failed, or the later base, dated earlier (folded on a clock
-     * running behind), does not dominate it — but the delta goes only on the account of a base whose vector implies it
-     * by the server-time rule, which holds its change. Both copies of a clone's duplicate `(device, seq)`, whose names no fold drops, are never deleted.
+     * A delta this base only names ([covered], forks included) is never collectable through it. It goes once a later
+     * fold, listing it, puts it on its chain and the delta is old: that same garbage collection, the delta still listed,
+     * lets the later base dominate the one naming it first. Both copies of a clone's duplicate `(device, seq)` stay
+     * named — the one on the chain beside its fork — and are never deleted.
      */
     fun coveredBefore(delta: TransportFileName, seen: ServerSeen, cutoff: Long): Boolean =
         impliesByVector(delta, seen) && delta.createdAt <= cutoff
@@ -148,43 +155,57 @@ data class BaseCoverage(
 
     /**
      * Whether this base strictly dominates [other]: created no earlier (so its [vectorCutoff] is no
-     * earlier either, and its vector implies every delta [other]'s does), every component of its vector
-     * at least as high, every delta [other] names explicitly covered here too, no `(device, seq)` this
-     * base names explicitly that [other]'s vector implies without [other] naming it too, and then
-     * either more coverage, or — for equal coverage — a later creation, or — for an equal creation
+     * earlier either), every component of its vector at least as high, every delta [other] names explicitly covered
+     * here too, and then either more coverage, or — for equal coverage — a later creation, or — for an equal creation
      * time too — a greater name. The tie-breaks make domination a strict order, so two devices can
      * never delete each other's bases.
      *
-     * The named-seq condition exists because [covers] stops letting the vector imply any copy of a
-     * `(device, seq)` this base names: the copy [other]'s vector implies there is then not covered
-     * here, and deleting [other] could remove that copy's only cover.
+     * On top of that, the chains must show that this base folded every copy [other] did:
      *
-     * [seen] tells what the listing in hand shows of a delta, for every [covers] check made here — whether
-     * this base covers a delta [other] names, and whether [other] covers one this base names. Both bases'
-     * vectors are judged by the same server times, so the server-time condition implies here everything it
-     * implies in [other] (whose cutoff is no later).
+     * - each of [other]'s heads is this base's head for that device, one of its [checkpoints] (a base it folded) or a
+     *   chain value one of its [seen] copies records;
+     * - every fork [other] names is a fork or a `ks_seen` copy here;
+     * - every `ks_seen` copy of [other]'s that the listing in hand shows is a `ks_seen` copy or a fork here.
+     *
+     * These only narrow the relation, so it stays irreflexive, asymmetric and acyclic. A head whose chain is
+     * [TransportChain.UNKNOWN] (a migrated version-3 base) is never matched, so such a base is never dominated.
+     *
+     * [seen] tells what the listing in hand shows of a delta, for every [covers] check made here.
      */
     fun dominates(other: BaseCoverage, seen: (TransportFileName) -> ServerSeen): Boolean {
         if (other.name == name) return false
         if (createdAt < other.createdAt) return false
         if (other.vector.any { (device, seq) -> (vector[device] ?: 0L) < seq }) return false
+        if (other.heads.any { !knowsHead(it) }) return false
+        if (other.forks.any { it !in forks && it !in seenNames }) return false
+        if (other.seen.any { copy ->
+                val parsed = TransportFileName.parse(copy.name)
+                parsed != null && seen(parsed) is ServerSeen.Listed && copy.name !in seenNames && copy.name !in forks
+            }
+        ) {
+            return false
+        }
         val otherNames = other.covered.keys.mapNotNull(TransportFileName::parse)
         // Clone duplicates [other] lists must be listed here too: a vector cannot vouch for which copy
         // of a (device, seq) it folded.
         val duplicated = otherNames.groupBy { it.device to it.number }.filterValues { it.size > 1 }.values.flatten().toSet()
         if (otherNames.any { if (it in duplicated) it.fileName !in covered else !covers(it, seen(it)) }) return false
-        // A (device, seq) this base names is no longer implied here by any other copy (see [covers]),
-        // so the copy [other]'s vector implies at that seq would lose its cover.
-        if (explicitSeqs.any { (device, seq) ->
-                seq <= (other.vector[device] ?: 0L) && (device to seq) !in other.explicitSeqs
-            }
-        ) {
-            return false
-        }
+        // No check that a (device, seq) this base names leaves the copy [other]'s vector implies there without a
+        // cover, as transport format 3 needed: this base knows [other]'s head for that device, so the copy is on its
+        // own chain and its change in this base. Without a cover it is downloaded once more, never lost.
         val strictlyMore = vector.any { (device, seq) -> seq > (other.vector[device] ?: 0L) } ||
             covered.keys.mapNotNull(TransportFileName::parse).any { !other.covers(it, seen(it)) }
         return strictlyMore || createdAt > other.createdAt || name > other.name
     }
+
+    /**
+     * Whether this base folded every copy on the chain up to [head], its chain known: [head] is its head for its device,
+     * one of its [checkpoints] (a base it folded), or a value one of its [seen] copies records (its chain passed
+     * through it) — [CoverageState.knows].
+     */
+    private fun knowsHead(head: VectorHead): Boolean =
+        head.chain != TransportChain.UNKNOWN &&
+            (head in heads || head in checkpoints || seen.any { it.device == head.device && it.seq == head.seq && it.chain == head.chain })
 }
 
 /** The bases this device knows of in its generation, persisted in `sync_state.ks_bases`. */

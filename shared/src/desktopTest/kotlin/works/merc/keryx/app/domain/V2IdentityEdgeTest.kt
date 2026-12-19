@@ -154,6 +154,7 @@ class V2IdentityEdgeTest {
         val local = localDb()
         val cloud = transportFile(deltaName(DEV_A, 1), folder("d1", "Work"), tag("t1", "news"))
         // Down to version 1: no edge tables (feed_edges included) and no v2_id columns.
+        exec(cloud, *TransportFixtures.DOWN_TO_VERSION_THREE)
         exec(
             cloud,
             "DROP TABLE folder_v2_edges",

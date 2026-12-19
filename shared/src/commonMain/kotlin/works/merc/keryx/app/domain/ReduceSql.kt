@@ -37,7 +37,8 @@ package works.merc.keryx.app.domain
  * from two ids holding one url at the same time, never from a url's history. A fold and a merge of the
  * same files one by one in the same order agree either way.
  *
- * Columns are listed explicitly; both sides must be transport files of [TransportSchema.VERSION].
+ * Columns are listed explicitly; both sides must be transport files of [TransportSchema.VERSION]. The coverage
+ * tables (`ks_vector`, `ks_covered`, `ks_seen`, `ks_checkpoint`) are combined outside SQL, by [CoverageState.combine].
  */
 object ReduceSql {
 
@@ -119,30 +120,4 @@ object ReduceSql {
     /** Folds `src`'s synced rows and identity edges into `main`'s. */
     val all: List<String> =
         listOf(folders) + feedUrlEdges + listOf(feeds, tags, articles, feedTags, globalSettings) + edges + feedEdges
-
-    /**
-     * Combines `src`'s coverage into `main`'s: the vector takes the component-wise maximum and the
-     * covered names their union (each with its earliest known creation time). Extending the vector over contiguous covered deltas is
-     * [TransportVector.extend]'s job, done after these.
-     */
-    val combineCoverage: List<String> = listOf(
-        """
-            INSERT INTO main.ks_vector (device, seq)
-            SELECT device, seq FROM src.ks_vector WHERE true
-            ON CONFLICT(device) DO UPDATE SET seq = MAX(seq, excluded.seq);
-        """.trimIndent(),
-        """
-            INSERT INTO main.ks_covered (name, created_at)
-            SELECT name, created_at FROM src.ks_covered WHERE true
-            ON CONFLICT(name) DO UPDATE SET created_at = $EARLIEST_KNOWN_COVERED_AT;
-        """.trimIndent(),
-    )
-
-    /**
-     * The `ON CONFLICT` assignment that keeps the earliest known creation time of a covered delta
-     * (NULL meaning unknown).
-     */
-    const val EARLIEST_KNOWN_COVERED_AT: String =
-        "CASE WHEN created_at IS NULL THEN excluded.created_at WHEN excluded.created_at IS NULL THEN created_at " +
-            "ELSE MIN(created_at, excluded.created_at) END"
 }

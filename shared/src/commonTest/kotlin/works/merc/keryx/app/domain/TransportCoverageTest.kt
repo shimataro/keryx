@@ -29,8 +29,37 @@ class TransportCoverageTest {
     /** The device-time rules alone: no delta below is in the listing in hand. */
     private val unlisted: (TransportFileName) -> ServerSeen = { ServerSeen.Unlisted }
 
-    private fun base(n: Long, vector: Map<String, Long>, covered: Map<String, Long?> = emptyMap(), createdAt: Long = baseCreatedAt, device: String = a) =
-        BaseCoverage(TransportFileName(gen, TransportFileKind.BASE, device, n, createdAt, "0123456789ab").fileName, vector, covered, createdAt)
+    /**
+     * A base as a fold builds it: per device of [vector], a chain over the copies it [folded] (by default [delta]'s
+     * default copy of every `seq`), each of them a `ks_seen` copy — listed when the fold ran — and every prefix of the
+     * chain a checkpoint, as if it had folded a base at each.
+     */
+    private fun base(
+        n: Long,
+        vector: Map<String, Long>,
+        covered: Map<String, Long?> = emptyMap(),
+        createdAt: Long = baseCreatedAt,
+        device: String = a,
+        folded: List<TransportFileName> = emptyList(),
+    ): BaseCoverage {
+        val chains = mutableMapOf<String, String>()
+        val seen = mutableSetOf<SeenCopy>()
+        val checkpoints = mutableSetOf<VectorHead>()
+        for ((d, top) in vector) {
+            var chain = TransportChain.origin(d)
+            for (seq in 1..top) {
+                val copy = folded.firstOrNull { it.device == d && it.number == seq } ?: delta(d, seq)
+                chain = TransportChain.next(chain, copy.fileName)
+                seen += SeenCopy(d, seq, copy.fileName, chain)
+                checkpoints += VectorHead(d, seq, chain)
+            }
+            chains[d] = chain
+        }
+        return BaseCoverage(
+            TransportFileName(gen, TransportFileKind.BASE, device, n, createdAt, "0123456789ab").fileName,
+            vector, chains, covered, emptySet(), seen, checkpoints, createdAt,
+        )
+    }
 
     @Test
     fun aBaseCoversByItsVectorOrByName() {
@@ -143,6 +172,12 @@ class TransportCoverageTest {
         assertFalse(implied.dominates(withClone, unlisted), "a vector alone cannot vouch for both copies")
     }
 
+    /**
+     * Naming a young copy of a `(device, seq)` stops the vector implying the old one. In transport format 3 that kept
+     * the naming base from dominating one whose vector implies the old copy, since deleting it could remove the old
+     * copy's only cover; a base that knows the other's head folded that very copy, so it dominates — and one that does
+     * not know the head (it never folded the other) still does not.
+     */
     @Test
     fun aBaseDoesNotDominateOneWhoseImpliedSeqItListsByName() {
         val grace = KS_DELTA_GRACE_MS
@@ -152,7 +187,10 @@ class TransportCoverageTest {
         val oldCopy = delta(b, 1)
         assertTrue(implying.covers(oldCopy, ServerSeen.Unlisted))
         assertFalse(naming.covers(oldCopy, ServerSeen.Unlisted), "naming the young copy stops the vector implying the old one")
-        assertFalse(naming.dominates(implying, unlisted), "deleting it could remove the old copy's only cover")
+        assertTrue(naming.dominates(implying, unlisted), "it knows the implying base's head: the old copy is on its chain")
+
+        val otherLineage = base(2, mapOf(b to 1), mapOf(young.fileName to young.createdAt), createdAt = 3 * grace, folded = listOf(young))
+        assertFalse(otherLineage.dominates(implying, unlisted), "a head it does not know: it never folded the old copy")
 
         val withoutName = base(2, mapOf(b to 1), createdAt = 3 * grace)
         assertTrue(withoutName.dominates(implying, unlisted))
@@ -186,8 +224,8 @@ class TransportCoverageTest {
     @Test
     fun aDeltaFromAClockDaysBehindIsNotImpliedWhileTheServerSawItLate() {
         val days = 3 * 24 * 60 * 60 * 1000L
-        val coverage = base(1, mapOf(a to 3), createdAt = 10 * days)
         val lagging = delta(a, 2, createdAt = days)
+        val coverage = base(1, mapOf(a to 3), createdAt = 10 * days, folded = listOf(lagging))
         assertTrue(coverage.covers(lagging, ServerSeen.Unlisted))
         assertFalse(coverage.covers(lagging, ServerSeen.Listed(coverage.vectorCutoff + 1)))
         assertFalse(coverage.coveredBefore(lagging, ServerSeen.Listed(coverage.vectorCutoff + 1), cutoff = Long.MAX_VALUE))
@@ -292,14 +330,14 @@ class TransportCoverageTest {
     @Test
     fun thePointerRoundTripsAndRejectsWhatItCannotUse() {
         assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(SyncPointer.encode(gen)))
-        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse("""{"format":3,"generation":"$gen","extra":1}"""))
+        assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse("""{"format":4,"generation":"$gen","extra":1}"""))
         for (bad in listOf("", "[]", """{"generation":"$gen"}""", """{"format":"3","generation":"$gen"}""", """{"format":2,"generation":"$gen"}""",
             """{"format":3}""", """{"format":3,"generation":"NOT-A-UUID"}""", """{"format":3,"generation":3}""")) {
             val result = SyncPointer.parse(bad)
             assertIs<Result.Err>(result, bad)
             assertIs<CloudDataIncompatibleException>(result.exception, bad)
         }
-        val newer = SyncPointer.parse("""{"format":4}""")
+        val newer = SyncPointer.parse("""{"format":5}""")
         assertIs<Result.Err>(newer)
         assertIs<SchemaVersionException>(newer.exception)
     }
@@ -316,10 +354,10 @@ class TransportCoverageTest {
         assertFalse("created" in SyncPointer.encode(gen))
         assertEquals(
             Result.Ok(SyncPointer.Parsed(gen, created = true)),
-            SyncPointer.parse("""{"format":3,"generation":"$gen","created":true,"extra":"x"}"""),
+            SyncPointer.parse("""{"format":4,"generation":"$gen","created":true,"extra":"x"}"""),
         )
         for (notCreated in listOf("false", "\"true\"", "1", "null", "{}", "[true]")) {
-            val text = """{"format":3,"generation":"$gen","created":$notCreated}"""
+            val text = """{"format":4,"generation":"$gen","created":$notCreated}"""
             assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(text), text)
         }
     }
@@ -345,7 +383,7 @@ class TransportCoverageTest {
         assertFalse("replaced" in SyncPointer.encode(gen, created = true))
 
         fun read(field: String?) = SyncPointer.parse(
-            if (field == null) """{"format":3,"generation":"$gen"}""" else """{"format":3,"generation":"$gen","replaced":$field}""",
+            if (field == null) """{"format":4,"generation":"$gen"}""" else """{"format":4,"generation":"$gen","replaced":$field}""",
         )
         assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = named)), read("\"$other\""))
         assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Absent)), read(null))

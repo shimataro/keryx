@@ -17,6 +17,7 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
@@ -922,7 +923,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g1 = a.generation()
         assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "no pointer was created")
         val reserved = cloud.reservations.last()
-        assertEquals("$reserved|1|-", a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is unknown")
+        assertEquals("$reserved|1|-|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is unknown")
 
         now += 60_000
         val listedBefore = cloud.metadataListedCount
@@ -1088,7 +1089,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val failed = assertIs<Result.Err>(a.repo.resetCloudData(), "the reset's pointer write reported a failure")
         assertIs<CloudStorageException>(failed.exception, "the lost response, a storage failure")
         val g2 = a.generation()
-        assertEquals("${cloud.reservations.last()}|0|$g1", a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals("${cloud.reservations.last()}|0|$g1|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING))
 
         now += 60_000
         a.syncOk()
@@ -1123,7 +1124,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertIs<CloudStorageException>(failed.exception, "the lost response, a storage failure")
         val g = assertNotNull(a.generation())
         assertNull(cloud.bytesOf(SYNC_POINTER_PATH), "the server has not carried it out yet")
-        assertEquals("${cloud.reservations.last()}|0|null", a.state(SYNC_STATE_KS_POINTER_PENDING))
+        assertEquals("${cloud.reservations.last()}|0|null|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING))
 
         now += 60_000
         a.syncOk()
@@ -1214,7 +1215,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g1, a.generation(), "a stays in g1")
         assertTrue(markersIn(cloud).isEmpty())
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
-        assertEquals("${cloud.reservations.last()}|1|-", a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
+        assertEquals("${cloud.reservations.last()}|1|-|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING), "still unknown")
 
         now += 60_000
         a.syncOk()
@@ -1240,7 +1241,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertEquals(g2, a.generation(), "the creation landed")
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
-        assertEquals("${cloud.reservations.last()}|0|$g1", a.state(SYNC_STATE_KS_POINTER_PENDING), "a reset's pointer is not created, and names g1 as replaced")
+        assertEquals("${cloud.reservations.last()}|0|$g1|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING), "a reset's pointer is not created, and names g1 as replaced")
         assertFalse(pointerCreated(cloud), "a reset's pointer")
 
         b.db.insertFeed("fbNew", now = 3)
@@ -1334,7 +1335,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g1 = generationOf(cloud)
         assertEquals(g1, a.generation(), "the creation landed")
         assertNull(a.state(SYNC_STATE_KS_POINTER_REV), "no revision known")
-        assertEquals("${cloud.reservations.last()}|1|-", a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
+        assertEquals("${cloud.reservations.last()}|1|-|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
         val b = device("b", cloud)
         b.db.insertFeed("fb", now = 2)
         b.syncOk()

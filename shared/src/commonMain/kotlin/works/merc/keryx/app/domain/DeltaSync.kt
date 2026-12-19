@@ -30,6 +30,8 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_MAX_RETRY
+import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
+import works.merc.keryx.app.core.SYNC_POINTER_FORMAT_EARLIER
 import works.merc.keryx.app.core.SYNC_POINTER_MAX_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
@@ -40,6 +42,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_FORMAT
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
@@ -270,7 +273,12 @@ internal class DeltaSync(
             val rev: String,
             val created: Boolean = false,
             val replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
+            /** The pointer's `format`, [SYNC_POINTER_FORMAT] or [SYNC_POINTER_FORMAT_EARLIER] ([SyncPointer.Parsed]). */
+            val format: Long = SYNC_POINTER_FORMAT,
         ) : Pointer {
+            /** Whether [generation] is an earlier build's, which this build moves from ([moveFromEarlierFormat]). */
+            val earlierFormat: Boolean get() = format < SYNC_POINTER_FORMAT
+
             /**
              * Whether a device leaving [own], a generation of its own, for this pointer receives from [own] first: the
              * pointer was [created] where none was in place, or it replaced a generation other than [own] — or one
@@ -544,6 +552,8 @@ internal class DeltaSync(
                 generation = fresh
             }
             is Pointer.Present -> {
+                // An earlier build's generation: received from and replaced, before anything is sent, folded or deleted.
+                if (pointer.earlierFormat) return moveFromEarlierFormat(cloud, pointer, bulkTransferAllowed)
                 generation = pointer.generation
                 val own = ownGeneration()
                 if (pointer.generation != own) {
@@ -564,7 +574,7 @@ internal class DeltaSync(
                     } else {
                         retireOwnGenerationIfNeverPointedAt(cloud)
                     }
-                    join(pointer.generation, pointer.rev, leaving = leaving)
+                    join(pointer.generation, pointer.rev, leaving = leaving, pointerFormat = pointer.format.toString())
                     joining = true
                 } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
                     return deferred("resuming a full send")
@@ -589,7 +599,7 @@ internal class DeltaSync(
         if (!joining && cloneDetectedInListing(listing)) {
             if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
             Log.warn(TAG, "Sync: another copy of this database writes as this device; rejoining")
-            join(generation, state(SYNC_STATE_KS_POINTER_REV))
+            join(generation, state(SYNC_STATE_KS_POINTER_REV), pointerFormat = state(SYNC_STATE_KS_POINTER_FORMAT))
             joining = true
         }
         // Every file the current generation's departure copies hold — the known copies and the files awaiting an update
@@ -649,7 +659,7 @@ internal class DeltaSync(
                 exceptPath = null
                 if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
                 Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
-                join(generation, state(SYNC_STATE_KS_POINTER_REV))
+                join(generation, state(SYNC_STATE_KS_POINTER_REV), pointerFormat = state(SYNC_STATE_KS_POINTER_FORMAT))
                 exceptPath = receivedPath(
                     receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
                         .valueOrElse { return it },
@@ -1173,7 +1183,7 @@ internal class DeltaSync(
                 }
                 setPhase(SyncPhase.MERGING)
                 val path = checkNotNull(downloads.pathFor(name))
-                trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false) } ?: return newer
+                trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false) } ?: return newer
                 folded[name.fileName] = name
             }
             if (accumulatorCreated) {
@@ -1258,7 +1268,7 @@ internal class DeltaSync(
             val path = checkNotNull(downloads.pathFor(name))
             trailingLocalStep(generation) {
                 TransportFiles.createEmpty(accumulator, meta)
-                TransportFiles.fold(accumulator, path, name, extendVector = false)
+                TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false)
             } ?: return false
             testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, fileName)
             when (val alone = mergeTrailing(accumulator, trailingRecordWith(generation, pending + fileName))) {
@@ -1544,8 +1554,9 @@ internal class DeltaSync(
         cloud: CloudStorage,
         generation: String,
         bulkTransferAllowed: suspend () -> Boolean,
+        why: String = "the pointer names a retired generation",
     ): Result<SyncOutcome>? {
-        Log.warn(TAG, "Sync: the pointer names a retired generation; replacing it")
+        Log.warn(TAG, "Sync: $why; replacing it")
         if (!bulkTransferAllowed()) return deferred("replacing a retired generation")
         // Every path to here leaves the revision of the pointer naming [generation] in ks_pointer_rev (read,
         // joined at, or created); without it the write below would be an unconditional overwrite.
@@ -1575,6 +1586,51 @@ internal class DeltaSync(
             }
             Replaced.Lost -> null
         }
+    }
+
+    /**
+     * Moving from an earlier build's generation (the pointer's `format` is [SYNC_POINTER_FORMAT_EARLIER], "Moving from
+     * transport format 3" in `docs/sync-architecture.md`). Its bases carry no chained vector, so this build never sends,
+     * folds or deletes anything in it: it receives what the generation holds and replaces it by a new one of the current
+     * format, the way a retired generation is repaired ([repairRetiredGeneration]) — its full state uploaded as the new
+     * generation's base, then the pointer written over the one read with a revision check, with `"replaced":null`, so
+     * every other device in [pointer]'s generation receives from it before leaving it, and goes on receiving from it
+     * afterwards ([receiveTrailing]): what an earlier build sent there just before the move still reaches the new one.
+     * Losing the write (another device moved first) marks the generation just made as lost, and the next attempt joins
+     * the winner's.
+     *
+     * A device not in [pointer]'s generation joins it first — leaving its own as for any pointer naming another
+     * generation ([Pointer.Present.leavesAfterReceiving]) — so the receive takes in every file of it.
+     *
+     * An earlier build reads the new pointer's format as newer than it understands and stops before doing anything;
+     * once updated, it leaves the old generation after receiving from it, and its full send carries what only it held.
+     * An earlier build's reset writes a format-3 pointer again, which the next sync here moves from once more.
+     */
+    private suspend fun moveFromEarlierFormat(
+        cloud: CloudStorage,
+        pointer: Pointer.Present,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<SyncOutcome>? {
+        if (!bulkTransferAllowed()) return deferred("moving from an earlier transport format")
+        val own = ownGeneration()
+        if (own != pointer.generation) {
+            var leaving: Pair<String, LeftFiles>? = null
+            if (own != null && pointer.leavesAfterReceiving(own)) {
+                val left = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
+                    ?: return deferred("downloading a base")
+                leaving = own to left
+                stale.markLostGeneration(cloud, own)
+            } else {
+                retireOwnGenerationIfNeverPointedAt(cloud)
+            }
+            join(pointer.generation, pointer.rev, leaving = leaving, pointerFormat = pointer.format.toString())
+        }
+        return repairRetiredGeneration(
+            cloud,
+            pointer.generation,
+            bulkTransferAllowed,
+            why = "the pointer names generation ${pointer.generation} of an earlier transport format",
+        )
     }
 
     /**
@@ -1799,7 +1855,7 @@ internal class DeltaSync(
         }
         return when (written) {
             is Result.Ok -> {
-                recordPointerRev(written.value)
+                recordPointerRev(written.value, SYNC_POINTER_FORMAT)
                 if (retire != null && confirmOnWin) stale.completeRetirePending(cloud, retire, generation)
                 Result.Ok(Replaced.Won)
             }
@@ -1870,14 +1926,18 @@ internal class DeltaSync(
             PointerLookup.Superseded -> return Result.Ok(null)
             is PointerLookup.Recreated -> {
                 val own = checkNotNull(ownGeneration()) { "A pointer creation settled with no generation" }
-                return Result.Ok(Pointer.Present(own, lookup.rev, lookup.created, lookup.replaced))
+                return Result.Ok(Pointer.Present(own, lookup.rev, lookup.created, lookup.replaced, lookup.format))
             }
             is PointerLookup.Found -> lookup
         }
         val own = ownGeneration()
-        if (own != null && location.rev == known) return Result.Ok(Pointer.Present(own, location.rev))
+        // A revision recorded without its format (by an earlier build) is read again: its pointer may name an
+        // earlier-format generation, which this build has to move from.
+        if (own != null && location.rev == known && state(SYNC_STATE_KS_POINTER_FORMAT) == SYNC_POINTER_FORMAT.toString()) {
+            return Result.Ok(Pointer.Present(own, location.rev))
+        }
         val downloaded = downloadPointer(cloud, location.listed).valueOrElse { return it }
-        if (downloaded.generation == own) recordPointerRev(downloaded.rev)
+        if (downloaded.generation == own) recordPointerRev(downloaded.rev, downloaded.format)
         return Result.Ok(downloaded)
     }
 
@@ -1890,7 +1950,7 @@ internal class DeltaSync(
          * This device's pending creation was sent again and created the pointer at [rev], naming this device's
          * generation, with [created] and [replaced] as recorded with the reservation; `ks_pointer_rev` is recorded.
          */
-        class Recreated(val rev: String, val created: Boolean, val replaced: SyncPointer.Replaced) : PointerLookup
+        class Recreated(val rev: String, val created: Boolean, val replaced: SyncPointer.Replaced, val format: Long) : PointerLookup
 
         /** No pointer is in place. */
         data object Absent : PointerLookup
@@ -1954,12 +2014,14 @@ internal class DeltaSync(
     private suspend fun resendPointerCreation(cloud: CloudStorage, pending: PendingCreation): Result<PointerLookup> {
         val own = checkNotNull(ownGeneration()) { "A pending pointer creation with no generation" }
         Log.warn(TAG, "Sync: a pending pointer creation is not found by its reservation; sending it again to settle it")
-        val sent = withPointerFile(own, pending.created, pending.replaced) { path -> cloud.createReserved(SYNC_POINTER_PATH, path, pending.reserved) }
+        val sent = withPointerFile(own, pending.created, pending.replaced, pending.format) { path ->
+            cloud.createReserved(SYNC_POINTER_PATH, path, pending.reserved)
+        }
         return when (sent) {
             is Result.Ok -> when (val outcome = sent.value) {
                 is ReservedCreate.Created -> {
-                    recordPointerRev(outcome.meta.rev)
-                    Result.Ok(PointerLookup.Recreated(outcome.meta.rev, pending.created, pending.replaced))
+                    recordPointerRev(outcome.meta.rev, pending.format)
+                    Result.Ok(PointerLookup.Recreated(outcome.meta.rev, pending.created, pending.replaced, pending.format))
                 }
                 ReservedCreate.ReservationUsed -> {
                     val landed = confirmPointer(cloud, pending.reserved).valueOrElse { return it }
@@ -2001,7 +2063,7 @@ internal class DeltaSync(
                 return Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: too large"))
             }
             val parsed = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
-            return Result.Ok(Pointer.Present(parsed.generation, downloaded.rev, parsed.created, parsed.replaced))
+            return Result.Ok(Pointer.Present(parsed.generation, downloaded.rev, parsed.created, parsed.replaced, parsed.format))
         } finally {
             // Best effort ([deleteBestEffort]): the download's own outcome stands. A leftover is never read: the next
             // download to the path overwrites it before it is parsed.
@@ -2041,7 +2103,7 @@ internal class DeltaSync(
         setPhase(SyncPhase.UPLOADING)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_CREATE, SYNC_POINTER_PATH)
         val rev = writePointer(cloud, generation, expectedRev = null, createOnly = true, created = true).valueOrElse { return it }
-        recordPointerRev(rev)
+        recordPointerRev(rev, SYNC_POINTER_FORMAT)
         testHook?.invoke(SyncHookPoint.AFTER_POINTER_CREATE, SYNC_POINTER_PATH)
         return Result.Ok(Unit)
     }
@@ -2086,16 +2148,20 @@ internal class DeltaSync(
         }
     }
 
-    /** Runs [write] with a local file holding the pointer for [generation] ([SyncPointer.encode]), deleted afterwards. */
+    /**
+     * Runs [write] with a local file holding the pointer for [generation] ([SyncPointer.encode]) in [format], deleted
+     * afterwards.
+     */
     private inline fun <T> withPointerFile(
         generation: String,
         created: Boolean,
         replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
+        format: Long = SYNC_POINTER_FORMAT,
         write: (path: String) -> T,
     ): T {
         val path = FileIO.join(tempDir, "ks-pointer-out.json")
         try {
-            FileIO.writeText(path, SyncPointer.encode(generation, created, replaced))
+            FileIO.writeText(path, SyncPointer.encode(generation, created, replaced, format))
             return write(path)
         } finally {
             // Best effort ([deleteBestEffort]): the write's own outcome stands. A leftover is never read: the next
@@ -2119,32 +2185,48 @@ internal class DeltaSync(
             Log.error(TAG, "Sync: reserving the pointer's creation failed: ${it.exception.message}")
             return it
         }
-        if (reserved != null) setState(SYNC_STATE_KS_POINTER_PENDING, PendingCreation(reserved, created, replaced).encode())
+        if (reserved != null) {
+            setState(SYNC_STATE_KS_POINTER_PENDING, PendingCreation(reserved, created, replaced, SYNC_POINTER_FORMAT).encode())
+        }
         val result = cloud.create(SYNC_POINTER_PATH, source, reserved)
         if (result is Result.Err && result.exception is SyncConflictException) deleteState(SYNC_STATE_KS_POINTER_PENDING)
         return result
     }
 
     /**
-     * A pointer creation whose outcome is unknown, as `ks_pointer_pending` holds it (`<reserved>|<1 or 0>|<replaced>`):
-     * the reservation it was made under, whether the pointer carried `"created":true`, and what it carried as
-     * `"replaced"` — `-` for no such field, `null` for JSON `null`, else the generation id.
+     * A pointer creation whose outcome is unknown, as `ks_pointer_pending` holds it
+     * (`<reserved>|<1 or 0>|<replaced>|<format>`): the reservation it was made under, whether the pointer carried
+     * `"created":true`, what it carried as `"replaced"` — `-` for no such field, `null` for JSON `null`, else the
+     * generation id — and its `format`. A record without the last field was made by an earlier build, whose pointers
+     * are of [SYNC_POINTER_FORMAT_EARLIER]: settling it writes that format, so the generation it names is moved from
+     * as an earlier build's.
      */
-    private class PendingCreation(val reserved: String, val created: Boolean, val replaced: SyncPointer.Replaced) {
+    private class PendingCreation(val reserved: String, val created: Boolean, val replaced: SyncPointer.Replaced, val format: Long) {
         fun encode(): String {
             val replacedToken = when (replaced) {
                 SyncPointer.Replaced.Absent -> NO_REPLACED
                 SyncPointer.Replaced.Unknown -> UNKNOWN_REPLACED
                 is SyncPointer.Replaced.Generation -> replaced.generation
             }
-            return "$reserved|${if (created) 1 else 0}|$replacedToken"
+            return "$reserved|${if (created) 1 else 0}|$replacedToken|$format"
         }
 
         companion object {
             private const val NO_REPLACED = "-"
             private const val UNKNOWN_REPLACED = "null"
 
-            fun decode(value: String): PendingCreation? {
+            private val FORMAT_TOKEN = Regex("^[0-9]{1,3}$")
+
+            fun decode(record: String): PendingCreation? {
+                // The format field, which an earlier build's record lacks (its last field, `replaced`, is never digits).
+                val formatAt = record.lastIndexOf('|')
+                val formatToken = if (formatAt > 0) record.substring(formatAt + 1) else ""
+                val (value, format) = if (FORMAT_TOKEN.matches(formatToken)) {
+                    record.substring(0, formatAt) to formatToken.toLong()
+                } else {
+                    record to SYNC_POINTER_FORMAT_EARLIER
+                }
+                if (format != SYNC_POINTER_FORMAT && format != SYNC_POINTER_FORMAT_EARLIER) return null
                 val replacedAt = value.lastIndexOf('|')
                 if (replacedAt <= 0) return null
                 val createdAt = value.lastIndexOf('|', replacedAt - 1)
@@ -2159,7 +2241,7 @@ internal class DeltaSync(
                     UNKNOWN_REPLACED -> SyncPointer.Replaced.Unknown
                     else -> SyncPointer.Replaced.Generation(token.takeIf(TransportFileName::isSyncId) ?: return null)
                 }
-                return PendingCreation(value.substring(0, createdAt), created, replaced)
+                return PendingCreation(value.substring(0, createdAt), created, replaced, format)
             }
         }
     }
@@ -2181,9 +2263,10 @@ internal class DeltaSync(
      * Records [rev] as the revision of the pointer naming this device's generation (`ks_pointer_rev`), and drops a
      * pending creation's reservation (`ks_pointer_pending`) with it: the pointer's whereabouts are known now.
      */
-    private fun recordPointerRev(rev: String) {
+    private fun recordPointerRev(rev: String, format: Long) {
         db.transaction {
             setState(SYNC_STATE_KS_POINTER_REV, rev)
+            setState(SYNC_STATE_KS_POINTER_FORMAT, format.toString())
             deleteState(SYNC_STATE_KS_POINTER_PENDING)
         }
     }
@@ -2213,7 +2296,12 @@ internal class DeltaSync(
      * revision included, so the join that leaves [generation] again records it as awaiting an update once more
      * ([LeftFiles.pending]) rather than as a known copy, or drops it for want of a revision.
      */
-    private fun join(generation: String, pointerRev: String?, leaving: Pair<String, LeftFiles>? = null) {
+    private fun join(
+        generation: String,
+        pointerRev: String?,
+        leaving: Pair<String, LeftFiles>? = null,
+        pointerFormat: String? = SYNC_POINTER_FORMAT.toString(),
+    ) {
         val device = newId()
         db.transaction {
             val record = trailingRecordFull()
@@ -2258,6 +2346,11 @@ internal class DeltaSync(
             setState(SYNC_STATE_KS_GENERATION, generation)
             setState(SYNC_STATE_KS_LAST_SEQ, "0")
             if (pointerRev != null) setState(SYNC_STATE_KS_POINTER_REV, pointerRev) else deleteState(SYNC_STATE_KS_POINTER_REV)
+            if (pointerRev != null && pointerFormat != null) {
+                setState(SYNC_STATE_KS_POINTER_FORMAT, pointerFormat)
+            } else {
+                deleteState(SYNC_STATE_KS_POINTER_FORMAT)
+            }
             // A pointer creation made for the generation left behind is of no use to this one.
             deleteState(SYNC_STATE_KS_POINTER_PENDING)
             deleteState(SYNC_STATE_KS_ATTEMPT)
@@ -2330,7 +2423,7 @@ internal class DeltaSync(
             takeNewIdentity()
             return Result.Ok(true)
         }
-        if (!pendingFileMatches(pending, attempt.name.hash12)) {
+        if (!pendingFileMatches(pending, attempt.name.hash)) {
             Log.warn(TAG, "Sync: the saved send is missing or damaged; taking a new sync identity")
             takeNewIdentity()
             return Result.Ok(true)
@@ -2343,12 +2436,12 @@ internal class DeltaSync(
         }
     }
 
-    private fun pendingFileMatches(pending: String, hash12: String): Boolean {
+    private fun pendingFileMatches(pending: String, hash: String): Boolean {
         if (!FileIO.exists(pending)) return false
         val plain = FileIO.join(tempDir, "ks-verify.db")
         return try {
             Gzip.decompressFile(pending, plain, MAX_SYNC_DB_SIZE_BYTES)
-            ContentDigest.sha256File(plain)?.lowercase()?.startsWith(hash12) == true
+            ContentDigest.sha256File(plain)?.lowercase()?.startsWith(hash) == true
         } catch (e: Exception) {
             Log.warn(TAG, "Sync: the saved send cannot be read: ${e.message}")
             false
@@ -2454,13 +2547,23 @@ internal class DeltaSync(
         }
     }
 
-    /** A listed base this device knows of that covers a delta of its own above `ks_last_seq`. */
+    /**
+     * A listed base this device knows of that covers a delta of its own above `ks_last_seq`, or that names as a fork a
+     * listed delta of its own identity this device did not write (not in `sync_applied`, not its pending send): a fold
+     * met two copies of one of its `(device, seq)`. Correctness does not rest on this — a fork is named for good, so no
+     * copy is taken as implied — but rejoining stops the copy and this device writing more of them.
+     */
     private fun cloneDetectedInBases(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
         val last = lastSeq()
+        val applied = appliedNames()
+        val attemptName = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name
         return loadBases().values.filter { b -> listing.bases.keys.any { it.fileName == b.name } }.any { base ->
             (base.vector[self] ?: 0L) > last ||
-                base.covered.keys.mapNotNull(TransportFileName::parse).any { it.device == self && it.number > last }
+                base.covered.keys.mapNotNull(TransportFileName::parse).any { it.device == self && it.number > last } ||
+                base.forks.mapNotNull(TransportFileName::parse).any {
+                    it.device == self && it in listing.deltas && it.fileName !in applied && it != attemptName
+                }
         }
     }
 
@@ -2541,7 +2644,7 @@ internal class DeltaSync(
                 accumulatorCreated = true
             }
             setPhase(SyncPhase.MERGING)
-            TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+            TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false, coverage = false)
         }
 
         // A base already downloaded in this sync (before a rejoin) costs no transfer.
@@ -2897,7 +3000,7 @@ internal class DeltaSync(
         if (!hasSqliteHeader(plain)) return "not a SQLite file"
         // Null only when the file cannot be read: a local failure, not a mismatch.
         val digest = ContentDigest.sha256File(plain) ?: throw IllegalStateException("Could not read the unpacked file")
-        return if (digest.lowercase().startsWith(name.hash12)) "" else "hash mismatch"
+        return if (digest.lowercase().startsWith(name.hash)) "" else "hash mismatch"
     }
 
     /**
@@ -3274,9 +3377,17 @@ internal class DeltaSync(
         val n = lastSeq() + 1
         val kind = if (asBase) TransportFileKind.BASE else TransportFileKind.DELTA
         val meta = TransportMeta(generation, kind, device, n, clock.nowMillis())
+        // As a base, it is its device's first file (a join has just reset ks_last_seq): its own chain entry carries its
+        // name without the hash, which its content decides, and a random UUID (TransportChain.ownEntry).
+        val vector = if (asBase) {
+            check(n == 1L) { "A full send uploaded as a base must be its device's first file" }
+            listOf(VectorHead(device, n, TransportChain.ownEntry(TransportChain.origin(device), meta.namePrefix, newId())))
+        } else {
+            emptyList()
+        }
         val export = try {
             DeltaExporter.copyForFullSend(localDbPath, copy)
-            DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector = if (asBase) mapOf(device to n) else emptyMap())
+            DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector = vector)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -3323,7 +3434,7 @@ internal class DeltaSync(
         val pending = pendingPath(meta.number)
         val name = try {
             val hash = checkNotNull(ContentDigest.sha256File(plain)) { "The file to send cannot be read" }.lowercase()
-            val name = meta.fileName(hash.take(12))
+            val name = meta.fileName(hash)
             if (meta.kind == TransportFileKind.BASE) {
                 saveBases(loadBases().values + TransportFiles.readCoverage(plain, name))
             }
@@ -3466,7 +3577,9 @@ internal class DeltaSync(
             }
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
             if (thresholdMet(listedKnown())) {
-                val built = buildBase(cloud, generation, self, nonDominated(listedKnown()), listing, downloads, onCopiesFound).valueOrElse { return it }
+                val listedHeads = listedKnown().flatMapTo(mutableSetOf()) { it.heads }
+                val built = buildBase(cloud, generation, self, nonDominated(listedKnown()), listedHeads, listing, downloads, onCopiesFound)
+                    .valueOrElse { return it }
                 if (built != null) {
                     cache[built.first.name] = built.first
                     listing.bases[built.first.fileName] = built.second
@@ -3489,6 +3602,7 @@ internal class DeltaSync(
         generation: String,
         self: String,
         inputBases: List<BaseCoverage>,
+        listedHeads: Set<VectorHead>,
         listing: Listing,
         downloads: Downloads,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
@@ -3543,9 +3657,10 @@ internal class DeltaSync(
             TransportFiles.finalizeBase(
                 accumulator,
                 listing.deltaNames.associate { d -> d.fileName to (listing.seen(d) as? ServerSeen.Listed)?.modified },
+                listedHeads,
             )
             val hash = checkNotNull(ContentDigest.sha256File(accumulator)) { "The new base cannot be read" }.lowercase()
-            val name = meta.fileName(hash.take(12))
+            val name = meta.fileName(hash)
             val coverage = TransportFiles.readCoverage(accumulator, name)
             Gzip.compressFile(accumulator, gz)
             val size = SystemFileSystem.metadataOrNull(Path(gz))?.size ?: 0L
@@ -3583,14 +3698,9 @@ internal class DeltaSync(
      * The dominating or covering base must itself be at least [KS_DELTA_GRACE_MS] old by the server's clock: every
      * listed copy of its name ([Listing.baseCopies]) with a known age that long ([listedCopiesOldEnough]). A base this
      * listing does not show (one this sync just folded) is never the reason. Until then another device's listing can
-     * show the deleted file gone but not the base, and fold — from an older base whose vector implies a delta's
-     * `(device, seq)` by another copy (a clone's duplicate) — a base dated after it that lacks that delta's change,
-     * which would then dominate the base holding it and leave the change in no file. Waiting that long narrows the hole
-     * but does not close it: no lasting listing lag is needed, since a single listing that misses a file already that
-     * old — the base, or a clone's duplicate together with the young base that folded it and implies it by its vector
-     * alone — is enough. Closing it needs the vector to tell the copies of a `(device, seq)` apart, a transport
-     * format change planned separately (`known-issues.md`, "Delta sync: a clone's duplicate that one listing misses
-     * can be implied without being folded"). Because a base never deletes another before it is that old,
+     * show the deleted file gone but not the base. A base its fold never saw cannot be replaced on that account: a base
+     * dominates another only if its chains show it folded every copy the other did ([BaseCoverage.dominates]), and its
+     * vector never implies a copy off its chain. Because a base never deletes another before it is that old,
      * a base at least that old always stays for deltas to go on the account of, however often folds come; the price is
      * the bases dominated within the last grace period, kept until their dominator is old enough.
      *
@@ -3600,8 +3710,8 @@ internal class DeltaSync(
      * collection the bases go first, while the delta is still listed, so the later base normally dominates the one
      * naming it by the server-time rule. A naming base can still stay — its deletion failed, or the later base, dated
      * earlier (folded on a clock running behind), does not dominate it — but the delta went only on the account of a
-     * base whose vector implies it by the server-time rule, which holds its change. Both copies of a clone's duplicate
-     * `(device, seq)`, whose names no fold drops, stay. Best effort: a failure is logged, and a later sync tries again.
+     * base whose vector implies it by the server-time rule, which holds its change. A fork and the chain's copy beside it,
+     * whose names no fold drops, stay. Best effort: a failure is logged, and a later sync tries again.
      */
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()

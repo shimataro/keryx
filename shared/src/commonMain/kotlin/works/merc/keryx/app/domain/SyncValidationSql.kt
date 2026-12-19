@@ -136,21 +136,48 @@ object SyncValidationSql {
     }
 
     /**
-     * Check 8, a file's coverage: a delta's `ks_vector` / `ks_covered` are empty; a base's vector
-     * names well-formed devices and its covered names are deltas of its own generation. Values are
-     * already type-checked (check 7). Returns the first problem, or `null`.
+     * Check 8, a file's coverage ([state], read from the file of `ks_meta.format` [format]): a delta's coverage tables
+     * are empty; a base's vector names well-formed devices and its covered names are deltas of its own generation.
+     * A base written in transport format 4 or later carries chains of 64 hex digits (an unknown, empty one allowed in
+     * `ks_vector` only) and `ks_seen` copies that are deltas of its own generation at their own `(device, seq)`, at or
+     * below that device's head; one migrated from an earlier format knows no chain — every `ks_vector` chain empty, no
+     * fork, no `ks_seen` or `ks_checkpoint` row. Values are already type-checked (check 7). Returns the first problem,
+     * or `null`.
      */
-    fun coverageProblem(name: TransportFileName, vectorDevices: List<String>, coveredNames: List<String>): String? {
+    fun coverageProblem(name: TransportFileName, format: Long, state: CoverageState): String? {
         if (name.kind == TransportFileKind.DELTA) {
-            if (vectorDevices.isNotEmpty()) return "a delta carries ks_vector rows"
-            if (coveredNames.isNotEmpty()) return "a delta carries ks_covered rows"
+            if (state.heads.isNotEmpty()) return "a delta carries ks_vector rows"
+            if (state.covered.isNotEmpty()) return "a delta carries ks_covered rows"
+            if (state.seen.isNotEmpty()) return "a delta carries ks_seen rows"
+            if (state.checkpoints.isNotEmpty()) return "a delta carries ks_checkpoint rows"
             return null
         }
-        if (vectorDevices.any { !TransportFileName.isSyncId(it) }) return "ks_vector names a malformed device"
-        for (covered in coveredNames) {
+        if (state.heads.keys.any { !TransportFileName.isSyncId(it) }) return "ks_vector names a malformed device"
+        for (covered in state.covered.keys) {
             val parsed = TransportFileName.parse(covered) ?: return "ks_covered holds a malformed name"
             if (parsed.kind != TransportFileKind.DELTA) return "ks_covered names a base"
             if (parsed.generation != name.generation) return "ks_covered names another generation"
+        }
+        if (format < TransportSchema.VERSION) {
+            if (state.heads.values.any { it.chain != TransportChain.UNKNOWN }) return "an earlier-format base carries a chain"
+            if (state.covered.values.any { it.fork }) return "an earlier-format base carries a fork"
+            if (state.seen.isNotEmpty() || state.checkpoints.isNotEmpty()) return "an earlier-format base carries ks_seen or ks_checkpoint rows"
+            return null
+        }
+        if (state.heads.values.any { it.chain != TransportChain.UNKNOWN && !TransportChain.isChain(it.chain) }) {
+            return "ks_vector holds a malformed chain"
+        }
+        for (copy in state.seen) {
+            val parsed = TransportFileName.parse(copy.name) ?: return "ks_seen holds a malformed name"
+            if (parsed.kind != TransportFileKind.DELTA) return "ks_seen names a base"
+            if (parsed.generation != name.generation) return "ks_seen names another generation"
+            if (parsed.device != copy.device || parsed.number != copy.seq) return "ks_seen disagrees with its name"
+            if (!TransportChain.isChain(copy.chain)) return "ks_seen holds a malformed chain"
+            if (copy.seq > (state.heads[copy.device]?.seq ?: 0L)) return "ks_seen lies beyond the vector"
+        }
+        for (head in state.checkpoints) {
+            if (!TransportFileName.isSyncId(head.device)) return "ks_checkpoint names a malformed device"
+            if (head.seq < 1 || !TransportChain.isChain(head.chain)) return "ks_checkpoint holds a malformed head"
         }
         return null
     }

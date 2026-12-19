@@ -34,6 +34,7 @@ import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
+import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
@@ -368,7 +369,7 @@ class SyncRepositoryTest {
     @Test
     fun aPointerOfANewerFormatAsksForAnUpdate() = runTest {
         val cloud = FakeCloudStorage()
-        cloud.put(SYNC_POINTER_PATH, """{"format":4,"generation":"${ids()}"}""".encodeToByteArray())
+        cloud.put(SYNC_POINTER_PATH, """{"format":${SYNC_POINTER_FORMAT + 1},"generation":"${ids()}"}""".encodeToByteArray())
         val result = newRepo(cloud).sync()
         assertIs<Result.Err>(result)
         assertIs<SchemaVersionException>(result.exception)
@@ -428,7 +429,7 @@ class SyncRepositoryTest {
         val cloud = FakeCloudStorage()
         val (a, gen) = seeded(cloud)
         val (name, bytes) = SyncFiles.transportFile(TransportMeta(gen, TransportFileKind.DELTA, ids(), 1, now), feedRow("fy"))
-        val wrongName = name.copy(hash12 = if (name.hash12 == "000000000000") "111111111111" else "000000000000")
+        val wrongName = name.copy(hash = if (name.hash.startsWith("0")) "1".repeat(32) else "0".repeat(32))
         cloud.put(wrongName.fileName, bytes)
 
         val result = a.repo.sync()
@@ -1939,7 +1940,7 @@ class SyncRepositoryTest {
     @Test
     fun schemaVersionExceptionDoesNotSuspendAutomaticSync() = runTest {
         val cloud = FakeCloudStorage()
-        cloud.put(SYNC_POINTER_PATH, """{"format":4,"generation":"${ids()}"}""".encodeToByteArray())
+        cloud.put(SYNC_POINTER_PATH, """{"format":${SYNC_POINTER_FORMAT + 1},"generation":"${ids()}"}""".encodeToByteArray())
         val repo = newRepo(cloud)
         assertIs<Result.Err>(repo.sync(SyncTrigger.AUTOMATIC))
         assertFalse(repo.autoSyncSuspended.value)

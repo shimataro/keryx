@@ -15,10 +15,14 @@ internal object SyncFileNames {
     private val SYNC_ID = Regex("^$UUID$")
 
     /**
-     * `ks-<gen>-<d|b>-<dev>-<number>-<createdAt>-<hash12>.db.gz`; groups: generation, kind token, device,
-     * number, creation time, hash.
+     * `ks-<gen>-<d|b>-<dev>-<number>-<createdAt>-<hash>.db.gz`, `<hash>` 32 hex digits ([TRANSPORT_HASH_HEX_DIGITS]) or,
+     * in an earlier build's generation, 12 ([TRANSPORT_HASH_HEX_DIGITS_EARLIER]); groups: generation, kind token,
+     * device, number, creation time, hash.
      */
-    val TRANSPORT = Regex("^ks-($UUID)-([db])-($UUID)-([1-9][0-9]{0,17})-(0|[1-9][0-9]{0,17})-([0-9a-f]{12})\\.db\\.gz$")
+    val TRANSPORT = Regex(
+        "^ks-($UUID)-([db])-($UUID)-([1-9][0-9]{0,17})-(0|[1-9][0-9]{0,17})-" +
+            "([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS}|[0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS_EARLIER})\\.db\\.gz$",
+    )
 
     /** `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json`; group 1 is the retired generation. */
     private val RETIRED_MARKER = Regex("^ks-($UUID)(?:-$UUID)?${Regex.escape(KS_RETIRED_MARKER_SUFFIX)}$")

@@ -1,21 +1,24 @@
 package works.merc.keryx.app.platform
 
-import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.LEGACY_STUB_USER_VERSION
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.domain.BaseCoverage
+import works.merc.keryx.app.domain.CoverageState
+import works.merc.keryx.app.domain.CoveredName
 import works.merc.keryx.app.domain.DeltaExportSql
 import works.merc.keryx.app.domain.MergeSchema
 import works.merc.keryx.app.domain.ReduceSql
+import works.merc.keryx.app.domain.SeenCopy
 import works.merc.keryx.app.domain.ServerSeen
 import works.merc.keryx.app.domain.SqliteFailureCategory
 import works.merc.keryx.app.domain.SyncValidationSql
 import works.merc.keryx.app.domain.TableSpec
+import works.merc.keryx.app.domain.TransportChain
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportMeta
 import works.merc.keryx.app.domain.TransportSchema
-import works.merc.keryx.app.domain.TransportVector
+import works.merc.keryx.app.domain.VectorHead
 
 /** How [TransportConnections.open] opens a file. */
 enum class TransportOpenMode {
@@ -181,9 +184,9 @@ object TransportFiles {
         if (target is ValidationTarget.Transport) {
             val meta = connection.queryRows("SELECT key, value FROM ks_meta").associate { it[0].orEmpty() to it[1].orEmpty() }
             SyncValidationSql.metaProblem(meta, target.name)?.let { return TransportValidation.Corrupt(it) }
-            val devices = connection.queryRows("SELECT device FROM ks_vector").map { it[0].orEmpty() }
-            val covered = connection.queryRows("SELECT name FROM ks_covered").map { it[0].orEmpty() }
-            SyncValidationSql.coverageProblem(target.name, devices, covered)?.let { return TransportValidation.Corrupt(it) }
+            val state = readState(connection, "main")
+            val format = meta[TransportSchema.MetaKeys.FORMAT]?.toLongOrNull() ?: 0L
+            SyncValidationSql.coverageProblem(target.name, format, state)?.let { return TransportValidation.Corrupt(it) }
         }
         // Check 9.
         val closureChecks = when (target) {
@@ -219,18 +222,28 @@ object TransportFiles {
 
     /**
      * Folds the validated transport file at [inputPath], named [inputName], into the accumulator at
-     * [accumulatorPath] ([ReduceSql]) in one transaction: the synced rows, the coverage (a delta adds
-     * its own name to `ks_covered`; a base contributes its vector and covered names), and the vector
-     * extended over the deltas that continue it ([TransportVector.extend]).
+     * [accumulatorPath] ([ReduceSql]) in one transaction: the synced rows, and with [coverage] the coverage — a delta
+     * adds its own name to `ks_covered`; a base's chained vector, names, `ks_seen` copies and checkpoints are combined
+     * with the accumulator's ([CoverageState.combine]) and its heads recorded as checkpoints (every input base of a
+     * fold is one its listing shows).
      *
-     * @param extendVector whether to extend the vector over the covered deltas right away. A new base
-     * passes `false` and calls [finalizeBase] once every input is folded, which extends it only over
-     * deltas old enough to be implied; a receive's accumulator, whose coverage is never read, passes
-     * `false` too.
+     * @param extendVector whether to extend the vector over the covered deltas right away
+     * ([CoverageState.extendImmediately]). A new base passes `false` and calls [finalizeBase] once every input is
+     * folded, which extends it only over deltas old enough to be implied.
+     * @param coverage whether the accumulator's coverage is kept: `true` for a base being built; a receive's
+     * accumulator, whose coverage is never read, passes `false`, and so may fold a base migrated from transport
+     * version 3.
      * @throws IllegalStateException when either file is not of [TransportSchema.VERSION] (an input
-     * must have been validated, and so migrated, first).
+     * must have been validated, and so migrated, first), or — with [coverage] — when the input is a base migrated from
+     * an earlier version (its vector has no chain, so a current base cannot vouch for what it folded).
      */
-    fun fold(accumulatorPath: String, inputPath: String, inputName: TransportFileName, extendVector: Boolean = true) {
+    fun fold(
+        accumulatorPath: String,
+        inputPath: String,
+        inputName: TransportFileName,
+        extendVector: Boolean = true,
+        coverage: Boolean = true,
+    ) {
         TransportConnections.open(accumulatorPath, TransportOpenMode.READ_WRITE).use { connection ->
             check(connection.userVersion() == TransportSchema.VERSION) { "The accumulator is not a current transport file" }
             // ATTACH must run outside a transaction.
@@ -238,18 +251,37 @@ object TransportFiles {
             try {
                 val inputVersion = connection.queryRows("PRAGMA src.user_version").firstOrNull()?.firstOrNull()?.toLongOrNull()
                 check(inputVersion == TransportSchema.VERSION) { "The input is not a current transport file" }
+                if (coverage && inputName.kind == TransportFileKind.BASE) {
+                    val format = connection.metaValue("src", TransportSchema.MetaKeys.FORMAT)?.toLongOrNull()
+                    check(format == TransportSchema.VERSION) {
+                        "A base written in transport format $format has no chained vector and cannot be folded into a current base"
+                    }
+                }
                 connection.transaction {
                     ReduceSql.all.forEach(connection::exec)
-                    ReduceSql.combineCoverage.forEach(connection::exec)
-                    if (inputName.kind == TransportFileKind.DELTA) {
-                        // A parsed name: lowercase hex, digits, '-' and '.' only.
-                        connection.exec(
-                            "INSERT INTO main.ks_covered (name, created_at) VALUES ('${inputName.fileName}', " +
-                                "(SELECT CAST(value AS INTEGER) FROM src.ks_meta WHERE key = '${TransportSchema.MetaKeys.CREATED_AT}')) " +
-                                "ON CONFLICT(name) DO UPDATE SET created_at = ${ReduceSql.EARLIEST_KNOWN_COVERED_AT}",
-                        )
+                    if (coverage) {
+                        var state = readState(connection, "main")
+                        when (inputName.kind) {
+                            TransportFileKind.DELTA -> {
+                                val createdAt = connection.metaValue("src", TransportSchema.MetaKeys.CREATED_AT)?.toLongOrNull()
+                                val added = CoveredName(createdAt, fork = false)
+                                state = state.copy(
+                                    covered = state.covered + (
+                                        inputName.fileName to (state.covered[inputName.fileName]?.let { CoverageState.unionOf(it, added) } ?: added)
+                                        ),
+                                )
+                            }
+                            TransportFileKind.BASE -> {
+                                val input = readState(connection, "src")
+                                state = state.combine(input)
+                                state = state.copy(
+                                    checkpoints = state.checkpoints + input.heads.values.filter { it.chain != TransportChain.UNKNOWN },
+                                )
+                            }
+                        }
+                        if (extendVector) state = state.extendImmediately()
+                        writeState(connection, state)
                     }
-                    if (extendVector) extendVector(connection)
                 }
             } finally {
                 runCatching { connection.exec("DETACH DATABASE src") }
@@ -257,41 +289,22 @@ object TransportFiles {
         }
     }
 
-    private fun extendVector(connection: TransportConnection) {
-        val vector = connection.queryRows("SELECT device, seq FROM main.ks_vector")
-            .associate { it[0].orEmpty() to (it[1]?.toLongOrNull() ?: 0L) }
-        val covered = connection.queryRows("SELECT name FROM main.ks_covered").mapNotNull { it[0]?.let(TransportFileName::parse) }
-        val extended = TransportVector.extend(vector, covered)
-        for ((device, seq) in extended) {
-            if (vector[device] == seq) continue
-            // Devices come from parsed names (lowercase UUIDs).
-            check(TransportFileName.isSyncId(device)) { "Malformed device in ks_vector" }
-            connection.exec(
-                "INSERT INTO main.ks_vector (device, seq) VALUES ('$device', $seq) " +
-                    "ON CONFLICT(device) DO UPDATE SET seq = MAX(seq, excluded.seq)",
-            )
-        }
-    }
-
     /**
-     * Completes a base folded with `extendVector = false`, in one transaction on one connection:
+     * Completes a base folded with `extendVector = false`, in one transaction on one connection ([CoverageState.finalize]):
      *
-     * - the vector is extended over the covered deltas that continue it without a gap, **counting only
+     * - each device's chain is extended over the covered deltas that continue it without a gap, **counting only
      *   deltas created at or before the impliable cutoff** — `KS_DELTA_GRACE_MS` before the base's own
      *   `ks_meta.created_at`, exactly [BaseCoverage.vectorCutoff] — by `ks_covered.created_at` (an
      *   unknown time never counts) **and**, for a delta the fold's listing showed, by its server-side
-     *   modification time in [serverModified] (an unknown one never counts); see "Bases and Garbage Collection";
-     * - a covered name is removed from `ks_covered` only when the extended vector implies it **and** it
-     *   was created at or before the impliable cutoff (a known `created_at`) **and**, when the fold's listing
-     *   showed it, its known server-side modification time is at or before that cutoff too — a younger one, such
-     *   as a clone's duplicate of a `(device, seq)` an input base already implied, is not implied by this
-     *   base's vector ([BaseCoverage.covers]), so dropping its name would leave it covered by nothing —
-     *   and never where two covered names share a `(device, seq)` (a cloned database): those stay
-     *   listed, so a duplicate this base never folded is not implied by its vector;
-     * - a covered name the fold's listing did not show (one an input base named, since deleted) is judged by the
-     *   device-time rules alone, as a reader judges an unlisted delta ([ServerSeen.Unlisted]): keeping every such
-     *   name would grow `ks_covered` without bound. Should that delta appear in a later listing after all, a reader
-     *   applies the server-time condition to it, and one that fails it is covered by nothing and folded again;
+     *   modification time in [serverModified] (an unknown one never counts); see "Bases and Garbage Collection".
+     *   Each copy taken goes to `ks_seen` with the chain after it and leaves `ks_covered` — unless another copy of its
+     *   `(device, seq)` is named there too (a cloned database): those stay named;
+     * - every other covered name at a `seq` its device's head reaches is marked a fork, kept for good, so a copy the
+     *   chain does not name is never implied ([BaseCoverage.covers]); a covered name the fold's listing did not show
+     *   (one an input base named, since deleted) is judged by the device-time rules alone, as a reader judges an
+     *   unlisted delta ([ServerSeen.Unlisted]);
+     * - `ks_seen` keeps only the names the fold's listing showed, and the checkpoints only the heads of the bases it
+     *   showed ([listedHeads]; `null` keeps them all);
      * - tables a platform's connection adds to a file it opens for writing (requery's
      *   `android_metadata`) are dropped, as [DeltaExporter] does.
      *
@@ -307,41 +320,14 @@ object TransportFiles {
      * @param serverModified per delta file name the fold's listing showed, that delta's server-side modification
      * time ([ServerSeen.ofCopies]: the latest of its copies', `null` when any copy's is unknown). A name present with
      * `null` is listed with an unknown time; a name absent is not listed.
+     * @param listedHeads every head (`ks_vector` row) of every base the fold's listing showed.
      */
-    fun finalizeBase(path: String, serverModified: Map<String, Long?>) {
+    fun finalizeBase(path: String, serverModified: Map<String, Long?>, listedHeads: Set<VectorHead>? = null) {
         TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
             check(connection.userVersion() == TransportSchema.VERSION) { "The base is not a current transport file" }
             connection.transaction {
                 val createdAt = checkNotNull(connection.createdAt()) { "The base has no creation time" }
-                val impliableCutoff = createdAt - KS_DELTA_GRACE_MS
-                val vector = connection.queryRows("SELECT device, seq FROM main.ks_vector")
-                    .associate { it[0].orEmpty() to (it[1]?.toLongOrNull() ?: 0L) }
-                val rows = connection.queryRows("SELECT name, created_at FROM main.ks_covered")
-                val covered = rows.mapNotNull { it[0]?.let(TransportFileName::parse) }
-                // Listed: a known server-side modification time at or before the cutoff. Unlisted: no condition.
-                fun oldByServer(name: String): Boolean =
-                    name !in serverModified || serverModified[name]?.let { it <= impliableCutoff } == true
-                val impliable = rows.filter { (it[1]?.toLongOrNull() ?: Long.MAX_VALUE) <= impliableCutoff }
-                    .filter { row -> row[0]?.let(::oldByServer) == true }
-                    .mapNotNull { it[0]?.let(TransportFileName::parse) }
-                val extended = TransportVector.extend(vector, impliable)
-                for ((device, seq) in extended) {
-                    if (vector[device] == seq) continue
-                    check(TransportFileName.isSyncId(device)) { "Malformed device in ks_vector" }
-                    connection.exec(
-                        "INSERT INTO main.ks_vector (device, seq) VALUES ('$device', $seq) " +
-                            "ON CONFLICT(device) DO UPDATE SET seq = MAX(seq, excluded.seq)",
-                    )
-                }
-                val createdAtByName = rows.mapNotNull { row -> row[0]?.let { it to row[1]?.toLongOrNull() } }.toMap()
-                val groups = covered.groupBy { it.device to it.number }
-                for (name in covered) {
-                    val implied = name.number <= (extended[name.device] ?: 0L)
-                    val duplicated = groups.getValue(name.device to name.number).size > 1
-                    val old = createdAtByName[name.fileName]?.let { it <= impliableCutoff } == true
-                    // A parsed name: lowercase hex, digits, '-' and '.' only.
-                    if (implied && !duplicated && old && oldByServer(name.fileName)) connection.exec("DELETE FROM main.ks_covered WHERE name = '${name.fileName}'")
-                }
+                writeState(connection, readState(connection, "main").finalize(createdAt, serverModified, listedHeads))
                 DeltaExportSql.platformCleanupStatements.forEach(connection::exec)
             }
         }
@@ -353,12 +339,78 @@ object TransportFiles {
     fun readCoverage(path: String, name: TransportFileName): BaseCoverage =
         TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
             val createdAt = connection.createdAt() ?: 0L
-            val vector = connection.queryRows("SELECT device, seq FROM ks_vector")
-                .associate { it[0].orEmpty() to (it[1]?.toLongOrNull() ?: 0L) }
-            val covered = connection.queryRows("SELECT name, created_at FROM ks_covered")
-                .mapNotNull { row -> row[0]?.let { it to row[1]?.toLongOrNull() } }.toMap()
-            BaseCoverage(name.fileName, vector, covered, createdAt)
+            val state = readState(connection, "main")
+            BaseCoverage(
+                name = name.fileName,
+                vector = state.heads.mapValues { it.value.seq },
+                chains = state.heads.mapValues { it.value.chain },
+                covered = state.covered.mapValues { it.value.createdAt },
+                forks = state.covered.filterValues { it.fork }.keys,
+                seen = state.seen,
+                checkpoints = state.checkpoints,
+                createdAt = createdAt,
+            )
         }
+
+    /** The coverage tables of the file attached as [schema] (`main` or `src`), of [TransportSchema.VERSION]. */
+    private fun readState(connection: TransportConnection, schema: String): CoverageState {
+        val heads = connection.queryRows("SELECT device, seq, chain FROM $schema.ks_vector").associate { row ->
+            val device = row[0].orEmpty()
+            device to VectorHead(device, row[1]?.toLongOrNull() ?: 0L, row[2].orEmpty())
+        }
+        val covered = connection.queryRows("SELECT name, created_at, fork FROM $schema.ks_covered").associate { row ->
+            row[0].orEmpty() to CoveredName(row[1]?.toLongOrNull(), row[2] == "1")
+        }
+        val seen = connection.queryRows("SELECT device, seq, name, chain FROM $schema.ks_seen").mapTo(mutableSetOf()) { row ->
+            SeenCopy(row[0].orEmpty(), row[1]?.toLongOrNull() ?: 0L, row[2].orEmpty(), row[3].orEmpty())
+        }
+        val checkpoints = connection.queryRows("SELECT device, seq, chain FROM $schema.ks_checkpoint").mapTo(mutableSetOf()) { row ->
+            VectorHead(row[0].orEmpty(), row[1]?.toLongOrNull() ?: 0L, row[2].orEmpty())
+        }
+        return CoverageState(heads, covered, seen, checkpoints)
+    }
+
+    /**
+     * Replaces `main`'s coverage tables by [state]. Every value is checked before it is embedded in SQL: devices are
+     * sync ids, names parse as delta names, chains are 64 hex digits (or, in `ks_vector` only, unknown).
+     */
+    private fun writeState(connection: TransportConnection, state: CoverageState) {
+        fun device(value: String): String = value.also { check(TransportFileName.isSyncId(it)) { "Malformed device in coverage" } }
+        fun name(value: String): String = value.also {
+            check(TransportFileName.parse(it)?.kind == TransportFileKind.DELTA) { "Malformed delta name in coverage" }
+        }
+        fun chain(value: String, unknownAllowed: Boolean = false): String = value.also {
+            check(TransportChain.isChain(it) || (unknownAllowed && it == TransportChain.UNKNOWN)) { "Malformed chain in coverage" }
+        }
+        listOf("ks_vector", "ks_covered", "ks_seen", "ks_checkpoint").forEach { connection.exec("DELETE FROM main.$it") }
+        for (head in state.heads.values) {
+            connection.exec(
+                "INSERT INTO main.ks_vector (device, seq, chain) VALUES " +
+                    "('${device(head.device)}', ${head.seq}, '${chain(head.chain, unknownAllowed = true)}')",
+            )
+        }
+        for ((covered, value) in state.covered) {
+            connection.exec(
+                "INSERT INTO main.ks_covered (name, created_at, fork) VALUES " +
+                    "('${name(covered)}', ${value.createdAt ?: "NULL"}, ${if (value.fork) 1 else 0})",
+            )
+        }
+        for (copy in state.seen) {
+            connection.exec(
+                "INSERT INTO main.ks_seen (device, seq, name, chain) VALUES " +
+                    "('${device(copy.device)}', ${copy.seq}, '${name(copy.name)}', '${chain(copy.chain)}')",
+            )
+        }
+        for (head in state.checkpoints) {
+            connection.exec(
+                "INSERT INTO main.ks_checkpoint (device, seq, chain) VALUES " +
+                    "('${device(head.device)}', ${head.seq}, '${chain(head.chain)}')",
+            )
+        }
+    }
+
+    private fun TransportConnection.metaValue(schema: String, key: String): String? =
+        queryRows("SELECT value FROM $schema.ks_meta WHERE key = '$key'").firstOrNull()?.firstOrNull()
 
     /**
      * Brings the transport file at [path] to [TransportSchema.VERSION] before [DatabaseMerger.mergeTransport]

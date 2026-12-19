@@ -115,8 +115,28 @@ const val SYNC_MAX_RETRY = 3
 /** The pointer file naming the current generation (see "Cloud File Structure" in sync-architecture.md). */
 const val SYNC_POINTER_PATH = "/keryx-sync.json"
 
-/** The pointer `format` this build writes and reads; a newer one is a `SchemaVersionException`. */
-const val SYNC_POINTER_FORMAT = 3L
+/**
+ * The pointer `format` this build writes and reads; a newer one is a `SchemaVersionException`. Format 4 names a
+ * generation of transport version 4 (chained vectors, "Transport schema" in sync-architecture.md); this build also
+ * reads [SYNC_POINTER_FORMAT_EARLIER], a generation it only receives from and then replaces ("Moving from transport
+ * format 3").
+ */
+const val SYNC_POINTER_FORMAT = 4L
+
+/**
+ * The pointer format of the generations an earlier build (transport version 3) writes in: read by this build, which
+ * receives from such a generation and replaces it by one of [SYNC_POINTER_FORMAT], never sending into it.
+ */
+const val SYNC_POINTER_FORMAT_EARLIER = 3L
+
+/**
+ * How many hex digits of the SHA-256 of its uncompressed content a transport file name this build writes carries
+ * (128 bits). A name of an earlier build's generation carries [TRANSPORT_HASH_HEX_DIGITS_EARLIER]; both parse.
+ */
+const val TRANSPORT_HASH_HEX_DIGITS = 32
+
+/** The hash length of a transport file name an earlier build (transport version 3) wrote. */
+const val TRANSPORT_HASH_HEX_DIGITS_EARLIER = 12
 
 /** Largest pointer file read (it holds two short fields); a larger one is malformed. */
 const val SYNC_POINTER_MAX_BYTES = 64L * 1024
@@ -360,6 +380,13 @@ const val SYNC_STATE_KS_ATTEMPT = "ks_attempt"
 
 /** The pointer revision whose generation equals [SYNC_STATE_KS_GENERATION]. */
 const val SYNC_STATE_KS_POINTER_REV = "ks_pointer_rev"
+
+/**
+ * The `format` of the pointer at [SYNC_STATE_KS_POINTER_REV], recorded with it whenever this build reads or writes that
+ * pointer. A revision recorded without it (by an earlier build) is read once more rather than taken as known, since its
+ * pointer may name an earlier-format generation this build has to move from.
+ */
+const val SYNC_STATE_KS_POINTER_FORMAT = "ks_pointer_format"
 
 /**
  * The reservation (`CloudStorage.reserveCreate`) a create-only pointer write is made under, recorded before the write

@@ -89,15 +89,23 @@ class SyncValidationSqlTest {
     @Test
     fun coverageRules() {
         val covered = TransportFileName(gen, TransportFileKind.DELTA, dev, 3, 1_000, "0123456789ab").fileName
-        assertNull(SyncValidationSql.coverageProblem(delta, emptyList(), emptyList()))
-        assertNotNull(SyncValidationSql.coverageProblem(delta, listOf(dev), emptyList()))
-        assertNotNull(SyncValidationSql.coverageProblem(delta, emptyList(), listOf(covered)))
+        fun state(devices: List<String>, names: List<String>) = CoverageState(
+            heads = devices.associateWith { VectorHead(it, 1, TransportChain.UNKNOWN) },
+            covered = names.associateWith { CoveredName(1_000, fork = false) },
+            seen = emptySet(),
+            checkpoints = emptySet(),
+        )
+        fun problem(name: TransportFileName, devices: List<String>, names: List<String>) =
+            SyncValidationSql.coverageProblem(name, TransportSchema.VERSION, state(devices, names))
+        assertNull(problem(delta, emptyList(), emptyList()))
+        assertNotNull(problem(delta, listOf(dev), emptyList()))
+        assertNotNull(problem(delta, emptyList(), listOf(covered)))
 
-        assertNull(SyncValidationSql.coverageProblem(base, listOf(dev), listOf(covered)))
-        assertNotNull(SyncValidationSql.coverageProblem(base, listOf("not-a-device"), emptyList()))
-        assertNotNull(SyncValidationSql.coverageProblem(base, emptyList(), listOf("keryx.db.gz")))
-        assertNotNull(SyncValidationSql.coverageProblem(base, emptyList(), listOf(base.fileName)))
+        assertNull(problem(base, listOf(dev), listOf(covered)))
+        assertNotNull(problem(base, listOf("not-a-device"), emptyList()))
+        assertNotNull(problem(base, emptyList(), listOf("keryx.db.gz")))
+        assertNotNull(problem(base, emptyList(), listOf(base.fileName)))
         val otherGeneration = TransportFileName("1f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, dev, 1, 1_000, "0123456789ab")
-        assertNotNull(SyncValidationSql.coverageProblem(base, emptyList(), listOf(otherGeneration.fileName)))
+        assertNotNull(problem(base, emptyList(), listOf(otherGeneration.fileName)))
     }
 }

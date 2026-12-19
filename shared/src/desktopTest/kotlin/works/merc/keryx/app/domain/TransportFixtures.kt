@@ -30,6 +30,36 @@ internal object TransportFixtures {
         return file
     }
 
+    /**
+     * The rows a fold leaves in a base for the deltas it put on its chain, [folded] (per device, contiguous from 1):
+     * `ks_vector` with each device's head chain ([TransportChain]) and a `ks_seen` row per copy, as a fold that listed
+     * them keeps.
+     */
+    fun chainedRows(vararg folded: TransportFileName): Array<String> = folded.groupBy { it.device }.flatMap { (device, names) ->
+        val sorted = names.sortedBy { it.number }
+        require(sorted.map { it.number } == (1L..sorted.size).toList()) { "contiguous from 1" }
+        var chain = TransportChain.origin(device)
+        val seen = sorted.map { name ->
+            chain = TransportChain.next(chain, name.fileName)
+            "INSERT INTO ks_seen (device, seq, name, chain) VALUES ('$device', ${name.number}, '${name.fileName}', '$chain')"
+        }
+        listOf("INSERT INTO ks_vector (device, seq, chain) VALUES ('$device', ${sorted.size}, '$chain')") + seen
+    }.toTypedArray()
+
+    /**
+     * Turns a file of the current version into one of version 3, as an earlier build wrote it: no chained vector
+     * (`ks_vector.chain`), no `ks_covered.fork`, no `ks_seen` / `ks_checkpoint`, and format 3 in `ks_meta`. A fixture
+     * for an earlier version runs these before its own downgrade.
+     */
+    val DOWN_TO_VERSION_THREE: Array<String> = arrayOf(
+        "DROP TABLE ks_seen",
+        "DROP TABLE ks_checkpoint",
+        "ALTER TABLE ks_vector DROP COLUMN chain",
+        "ALTER TABLE ks_covered DROP COLUMN fork",
+        "UPDATE ks_meta SET value = '3' WHERE key = 'format'",
+        "PRAGMA user_version = 3",
+    )
+
     /** An empty base accumulator created at [createdAt]. */
     fun accumulator(createdAt: Long = 1_000): File = transportFile(baseName(DEV_A, 1, createdAt = createdAt))
 
@@ -83,7 +113,7 @@ internal object TransportFixtures {
                 }
             }
         }
-        val tables = TransportSchema.SYNCED_TABLES + if (coverage) TransportSchema.META_TABLES.filter { it.name != "ks_meta" } else emptyList()
+        val tables = TransportSchema.SYNCED_TABLES + if (coverage) TransportSchema.META_TABLES_V1.filter { it.name != "ks_meta" } else emptyList()
         val synced = tables.associate { table ->
             val sql = "SELECT ${table.columnNames.joinToString(", ")} FROM ${table.name} ORDER BY ${table.primaryKey.joinToString(", ")}"
             table.name to rows(sql, table.columnNames.size)
