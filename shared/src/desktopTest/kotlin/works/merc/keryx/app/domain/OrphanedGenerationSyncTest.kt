@@ -9,6 +9,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.Result
@@ -498,5 +499,95 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         val d = device("d", cloud)
         d.syncOk()
         assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(d))
+    }
+
+    /** What [resetWithFailedMarker] leaves: the generation the reset discarded (holding `fe` alone) and the reset's. */
+    private class FailedMarkerReset(val g1: String, val g2: String)
+
+    /**
+     * a and e sync into g1; e then sends `fe` there, and a — never having received it — resets g1 to g2, whose marker for
+     * g1 fails to be placed (as does every attempt at it while [failMarker] says so). Neither a nor e ever syncs again, so
+     * the reset discarded `fe` for good: a confirmed reset, not a loss.
+     */
+    private suspend fun TestScope.resetWithFailedMarker(cloud: FakeCloudStorage, failMarker: (String) -> Boolean): FailedMarkerReset {
+        val a = device("a", cloud)
+        val e = device("e", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        e.syncOk()
+        val g1 = generationOf(cloud)
+        now += 1_000
+        e.db.insertFeed("fe", now = 2)
+        e.syncOk()
+        cloud.createHook = { path, _ ->
+            val name = path.substringAfterLast('/')
+            if (StaleCloudFiles.markerGeneration(name) == g1 && failMarker(name)) cloud.queueCreateOf(name, Result.Err(CloudStorageException("HTTP 500")))
+        }
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2)
+        assertFalse(a.db.hasFeed("fe"), "a reset without having received fe")
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g1 }, "a's marker for g1 failed: ${markersIn(cloud)}")
+        return FailedMarkerReset(g1, g2)
+    }
+
+    /**
+     * After a reset of g1 to g2 whose marker failed (its device never syncs again), c joins g2 — reading the pointer, which
+     * names g1 as replaced — and places that reset's marker for g1. c then resets g2 to g3, its own attempt at g1's marker
+     * failing. Past the settling hour, a device joining g3 does not take g1 up: the first reset's discard stands.
+     */
+    @Test
+    fun aDeviceReadingAResetsPointerPlacesTheMarkerItsResetFailedToPlace() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        failing = false
+        now += 60_000
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(r.g2, c.generation())
+        assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "c placed the reset's marker for g1: ${markersIn(cloud)}")
+
+        // c's reset, which would place the marker too, fails to: only c's sync placed it.
+        failing = true
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(c.repo.resetCloudData())
+        failing = false
+        val g3 = generationOf(cloud)
+        assertNotEquals(r.g2, g3)
+
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(g3, d.generation())
+        assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
+        assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
+    }
+
+    /**
+     * After a reset of g1 to g2 whose marker failed (its device never syncs again), b — which has never read that pointer —
+     * resets g2 to g3. Its reset reads the pointer it replaces, which names g1 as replaced, and places that reset's marker
+     * first. Past the settling hour, a device joining g3 does not take g1 up.
+     */
+    @Test
+    fun aResetPlacesTheMarkerThePointerItReplacesWasMissing() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        failing = false
+        now += 60_000
+        val b = device("b", cloud)
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertNotEquals(r.g2, g3)
+        assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "b's reset placed the marker for g1: ${markersIn(cloud)}")
+
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(g3, d.generation())
+        assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
+        assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
     }
 }

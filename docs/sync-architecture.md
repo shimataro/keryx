@@ -829,8 +829,9 @@ promise that nothing is deleted.
   once more — by a reset, or by the self-repair below, which places the same form of marker — is kept for 30 days from
   that later replacement. The markers alone do not guarantee that, though: a reset's
   marker is written after its pointer, best effort, and only the resetting device holds the record that finishes a
-  failed one, so for a while — or for good — other devices list the new pointer with only the generation's older
-  marker, which can already be past 30 days. The pointer's own age covers that (see "The cloud storage's clock"
+  failed one — another device places it only once it reads that pointer ("Orphaned generations" below) —, so for a
+  while — or for good — other devices list the new pointer with only the generation's older marker, which can already
+  be past 30 days. The pointer's own age covers that (see "The cloud storage's clock"
   below). An earlier build (transport format 3) places the same markers without `-v4` (`ks-<gen>-retired.json`,
   `ks-<gen>-<new>-retired.json`), and reads only that form; this build reads both. Either form retires the generation —
   it sets off the self-repair below and dates the retirement — but only this build's form lets a file of transport
@@ -1146,7 +1147,16 @@ promise that nothing is deleted.
   - is neither the generation the pointer names, one this device already receives from, the generation the pointer
     names in `"replaced"` (a reset discards it; a pointer read without its download is downloaded for that field only
     when such a generation is listed), nor one this device is retiring itself (`ks_retire_lost`, a reset's pending or
-    confirmed retirement — it places their markers);
+    confirmed retirement — it places their markers). A pointer naming `"replaced":"<X>"` is itself proof that its
+    reset's write won — all the resetting device waits for before placing its marker — so a device that has read that
+    field (with the pointer, or downloaded for it) and lists files of `<X>` without the reset's marker
+    `ks-<X>-<P>-v4-retired.json` (`<P>` the pointer's generation) places it (`DeltaSync.markDiscardedGeneration`, best
+    effort, not while the listing shows two pointers), and a reset reads the pointer it is about to replace and does the
+    same first (`DeltaSync.markDiscardedBeforeReset`). So the discard outlives a resetting device whose own marker
+    failed and that never syncs again: a later reset's pointer no longer names `<X>`, and without the marker `<X>`
+    would look like an orphaned generation, the data that reset discarded taken up again. Should no device read the
+    pointer before it is replaced (see "Delta sync: a reset's discard can be undone when nobody read its pointer" in
+    [known-issues.md](known-issues.md)), that can still happen;
   - has a file older than the pointer this sync read, by the server's clock (`serverModifiedMillis`), with the pointer
     listed at that revision alone and at least `KS_ORPHAN_SETTLE_MS` (one hour) old. Every pointer write is
     revision-checked against the pointer its writer read before uploading the new generation's base, so a generation
@@ -1202,7 +1212,8 @@ promise that nothing is deleted.
   and a reset or self-repair replacing the generation a receipt names, have every device that sees it take the orphaned
   generation up again, downloading its files once more. A generation that never
   becomes orphaned costs nothing but a comparison on the listing — except a reset's replaced generation whose marker
-  was never placed, for which every sync downloads the pointer (a few bytes) to read its `"replaced"`. Should every device that syncs stop for good with an
+  was never placed, for which a sync downloads the pointer (a few bytes) to read its `"replaced"` until a device places
+  that marker. Should every device that syncs stop for good with an
   orphaned generation's files unreceived, those files stay, unmarked, in the cloud storage.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
   this sync read from the pointer — a file of transport format 4 or later (a 32-digit hash) only when one of the

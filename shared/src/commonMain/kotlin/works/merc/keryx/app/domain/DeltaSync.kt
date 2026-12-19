@@ -1780,6 +1780,15 @@ internal class DeltaSync(
                 ?.let { PointerLookup.Found(it.rev, listed = null) } ?: PointerLookup.Absent
             else -> located
         }
+        // The generation the pointer about to be replaced names as discarded keeps its marker, so this reset's pointer,
+        // which no longer names it, does not leave it looking like an orphaned generation.
+        when (lookup) {
+            is PointerLookup.Found -> markDiscardedBeforeReset(cloud, lookup.rev, lookup.listed)
+            is PointerLookup.Recreated -> (lookup.replaced as? SyncPointer.Replaced.Generation)?.generation
+                ?.takeIf { own != null && it != own }
+                ?.let { stale.markRetiredBestEffort(cloud, it, replacedBy = checkNotNull(own)) }
+            PointerLookup.Absent, PointerLookup.Superseded -> Unit
+        }
         val (expectedRev, replaced) = when (lookup) {
             is PointerLookup.Found -> lookup.rev to replacedGeneration(cloud, lookup.rev, lookup.listed)
             is PointerLookup.Recreated -> lookup.rev to own
@@ -2636,6 +2645,7 @@ internal class DeltaSync(
                 ?.let { orphansAmong(read, it) }
                 .orEmpty()
         }
+        if (read != null) markDiscardedGeneration(cloud, read, entries)
         val trailingGenerations = recorded + orphans
         val deltas = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         val bases = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
@@ -2771,6 +2781,47 @@ internal class DeltaSync(
         val replaced = read.replaced(download = true)
         if (!replaced.known) return emptySet()
         return remaining - setOfNotNull(replaced.generation)
+    }
+
+    /**
+     * Places the marker `ks-<X>-<P>-v4-retired.json` of the generation `X` the pointer this sync read ([read], naming
+     * `P`) names in `"replaced"` — the one a reset discarded —, when this sync knows that field (read with the pointer, or
+     * downloaded for it, [ReadPointer.replaced]) and [entries] shows files of `X` but not that marker. A readable pointer
+     * naming `P` is proof that the reset's write won, all its writer waits for before placing the same marker; so its
+     * discard is kept in the cloud even when the resetting device's own marker failed and it never syncs again. Without
+     * it, a later reset — whose pointer no longer names `X` — would leave `X` looking like an orphaned generation, and the
+     * data the first reset discarded would be taken up again. Nothing is placed while the listing shows two pointers
+     * (Google Drive's duplicate, which may name `X` still). Best effort: a failure is logged and a later sync that knows
+     * the field tries again; a reset tries too ([reset]).
+     */
+    private suspend fun markDiscardedGeneration(cloud: CloudStorage, read: ReadPointer, entries: List<CloudFileEntry>) {
+        val pointer = read.pointer as? Pointer.Present ?: return
+        if (StaleCloudFiles.hasDuplicatePointer(entries)) return
+        val discarded = read.replaced(download = false).takeIf { it.known }?.generation ?: return
+        if (discarded == pointer.generation) return
+        if (entries.none { TransportFileName.parse(it.name)?.generation == discarded }) return
+        if (entries.any { it.name == StaleCloudFiles.markerName(discarded, pointer.generation) }) return
+        Log.info(TAG, "Sync: generation $discarded, which the pointer's reset discarded, has no marker of that reset; placing it")
+        stale.markRetiredBestEffort(cloud, discarded, replacedBy = pointer.generation)
+    }
+
+    /**
+     * Before a reset replaces the pointer at [rev] (found through [listed] when only the lookup by revision found it):
+     * places the marker of the generation that pointer names in `"replaced"`, replaced by the generation it names, as a
+     * sync reading it does ([markDiscardedGeneration]) — without a listing, so a marker already there only makes the
+     * `create` an "already there". Otherwise the reset's own pointer, which no longer names that generation, would leave
+     * it unmarked should its resetting device's marker have failed and no device have read the pointer since. Best
+     * effort: a pointer that cannot be read, or has changed since [rev], places nothing.
+     */
+    private suspend fun markDiscardedBeforeReset(cloud: CloudStorage, rev: String, listed: CloudFileEntry?) {
+        when (val downloaded = downloadPointer(cloud, listed)) {
+            is Result.Err -> Log.warn(TAG, "Reset: the pointer cannot be read for the generation it replaced: ${downloaded.exception.message}")
+            is Result.Ok -> {
+                val pointer = downloaded.value.takeIf { it.rev == rev } ?: return
+                val discarded = pointer.replacedGeneration?.takeIf { it != pointer.generation } ?: return
+                stale.markRetiredBestEffort(cloud, discarded, replacedBy = pointer.generation)
+            }
+        }
     }
 
     /**

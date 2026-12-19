@@ -705,6 +705,56 @@ Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nex
 Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
 documentation of conditional requests for `If-Match` and how a missing item is answered.
 
+## Delta sync: a reset's discard can be undone when nobody read its pointer
+
+**Triage**: `Must fix before release`, `Fixable with a redesign`
+
+**Status**: not fixed. Only when the resetting device's marker failed, it never syncs again, and no device read its
+pointer before that pointer was replaced. Then what a confirmed reset discarded can come back on every device (nothing
+lost; `Fixable with a redesign`). In one compound case an orphaned generation's changes can be lost (`Must fix before
+release`, see the last paragraph of "Symptom"): closing it means counting a receipt marker only while it names the
+pointer's generation, at the cost of more re-downloads — a design decision pending.
+
+### Symptom
+
+A reset of generation `<X>` to `<P>` places the marker `ks-<X>-<P>-v4-retired.json` after its pointer write, best
+effort; should that fail and the resetting device never sync again, the discard is kept in the cloud only by `<P>`'s
+pointer, whose `"replaced"` names `<X>`. Every device that reads that field, and every reset before it replaces that
+pointer, places the marker ("Orphaned generations" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)). Should the pointer be replaced before any device read it — a second
+reset that cannot read it (its download fails, or it does not parse; the reset goes on, since repairing a broken pointer
+is what a reset is for), or another write overwriting it unnoticed through Google Drive's non-atomic revision check —
+`<X>` stays unmarked while no pointer names it any more, and an hour later every device takes it up as an orphaned
+generation: the changes only `<X>` held, which the reset discarded, are merged and sent again.
+
+The same missing marker weakens the receipt rule: a receipt marker naming `<X>` as the generation an orphaned
+generation's changes were sent into counts while `<X>` has this build's fixed-form marker and neither the reset's
+marker nor the pointer's `"replaced"` names it. A fixed-form marker is normally placed by a device leaving `<X>` after
+receiving from it, but a device that rejoins without knowing the pointer's revision (its pointer write's response lost)
+places one on its own generation without receiving ("Retirement marker" in [sync-architecture.md](sync-architecture.md)).
+If both happen to `<X>`, the receipt counts although the reset discarded what was sent into `<X>`, and should the
+device that sent it never sync again, the orphaned generation's files go 30 days later with those changes held
+nowhere else.
+
+### Diagnosis
+
+The discard is recorded only in the pointer and in the resetting device's local record (`ks_retire_confirmed`), and
+the next pointer write names only the generation it replaces itself. An unmarked generation the pointer does not name
+cannot be told from one a Google Drive race orphaned, which must be taken up.
+
+### Ruled out
+
+- **Holding a reset back until it can read the pointer it replaces** — a reset is the repair for an unreadable pointer;
+  it could then never run.
+- **Treating every unmarked generation older than the last reset as discarded** — an orphaned generation (the Drive race)
+  holds changes no other device has; dropping it would lose them.
+
+### What a real fix would need
+
+A record of each reset's discard that outlives the pointer and is not written before the reset is known to have won —
+for example the pointer carrying forward the earlier discards whose marker it cannot see (a pointer-format change every
+build must read), together with a way to recover that list when the pointer being replaced cannot be read.
+
 ## Delta sync: a fork a listing gap creates stays in the cloud storage
 
 **Triage**: `Accepted as spec`

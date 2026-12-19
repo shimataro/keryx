@@ -150,25 +150,27 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
     /**
-     * A reset whose own marker never reaches the cloud (its write keeps failing, and the resetting device does not
-     * sync again, so only it holds the record that would finish it) leaves every other device listing the new
-     * pointer and only the replaced generation's older marker — here past the grace period, since that generation
-     * had been made current again. The replaced generation still stays 30 days from the reset, dated by the
-     * pointer's age, and goes once that has passed.
+     * A reset whose own marker never reaches the cloud (its write keeps failing — so does every other device's attempt
+     * at it from the pointer it reads —, and the resetting device does not sync again, so only it holds the record
+     * that would finish it) leaves every other device listing the new pointer and only the replaced generation's older
+     * marker — here past the grace period, since that generation had been made current again. The replaced generation
+     * still stays 30 days from the reset, dated by the pointer's age, and goes once that has passed.
      */
     @Test
     fun aGenerationMadeCurrentAgainStaysThirtyDaysFromALaterResetWhoseMarkerNeverArrives() = runTest {
         val cloud = FakeCloudStorage()
-        var failMarker = false
-        val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && failMarker) {
-                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
+        var failMarkerOf: String? = null
+        val a = device("a", cloud)
+        cloud.createHook = { path, _ ->
+            val name = path.substringAfterLast('/')
+            if (failMarkerOf != null && StaleCloudFiles.markerGeneration(name) == failMarkerOf && name !in cloud.names()) {
+                cloud.queueCreateOf(name, Result.Err(CloudStorageException("HTTP 500")))
             }
-        })
+        }
         val b = device("b", cloud)
         val (g1, g1Files) = generationMadeCurrentAgainPastItsMarkersGrace(cloud, a)
 
-        failMarker = true
+        failMarkerOf = g1
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g3 = generationOf(cloud)
         val secondReset = now
@@ -574,7 +576,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
     /**
-     * a's reset g1 → g2 wins but its marker write fails, and a resets again (g2 → g3) before any sync. The second
+     * a's reset g1 → g2 wins but its marker write fails, and a resets again (g2 → g3) before any sync — its attempt at
+     * g1's marker from the pointer it replaces ([DeltaSync]'s `markDiscardedBeforeReset`) failing too. The second
      * reset's record does not overwrite the first's retirement, which was confirmed by then: the next sync places
      * both markers.
      */
@@ -582,29 +585,31 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     fun aConfirmedRetirementSurvivesALaterResetBeforeAnySync() = runTest {
         val cloud = FakeCloudStorage()
         var failMarker = true
-        val a = device("a", cloud, hook = { point, _ ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && failMarker) {
-                failMarker = false
-                cloud.queueCreate(Result.Err(CloudStorageException("HTTP 500")))
-            }
-        })
+        var g1: String? = null
+        val a = device("a", cloud)
+        cloud.createHook = { path, _ ->
+            val name = path.substringAfterLast('/')
+            if (failMarker && g1 != null && StaleCloudFiles.markerGeneration(name) == g1) cloud.queueCreateOf(name, Result.Err(CloudStorageException("HTTP 500")))
+        }
         a.syncOk()
-        val g1 = generationOf(cloud)
+        val first = generationOf(cloud)
+        g1 = first
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g2 = generationOf(cloud)
         assertTrue(markersIn(cloud).isEmpty())
-        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
+        assertEquals("$first|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
 
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        failMarker = false
         val g3 = generationOf(cloud)
         assertEquals(setOf(StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
-        assertEquals("$g1|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "still there for the next sync")
+        assertEquals("$first|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "still there for the next sync")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
 
         a.syncOk()
-        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(first, g2), StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
     }
 
