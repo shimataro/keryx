@@ -728,8 +728,10 @@ A clock running days behind therefore no longer makes a delta look old. What rem
   the listing's server time and the device's clock), so a base it folds never widens what an earlier build implies —
   and may collect — beyond what a base dated by that device's clock would.
 
-Where the server time is unknown (a listing entry without a readable modification time, or a page without `Date`), the
-delta is not deleted and no vector implies it, and a fold whose listing has no server time at all is skipped. Nothing
+Where a listing entry has no readable modification time, the delta is not deleted and no vector implies it. Where
+only its age is unknown (a page without `Date`, whose modification time can still be read), the delta is not deleted,
+but a vector can still imply it by that modification time. A fold whose listing has no server time at all is
+skipped. Nothing
 is lost; the cloud storage keeps the deltas, and a new device downloads more until the times can be read again.
 
 ### Diagnosis
