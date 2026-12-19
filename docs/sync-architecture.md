@@ -128,9 +128,9 @@ Names are flat: Google Drive, OneDrive and Nextcloud address files by basename o
 encoded in its name rather than in a folder.
 
 ```bash
-/keryx-sync.json                                     ← pointer: {"format":3,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it); updated with a revision check
-/ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz     ← base: every synced row folded together (immutable)
-/ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
+/keryx-sync.json                                     ← pointer: {"format":4,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it); updated with a revision check
+/ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>.db.gz       ← base: every synced row folded together (immutable)
+/ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz     ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
@@ -147,8 +147,9 @@ encoded in its name rather than in a folder.
   which never carry it. A
   device leaving a generation of its own for a pointer that carries it receives from that generation first, since no
   reset retired it (step 1). It stays until the next reset or self-repair rewrites the pointer. Only the JSON boolean
-  `true` counts; a missing field or any other value reads as not created. The format stays 3: every build since delta
-  sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a pointer as before (see "Cloud sync:
+  `true` counts; a missing field or any other value reads as not created. It was added without a format change (format
+  3 then): every build since delta sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a
+  pointer as before (see "Cloud sync:
   an earlier build rejoins a created pointer's generation without receiving from its own" in
   [known-issues.md](known-issues.md)).
 - The pointer's optional `"replaced"` names the generation a reset replaced when it wrote the pointer over another one
@@ -164,8 +165,13 @@ encoded in its name rather than in a folder.
   created a pointer removed meanwhile (on a storage that does not refuse it), or overwrote another device's write
   unnoticed (Google Drive), still names only the generation its writer saw, so a device in a generation that writer
   never saw receives from it before leaving. A string that is not a generation id reads as unknown, like `null`; a
-  missing field (an earlier build's reset) reads as before — as replacing whatever generation the reader is in. The
-  format stays 3, and an earlier build ignores the field, as it does `"created"`.
+  missing field (an earlier build's reset) reads as before — as replacing whatever generation the reader is in. It was
+  added without a format change either, and an earlier build ignores the field, as it does `"created"`.
+- The pointer's `format` is the transport format of the generation it names: 4 (chained vectors, "Transport schema")
+  for every pointer this build writes. A format-3 pointer names an earlier build's generation, which this build
+  receives from and replaces before sending, folding or deleting anything ("Moving from transport format 3"); an
+  earlier build reads format 4 as newer than it knows and stops ("update the app") before it lists, sends, folds or
+  deletes anything. Any other format is incompatible (a reset rewrites it), and a newer one asks for an update.
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
@@ -174,7 +180,9 @@ encoded in its name rather than in a folder.
   Collection"). Whether a base's vector may
   imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
   time (see "Transport schema").
-- `<hash12>` is the first 12 hex digits of the SHA-256 of the *uncompressed* file. Two files with the same name
+- `<hash>` is the first 32 hex digits of the SHA-256 of the *uncompressed* file (12 in a generation of transport
+  format 3, which is still read; a name of either length parses, and a download is checked against the digits its name
+  carries). Two files with the same name
   therefore always have the same content, which is what lets every write be a plain `create` whose atomicity does
   not matter (Google Drive's is not atomic): a second `create` of the same name is the same file, and two different
   files never share a name. Every download is checked against it.
@@ -282,24 +290,39 @@ Each file carries `PRAGMA user_version` and:
 - `ks_meta(key, value)` — `format`, `generation`, `device` (the writing device), `created_at`, `kind` (`delta`/`base`)
   and `number` (the delta's `seq` or the base's `n`); generation, device, kind, number and creation time must match
   the file name;
-- `ks_vector(device, seq)` (bases only) — per device, the highest `seq` such that every delta `1..seq` is covered;
-- `ks_covered(name, created_at)` (bases only) — the delta files this base folded that its vector does **not** imply,
-  each with the delta's own creation time (its `ks_meta.created_at`; NULL when unknown).
+- `ks_vector(device, seq, chain)` (bases only) — per device, the head of its **chain** (version 4): the highest
+  `seq` folded, and a hash naming the exact copies folded at `1..seq` — `chain_0 = SHA-256(device)`,
+  `chain_s = SHA-256(chain_{s-1} ‖ name_s)` in lowercase hex (`TransportChain`). Two files can share a `(device, seq)`
+  — a cloned database's duplicate, or a send uploaded long after it was built — and the chain tells which one a fold
+  went through. A device's own first base (`b-<dev>-1`, "Joining") cannot put its own name in, since the name carries
+  the hash of the file; its entry is `SHA-256(chain_0 ‖ <its name without the hash> ‖ <a random UUID>)`, unique to
+  that file. A base migrated from version 3 has an empty (unknown) chain, which matches nothing;
+- `ks_covered(name, created_at, fork)` (bases only) — the delta files this base names: those its vector does
+  **not** imply, each with the delta's own creation time (its `ks_meta.created_at`; NULL when unknown), and `fork` 1
+  for a **fork** — a copy at a `seq` the vector reaches that is not on its chain. A fork is named for good;
+- `ks_seen(device, seq, name, chain)` (version 4, bases only) — the copies on the chains that the fold's listing
+  showed, each with the chain value right after it. It stays as large as the listing at most;
+- `ks_checkpoint(device, seq, chain)` (version 4, bases only) — the heads of the listed bases this base folded (and
+  the losing head of two lineages it met, below), so a later base can tell it folded every copy another base did.
 
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
-creation times in the two names; `BaseCoverage.vectorCutoff`), only if the listing shows the delta's server-side
-modification time (`CloudFileEntry.serverModifiedMillis`; the latest of its copies, none unknown) no later than that
-cutoff too, and only while `ks_covered` names no delta of the same `(device, seq)`. A name no listing in hand shows
-(one an input base names, or one checked for domination) is judged by the creation times alone: a file that is not
-listed is not received, folded or deleted on that judgment. Both rules keep a file the base never folded from being implied when two different files share
-one `(device, seq)` — written by a cloned database, or by a send uploaded long after it was built. A copy created
-after the base's cutoff is never implied, so it is received, folded and kept like any delta no base covers; and of
-copies the base did fold, it lists every one, so a copy it never saw is not implied either. The vector still counts
-for the `(device, seq)` itself — the receiving cursor and the gap search go by sequence, not by file. `ks_covered`
-therefore stays small — the deltas of the last `KS_DELTA_GRACE_MS`, deltas past a gap, and clone
-copies — rather than growing with every delta ever folded (see "Bases and Garbage Collection" for when the vector may
-extend).
+creation times in the two names; `BaseCoverage.vectorCutoff`), only while `ks_covered` names no copy of the same
+`(device, seq)` (a fork among them), and — for a delta the listing in hand shows — only if this base folded that very
+copy (its name is in `ks_seen`) and the listing shows its server-side modification time
+(`CloudFileEntry.serverModifiedMillis`; the latest of its copies, none unknown) no later than that cutoff too. A name
+no listing in hand shows (one an input base names, or one checked for domination) is judged by the creation times
+alone: a file that is not listed is not received, folded or deleted on that judgment. So a copy the base never folded
+is never implied, whether a cloned database wrote it or a listing missed it, and whatever its age: it is received,
+folded and kept like any delta no base covers. The vector still counts for the `(device, seq)` itself — the receiving
+cursor and the gap search go by sequence, not by file. `ks_covered` therefore stays small — the deltas of the last
+`KS_DELTA_GRACE_MS`, deltas past a gap, and forks — rather than growing with every delta ever folded (see "Bases and
+Garbage Collection" for when the vector may extend).
+
+The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, and
+leaves `ks_meta.format` at 3, so validation holds a migrated file to version 3's coverage (no chain, fork, `ks_seen`
+or `ks_checkpoint` row). Such a base is received from — a generation of an earlier build, or one this device left —
+but never folded into a version-4 base: its vector says nothing of which copies it folded.
 
 `TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
 `KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
@@ -352,10 +375,13 @@ move from the same edges.
 sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
 revision whose generation is `ks_generation`), `ks_pointer_pending` (the reservation a create-only pointer write was
 made under, whether the pointer carried `"created":true` and what it carried as `"replaced"`, as
-`<reservation>|<1 or 0>|<replaced>` — `<replaced>` being `-` for no such field, `null`, or a generation id —, kept from before
-the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
-clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
+`<reservation>|<1 or 0>|<replaced>|<format>` — `<replaced>` being `-` for no such field, `null`, or a generation id, and
+`<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
+the write until its outcome is known — see step 1), `ks_pointer_format` (the format of the pointer whose revision
+`ks_pointer_rev` holds; absent when an earlier build recorded it), `ks_received_at` (when this device last completed a receive, by its own
+clock), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
+bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
 without a time — see step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a
@@ -441,6 +467,11 @@ Everything below runs under `SyncRepository`'s `mutex`.
      have named ("Retirement marker" there), receiving nothing.
    - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
+   - Its `format` is 3 → an earlier build's generation: it is received from and replaced, before anything else of
+     this step or the next ("Moving from transport format 3").
+   The pointer's revision is recorded with its format (`ks_pointer_format`), and the download is skipped on an
+   unchanged revision only when the recorded format is 4: a revision an earlier build recorded is read again, since its
+   pointer may name a format-3 generation.
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
      wrote a full database there, which is absorbed ("Migration"). A local failure to read the downloaded file —
      unpacking it or reading its SQLite header, or SQLite failing to open or read it for a reason other than finding it
@@ -673,36 +704,47 @@ failure to record one is a local failure, not the fold's, and fails the sync.
 folded with `ReduceSql` into a new base. A base is **never built from the local database**: the local merge skips
 rows its guards reject (a feed whose URL main holds under another id, an article whose feed main lacks, say), and a
 base built from it would silently drop them for every other
-device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>`, `n` one above this device's highest listed
+device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>`, `n` one above this device's highest listed
 base, and `<createdAt>` is the server time of the listing the fold works from (`listingServerNow`: per listed file
 its server modification time plus its age, the earliest of them) — or the folding device's clock when that is
 earlier. Never later than the device's clock, because an earlier build reads the base's cutoff against the deltas'
 creation times alone (device time): a date past the folding device's clock would move that cutoff later and let the
 earlier build imply — and collect — a delta the fold never saw. With the device's clock not behind the server, the
 creation time is the listing's server time. A listing with no server time at all folds nothing; the fold waits for one
-that has it. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
-gap — **counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
+that has it.
+
+The coverage is combined per device (`CoverageState.combine`). Two input bases whose heads for a device are one
+**lineage** — either side's head is the other's head, one of its checkpoints, or a chain value one of its `ks_seen`
+copies records — keep the longer head. Otherwise they **forked**: the higher `seq` heads (for an equal one, the
+greater chain, so every device decides alike), the other head becomes a checkpoint, and the losing side's `ks_seen`
+copies of that device that the winning side does not hold (the same `(device, seq, chain)`) become forks in
+`ks_covered`. A fork is never dropped, whatever a later listing shows: the vector never vouches for a copy off its
+chain. `ks_covered`, `ks_seen` and the checkpoints are unions, and every input base's heads become checkpoints. An
+input base of transport format 3 (no chains) is never folded.
+
+`TransportFiles.finalizeBase` then extends each head over the folded deltas that continue it without a gap —
+**counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
 (`ks_covered.created_at` against the base's `ks_meta.created_at`), and for a delta the fold's listing shows, only
 when its server modification time is that old too (a listed delta whose time is unknown is never counted) — the same
-cutoff a reader applies when it decides what the vector implies; `ks_covered` then drops a folded delta's name only when the extended vector implies it and
-the delta is known (`ks_covered.created_at`, and for a listed delta its server time) to have been created by that cutoff — never a copy of a `(device, seq)` it
-folded more than one of — and keeps every other name (`TransportFiles.finalizeBase`). A younger name stays even where
-an input base's vector already reaches its `(device, seq)` (a clone's late duplicate, say): the new base's vector does
-not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
-`(device, seq)` uploaded after the base's cutoff by the server's clock is not implied, whatever the writing device's
-clock said (see "Transport schema"), so to be implied without having been folded, a duplicate would have had to be
-uploaded before that cutoff and be missing from the listing a base is folded from. That takes no lasting listing lag:
-a single listing that misses a duplicate already at least the grace period old (together with a young base that folded
-it) is enough, even when another device has already folded the duplicate: the base folded without it can dominate the
-one that folded it and implies it by its vector alone, and garbage collection can then delete the duplicate as well,
-leaving its change in no file. It needs a cloned database, and closing it needs the vector to tell the copies of a
-`(device, seq)` apart, a transport format change planned separately — see "Delta sync: a clone's duplicate that one
-listing misses can be implied without being folded" in [known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
-the base's creation time (an earlier one when the device's clock is behind, which only makes the vector imply less)
-and judges each delta by that listing, and a reader compares the delta's server modification
-time from its own listing with the base's creation time. A modification time is never earlier than the upload that
-created the file, so a resent or re-uploaded file only looks younger. The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
-extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account, and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
+cutoff a reader applies when it decides what the vector implies. Of several copies of one `seq`, the smallest name
+goes on the chain; each copy taken is recorded in `ks_seen` with the chain after it, and its name leaves `ks_covered`
+unless another copy of its `(device, seq)` is named there too. Every other name at a `seq` the head reaches is a fork
+unless `ks_seen` holds it, and beside a fork the listed chain copy at its `seq` is named too, since a named `seq` is
+implied for no copy. `ks_seen` keeps only the names the fold's listing showed, and the checkpoints only the heads of
+the bases it showed. A younger name stays: the new base's vector does not imply it, so without its name the base would
+cover a delta it folded by neither rule.
+
+Since a vector implies only the copies on its chain, a copy a fold never saw — a clone's duplicate, or one missing from
+the fold's listing, however old — is never implied: it is named as a fork by a later fold that meets it, and no base
+that does not hold it can replace one that does (garbage collection, below). Both sides compare the same values: the
+fold writes its listing's server time as the base's creation time (an earlier one when the device's clock is behind,
+which only makes the vector imply less) and judges each delta by that listing, and a reader compares the delta's
+server modification time from its own listing with the base's creation time. A modification time is never earlier
+than the upload that created the file, so a resent or re-uploaded file only looks younger. The first base of a
+generation (`b-<dev>-1`, "Joining"), whose own chain entry is written directly rather than extended, is read by the
+same rule. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there
+without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account,
+and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
 
 **Garbage collection** keeps "no change is ever unreachable" true:
 
@@ -713,14 +755,12 @@ extended, is read by the same rule: it implies no delta file of that number crea
   old by the server's clock too (`CloudFileEntry.serverAgeMillis`; a copy whose age is unknown keeps it) — so a device that syncs within a week catches
   up from deltas alone, without downloading a base. The base itself must be that old by the server's clock as well:
   this listing shows it, and every listed copy of its name with a known age of at least `KS_DELTA_GRACE_MS`
-  (`listedCopiesOldEnough`); a base this sync has just folded is never the reason. Otherwise another device whose
-  listing shows the delta gone but not yet the base could fold, from an older base whose vector implies the delta's
-  `(device, seq)` by another copy (a clone's duplicate), a base dated after it that lacks the delta's change, which
-  would then dominate the base holding it — the change in no file any more. Since a base deletes another only once it is
+  (`listedCopiesOldEnough`); a base this sync has just folded is never the reason. This keeps a device that
+  syncs within the grace period from finding a delta gone before the base that holds it shows in its listing. Since a base deletes another only once it is
   old itself (below), a base that old always stays however often bases are rebuilt, so deltas keep going on its
   account; a delta therefore goes at the earliest about twice the grace period after it was written (a fold implying
   it once it is old, and that fold old in turn).
-- A delta a base only names (`ks_covered`) is not deleted on that account. Once deleted, its name would no longer be
+- A delta a base only names (`ks_covered`, forks included) is not deleted on that account. Once deleted, its name would no longer be
   listed, and a base naming it would be weighed against other bases (below) by the device-time rules: an older base
   whose vector implies the delta by its writer's clock alone — a clone's late duplicate, written by a clock running
   behind, which that base never folded — could then dominate the base that names it, when that base is dated earlier
@@ -734,7 +774,7 @@ extended, is read by the same rule: it implies no delta file of that number crea
   base whose vector implies it by the server-time rule, and that base holds the change. The
   price is cloud storage: a named delta stays past the grace period until the next fold, which comes only once new
   deltas reach the thresholds above (a named delta does not count toward them), and the copies a fold names because
-  it cannot drop their names stay for good — both copies of a clone's duplicate `(device, seq)`, and, while a listing
+  it cannot drop their names stay for good — a fork and the chain's copy beside it, and, while a listing
   shows no modification time for one delta of a device, that delta and every later one of that device, which the
   vector cannot extend over. Nothing is lost, and a device joining from a base does not download them: the base
   names them. See "Delta sync: a delta a base only names stays in the cloud storage" in
@@ -742,17 +782,18 @@ extended, is read by the same rule: it implies no delta file of that number crea
 - A base may be deleted only while another base strictly dominates it (confirmed with `metadata` just before): created
   no earlier (so the other's vector implies everything this one's does), a vector at least as high in every component,
   every delta it names explicitly covered by the other too — a clone copy it lists must be listed by the other, not
-  merely implied —, no `(device, seq)` named by the other that this one's vector implies unless this one names it too
-  (naming a seq stops a base's vector implying any other copy of it, so the copy this one implies there would lose its
-  cover), and then more coverage, or for equal coverage a later creation time, or for an equal time too a greater
-  name. So two devices can never delete each other's bases. The dominating base must also be old by the server's clock,
-  as for a delta's deletion above: listed, and every listed copy of its name at least `KS_DELTA_GRACE_MS` old. A base
-  dominated within the last grace period therefore stays until its dominator is that old — another device's listing
-  may not show the dominator yet, and that device could otherwise fold, from the base it does see, one dated later that
-  lacks a change only the unseen base holds and that then dominates it. This narrows the hole without closing it: a
-  single listing that misses a dominator already that old still opens it (the
-  [known-issues.md](known-issues.md) entry named above). The price is cloud storage: up to one grace
-  period's worth of superseded bases (one per fold in that time) stays before it goes; nothing is lost.
+  merely implied —, and then more coverage, or for equal coverage a later creation time, or for an equal time too a
+  greater name. On top of that the chains must show that the other folded every copy this one did
+  (`BaseCoverage.dominates`): each of this one's heads is the other's head, one of its checkpoints or a chain value of
+  its `ks_seen`; every fork this one names is a fork or a `ks_seen` copy of the other's; and every `ks_seen` copy of
+  this one's that the listing shows is a `ks_seen` copy or a fork of the other's. A head with an unknown chain (a base
+  migrated from version 3) is never matched. These only narrow the relation, so two devices can never delete each
+  other's bases. A base that never folded the copy another implies at a `seq` cannot replace it, so a fold whose
+  listing missed a file or a base leaves both in place until a fold that lists both replaces them. The dominating base
+  must also be old by the server's clock, as for a delta's deletion above: listed, and every listed copy of its name at
+  least `KS_DELTA_GRACE_MS` old. A base dominated within the last grace period therefore stays until its dominator is
+  that old. The price is cloud storage: up to one grace period's worth of superseded bases (one per fold in that time)
+  stays before it goes, and two forked bases stay until a fold of both; nothing is lost.
 
 **Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
 thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
@@ -1132,7 +1173,8 @@ again" in [known-issues.md](known-issues.md).
   make the full send. The result is what the pre-delta "merge, then upload the whole database" produced.
 - **The first device** joins a new generation, uploads its full send as the first base, and only then creates the
   pointer (`create`) — so whenever a pointer is visible, its base exists. That base, `b-<dev>-1`, covers the device's
-  own delta `1` through its vector (`ks_vector = {dev: 1}`) without a delta file of that number ever existing, so every
+  own delta `1` through its vector (`ks_vector = {dev: 1}`, its chain entry its own, "Transport schema") without a
+  delta file of that number ever existing, so every
   base is still the fold of the deltas it covers. A device that loses a concurrent pointer creation marks the generation it
   created as retired, sees the other generation on its next sync and rejoins; the base it sent is never pointed at. One
   stopped after its base and before creating the pointer, which finds another device's pointer on its next sync, marks
@@ -1188,6 +1230,35 @@ again" in [known-issues.md](known-issues.md).
   and place a retirement marker for it in the new provider's folder — a file about a generation the folder never
   had — before creating a new generation, where it should simply start as the first device.
 
+### Moving from transport format 3
+
+Transport format 4 (chained vectors) changes what a base's vector means, so a format-3 base is never folded into a
+format-4 one, and the two formats never share a generation. An earlier build writes format-3 pointers and reads a
+format-4 pointer as newer than it knows (`SchemaVersionException`, "update the app"), before it lists, sends, folds or
+deletes anything, so it never writes into a format-4 generation. This build moves a format-3 generation the way a
+self-repair replaces a retired one ("Self-repair" under "Stale Generations and Archives",
+`DeltaSync.moveFromEarlierFormat`):
+
+1. It waits for an unrestricted network, as for any bulk transfer.
+2. A device not in the pointer's generation joins it first, leaving its own as for any pointer naming another
+   generation (a receive before leaving it, when step 1 of "Sync Flow" calls for one).
+3. It receives what the generation holds — format-3 deltas and bases are validated, migrated (version 3 → 4) and
+   merged as any file — sending, folding and deleting nothing there.
+4. It replaces the generation: its full state is uploaded as the base of a new format-4 generation, and the pointer is
+   written over the one it read with a revision check, with `"replaced":null`, so every other device in the old
+   generation receives from it before leaving it, and goes on receiving from it afterwards ("Receiving afterwards"
+   under "Never pointed at again"): what an earlier build sent there just before the move still reaches the new
+   generation. The old generation is retired and, like any replaced one, kept for about 30 days.
+5. Losing the pointer write (another device moved first) marks the generation just made as lost; the next attempt
+   joins the winner's.
+
+An interruption at any step leaves the next sync to start the move again from the pointer. A pointer creation an
+earlier build left pending (`ks_pointer_pending` without a format field) is settled with format 3, so its generation is
+moved from in turn. An earlier build that is updated reads the format-4 pointer and leaves its generation after
+receiving from it; its full send carries what only it held. An earlier build's manual reset writes a format-3 pointer
+again; devices of this build move once more, and nothing is lost. Nothing is ever sent into or deleted from a format-3
+generation by this build, apart from its retirement after the grace period.
+
 ### Validating Cloud Files
 
 Every downloaded delta, base or pre-delta database passes these checks, in order, before any of it is merged —
@@ -1203,7 +1274,7 @@ temporary file.
 | 5 | Expected tables and columns for that version (`TransportSchema`; `MergeSchema` for a pre-delta database). A transport file's expected tables must have exactly the expected columns: a writer that adds a column bumps the transport version, so an extra column at the same version is a broken file, which a fold would otherwise drop without a word. A pre-delta database, a full local database with device-local columns of its own (`search_text`, say), is checked for missing columns only. Tables the expectation does not name are allowed | Missing (or, in a transport file, extra) → corrupt. No expectation registered for the version → undetermined, treated as transient (never answered with a reset) |
 | 6 | An older version is migrated up (`TransportSchema` migrations; `KeryxDatabase.Schema.migrate` for a pre-delta database) | An SQLite error while migrating → corrupt |
 | 7 | Types and value ranges, by a query generated from the expected schema: ids are non-empty text, stamps are integer or NULL, booleans are 0 or 1, NOT NULL columns hold no NULL | Any violating row → corrupt |
-| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a base's `ks_vector`/`ks_covered` types | Corrupt |
+| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a delta's coverage tables are empty; a base's covered names are deltas of its generation, its chains are well formed (or unknown in `ks_vector`), each `ks_seen` row agrees with its name and lies within its head, and a base of format 3 carries no chain, fork, `ks_seen` or `ks_checkpoint` row | Corrupt |
 | 9 | References are closed: every feed's folder, every article's feed, every `feed_tags` row's tag and feed is in the same file. In a transport file, a feed's folder may instead reach a folder row of the file through the file's folder edges (`folder_v2_edges`, either direction, transitively) — an alias of a folder identity, carried with its identity (see "Sending"). The identity edge tables (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`) are not checked for references: an edge means something without its rows | Corrupt |
 
 "Corrupt" is `CloudDataIncompatibleException`, handled as before: automatic syncing is suspended, and the
@@ -1722,7 +1793,7 @@ Two versions are in play:
   (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
   swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
   `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`.
-- **The transport schema** (`user_version` of each delta/base). A file older than this build is migrated up with
+- **The transport schema** (`user_version` of each delta/base, currently 4). A file older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
   it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes
