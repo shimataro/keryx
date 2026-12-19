@@ -1,6 +1,7 @@
 package works.merc.keryx.app.domain
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -89,7 +90,29 @@ data class BaseCoverage(
     /** The heads of the listed bases this base folded (and the losing heads of lineages it met). */
     val checkpoints: Set<VectorHead>,
     val createdAt: Long,
+    /**
+     * The transport format its `ks_meta` names, as read from the file; `null` for a coverage recorded before it was
+     * kept (it is then not known, and a sync in a generation of the current format reads the file again).
+     */
+    val format: Long? = null,
+    /**
+     * Whether this base vouches only by its name and its [covered] names, its vector dropped ([byNameOnly]): a base of
+     * an earlier transport format met in a generation of the current one. Never stored: set again as it is loaded.
+     */
+    @Transient val nameOnly: Boolean = false,
 ) {
+    /** Whether the file is of a transport format before [TransportSchema.VERSION] (its vector has no chain). */
+    val earlierFormat: Boolean get() = format != null && format < TransportSchema.VERSION
+
+    /**
+     * This base as one met in a generation of the current transport format while being of an earlier one ([nameOnly]):
+     * an earlier build sent it there (see "Moving from transport format 3" in `docs/sync-architecture.md`). Its rows are
+     * received whole by its name, but its vector — which no chain ties to the copies it folded — vouches for nothing:
+     * no delta is taken as received, no cursor moves, and no fold or garbage collection counts it.
+     */
+    fun byNameOnly(): BaseCoverage = copy(vector = emptyMap(), chains = emptyMap(), nameOnly = true)
+
+
     /** The parsed [name] (bases are only ever recorded under a name that parsed). */
     val fileName: TransportFileName get() = checkNotNull(TransportFileName.parse(name)) { "Malformed base name" }
 

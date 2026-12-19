@@ -21,7 +21,6 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.AppNotificationAction
@@ -575,7 +574,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
             if (path == SYNC_POINTER_PATH && spurious > 0 && !cSyncing) {
                 spurious--
                 cloud.queueMetadata(Result.Ok(null))
-                if (a.state(SYNC_STATE_KS_POINTER_REV) != null) cloud.queueMetadataListed(Result.Ok(null))
+                if (a.pointerRev() != null) cloud.queueMetadataListed(Result.Ok(null))
             }
         }
         inside = {

@@ -14,7 +14,6 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.data.cloud.GoogleDriveStorage
@@ -62,7 +61,7 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         drive.dropResponseOf = { false }
         val g1 = generationOf(drive)
         assertEquals(g1, a.generation(), "Drive created the pointer")
-        assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertNull(a.pointerRev())
         val pending = assertNotNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
         assertEquals(drive.fileNamed(pointerName)?.id, pending.substringBefore(':'), "created under the reserved id")
 
@@ -81,7 +80,7 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         assertTrue(markersIn(drive).isEmpty(), "no marker: ${markersIn(drive)}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertNotNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertNotNull(a.pointerRev())
         assertEquals(setOf("fa", "fb", "fbNew"), feedIds(a), "a received b's changes")
 
         b.syncOk()
@@ -118,7 +117,7 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         assertEquals(g1, a.generation())
         assertTrue(markersIn(drive).isEmpty(), "no marker: ${markersIn(drive)}")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertNotNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertNotNull(a.pointerRev())
         assertEquals(setOf("fa"), feedIds(a))
     }
 

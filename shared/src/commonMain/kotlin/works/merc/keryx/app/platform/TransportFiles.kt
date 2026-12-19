@@ -349,6 +349,7 @@ object TransportFiles {
                 seen = state.seen,
                 checkpoints = state.checkpoints,
                 createdAt = createdAt,
+                format = connection.metaValue("main", TransportSchema.MetaKeys.FORMAT)?.toLongOrNull(),
             )
         }
 

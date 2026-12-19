@@ -23,7 +23,6 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
@@ -79,7 +78,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
         assertTrue(transportsOf(cloud, g2).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE })
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
-        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
 
         now += 60_000
         b.syncOk()
@@ -898,7 +897,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(setOf(g1), cloud.transportNames().map { it.generation }.toSet(), "no new generation")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING), "the outcome is known now")
-        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
         assertTrue(a.db.hasFeed("fbNew"), "a received b's change")
 
         b.syncOk()
@@ -938,7 +937,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(setOf(g1), cloud.transportNames().map { it.generation }.toSet(), "no new generation")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
     }
 
     /**
@@ -966,7 +965,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertTrue(markersIn(cloud).isEmpty(), "no marker: ${markersIn(cloud)}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 is not recorded as lost")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
         val pointerRev = cloud.files.getValue(pointerName).rev
 
         assertEquals(emptyList(), cloud.landDelayedCreates(), "the late request finds its reservation in use")
@@ -1010,7 +1009,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g1, a.generation(), "a stays in g1")
         assertTrue(markersIn(cloud).isEmpty(), "no marker: ${markersIn(cloud)}")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
     }
 
     /**
@@ -1034,7 +1033,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g2, a.generation())
         assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertEquals(cloud.files.getValue(pointerName).rev, a.state(SYNC_STATE_KS_POINTER_REV))
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
     }
 
     /**
@@ -1240,7 +1239,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertIs<CloudStorageException>(failed.exception, "the simulated lost response, a storage failure")
         val g2 = generationOf(cloud)
         assertEquals(g2, a.generation(), "the creation landed")
-        assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertNull(a.pointerRev())
         assertEquals("${cloud.reservations.last()}|0|$g1|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING), "a reset's pointer is not created, and names g1 as replaced")
         assertFalse(pointerCreated(cloud), "a reset's pointer")
 
@@ -1334,7 +1333,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertIs<CloudStorageException>(failed.exception, "the simulated lost response, a storage failure")
         val g1 = generationOf(cloud)
         assertEquals(g1, a.generation(), "the creation landed")
-        assertNull(a.state(SYNC_STATE_KS_POINTER_REV), "no revision known")
+        assertNull(a.pointerRev(), "no revision known")
         assertEquals("${cloud.reservations.last()}|1|-|$SYNC_POINTER_FORMAT", a.state(SYNC_STATE_KS_POINTER_PENDING), "only the reservation")
         val b = device("b", cloud)
         b.db.insertFeed("fb", now = 2)

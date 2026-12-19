@@ -18,7 +18,6 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
@@ -827,7 +826,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertIs<Result.Err>(d.repo.sync())
         val g = generationOf(cloud)
         assertEquals(g, d.generation())
-        assertNull(d.state(SYNC_STATE_KS_POINTER_REV))
+        assertNull(d.pointerRev())
         b.db.insertFeed("fb", now = 2)
         b.syncOk()
         assertEquals(g, b.generation())
@@ -1312,7 +1311,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         b.db.insertFeed("fb", now = 2)
         assertFailsWith<SimulatedCrash> { a.repo.sync() }
         val own = a.generation()
-        assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertNull(a.pointerRev())
         afterCrash(a)
         b.syncOk()
         beforeRejoin(b)
@@ -1494,7 +1493,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         cloud.queueCreateOf(SYNC_POINTER_PATH, Result.Err(CloudStorageException("simulated failure")))
         assertIs<Result.Err>(a.repo.sync())
         val g1 = checkNotNull(a.generation())
-        assertNull(a.state(SYNC_STATE_KS_POINTER_REV))
+        assertNull(a.pointerRev())
         assertTrue(transportsOf(cloud, g1).isNotEmpty(), "a sent its base into g1")
 
         now += 60_000

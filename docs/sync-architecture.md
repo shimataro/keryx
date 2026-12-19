@@ -157,7 +157,7 @@ encoded in its name rather than in a folder.
   pointer it replaced could not be read — and always for a self-repair, which receives from the generation it replaces
   before leaving it, so every device in it does the same ("Self-repair" under "Stale Generations and Archives"). A
   pointer a reset creates where it found none carries it too: the reset's own generation when a pointer is known to
-  have named it (`ks_pointer_rev`), else `null` — so a device in a generation the reset never saw (one another device
+  have named it (the known pointer revision), else `null` — so a device in a generation the reset never saw (one another device
   created while no pointer was in place) receives from its own before leaving it, as for an overwritten pointer. Only a
   pointer a generation's first device creates (`"created":true`) never carries it. A device leaving a generation of its own for a pointer whose `"replaced"` names that very
   generation leaves it without a receive, as a reset discards the cloud data; for any other value it receives from its
@@ -372,13 +372,16 @@ row of a tag, folder, feed or article moved onto its canonical id; that is not s
 move from the same edges.
 
 `sync_state` keys: `last_synced_at`, `ks_device_id`, `ks_generation`, `ks_last_seq`, `ks_attempt` (the file being
-sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
-revision whose generation is `ks_generation`), `ks_pointer_pending` (the reservation a create-only pointer write was
+sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_record` (what this build
+knows of the pointer naming `ks_generation`, as `<format>|<generation>|<revision>`: the generation's transport format,
+the generation itself — a record naming another one was left by an earlier build's join and says nothing — and the
+pointer's revision, empty while none is known), `ks_pointer_rev` (the key an earlier build keeps that revision under;
+this build writes it only for a format-3 pointer, mirroring `ks_pointer_record`, and removes it otherwise — see step 1),
+`ks_pointer_pending` (the reservation a create-only pointer write was
 made under, whether the pointer carried `"created":true` and what it carried as `"replaced"`, as
 `<reservation>|<1 or 0>|<replaced>|<format>` — `<replaced>` being `-` for no such field, `null`, or a generation id, and
 `<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
-the write until its outcome is known — see step 1), `ks_pointer_format` (the format of the pointer whose revision
-`ks_pointer_rev` holds; absent when an earlier build recorded it), `ks_received_at` (when this device last completed a receive, by its own
+the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
@@ -424,9 +427,9 @@ Everything below runs under `SyncRepository`'s `mutex`.
    disconnecting. The sweep is best effort: a file that cannot be deleted is logged and left for the next sweep, and
    never stops the step around it (only a recorded send is ever uploaded).
 1. **Read the pointer.** `metadata(keryx-sync.json)`; the file is downloaded only when its revision differs from
-   `ks_pointer_rev`. When `metadata` finds no pointer but `ks_pointer_rev` is set, the pointer is looked up through
+   the known pointer revision (below). When `metadata` finds no pointer but a pointer revision is known, the pointer is looked up through
    that revision (`metadataListed`, "Listing"), since Google Drive's name lookup can miss it for a while after a write;
-   if it is still there, it is read through the same entry and counts as present. With no `ks_pointer_rev` but a
+   if it is still there, it is read through the same entry and counts as present. With no pointer revision known but a
    `ks_pointer_pending`, it is looked up the same way through that reservation: a pointer creation of this device's
    (a first device's, a replacement's, or a reset's with no pointer in place) is made under a
    reservation recorded before it ("Listing"), so one that landed with its response lost — which another device may
@@ -441,7 +444,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    gone, it was created and removed since, so it is absent and the record is dropped. If the creation sent again loses
    to another device's pointer of the same name that the name lookup missed, its file is deleted best-effort, the
    record is dropped, and the next attempt reads that pointer. Any other failure keeps the record and fails the sync. A failed
-   lookup (by revision or by reservation) fails the sync. `ks_pointer_pending` is dropped whenever `ks_pointer_rev` is
+   lookup (by revision or by reservation) fails the sync. `ks_pointer_pending` is dropped whenever the pointer revision is
    recorded (the write's own response, or a read of a pointer naming this device's generation), on every join, and
    when the creation conflicts (another device's pointer is in place, which the name lookup finds); any other failure
    of the creation keeps it, since the creation may have landed.
@@ -469,9 +472,15 @@ Everything below runs under `SyncRepository`'s `mutex`.
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
    - Its `format` is 3 → an earlier build's generation: it is received from and replaced, before anything else of
      this step or the next ("Moving from transport format 3").
-   The pointer's revision is recorded with its format (`ks_pointer_format`), and the download is skipped on an
-   unchanged revision only when the recorded format is 4: a revision an earlier build recorded is read again, since its
-   pointer may name a format-3 generation.
+   The pointer's revision is recorded with its format and generation (`ks_pointer_record`), and the download is
+   skipped on an unchanged revision only when the recorded format is 4. The **known pointer revision** is that record's
+   while `ks_pointer_rev` agrees with it — holding the same revision for a format-3 pointer, nothing for a format-4
+   one — and otherwise whatever `ks_pointer_rev` holds, which an earlier build wrote after this build last did: that
+   revision is read again, its format unknown, since its pointer may name a format-3 generation. A format-4 pointer's
+   revision is never left in `ks_pointer_rev`, the key an earlier build reads: an earlier build run on this device
+   again (the app downgraded) would otherwise skip downloading a pointer whose revision it holds, never meet its newer
+   format, and send its format-3 files into the format-4 generation. Without it, the earlier build downloads the
+   pointer and stops with `SchemaVersionException` before sending anything.
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
      wrote a full database there, which is absorbed ("Migration"). A local failure to read the downloaded file —
      unpacking it or reading its SQLite header, or SQLite failing to open or read it for a reason other than finding it
@@ -820,14 +829,14 @@ promise that nothing is deleted.
   marker, which can already be past 30 days. The pointer's own age covers that (see "The cloud storage's clock"
   below). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
-    pointer's revision is `ks_pointer_rev`, else the downloaded pointer's, whose revision must be the one the write is
+    pointer's revision is the known pointer revision, else the downloaded pointer's, whose revision must be the one the write is
     checked against). An unreadable pointer — which the reset repairs — leaves it unknown; the reset then marks its own
     generation (`ks_generation`), which it leaves whatever the pointer named, the same way — recorded before the write,
     marked once the write is known to have won, never before the write: a write that fails leaves the pointer naming
     what it named, possibly that very generation, and a marker on it would set off a self-repair nobody asked for. It finds the
-    pointer as step 1 does — by name, then through `ks_pointer_rev` — so a name lookup that misses the pointer does not
+    pointer as step 1 does — by name, then through the known pointer revision — so a name lookup that misses the pointer does not
     make it create a second one. A reset that finds no pointer either way creates one, and records `ks_generation`, when a
-    pointer is known to have named it (`ks_pointer_rev` is set), as the generation it replaced — naming it in the
+    pointer is known to have named it (a pointer revision is known), as the generation it replaced — naming it in the
     pointer's `"replaced"` too, which is `null` otherwise — but a creation's
     success is not taken as winning: on Google Drive it can land next to a pointer both lookups missed, which goes on
     naming the old generation, so only the next sync's step 1, reading the pointer naming `<new>`, settles it (see
@@ -847,11 +856,11 @@ promise that nothing is deleted.
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
     they just created, with `ks-<gen>-retired.json`: only they knew of it. So does a device about to join the
     generation the pointer names (step 1's rejoin) while leaving one of its own that no pointer is known to have named
-    (`ks_pointer_rev` is unset — every way its generation becomes the pointer's records that revision) and that it has
+    (no pointer revision is known — every way its generation becomes the pointer's records that revision) and that it has
     sent into (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`): a first device stopped after its base and before
     creating the pointer, or a reset whose pointer write failed without a conflict. A generation a pointer is known to have
     named is never marked this way — the reset that replaced it places its own marker. A pointer write that landed with
-    its response lost (a reset's, or a first device's creation) leaves `ks_pointer_rev` unset, though: if another
+    its response lost (a reset's, or a first device's creation) leaves the pointer revision unknown, though: if another
     device's reset replaces that pointer before this device reads it, the rejoin marks the generation and records it in
     `ks_retire_lost` too. The generation is retired anyway, so this loses nothing: when the reset marked it too, this
     only adds a marker, which can postpone its deletion (it goes once its newest marker and the pointer a sync reads are
@@ -1072,7 +1081,7 @@ promise that nothing is deleted.
   first receives what the generation's files hold — an exhaustive receive that never waits for what is gone, so a change
   only a device that has since stopped syncing sent there reaches the new base — then joins a new generation, recording
   the replaced one for receiving afterwards with what that receive settled, uploads its full state as the base, records
-  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (`ks_pointer_rev`), and marks
+  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (the known pointer revision), and marks
   the replaced generation `ks-<gen>-<new>-retired.json`. It does not record that generation in `ks_retire_lost`: its
   own marker, dated by the repair, is the one it places. The sync ends there — no receive from the new generation, send,
   fold or deletion — and every other device, an earlier build's included, sees the new generation and rejoins it with
@@ -1137,7 +1146,7 @@ promise that nothing is deleted.
   a self-repair), so every generation it does not name stopped being current at the latest when it was
   last written: its age bounds a retirement from below even while the reset's own marker has not arrived, or never
   will, and an older marker of a generation made current again (see "Retirement marker" above) cannot date it. The
-  pointer counts only when the listing shows it with one revision, the one this sync read (`ks_pointer_rev`), and its
+  pointer counts only when the listing shows it with one revision, the one this sync read (the known pointer revision), and its
   age (every entry's, if Google Drive lists it twice) is known: Google Drive's and OneDrive's listings lag and can still
   show the pointer as it was before its last write, with that older write's age, and "When" below checks that the
   pointer is still at that revision right before deleting, so the age measured is the age of the pointer in place
@@ -1147,7 +1156,7 @@ promise that nothing is deleted.
   whose markers' or pointer's age cannot be read, and an archive whose own age cannot be read, are not deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
-  it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
+  it is no longer the known pointer revision, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
   go in one sync, in name order; the next sync goes on from the first name after the one last tried (deleted or not,
   `ks_stale_delete_after`) and wraps around to the start, so a delete that keeps failing is retried only once the rest
   have had their turn and never holds back the files after it. That re-read does not cover a pointer rewritten during the deletions that
@@ -1185,7 +1194,7 @@ again" in [known-issues.md](known-issues.md).
   naming the generation it replaces in `"replaced"` (`null` when the old pointer cannot be read; a pointer it creates
   where it found none names its own generation if a pointer is known to have named it, else `null` — "Cloud File
   Structure"). It looks the pointer up as step 1 does, so a name lookup
-  that lags finds it through `ks_pointer_rev` and the reset replaces it in place. A revision mismatch (another device reset
+  that lags finds it through the known pointer revision and the reset replaces it in place. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked
   retired (its own, when the old pointer cannot be read, once its write is known to have won), and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other
   device sees the new generation and rejoins, sending its own full state — so data only another device held comes
@@ -1258,6 +1267,27 @@ moved from in turn. An earlier build that is updated reads the format-4 pointer 
 receiving from it; its full send carries what only it held. An earlier build's manual reset writes a format-3 pointer
 again; devices of this build move once more, and nothing is lost. Nothing is ever sent into or deleted from a format-3
 generation by this build, apart from its retirement after the grace period.
+
+An earlier build never writes into a format-4 generation as long as it reads the pointer, which is why this build never
+leaves a format-4 pointer's revision where an earlier build would take it as read (`ks_pointer_rev`, step 1 of "Sync
+Flow"). Should format-3 files reach a format-4 generation all the same — written by an earlier build run on a device
+that kept such a revision from a build before this rule — they are received, never trusted for coverage:
+
+- A format-3 delta is validated, migrated and merged as any delta, and folded into the next format-4 base as an
+  uncovered delta.
+- A format-3 base (`ks_meta` format 3; its vector has no chain) is received by its name only
+  (`BaseCoverage.byNameOnly`): its rows are merged whole, and it counts as merged once its own name is in
+  `sync_applied`, but its vector vouches for nothing — no delta is taken as received through it, and no cursor moves
+  on it. Only the delta names in its `ks_covered` count, for that base's own rows. A coverage recorded in `ks_bases`
+  without its format is dropped in a format-4 generation and the base read again, so a format-3 base is never taken
+  for a format-4 one.
+- It is no fold's input, no party to dominance, and no reason or victim of garbage collection: no base can dominate
+  it (its heads have no chain), and folding it into a format-4 base is refused (`TransportFiles.fold`), so counting it
+  would stop every fold and collection in the generation. It stays until the generation is retired. The deltas it
+  names stay uncovered, so the next fold takes them in.
+
+A generation's format comes from `ks_pointer_record`: a generation no record names was joined by an earlier build,
+which joins only format-3 generations, and its format-3 bases keep their vectors (the move's receive above).
 
 ### Validating Cloud Files
 

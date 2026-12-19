@@ -246,8 +246,13 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 
 `key`(PK), `value`. Known keys: `last_synced_at` (Unix millis), `ks_device_id` (this device's sync identity in the
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
-being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_pointer_format` (the format of the pointer whose revision `ks_pointer_rev` holds; absent when
-an earlier build recorded it), `ks_pointer_pending` (`<reservation>|<1 or 0>|<replaced>|<format>`: the reservation a
+being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_record` (`<format>|<generation>|<revision>`: the transport format of
+`ks_generation`, that generation — a record naming another was left by an earlier build's join and is ignored — and
+the revision of the pointer naming it, empty while unknown), `ks_pointer_rev` (the key an earlier build keeps the
+pointer's revision under and takes as read: written only for a format-3 pointer, mirroring `ks_pointer_record`, and
+removed otherwise, so an earlier build run again after a move to format 4 downloads the pointer and stops at its
+format; found without its mirror, an earlier build wrote it — see step 1 of "Sync Flow" in
+[sync-architecture.md](sync-architecture.md)), `ks_pointer_pending` (`<reservation>|<1 or 0>|<replaced>|<format>`: the reservation a
 create-only pointer write was made under, whether that pointer carried `"created":true`, what it carried as
 `"replaced"` — `-` for no such field, `null`, or a generation id —, and its format, absent in a record an earlier build
 made (format 3), kept until the write's

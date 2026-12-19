@@ -15,7 +15,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_FORMAT
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -31,6 +32,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -311,7 +313,8 @@ class ChainedVectorSyncTest {
      * Turns [cloud]'s current generation into one an earlier build wrote (transport format 3): every transport file
      * loses its chained columns and v4 tables, says format 3, and is renamed with a 12-digit hash; the pointer says
      * format 3. Each of [devices] is left as an earlier build left it: its records follow the renames, and it holds no
-     * pointer format and no base cache. Returns the generation.
+     * record of this build's — its pointer revision under the earlier builds' key — and no base cache. Returns the
+ * generation.
      */
     private fun downgradeToFormatThree(cloud: FakeCloudStorage, devices: List<SyncDevice>): String {
         val generation = generationOf(cloud)
@@ -333,7 +336,9 @@ class ChainedVectorSyncTest {
                     d.db.sync_stateQueries.upsert(SYNC_STATE_KS_OWN_LISTED, listed.replace(old, new))
                 }
             }
-            d.db.sync_stateQueries.delete(SYNC_STATE_KS_POINTER_FORMAT)
+            // An earlier build holds the pointer's revision under its own key, and no record of this build's.
+            d.pointerRev()?.let { d.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_REV_EARLIER, it) }
+            d.db.sync_stateQueries.delete(SYNC_STATE_KS_POINTER)
             d.db.sync_stateQueries.delete(SYNC_STATE_KS_BASES)
         }
         return generation
@@ -534,5 +539,115 @@ class ChainedVectorSyncTest {
         val fresh = device("fresh", cloud)
         fresh.syncOk()
         assertTrue(listOf("a1", "a2", "from-reset").all { fresh.db.hasFeed(it) })
+    }
+
+    // ---- An earlier build run again, and what it sends ----
+
+    private val pointerName = SYNC_POINTER_PATH.removePrefix("/")
+
+    /**
+     * Whether an earlier build's step 1, run on [d] now, would take [cloud]'s pointer as read without downloading it:
+     * its own generation recorded and its key holding the revision the pointer is at. Taking it so, the build would
+     * never meet the pointer's newer format.
+     */
+    private fun earlierBuildTakesPointerAsRead(d: SyncDevice, cloud: FakeCloudStorage): Boolean {
+        val known = d.state(SYNC_STATE_KS_POINTER_REV_EARLIER) ?: return false
+        return d.state(SYNC_STATE_KS_GENERATION) != null && cloud.files.getValue(pointerName).rev == known
+    }
+
+    /**
+     * A device that moved to format 4 — and one that joined the new generation, and one that created a generation of
+     * format 4 — never leaves the pointer's revision where an earlier build reads it, so an earlier build run on it
+     * again downloads the pointer and stops at its format rather than sending into the format-4 generation. While the
+     * device is still in the format-3 generation (stopped right after its receive there), that revision is mirrored
+     * there, as an earlier build expects it.
+     */
+    @Test
+    fun anEarlierBuildRunAgainAfterTheMoveNeverTakesThePointerAsRead() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_POINTER_REV_EARLIER), "a created a format-4 generation")
+        assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
+        assertFalse(earlierBuildTakesPointerAsRead(a, cloud))
+        b.syncOk()
+        downgradeToFormatThree(cloud, listOf(a, b))
+
+        var mirrored: String? = null
+        var formatThen: Long? = null
+        var revThen: String? = null
+        a.repo.testHook = { p, _ ->
+            if (p == SyncHookPoint.AFTER_RECEIVE && revThen == null) {
+                revThen = cloud.files.getValue(pointerName).rev
+                mirrored = a.state(SYNC_STATE_KS_POINTER_REV_EARLIER)
+                formatThen = a.pointerRecordFormat()
+            }
+        }
+        now += 1_000
+        a.syncOk()
+        a.repo.testHook = null
+        assertEquals(revThen, mirrored, "in the format-3 generation, its pointer's revision is where an earlier build reads it")
+        assertEquals(SYNC_POINTER_FORMAT_EARLIER, formatThen)
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "a moved to format 4")
+
+        now += 1_000
+        b.syncOk()
+        now += 1_000
+        a.syncOk()
+        for (d in listOf(a, b)) {
+            assertEquals(generationOf(cloud), d.state(SYNC_STATE_KS_GENERATION), d.label)
+            assertNull(d.state(SYNC_STATE_KS_POINTER_REV_EARLIER), "${d.label}: no revision where an earlier build reads it")
+            assertEquals(cloud.files.getValue(pointerName).rev, d.pointerRev(), "${d.label}: the revision is known all the same")
+            assertEquals(SYNC_POINTER_FORMAT, d.pointerRecordFormat(), d.label)
+            assertFalse(earlierBuildTakesPointerAsRead(d, cloud), d.label)
+        }
+    }
+
+    /**
+     * An earlier build that sent into a generation of format 4 anyway (a device that ran one before this fix, say) left
+     * a base of format 3 there, whose vector has no chain: no fold takes it in and no base dominates it, yet folding
+     * and garbage collection go on around it, never deleting anything on its account, and every device receives it
+     * by name — its rows and the format-3 delta beside it.
+     */
+    @Test
+    fun aFormatThreeBaseInAFormatFourGenerationStopsNeitherFoldingNorCollection() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.syncOk()
+        b.syncOk()
+        val generation = generationOf(cloud)
+        val earlier = ids()
+        plantEarlierDelta(cloud, generation, earlier, 1, "early-delta")
+        val (earlierBase, bytes) = SyncFiles.transportFile(
+            TransportMeta(generation, TransportFileKind.BASE, earlier, 1, now),
+            feedRow("early-base"),
+            *TransportFixtures.DOWN_TO_VERSION_THREE,
+        )
+        cloud.put(earlierBase.fileName, bytes)
+
+        // The fold lists the format-3 base, never takes it in, and still folds.
+        val first = b.foldWithBulk(cloud, "b")
+        b.collectOnceBasesAreOld()
+        val second = a.foldWithBulk(cloud, "a")
+        a.collectOnceBasesAreOld()
+        b.collectOnceBasesAreOld()
+        val bases = basesOf(cloud).map { it.fileName }.toSet()
+        assertTrue(second.fileName in bases)
+        assertFalse(first.fileName in bases, "the later fold dominated the first, which collection deleted")
+        assertTrue(earlierBase.fileName in bases, "the format-3 base is never deleted")
+        assertTrue(deltasOf(cloud).none { it.device == earlier }, "its delta, folded into a format-4 base, was collected")
+
+        val c = device("c", cloud)
+        repeat(2) {
+            now += 1_000
+            for (d in listOf(a, b, c)) d.syncOk()
+        }
+        for (d in listOf(a, b, c)) {
+            assertTrue(listOf("early-base", "early-delta", "b0", "a0").all { d.db.hasFeed(it) }, d.label)
+        }
     }
 }

@@ -378,20 +378,28 @@ const val SYNC_STATE_KS_LAST_SEQ = "ks_last_seq"
 /** The file being sent but not yet committed: `<n>|<name>|<S or empty>|<1 if a full send else 0>`. */
 const val SYNC_STATE_KS_ATTEMPT = "ks_attempt"
 
-/** The pointer revision whose generation equals [SYNC_STATE_KS_GENERATION]. */
-const val SYNC_STATE_KS_POINTER_REV = "ks_pointer_rev"
+/**
+ * What this build knows of the pointer naming this device's generation: `<format>|<generation>|<rev>` — the transport
+ * format of [SYNC_STATE_KS_GENERATION] (the pointer's `format`), that generation, and the revision of the pointer naming
+ * it (empty while none is known). Only this build writes it; a record whose generation is not [SYNC_STATE_KS_GENERATION]
+ * was left behind by a join an earlier build made, and says nothing. Read through `DeltaSync`, never on its own: see
+ * [SYNC_STATE_KS_POINTER_REV_EARLIER].
+ */
+const val SYNC_STATE_KS_POINTER = "ks_pointer_record"
 
 /**
- * The `format` of the pointer at [SYNC_STATE_KS_POINTER_REV], recorded with it whenever this build reads or writes that
- * pointer. A revision recorded without it (by an earlier build) is read once more rather than taken as known, since its
- * pointer may name an earlier-format generation this build has to move from.
+ * The key an earlier build (transport format 3) records the pointer's revision under, and takes as known without
+ * downloading the pointer. This build writes it only for a format-3 pointer, mirroring [SYNC_STATE_KS_POINTER], and
+ * removes it otherwise: were a format-4 pointer's revision there, an earlier build run on this device again would take
+ * the pointer as read, never meet its newer format, and send into the format-4 generation. Found here without its
+ * mirror, it is an earlier build's record: its revision is used, its format unknown.
  */
-const val SYNC_STATE_KS_POINTER_FORMAT = "ks_pointer_format"
+const val SYNC_STATE_KS_POINTER_REV_EARLIER = "ks_pointer_rev"
 
 /**
  * The reservation (`CloudStorage.reserveCreate`) a create-only pointer write is made under, recorded before the write
  * and kept until its outcome is known: so a write that reached the cloud with its response lost is still found by it
- * when a name lookup misses the pointer. Unlike [SYNC_STATE_KS_POINTER_REV], it says nothing about the pointer having
+ * when a name lookup misses the pointer. Unlike [SYNC_STATE_KS_POINTER]'s revision, it says nothing about the pointer having
  * named this device's generation.
  */
 const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"

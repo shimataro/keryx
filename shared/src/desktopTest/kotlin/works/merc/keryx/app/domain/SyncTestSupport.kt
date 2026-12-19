@@ -19,6 +19,9 @@ import works.merc.keryx.app.platform.FakeNetworkConditionMonitor
 import kotlinx.coroutines.flow.MutableStateFlow
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -457,6 +460,27 @@ internal class SyncDevice(
     }
 
     fun state(key: String): String? = db.sync_stateQueries.get(key).executeAsOneOrNull()
+
+    /**
+     * The pointer revision this device holds as known for its generation, read the way `DeltaSync` reads it: this
+     * build's record (`<format>|<generation>|<rev>`) while it names the generation and the earlier builds' key agrees
+     * with it (the revision for a format-3 pointer, absent otherwise), else what that key holds.
+     */
+    fun pointerRev(): String? {
+        val earlier = state(SYNC_STATE_KS_POINTER_REV_EARLIER)
+        val parts = state(SYNC_STATE_KS_POINTER)?.split('|', limit = 3)
+        val own = parts?.takeIf { it.size == 3 && it[1] == state(SYNC_STATE_KS_GENERATION) }
+        val ownRev = own?.get(2)?.takeIf { it.isNotEmpty() }
+        val ownFormat = own?.get(0)?.toLongOrNull()
+        return when {
+            ownRev != null && ownFormat != null && earlier == ownRev.takeIf { ownFormat < 4 } -> ownRev
+            else -> earlier
+        }
+    }
+
+    /** The transport format this device's record gives its generation, `null` when it holds none for it. */
+    fun pointerRecordFormat(): Long? =
+        state(SYNC_STATE_KS_POINTER)?.split('|', limit = 3)?.takeIf { it.size == 3 && it[1] == state(SYNC_STATE_KS_GENERATION) }?.get(0)?.toLongOrNull()
 
     fun outbox() = db.sync_bookkeepingQueries.outboxAll().executeAsList()
 

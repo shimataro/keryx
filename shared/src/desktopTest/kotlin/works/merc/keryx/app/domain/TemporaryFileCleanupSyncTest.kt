@@ -17,7 +17,6 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.insertFeed
 import java.io.File
@@ -122,7 +121,7 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
         }
         a.syncOk()
         assertTrue(checkNotNull(source).isDirectory, "the removal did fail")
-        assertEquals(checkNotNull(cloud.files[pointerName]).rev, a.state(SYNC_STATE_KS_POINTER_REV), "the pointer's revision is recorded")
+        assertEquals(checkNotNull(cloud.files[pointerName]).rev, a.pointerRev(), "the pointer's revision is recorded")
         val b = device("b", cloud)
         b.syncOk()
         assertTrue(b.db.hasFeed("fa"))
