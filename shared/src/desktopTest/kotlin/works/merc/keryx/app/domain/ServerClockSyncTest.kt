@@ -4,9 +4,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -20,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
@@ -241,6 +245,60 @@ class ServerClockSyncTest {
         aCloneDuplicateReachesALaterDevice(lag = KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY)
     }
 
+    /**
+     * A copy [b] of [a]'s database (same device identity), its clock several days behind, sends a duplicate of a `seq`
+     * at or below [a]'s `ks_last_seq` after another device's fold — made once the grace period had passed — implies
+     * the original by its vector. The duplicate's creation time, written by [b]'s lagging clock, lies before that
+     * base's cutoff, so the device-time rules alone ([ServerSeen.Unlisted]) would count it covered; by the server's
+     * time it is new, so no base covers it, it is not in [a]'s `sync_applied`, and [a]'s next sync detects the clone
+     * and rejoins under a new identity.
+     */
+    @Test
+    fun aCloneDuplicateFromAClockDaysBehindThatABaseImpliesByDeviceTimeMakesTheOriginalRejoin() = slowTest {
+        val lag = KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val folder = device("folder", cloud)
+        folder.syncOk()
+        val a = device("a", cloud, compactionAllowed = { false })
+        a.syncOk()
+        val shared = a.deviceId()
+        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        a.churn("x", 3)
+        val lastSeq = checkNotNull(a.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+
+        // Another device folds once the grace period has passed: its vector implies a's deltas.
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        val basesBefore = basesOf(cloud).toSet()
+        folder.churn("f", 1)
+        val implying = coverageOf(cloud, basesOf(cloud).filterNot { it in basesBefore }.single())
+        assertTrue((implying.vector[shared] ?: 0L) >= lastSeq, "the folder's vector implies a's deltas: ${implying.vector}")
+        // a learns the base before the duplicate appears (its last receive is stale, so it fetches every base).
+        a.syncOk()
+        assertTrue(implying.name in SyncBaseCache.decode(a.state(SYNC_STATE_KS_BASES)), "a knows the implying base")
+        assertEquals(shared, a.deviceId())
+
+        // The copy, whose listing does not show anything written so far, sends its own delta 2 under the shared identity.
+        val unseen = cloud.names()
+        val b = device(
+            "b", LaggingListing(cloud) { it in unseen }, clock = Clock { now - lag },
+            compactionAllowed = { false }, existingDbFile = copyFile,
+        )
+        now += 1_000
+        b.db.insertFeed("fb", now = now - lag)
+        b.syncOk()
+        val duplicate = deltasOf(cloud, shared).single { it.createdAt == now - lag }
+        assertTrue(duplicate.number <= lastSeq, "a seq a already committed: $duplicate, last $lastSeq")
+        assertTrue(implying.covers(duplicate, ServerSeen.Unlisted), "by the device-time rules alone the vector implies it")
+        assertFalse(implying.covers(duplicate, ServerSeen.Listed(now)), "by the server's time it is new: not implied")
+        assertFalse(duplicate.fileName in a.db.sync_bookkeepingQueries.appliedAll().executeAsList(), "a never applied it")
+
+        now += 1_000
+        a.syncOk()
+        assertNotEquals(shared, a.deviceId(), "the duplicate is a clone's: a rejoins under a new identity")
+    }
+
     // ---- Listings without server times ----
 
     @Test
@@ -339,9 +397,10 @@ class ServerClockSyncTest {
 
     /**
      * A device's own delta, which a base an earlier version built implies by the device-time rules but not by the
-     * server's (its folding device's clock behind), leaves `sync_applied` while a lagging listing does not show it.
-     * Listed again, it is still this device's own: covered by the same rule that let it go, not a clone's, so the
-     * device keeps its identity rather than rejoining.
+     * server's (its folding device's clock behind), is hidden for a while by a lagging listing. Not yet old by the
+     * device's own clock, its name stays in `sync_applied` meanwhile, so listed again it is still this device's own —
+     * not a clone's, even though the strict rule does not count it covered — and the device keeps its identity rather
+     * than rejoining.
      */
     @Test
     fun anOwnDeltaPrunedWhileUnlistedIsNotTakenForACloneOnceListedAgain() = slowTest {
@@ -361,20 +420,77 @@ class ServerClockSyncTest {
         val self = slow.deviceId()
         val own = deltasOf(cloud, self).single()
 
-        // An earlier version, its clock behind, folds it at the true time sentAt + grace + 2 days but dated
-        // sentAt + grace - 1 s: its cutoff lies between the delta's creation time and its server time.
-        now = sentAt + KS_DELTA_GRACE_MS + 2 * MILLIS_PER_DAY
+        // An earlier version, its clock behind, folds it at the true time sentAt + grace but dated
+        // sentAt + grace - 1 s: its cutoff lies between the delta's creation time and its server time. By the
+        // sending device's clock the delta is then only `grace` old, short of grace + the stale margin.
+        now = sentAt + KS_DELTA_GRACE_MS
         val old = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sentAt + KS_DELTA_GRACE_MS - 1_000))
         assertTrue(old.covers(own, ServerSeen.Unlisted), "implied by the device-time rules: $old")
         assertFalse(old.covers(own, ServerSeen.Listed(sentAt)), "not implied by the server's time: $old")
 
         hidden = setOf(own.fileName)
         slow.syncOk()
-        assertFalse(slow.db.sync_bookkeepingQueries.appliedAll().executeAsList().contains(own.fileName), "pruned from sync_applied while unlisted")
+        assertTrue(slow.db.sync_bookkeepingQueries.appliedAll().executeAsList().contains(own.fileName), "kept in sync_applied while unlisted")
 
         hidden = emptySet()
         slow.syncOk()
         assertEquals(self, slow.deviceId(), "the device's own delta listed again is not a clone's: no rejoin")
+    }
+
+    /**
+     * An unlisted delta of this device's own, which a known base covers, stays in `sync_applied` until it is
+     * [KS_DELTA_GRACE_MS] + [KS_RECEIVE_STALE_MARGIN_MS] old by this device's own clock — 1 ms short of that it stays,
+     * with the clock set back (a negative age) it stays, and at that age it leaves.
+     */
+    @Test
+    fun anOwnUnlistedDeltaStaysInSyncAppliedUntilOldByTheDevicesOwnClock() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val folder = device("folder", cloud)
+        folder.syncOk()
+        var ownNow = now
+        var hidden = emptySet<String>()
+        val a = device("a", LaggingListing(cloud) { it in hidden }, clock = Clock { ownNow }, compactionAllowed = { false })
+        now += 1_000
+        ownNow = now
+        a.syncOk()
+        now += 1_000
+        ownNow = now
+        a.db.insertFeed("a0", now = now)
+        a.syncOk()
+        val self = a.deviceId()
+        val own = deltasOf(cloud, self).single()
+        fun applied() = a.db.sync_bookkeepingQueries.appliedAll().executeAsList()
+        assertTrue(own.fileName in applied())
+
+        // Another device folds once the grace period has passed by the true time; its vector implies the delta
+        // without naming it (a name a known base names explicitly would stay for that reason instead).
+        now = own.createdAt + KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        val basesBefore = basesOf(cloud).toSet()
+        folder.churn("f", 1)
+        val base = coverageOf(cloud, basesOf(cloud).filterNot { it in basesBefore }.single())
+        assertTrue(base.covers(own, ServerSeen.Unlisted), "the vector implies it: $base")
+        assertFalse(own.fileName in base.covered, "not named explicitly: $base")
+        hidden = setOf(own.fileName)
+
+        val prunableAt = own.createdAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+
+        ownNow = prunableAt - 1
+        a.syncOk()
+        assertTrue(
+            SyncBaseCache.decode(a.state(SYNC_STATE_KS_BASES))[base.name]?.covers(own, ServerSeen.Unlisted) == true,
+            "a knows a base that covers its delta",
+        )
+        assertTrue(own.fileName in applied(), "1 ms short of the age: kept")
+
+        ownNow = own.createdAt - MILLIS_PER_DAY // the device's clock set back: a negative age
+        a.syncOk()
+        assertTrue(own.fileName in applied(), "a negative age: kept")
+
+        ownNow = prunableAt
+        a.syncOk()
+        assertFalse(own.fileName in applied(), "old by the device's own clock and covered by a known base: dropped")
+        assertEquals(self, a.deviceId())
     }
 
     /**

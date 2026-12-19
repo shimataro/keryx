@@ -295,9 +295,11 @@ object TransportFiles {
      * - tables a platform's connection adds to a file it opens for writing (requery's
      *   `android_metadata`) are dropped, as [DeltaExporter] does.
      *
-     * The impliable cutoff is read from the base's own `ks_meta.created_at`, which a fold sets to the server's
-     * time of the listing it folded from ([works.merc.keryx.app.domain.listingServerNow]) — so the writer compares
-     * the same server times a reader later compares with [BaseCoverage.vectorCutoff].
+     * The impliable cutoff is read from the base's own `ks_meta.created_at`, which a fold sets to the earlier of the
+     * server's time of the listing it folded from ([works.merc.keryx.app.domain.listingServerNow]) and the folding
+     * device's clock — so the writer compares the same times a reader later compares with
+     * [BaseCoverage.vectorCutoff]. With that clock not behind, these are server times; a clock running behind only
+     * dates the base earlier, which makes its vector imply less, never more.
      *
      * The file is complete afterwards: hash it as it is and never open it for writing again (on
      * Android that would add `android_metadata` back and change its bytes).

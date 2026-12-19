@@ -2420,10 +2420,12 @@ internal class DeltaSync(
      * Step 2's rule: a delta carrying this device's identity that it did not write — a `seq <=
      * ks_last_seq` it never committed, or a `seq > ks_last_seq` that is not its pending send — means a
      * copy of this database writes as the same device. A delta of its own that a known base covers is
-     * not counted (it may have been garbage-collected and still be listed for a while). Coverage here is judged as
-     * [dropUnlisted] judges it before pruning a delta of its own from `sync_applied` ([ServerSeen.Unlisted], the
-     * device-time rules alone): a delta pruned while a lagging listing hid it, and listed again with a server time
-     * after the base's cutoff (a base an earlier version dated by a clock running behind), is still this device's own.
+     * not counted (it may have been garbage-collected and still be listed for a while). Coverage here is judged by the
+     * strict rule, the listed file's server time included ([Listing.seen]), so a duplicate that a copy whose clock runs
+     * behind wrote under an old `seq` — new by the server's clock, so no base covers it — is detected. A delta of this
+     * device's own that a lagging listing hid is not mistaken for such a duplicate once it is listed again:
+     * [dropUnlisted] keeps an own delta's name in `sync_applied` until it is old by this device's own clock, long after
+     * any ordinary listing lag.
      */
     private fun cloneDetectedInListing(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
@@ -2433,7 +2435,7 @@ internal class DeltaSync(
         val known = loadBases().values
         return listing.deltas.keys.any { name ->
             name.device == self && if (name.number <= last) {
-                name.fileName !in applied && known.none { it.covers(name, ServerSeen.Unlisted) }
+                name.fileName !in applied && known.none { it.covers(name, listing.seen(name)) }
             } else {
                 name != attemptName
             }
@@ -3159,20 +3161,30 @@ internal class DeltaSync(
     /**
      * Step 6: names no longer listed leave `sync_applied` — except a name a known listed base ([known])
      * names explicitly, which `lacks` would otherwise take as missing and fetch that base for again.
-     * This device's own deltas stay until a known base covers them, so a listing that does not show a
-     * just-sent delta yet never makes it look like someone else's (step 2's clone rule).
+     * This device's own deltas stay until a known base covers them ([ServerSeen.Unlisted]) **and** they are old by this
+     * device's own clock — at least [KS_DELTA_GRACE_MS] + [KS_RECEIVE_STALE_MARGIN_MS] since the name's creation time,
+     * which this device's clock wrote, so no other device's clock is involved. A listing that does not show a just-sent
+     * delta yet, or a lagging one that hides it for a while, therefore never makes it look like a clone's duplicate
+     * once it is listed again (step 2's clone rule, which judges by the listed file's server time). A clock set back
+     * (an age negative or small) only keeps the name longer.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
         val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.fileName } + listing.bases.keys.map { it.fileName }
         val namedByBases = known.flatMapTo(mutableSetOf()) { it.covered.keys }
+        val now = clock.nowMillis()
         val stale = appliedNames().filter { name ->
             if (name in listed || name in namedByBases) return@filter false
             val parsed = TransportFileName.parse(name) ?: return@filter true
-            parsed.kind == TransportFileKind.BASE || parsed.device != self || known.any { it.covers(parsed, ServerSeen.Unlisted) }
+            parsed.kind == TransportFileKind.BASE || parsed.device != self || ownDeltaPrunable(parsed, known, now)
         }
         if (stale.isEmpty()) return
         db.transaction { stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) } }
     }
+
+    /** Whether an unlisted delta of this device's own may leave `sync_applied` (see [dropUnlisted]). */
+    private fun ownDeltaPrunable(name: TransportFileName, known: Collection<BaseCoverage>, now: Long): Boolean =
+        now - name.createdAt >= KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS &&
+            known.any { it.covers(name, ServerSeen.Unlisted) }
 
     // ---- Step 4: sending ----
 
