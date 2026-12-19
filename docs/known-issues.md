@@ -768,7 +768,8 @@ lists for another copy. When a new base folds an input base that implies an old 
 the same `(device, seq)` (a cloned database's duplicate, kept by `TransportFiles.finalizeBase` until its grace
 period ends), the new base no longer covers the old copy. While that old copy is still listed, a device joining
 from the new base downloads it, and the next fold takes it as an input. That fold lists both copies by name (two
-copies of one `(device, seq)` are always kept), after which both are covered and collected normally. The input base
+copies of one `(device, seq)` are always kept), after which both are covered — and, named for good, neither is ever
+collected (see "Delta sync: a delta a base only names stays in the cloud storage" below). The input base
 that implied the old copy is likewise no longer dominated by the new base (`BaseCoverage.dominates()` refuses a base
 that names a `(device, seq)` the other's vector implies), so it stays — and every fold downloads it as an input —
 until the young name ages past the grace period and is pruned, or a later fold also names the old copy.
@@ -789,6 +790,58 @@ this rule keeps the vector from implying it. Earlier builds, which judge by devi
 
 The same as the entry above: a bounded listing lag on every provider, and every device on a build that judges by the
 server's clock.
+
+## Delta sync: a delta a base only names stays in the cloud storage
+
+**Triage**: `Accepted as spec`
+
+**Status**: not fixed — nothing is lost; the cost is cloud storage. Deleting a delta on a base's name alone can lose
+its change (below), so a delta goes only once a base implies it by its vector. Devices still on an earlier build keep
+deleting by name, as "An earlier build on the same account" in "Delta sync: a delta missing from every listing for
+about the grace period can be implied without being folded" above describes, until they are updated.
+
+### Symptom
+
+Garbage collection deletes a delta only once a base implies it by its `ks_vector` (`BaseCoverage.impliesByVector`,
+see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)); a delta a base only names in
+`ks_covered` stays. Three kinds of delta files therefore stay in the cloud storage past the grace period:
+
+- **Deltas the latest fold named.** A fold names the deltas still within the grace period; they go once a later fold
+  drops their names, which happens only when new deltas reach the folding thresholds — a named delta does not count
+  toward them. On an account with few changes, they can stay for a long time.
+- **Both copies of a clone's duplicate `(device, seq)`.** `TransportFiles.finalizeBase` never drops the name of a
+  `(device, seq)` it folded more than one copy of, so no vector implies either copy, and both stay for good. A copy
+  that reaches a fold alone (the other already collected) is not affected: its name is dropped like any other.
+- **A delta whose modification time a listing does not show, and the later deltas of its device.** The vector extends
+  only over deltas whose server time is known, and only without a gap, so while one delta's time cannot be read,
+  neither it nor any later delta of that device is implied, and all stay named until the time can be read.
+
+A device joining from a base does not download any of them: the base names them.
+
+### Diagnosis
+
+Once a delta is deleted its name is no longer listed, and when two bases are weighed against each other
+(`BaseCoverage.dominates`) an unlisted name is judged by the device-time rules (`ServerSeen.Unlisted`), which an
+unlisted name must be: otherwise a base naming a delta already deleted could never be dominated. Deleting a delta on a
+base's name alone then lost a change in this order: an old base O implies a `(device, seq)` by its vector, and a
+clone's duplicate X of it, written late by a clock running days behind, is implied by O by the device-time rules but
+not by the server's; a base E, folded on a clock running behind and so dated earlier than O, folds and names X; X was
+deleted on E's name; with X unlisted, O covered it by the device-time rules and dominated E, and E was deleted —
+leaving X's change in no file. Requiring a vector closes this: the fold that drops X's name lists X, so in its garbage
+collection, which deletes bases before deltas, the new base dominates E by the server-time rule while X is still
+listed, and only then is X deleted. By the time a delta leaves the listing, no base names it any more.
+
+### Ruled out
+
+- **Judging an unlisted name strictly in `dominates`** (a name no listing shows counts as not covered) — a base naming
+  a delta already deleted could then never be dominated, so old bases piled up and every fold downloaded them.
+- **Deleting named deltas on the name and keeping the device-time judgement** — the order above loses a change.
+
+### What a real fix would need
+
+A way to delete a delta that only a base names without later weighing that base against others by the device-time
+rules — for instance a record, kept with the bases, of which named deltas were deleted and when, so that `dominates`
+can judge each by the server time it was listed with.
 
 ## Delta sync: a base dated by a clock running behind cannot dominate a newer input base
 

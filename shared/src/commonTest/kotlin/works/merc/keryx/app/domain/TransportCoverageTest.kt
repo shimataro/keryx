@@ -73,11 +73,29 @@ class TransportCoverageTest {
         val coverage = base(1, mapOf(a to 3), mapOf(explicit.fileName to 1_000, delta(a, 6).fileName to null))
         assertTrue(coverage.coveredBefore(delta(a, 2), ServerSeen.Unlisted, cutoff = 1_000), "an implied delta by the creation time in its name")
         assertFalse(coverage.coveredBefore(delta(a, 2), ServerSeen.Unlisted, cutoff = 999))
-        assertTrue(coverage.coveredBefore(explicit, ServerSeen.Unlisted, cutoff = 1_000))
-        assertFalse(coverage.coveredBefore(explicit, ServerSeen.Unlisted, cutoff = 999))
-        assertFalse(coverage.coveredBefore(delta(a, 6), ServerSeen.Unlisted, cutoff = baseCreatedAt - 1), "unknown time: the base's own")
-        assertTrue(coverage.coveredBefore(delta(a, 6), ServerSeen.Unlisted, cutoff = baseCreatedAt))
+        // A delta the base only names is never collectable through it, however old.
+        assertTrue(coverage.covers(explicit, ServerSeen.Unlisted))
+        assertFalse(coverage.coveredBefore(explicit, ServerSeen.Unlisted, cutoff = Long.MAX_VALUE), "named, not implied")
+        assertFalse(coverage.coveredBefore(explicit, ServerSeen.Listed(0), cutoff = Long.MAX_VALUE), "named, listed old")
+        assertFalse(coverage.coveredBefore(delta(a, 6), ServerSeen.Unlisted, cutoff = Long.MAX_VALUE), "named with an unknown time")
         assertFalse(coverage.coveredBefore(delta(a, 9), ServerSeen.Unlisted, cutoff = Long.MAX_VALUE), "not covered at all")
+    }
+
+    /** [BaseCoverage.impliesByVector] is [BaseCoverage.covers] without the names, judged by the same rules. */
+    @Test
+    fun aVectorImpliesWhatItCoversButNoNamedDelta() {
+        val named = delta(b, 2)
+        val coverage = base(1, mapOf(a to 3, b to 4), mapOf(named.fileName to 10))
+        assertTrue(coverage.impliesByVector(delta(a, 2), ServerSeen.Unlisted))
+        assertTrue(coverage.impliesByVector(delta(a, 2), ServerSeen.Listed(coverage.vectorCutoff)))
+        assertFalse(coverage.impliesByVector(delta(a, 2), ServerSeen.Listed(coverage.vectorCutoff + 1)), "seen late by the server")
+        assertFalse(coverage.impliesByVector(delta(a, 2), ServerSeen.Listed(null)), "unknown server time")
+        assertFalse(coverage.impliesByVector(delta(a, 4), ServerSeen.Unlisted), "beyond the vector")
+        assertFalse(coverage.impliesByVector(delta(a, 2, createdAt = coverage.vectorCutoff + 1), ServerSeen.Unlisted), "created after the cutoff")
+        assertTrue(coverage.covers(named, ServerSeen.Unlisted))
+        assertFalse(coverage.impliesByVector(named, ServerSeen.Unlisted), "a named delta")
+        assertFalse(coverage.impliesByVector(delta(b, 2, "ba9876543210"), ServerSeen.Unlisted), "another copy of a named (device, seq)")
+        assertTrue(coverage.impliesByVector(delta(b, 3), ServerSeen.Unlisted))
     }
 
     @Test

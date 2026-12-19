@@ -702,12 +702,29 @@ extended, is read by the same rule: it implies no delta file of that number crea
 
 **Garbage collection** keeps "no change is ever unreachable" true:
 
-- A delta may be deleted only once a base covering it exists (confirmed with `metadata` just before) and the delta
-  itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago — its `ks_covered.created_at`, or for a delta the
-  vector implies, the creation time in its name (`BaseCoverage.coveredBefore`) — and every listed copy of it is that
+- A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
+  vector** — by the server time this listing shows, as a reader judges it (`BaseCoverage.impliesByVector`) — the base
+  confirmed with `metadata` just before, and the delta itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago
+  by the creation time in its name (`BaseCoverage.coveredBefore`), and every listed copy of it is that
   old by the server's clock too (`CloudFileEntry.serverAgeMillis`; a copy whose age is unknown keeps it) — so a device that syncs within a week catches
   up from deltas alone, without downloading a base. (The delta's own age, not the base's: bases are rebuilt more often
   than weekly on an active account, and a rule on the base's age would never let a delta go.)
+- A delta a base only names (`ks_covered`) is not deleted on that account. Once deleted, its name would no longer be
+  listed, and a base naming it would be weighed against other bases (below) by the device-time rules: an older base
+  whose vector implies the delta by its writer's clock alone — a clone's late duplicate, written by a clock running
+  behind, which that base never folded — could then dominate the base that names it, when that base is dated earlier
+  (folded on a clock running behind), and the delta's change would be in neither. A named delta goes instead once a
+  later fold, listing it, drops its name and extends its vector over it (`TransportFiles.finalizeBase`, once it is old
+  by both clocks): in that sync's collection the bases go first, while the delta is still listed, so the later base
+  dominates the one naming it by the server-time rule, and then the delta goes. So by the time a delta leaves the
+  listing, no base names it any more, and the device-time judgement of an unlisted name cannot cost a change. The
+  price is cloud storage: a named delta stays past the grace period until the next fold, which comes only once new
+  deltas reach the thresholds above (a named delta does not count toward them), and the copies a fold names because
+  it cannot drop their names stay for good — both copies of a clone's duplicate `(device, seq)`, and, while a listing
+  shows no modification time for one delta of a device, that delta and every later one of that device, which the
+  vector cannot extend over. Nothing is lost, and a device joining from a base does not download them: the base
+  names them. See "Delta sync: a delta a base only names stays in the cloud storage" in
+  [known-issues.md](known-issues.md).
 - A base may be deleted only while another base strictly dominates it (confirmed with `metadata` just before): created
   no earlier (so the other's vector implies everything this one's does), a vector at least as high in every component,
   every delta it names explicitly covered by the other too — a clone copy it lists must be listed by the other, not

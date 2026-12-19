@@ -1476,13 +1476,16 @@ class SyncRepositoryTest {
         val cloud = FakeCloudStorage()
         // The server keeps the devices' time, so the grace period passes by both clocks.
         cloud.serverClock = { now }
-        val a = device("a", cloud)
+        var folding = true
+        val a = device("a", cloud, compactionAllowed = { folding })
         a.syncOk()
         val b = device("b", cloud)
         b.syncOk()
-        a.churn("x", 2) // folded into a base; the deltas stay for now
+        folding = false
+        a.churn("x", 2) // not folded yet: a base folding them now would only name them, which collects nothing
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
-        a.syncOk() // nothing new: only garbage collection
+        folding = true
+        a.syncOk() // nothing new: a fold whose vector implies them, and garbage collection
         assertTrue(deltasOf(cloud, a.deviceId()).isEmpty(), "every delta of a was collected")
 
         // b sees no delta of a above its cursor — nothing hints at a gap — yet it was away too long.

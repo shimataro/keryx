@@ -105,7 +105,16 @@ data class BaseCoverage(
      */
     fun covers(delta: TransportFileName, seen: ServerSeen): Boolean {
         if (delta.kind != TransportFileKind.DELTA) return false
-        if (delta.fileName in covered) return true
+        return delta.fileName in covered || impliesByVector(delta, seen)
+    }
+
+    /**
+     * Whether this base's vector implies [delta], which the listing in hand shows as [seen] — [covers] without
+     * coverage by name (see the class KDoc). Never true for a delta this base names: [covered] naming it, or any
+     * copy of its `(device, seq)`, stops the vector implying that `(device, seq)`.
+     */
+    fun impliesByVector(delta: TransportFileName, seen: ServerSeen): Boolean {
+        if (delta.kind != TransportFileKind.DELTA) return false
         val impliedByDeviceTime = delta.number <= (vector[delta.device] ?: 0L) && delta.createdAt <= vectorCutoff &&
             (delta.device to delta.number) !in explicitSeqs
         if (!impliedByDeviceTime) return false
@@ -116,15 +125,19 @@ data class BaseCoverage(
     }
 
     /**
-     * Whether [delta], which this base covers ([covers] with [seen]), is old enough to be garbage-collected:
-     * created at or before [cutoff]. A delta its vector implies by the creation time in its name; an explicit
-     * one by its recorded creation time, or this base's own when unknown.
+     * Whether this base lets garbage collection delete [delta], which the listing in hand shows as [seen]: its vector
+     * implies it ([impliesByVector]) and it was created, by the time in its name, at or before [cutoff].
+     *
+     * A delta this base only names ([covered]) is never collectable through it. Once such a delta is deleted, a
+     * name no listing shows is judged by the device-time rules ([ServerSeen.Unlisted]) when one base is weighed
+     * against another ([dominates]), so an older base whose vector implies it by device time alone — never by the
+     * server's — could dominate the one that names it, and the delta's change would be in neither. Left in place, it
+     * is deleted once a later fold, listing it, drops its name and extends its vector over it: that same garbage
+     * collection, the delta still listed, lets the later base dominate the one naming it by the server-time rule
+     * first. Both copies of a clone's duplicate `(device, seq)`, whose names no fold drops, are never deleted.
      */
-    fun coveredBefore(delta: TransportFileName, seen: ServerSeen, cutoff: Long): Boolean {
-        if (!covers(delta, seen)) return false
-        if (delta.fileName !in covered) return delta.createdAt <= cutoff
-        return (covered[delta.fileName] ?: createdAt) <= cutoff
-    }
+    fun coveredBefore(delta: TransportFileName, seen: ServerSeen, cutoff: Long): Boolean =
+        impliesByVector(delta, seen) && delta.createdAt <= cutoff
 
     /** Whether this base covers `(device, seq)` by any delta — for the receiving cursor and gaps. */
     fun coversSeq(device: String, seq: Long): Boolean =

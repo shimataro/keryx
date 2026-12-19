@@ -3564,11 +3564,17 @@ internal class DeltaSync(
 
     /**
      * Garbage collection, keeping every change reachable: a base goes only while another base strictly
-     * dominates it, and a delta only once a base covers it and the delta itself was created at least
-     * [KS_DELTA_GRACE_MS] ago ([BaseCoverage.coveredBefore]) — and every listed copy of it was last modified at
-     * least that long ago by the server's clock ([listedCopiesOldEnough]) — the covering base confirmed to exist
-     * (`metadata`) just before. Best effort: a
-     * failure is logged, and a later sync tries again.
+     * dominates it, and a delta only once a base that is not being deleted implies it by its vector, by the server
+     * time this listing shows, and the delta itself was created at least [KS_DELTA_GRACE_MS] ago
+     * ([BaseCoverage.coveredBefore]) — and every listed copy of it was last modified at least that long ago by the
+     * server's clock ([listedCopiesOldEnough]) — the covering base confirmed to exist (`metadata`) just before.
+     *
+     * A delta a base only names (`ks_covered`) is not deleted: once unlisted, its name is judged by the device-time
+     * rules when bases are weighed against each other, which could let an older base that never folded it dominate
+     * the one naming it. It goes once a later fold drops its name and extends its vector over it; in that same
+     * collection the bases go first, while the delta is still listed, so the later base dominates the one naming it
+     * by the server-time rule and no base naming a deleted delta is left. Both copies of a clone's duplicate
+     * `(device, seq)`, whose names no fold drops, stay. Best effort: a failure is logged, and a later sync tries again.
      */
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()
