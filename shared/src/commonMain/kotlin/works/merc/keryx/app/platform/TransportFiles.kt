@@ -223,7 +223,8 @@ object TransportFiles {
     /**
      * Folds the validated transport file at [inputPath], named [inputName], into the accumulator at
      * [accumulatorPath] ([ReduceSql]) in one transaction: the synced rows, and with [coverage] the coverage — a delta
-     * adds its own name to `ks_covered`; a base's chained vector, names, `ks_seen` copies and checkpoints are combined
+     * adds its own name to `ks_covered` (without [extendVector], by one upsert of that name alone, leaving the rest of
+     * the coverage untouched); a base's chained vector, names, `ks_seen` copies and checkpoints are combined
      * with the accumulator's ([CoverageState.combine]) and its heads recorded as checkpoints (every input base of a
      * fold is one its listing shows).
      *
@@ -259,7 +260,9 @@ object TransportFiles {
                 }
                 connection.transaction {
                     ReduceSql.all.forEach(connection::exec)
-                    if (coverage) {
+                    if (coverage && inputName.kind == TransportFileKind.DELTA && !extendVector) {
+                        coverDelta(connection, inputName)
+                    } else if (coverage) {
                         var state = readState(connection, "main")
                         when (inputName.kind) {
                             TransportFileKind.DELTA -> {
@@ -369,6 +372,24 @@ object TransportFiles {
             VectorHead(row[0].orEmpty(), row[1]?.toLongOrNull() ?: 0L, row[2].orEmpty())
         }
         return CoverageState(heads, covered, seen, checkpoints)
+    }
+
+    /**
+     * Adds the delta attached as `src`, named [inputName], to `main.ks_covered` with one upsert — what
+     * [CoverageState.unionOf] does with a non-fork value: the earliest known creation time (unknown only when both are),
+     * the fork flag kept. The other coverage tables are left as they are, so folding n deltas costs n upserts rather
+     * than rewriting the whole coverage n times.
+     */
+    private fun coverDelta(connection: TransportConnection, inputName: TransportFileName) {
+        val name = inputName.fileName
+        check(TransportFileName.parse(name)?.kind == TransportFileKind.DELTA) { "Malformed delta name in coverage" }
+        val createdAt = connection.metaValue("src", TransportSchema.MetaKeys.CREATED_AT)?.toLongOrNull()
+        // A parsed name: lowercase hex, digits, '-' and '.' only; the creation time is a Long or NULL.
+        connection.exec(
+            "INSERT INTO main.ks_covered (name, created_at, fork) VALUES ('$name', ${createdAt ?: "NULL"}, 0) " +
+                "ON CONFLICT(name) DO UPDATE SET " +
+                "created_at = COALESCE(MIN(created_at, excluded.created_at), created_at, excluded.created_at)",
+        )
     }
 
     /**

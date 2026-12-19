@@ -489,6 +489,72 @@ class TransportFilesTest {
     }
 
     @Test
+    fun foldingADeltaWithoutExtensionUpsertsOnlyItsOwnName() {
+        val acc = TransportFixtures.accumulator(createdAt = 2_000 + KS_DELTA_GRACE_MS)
+        val fork = deltaName(DEV_A, 2, hash = "ba9876543210")
+        val earlier = deltaName(DEV_A, 3)
+        val unknownRow = deltaName(DEV_A, 4)
+        val unknownMeta = deltaName(DEV_A, 5)
+        val fresh = deltaName(DEV_B, 1)
+        val freshUnknown = deltaName(DEV_B, 2)
+        val base = baseName(DEV_B, 1)
+        val baseFile = transportFile(
+            base,
+            *TransportFixtures.chainedRows(deltaName(DEV_A, 1), deltaName(DEV_A, 2)),
+            "INSERT INTO ks_covered (name, created_at, fork) VALUES ('${fork.fileName}', 1200, 1)",
+            "INSERT INTO ks_covered (name, created_at, fork) VALUES ('${earlier.fileName}', 800, 0)",
+            "INSERT INTO ks_covered (name, created_at, fork) VALUES ('${unknownRow.fileName}', NULL, 0)",
+            "INSERT INTO ks_covered (name, created_at, fork) VALUES ('${unknownMeta.fileName}', 500, 0)",
+        )
+        TransportFiles.fold(acc.absolutePath, baseFile.absolutePath, base, extendVector = false)
+        fun others() = listOf(
+            TransportFixtures.rows(acc, "SELECT device, seq, chain FROM ks_vector ORDER BY device"),
+            TransportFixtures.rows(acc, "SELECT device, seq, name, chain FROM ks_seen ORDER BY device, seq, name"),
+            TransportFixtures.rows(acc, "SELECT device, seq, chain FROM ks_checkpoint ORDER BY device, seq, chain"),
+        )
+        val before = others()
+        assertTrue(before.all { it.isNotEmpty() }, "the base left a vector, ks_seen rows and a checkpoint")
+
+        // Record every write to the coverage tables other than the one upsert a delta needs.
+        TransportFixtures.exec(acc, "CREATE TABLE probe (event TEXT)")
+        for (table in listOf("ks_vector", "ks_covered", "ks_seen", "ks_checkpoint")) {
+            TransportFixtures.exec(
+                acc,
+                "CREATE TRIGGER probe_del_$table AFTER DELETE ON $table BEGIN INSERT INTO probe VALUES ('delete $table'); END",
+            )
+            if (table != "ks_covered") {
+                TransportFixtures.exec(
+                    acc,
+                    "CREATE TRIGGER probe_ins_$table AFTER INSERT ON $table BEGIN INSERT INTO probe VALUES ('insert $table'); END",
+                )
+            }
+        }
+
+        for (name in listOf(fork, earlier, unknownRow, fresh)) {
+            TransportFiles.fold(acc.absolutePath, transportFile(name).absolutePath, name, extendVector = false)
+        }
+        for (name in listOf(unknownMeta, freshUnknown)) {
+            val file = transportFile(name)
+            TransportFixtures.exec(file, "DELETE FROM ks_meta WHERE key = '${TransportSchema.MetaKeys.CREATED_AT}'")
+            TransportFiles.fold(acc.absolutePath, file.absolutePath, name, extendVector = false)
+        }
+
+        assertEquals(emptyList(), TransportFixtures.rows(acc, "SELECT event FROM probe"), "only ks_covered is upserted")
+        assertEquals(before, others())
+        assertEquals(
+            listOf(
+                "${fork.fileName}|1000|1", // an earlier creation time replaces a later one; the fork stays a fork
+                "${earlier.fileName}|800|0", // a later creation time never replaces an earlier one
+                "${unknownRow.fileName}|1000|0", // a known time replaces an unknown one
+                "${unknownMeta.fileName}|500|0", // an unknown time never replaces a known one
+                "${fresh.fileName}|1000|0",
+                "${freshUnknown.fileName}|null|0",
+            ).sorted(),
+            TransportFixtures.rows(acc, "SELECT name, created_at, fork FROM ks_covered ORDER BY name"),
+        )
+    }
+
+    @Test
     fun finalizeBaseExtendsTheVectorOnlyOverOldDeltasAndListsOnlyWhatItDoesNotImply() {
         // The base's own creation time sets the impliable cutoff: 2000.
         val acc = TransportFixtures.accumulator(createdAt = 2_000 + KS_DELTA_GRACE_MS)
