@@ -319,8 +319,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     fetching the bases for deltas that left no gap; a dominated base kept while its dominator cannot be confirmed; two
     devices folding at once (forced inside the other's fold) converging without deleting each other's bases.
   - Stale generations and archives (`StaleCloudFilesTest` for the pure rules — the marker name, whether a listing
-    shows a generation's marker (`isRetiredIn`: either form, whatever its age, never another generation's), which files are
-    deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-retired.json`
+    shows a generation's marker (`isRetiredIn`: any form, an earlier build's included, whatever its age, never another
+    generation's), an earlier build's marker letting only its own format's files (12-digit hashes) go — a format-4 file
+    and `generationMayGo` waiting for a marker of this build's form (`-v4`) —, which files are
+    deletable by the server-side age, the newest of a generation's markers deciding (a reset's `ks-<old>-<new>-v4-retired.json`
     beside an older one, and a marker of unknown age keeping its generation), a transport file of unknown age still going
     by its generation's marker while an archive of unknown age stays, a retired generation also waiting for the pointer
     this sync read to be 30 days old (not a millisecond short; kept when the pointer's age is unknown — for any entry
@@ -331,7 +333,7 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     and each provider's `*StorageTest` for `ageByServerClock`, the listing page's `Date` minus the file's server-side
     modification time, `null` when either is missing or unreadable, with Drive's `fields` and Nextcloud's PROPFIND
     body asking for that time; `StaleGenerationRetirementSyncTest`, `StaleCloudFilesGuardsSyncTest`, `StaleCloudFilesCapSyncTest` and `RetiredGenerationRepairSyncTest` (sharing `StaleCloudFilesSyncTestBase`) through `SyncDevice`, with `FakeCloudStorage.serverClock` as
-    the server's clock): a reset placing `ks-<old>-<new>-retired.json`, the retired generation going exactly 30 days after
+    the server's clock): a reset placing `ks-<old>-<new>-v4-retired.json`, the retired generation going exactly 30 days after
     its marker and a `keryx-archive-…` archive 30 days after it was written, by the server's clock and
     not a millisecond before, while the devices' clocks jumping ahead deletes nothing; a generation being created
     never deleted — a different device lists it mid-reset (forced from the resetting device's `AFTER_SEND_UPLOAD`)

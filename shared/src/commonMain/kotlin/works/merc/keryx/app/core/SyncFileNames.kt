@@ -24,12 +24,24 @@ internal object SyncFileNames {
             "([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS}|[0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS_EARLIER})\\.db\\.gz$",
     )
 
-    /** `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json`; group 1 is the retired generation. */
-    private val RETIRED_MARKER = Regex("^ks-($UUID)(?:-$UUID)?${Regex.escape(KS_RETIRED_MARKER_SUFFIX)}$")
+    /**
+     * `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json` — an earlier build's form, or with
+     * [KS_RETIRED_MARKER_CURRENT_TAG] before the suffix (`ks-<gen>-v4-retired.json`, `ks-<gen>-<new>-v4-retired.json`),
+     * the form this build places; group 1 is the retired generation, group 2 the tag (empty in the earlier form).
+     */
+    private val RETIRED_MARKER = Regex(
+        "^ks-($UUID)(?:-$UUID)?(${Regex.escape(KS_RETIRED_MARKER_CURRENT_TAG)})?${Regex.escape(KS_RETIRED_MARKER_SUFFIX)}$",
+    )
 
     /** Whether [value] is a well-formed generation or device id. */
     fun isSyncId(value: String): Boolean = SYNC_ID.matches(value)
 
-    /** The generation a retirement marker named [name] retires (either form), or `null` for any other name. */
+    /** The generation a retirement marker named [name] retires (any form), or `null` for any other name. */
     fun markerGeneration(name: String): String? = RETIRED_MARKER.matchEntire(name)?.groupValues?.get(1)
+
+    /**
+     * Whether [name] is a retirement marker of the form this build places ([KS_RETIRED_MARKER_CURRENT_TAG]), as opposed
+     * to an earlier build's, or no marker at all.
+     */
+    fun isCurrentFormMarker(name: String): Boolean = RETIRED_MARKER.matchEntire(name)?.groupValues?.get(2)?.isNotEmpty() == true
 }

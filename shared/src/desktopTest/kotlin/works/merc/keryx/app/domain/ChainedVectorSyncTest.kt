@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
@@ -11,12 +12,14 @@ import works.merc.keryx.app.core.SYNC_POINTER_FORMAT_EARLIER
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -649,5 +652,151 @@ class ChainedVectorSyncTest {
         for (d in listOf(a, b, c)) {
             assertTrue(listOf("early-base", "early-delta", "b0", "a0").all { d.db.hasFeed(it) }, d.label)
         }
+    }
+
+    // ---- An earlier build that misses a format-4 pointer ----
+
+    /**
+     * Leaves [d] in [cloud] as an earlier build run on it again leaves it after its name lookup missed the pointer
+     * (Google Drive) — this build keeps no pointer revision where such a build reads it, so that lookup is all it has:
+     * its receive before leaving the format-4 generation lists none of that format's files (their 32-digit hashes are
+     * not names it knows), so it merges nothing; it marks the generation with its own form of marker
+     * (`ks-<gen>-retired.json`), creates a generation of format 3 whose base holds [feeds] (its full state), and the
+     * pointer it creates (`"created":true`) is the one every lookup by name reads. Its join of the new generation
+     * leaves this build's pointer record alone, and its receive from the generation it left ended once that
+     * generation's files might go — it saw nothing there to wait for. Returns the generation left.
+     */
+    private fun leaveAsAnEarlierBuildThatMissedThePointer(cloud: FakeCloudStorage, d: SyncDevice, vararg feeds: String): String {
+        val left = generationOf(cloud)
+        val fresh = ids()
+        val device = ids()
+        cloud.put("ks-$left-retired.json", byteArrayOf())
+        val (base, bytes) = SyncFiles.transportFile(
+            TransportMeta(fresh, TransportFileKind.BASE, device, 1, now),
+            *feeds.map(::feedRow).toTypedArray(),
+            *TransportFixtures.DOWN_TO_VERSION_THREE,
+        )
+        cloud.put(base.fileName, bytes)
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(fresh, created = true, format = SYNC_POINTER_FORMAT_EARLIER).encodeToByteArray())
+        d.db.transaction {
+            d.db.sync_stateQueries.upsert(SYNC_STATE_KS_GENERATION, fresh)
+            d.db.sync_stateQueries.upsert(SYNC_STATE_KS_DEVICE_ID, device)
+            d.db.sync_stateQueries.upsert(SYNC_STATE_KS_LAST_SEQ, "1")
+            d.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_REV_EARLIER, cloud.files.getValue(pointerName).rev)
+            for (key in listOf(SYNC_STATE_KS_ATTEMPT, SYNC_STATE_KS_BASES, SYNC_STATE_KS_OWN_LISTED, SYNC_STATE_KS_DEPARTURE_COPIES, SYNC_STATE_KS_TRAILING_RECEIVE)) {
+                d.db.sync_stateQueries.delete(key)
+            }
+            d.db.sync_bookkeepingQueries.clearCursors()
+            d.db.sync_bookkeepingQueries.clearApplied()
+            d.db.sync_bookkeepingQueries.clearOutbox()
+            d.db.sync_bookkeepingQueries.setCapture(enabled = 1, fullPending = 0)
+        }
+        assertEquals(SYNC_POINTER_FORMAT.toString(), d.state(SYNC_STATE_KS_POINTER)?.substringBefore('|'), "${d.label}: this build's record names the left generation")
+        return left
+    }
+
+    /**
+     * The loss an earlier build's marker could cause: e sends a change into the format-4 generation and never syncs
+     * again; a, run on an earlier build, misses the pointer, marks the generation having received nothing from it and
+     * moves to a format-3 generation of its own; n, a new device of this build, moves everyone on to format 4 and, a
+     * grace period later, collects stale files. The earlier build's marker never lets n delete the format-4 files, and a,
+     * once updated, receives from the generation it left — so e's change reaches every device.
+     */
+    @Test
+    fun aFormatFourGenerationAnEarlierBuildLeftUnreceivedKeepsItsFilesUntilReceived() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val e = device("e", cloud)
+        a.db.insertFeed("from-a", now = now)
+        a.syncOk()
+        e.syncOk()
+        now += 1_000
+        e.db.insertFeed("from-e", now = now)
+        e.syncOk()
+        val left = leaveAsAnEarlierBuildThatMissedThePointer(cloud, a, "from-a")
+        val leftFiles = filesOf(cloud, left)
+        assertTrue(leftFiles.any { it.contains("-d-") } && leftFiles.all { TransportFileName.parse(it)!!.hash.length == 32 }, "$leftFiles")
+
+        now += 1_000
+        val n = device("n", cloud)
+        n.syncOk()
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "n moved from the earlier build's generation")
+        assertFalse(n.db.hasFeed("from-e"), "n never was in the format-4 generation")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        repeat(2) {
+            now += 1_000
+            n.compactingSync()
+        }
+        assertEquals(leftFiles, filesOf(cloud, left), "an earlier build's marker alone lets no format-4 file go")
+
+        repeat(2) {
+            now += 1_000
+            a.syncOk()
+        }
+        assertTrue(a.db.hasFeed("from-e"), "a took up receiving from the generation its earlier build left")
+        now += 1_000
+        n.syncOk()
+        for (d in listOf(a, n)) assertTrue(listOf("from-a", "from-e").all { d.db.hasFeed(it) }, d.label)
+    }
+
+    /**
+     * Updated after an earlier build left a format-4 generation without receiving from it, a device takes that
+     * generation up in its trailing receive — once: its record of the left generation's pointer is dropped as it does —
+     * and receives what another device sent there.
+     */
+    @Test
+    fun aDeviceUpdatedAfterAnEarlierBuildLeftAFormatFourGenerationReceivesFromIt() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val e = device("e", cloud)
+        a.syncOk()
+        e.syncOk()
+        now += 1_000
+        e.db.insertFeed("from-e", now = now)
+        e.syncOk()
+        val left = leaveAsAnEarlierBuildThatMissedThePointer(cloud, a, "from-a")
+
+        now += 1_000
+        a.syncOk()
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "a moved from its earlier build's generation")
+        assertTrue(a.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(left), "the left generation is received from")
+        assertNotEquals(left, a.state(SYNC_STATE_KS_POINTER)?.split('|')?.get(1), "its record is taken up once")
+        now += 1_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("from-e"))
+
+        now += 1_000
+        e.syncOk()
+        assertEquals(generationOf(cloud), e.state(SYNC_STATE_KS_GENERATION), "e followed")
+        for (d in listOf(a, e)) assertTrue(listOf("from-a", "from-e").all { d.db.hasFeed(it) }, d.label)
+    }
+
+    /**
+     * A reset made first after the update takes the left format-4 generation up too, before its join rewrites the
+     * record: the reset replaces the generation the pointer names, not the one the earlier build left, so what another
+     * device sent there is still received.
+     */
+    @Test
+    fun aResetAfterTheUpdateStillTakesUpTheGenerationAnEarlierBuildLeft() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val e = device("e", cloud)
+        a.syncOk()
+        e.syncOk()
+        now += 1_000
+        e.db.insertFeed("from-e", now = now)
+        e.syncOk()
+        val left = leaveAsAnEarlierBuildThatMissedThePointer(cloud, a, "from-a")
+
+        now += 1_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertTrue(a.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(left), "the left generation is received from")
+        now += 1_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("from-e"))
     }
 }

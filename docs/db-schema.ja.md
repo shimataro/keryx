@@ -280,8 +280,9 @@
 `key`(PK), `value`。既知キー: `last_synced_at`（Unix ミリ秒）, `ks_device_id`（現在の世代でのこの端末の同期 ID）,
 `ks_generation`, `ks_last_seq`（この端末が最後に確定した差分）, `ks_attempt`（送信中のファイル: 番号・名前・outbox の
 上限・全量送信かどうか）, `ks_pointer_record`（`<format>|<generation>|<revision>`: `ks_generation` の転送形式、
-その世代——ほかの世代を指す記録は以前のビルドの参加が残したもので、無視する——、それを指すポインタのリビジョン（分からない
-間は空））, `ks_pointer_rev`（以前のビルドがポインタのリビジョンを置き、読んだものとみなすキー。形式 3 のポインタのとき
+その世代——ほかの世代を指す記録は以前のビルドの参加が残したもので、無視する。ただし形式 4 以降の世代を指す記録はその世代を
+`ks_trailing_receive` に入れてから消す（[sync-architecture.ja.md](sync-architecture.ja.md) の「転送形式 3 からの移行」）——、
+それを指すポインタのリビジョン（分からない間は空））, `ks_pointer_rev`（以前のビルドがポインタのリビジョンを置き、読んだものとみなすキー。形式 3 のポインタのとき
 だけ `ks_pointer_record` に合わせて書き、それ以外では消すので、形式 4 へ移った後で以前のビルドがまた動いてもポインタを
 ダウンロードし、その形式で止まる。対応する記録なしで見つかれば以前のビルドが書いたもの。
 [sync-architecture.ja.md](sync-architecture.ja.md) の「同期フロー」のステップ 1 参照）, `ks_pointer_pending`（`<予約>|<1 または 0>|<replaced>|<format>`: 作成専用のポインタの

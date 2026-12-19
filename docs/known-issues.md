@@ -745,7 +745,9 @@ duplicate that one listing misses can be implied by a vector without having been
 its change in no file, and a build from before the server-clock rules can take a delta written by a clock running
 behind for an old one. This build never sends into, folds in or deletes from a format-3 generation: it receives from
 it and replaces it by a format-4 one ("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)),
-after which an earlier build stops at the format-4 pointer ("update the app") before writing anything. The exposure is
+after which an earlier build stops at the format-4 pointer ("update the app") before writing anything — unless its
+name lookup misses that pointer ("Delta sync: an earlier build that misses a format-4 pointer leaves its generation
+unreceived" below), when it starts a format-3 generation of its own, which this build moves from again. The exposure is
 the time an earlier build syncs in a format-3 generation before a device of this build moves it — including again
 after an earlier build's manual reset, which writes a format-3 pointer.
 
@@ -757,6 +759,46 @@ after an earlier build's manual reset, which writes a format-3 pointer.
 ### What a real fix would need
 
 Every device on a build of transport format 4 or later.
+
+## Delta sync: an earlier build that misses a format-4 pointer leaves its generation unreceived
+
+**Triage**: `Expires over time`
+
+**Status**: not fixed on this side — it lives in earlier builds (v0.30.0 up to transport format 4), and ends once every
+device is updated. Nothing is lost; the costs are generation switches, transfers and cloud storage.
+
+### Symptom
+
+This build leaves no pointer revision where an earlier build looks for one (`ks_pointer_rev` is written only for a
+format-3 pointer), so that an earlier build run again on a device that moved to format 4 downloads the pointer and
+stops at its format. Such a build finds the pointer by name only, though, and on Google Drive a name lookup can miss a
+pointer just written. It then takes the pointer as absent: it leaves the format-4 generation after a receive that
+merges nothing (it cannot read that format's file names), marks it with its own form of marker
+(`ks-<gen>-retired.json`), creates a format-3 generation of its own from its full state, and creates a pointer for it —
+on Google Drive possibly beside the format-4 one. Every device of this build then switches again: a self-repair of the
+marked generation, or a move from the format-3 pointer, each receiving from the format-4 generation before leaving it
+("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). The earlier build reads the format-4
+pointer at its next sync and stops — or, should both of its lookups miss it again, starts another format-3 generation.
+
+The earlier build's marker never lets a format-4 file go: only this build's form (`-v4`) does, and a device of this
+build places it only after receiving from the generation ("Stale Generations and Archives"). So a change only a device
+that never syncs again sent there is kept until a device of this build receives it — one that was in the generation
+and leaves it, or the earlier build's device once updated, which takes the generation up in its trailing receive
+(`ks_pointer_record` names it while `ks_generation` names another). The cost: each such miss adds one or two
+generation switches, with a full send and receive on every device; the updated device downloads the left
+generation's files once more; and when no device of this build that was in the generation syncs again, only the
+earlier build's marker is there, so the generation's files stay in the cloud storage until removed by hand.
+
+### Ruled out
+
+- **Leaving the format-4 pointer's revision where the earlier build reads it** — it then takes the pointer as read
+  without downloading it and sends format-3 files into the format-4 generation, whose bases it cannot fold.
+- **Letting an earlier build's marker retire a format-4 generation's files as before** — the earlier build received
+  nothing there, so a change only a device that never syncs again sent there would go with the files.
+
+### What a real fix would need
+
+Every device on a build of transport format 4 or later; an earlier build cannot be changed.
 
 ## Delta sync: a delta a base only names stays in the cloud storage
 

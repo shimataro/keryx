@@ -4,6 +4,7 @@ import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.CLOUD_DB_PATH
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import kotlin.test.Test
@@ -34,6 +35,17 @@ class StaleCloudFilesTest {
     private fun entries(vararg names: String, age: Long? = grace) = names.map { CloudFileEntry(it, "rev-$it", 1, age) }
 
     private fun marker(generation: String, age: Long? = grace) = CloudFileEntry(StaleCloudFiles.markerName(generation), "m", 0, age)
+
+    /** A transport file of this build's form: a 32-digit hash. */
+    private fun transport4(generation: String, kind: TransportFileKind, createdAt: Long, number: Long = 1) =
+        TransportFileName(generation, kind, device, number, createdAt, "0123456789abcdef0123456789abcdef").fileName
+
+    /** The name of the marker an earlier build places: the fixed form, or a reset's naming [replacedBy]. */
+    private fun earlierMarkerName(generation: String, replacedBy: String? = null) =
+        if (replacedBy == null) "ks-$generation-retired.json" else "ks-$generation-$replacedBy-retired.json"
+
+    private fun earlierMarker(generation: String, replacedBy: String? = null, age: Long? = grace) =
+        CloudFileEntry(earlierMarkerName(generation, replacedBy), "e-${replacedBy ?: "m"}", 0, age)
 
     /** The revision of the pointer this sync holds, and the name the pointer is listed under. */
     private val pointerRev = "p1"
@@ -77,14 +89,25 @@ class StaleCloudFilesTest {
 
     @Test
     fun aMarkerNameRoundTripsItsGeneration() {
-        assertEquals("ks-$old-retired.json", StaleCloudFiles.markerName(old))
+        assertEquals("ks-$old-v4-retired.json", StaleCloudFiles.markerName(old))
         assertEquals(old, StaleCloudFiles.markerGeneration(StaleCloudFiles.markerName(old)))
     }
 
     @Test
     fun aResetMarkerNameRoundTripsTheGenerationItRetires() {
-        assertEquals("ks-$old-$current-retired.json", StaleCloudFiles.markerName(old, current))
+        assertEquals("ks-$old-$current-v4-retired.json", StaleCloudFiles.markerName(old, current))
         assertEquals(old, StaleCloudFiles.markerGeneration(StaleCloudFiles.markerName(old, current)))
+    }
+
+    @Test
+    fun anEarlierBuildsMarkerNamesItsGenerationButIsNotOfThisBuildsForm() {
+        for (name in listOf(earlierMarkerName(old), earlierMarkerName(old, current))) {
+            assertEquals(old, StaleCloudFiles.markerGeneration(name), name)
+            assertFalse(SyncFileNames.isCurrentFormMarker(name), name)
+        }
+        assertTrue(SyncFileNames.isCurrentFormMarker(StaleCloudFiles.markerName(old)))
+        assertTrue(SyncFileNames.isCurrentFormMarker(StaleCloudFiles.markerName(old, current)))
+        assertFalse(SyncFileNames.isCurrentFormMarker(transport(old, TransportFileKind.BASE, 100)))
     }
 
     @Test
@@ -113,6 +136,9 @@ class StaleCloudFilesTest {
         assertNull(StaleCloudFiles.markerGeneration("ks-$old$current-retired.json"))
         assertNull(StaleCloudFiles.markerGeneration("ks-$old-$current-$older-retired.json"))
         assertNull(StaleCloudFiles.markerGeneration("ks-$old--$current-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-v4-$current-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-v4-v4-retired.json"))
+        assertNull(StaleCloudFiles.markerGeneration("ks-$old-v5-retired.json"))
     }
 
     // ---- deletable ----
@@ -126,6 +152,31 @@ class StaleCloudFilesTest {
         val result = deletableSettled(entries(oldBase, oldDelta, backup) + marker(old))
 
         assertEquals(listOf(backup, oldBase, oldDelta).sorted(), result)
+    }
+
+    @Test
+    fun anEarlierBuildsMarkerLetsOnlyItsFormatsFilesGo() {
+        val earlierBase = transport(old, TransportFileKind.BASE, 100)
+        val base = transport4(old, TransportFileKind.BASE, 100)
+        val delta = transport4(old, TransportFileKind.DELTA, 200, number = 3)
+        val listed = entries(earlierBase, base, delta)
+
+        for (marker in listOf(earlierMarker(old), earlierMarker(old, current))) {
+            assertEquals(listOf(earlierBase), deletableSettled(listed + marker), "${marker.name}: no format-4 file goes")
+            assertFalse(StaleCloudFiles.generationMayGo(listed + marker + pointer(), old, current, pointerRev), marker.name)
+            assertTrue(StaleCloudFiles.isRetiredIn(listed + marker, old), "${marker.name} still sets off a self-repair")
+        }
+        assertEquals(listOf(earlierBase, base, delta).sorted(), deletableSettled(listed + earlierMarker(old) + marker(old)), "with this build's marker too")
+        assertTrue(StaleCloudFiles.generationMayGo(listed + earlierMarker(old) + marker(old) + pointer(), old, current, pointerRev))
+        assertTrue(StaleCloudFiles.generationMayGo(listed + resetMarker(old, current) + pointer(), old, current, pointerRev), "a reset's of this build's form")
+    }
+
+    @Test
+    fun aYoungerEarlierMarkerStillHoldsAGenerationThisBuildMarked() {
+        val base = transport4(old, TransportFileKind.BASE, 100)
+        val listed = entries(base) + marker(old) + earlierMarker(old, age = grace - 1)
+        assertEquals(emptyList(), deletableSettled(listed), "the newest marker of any form dates the retirement")
+        assertFalse(StaleCloudFiles.generationMayGo(listed + pointer(), old, current, pointerRev))
     }
 
     @Test

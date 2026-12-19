@@ -237,13 +237,26 @@ const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 const val KS_STALE_DELETE_MAX_PER_SYNC = 50
 
 /**
- * The name suffix of a generation's retirement marker, `ks-<gen>-retired.json` or — placed by a reset that
- * replaced `<gen>` by `<new>` — `ks-<gen>-<new>-retired.json`: an empty file placed once the generation is
+ * The name suffix of a generation's retirement marker, `ks-<gen>-v4-retired.json` or — placed by a reset that
+ * replaced `<gen>` by `<new>` — `ks-<gen>-<new>-v4-retired.json` (an earlier build's without the
+ * [KS_RETIRED_MARKER_CURRENT_TAG]): an empty file placed once the generation is
  * known never to be pointed at again (replaced by a reset, or a first device's generation that lost the race
  * to create the pointer). It does not match a transport file name, so older versions ignore it, and it is
  * never deleted. See `domain/StaleGenerationCollector`.
  */
 const val KS_RETIRED_MARKER_SUFFIX = "-retired.json"
+
+/**
+ * The tag before [KS_RETIRED_MARKER_SUFFIX] in the retirement markers this build places, `ks-<gen>-v4-retired.json` and
+ * `ks-<gen>-<new>-v4-retired.json`. A build of transport format 4 or later places a marker only where the cloud data may
+ * go — after receiving what the generation holds, for a generation it leaves without a reset, or for one a reset
+ * discards — so only this form lets a generation's files of that format go. An earlier build cannot read such files
+ * (their names carry [TRANSPORT_HASH_HEX_DIGITS]), yet may mark their generation having received nothing from it (it
+ * found no pointer, see "Stale Generations and Archives" in `docs/sync-architecture.md`); its form, which it still reads
+ * as the only one, may set off a self-repair but never lets those files go. An earlier build does not take this form
+ * for a marker, and leaves it alone.
+ */
+const val KS_RETIRED_MARKER_CURRENT_TAG = "-v4"
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 
@@ -428,7 +441,7 @@ const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
 
 /**
  * Retirements whose pointer write is known to have won and whose marker is not placed yet: comma-separated
- * `"<old>|<new>"` pairs, each removed once `ks-<old>-<new>-retired.json` is placed. Every sync retries each one, with
+ * `"<old>|<new>"` pairs, each removed once `ks-<old>-<new>-v4-retired.json` is placed. Every sync retries each one, with
  * no winner to check, so a later reset overwriting [SYNC_STATE_KS_RETIRE_PENDING] never loses one (see
  * `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves those
  * generations unmarked — never deletes anything.

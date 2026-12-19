@@ -1,11 +1,14 @@
 package works.merc.keryx.app.domain
 
 import works.merc.keryx.app.core.CloudBackupForm
+import works.merc.keryx.app.core.KS_RETIRED_MARKER_CURRENT_TAG
 import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
 import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS_EARLIER
 import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 
@@ -16,9 +19,13 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  *
  * Only two kinds of file ever go:
  * - the transport files of a **retired** generation — one with a retirement marker
- *   (`ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json`, [markerName]) that is not the generation the
- *   pointer names — once its newest marker **and** the pointer this sync read are both
- *   [KS_STALE_GENERATION_GRACE_MS] old by the server's clock;
+ *   (`ks-<gen>-v4-retired.json` or `ks-<gen>-<new>-v4-retired.json`, [markerName], or an earlier build's
+ *   `ks-<gen>-retired.json` / `ks-<gen>-<new>-retired.json`) that is not the generation the pointer names — once its
+ *   newest marker **and** the pointer this sync read are both [KS_STALE_GENERATION_GRACE_MS] old by the server's
+ *   clock. A file of transport format 4 or later (its name's hash has [TRANSPORT_HASH_HEX_DIGITS] digits) goes only
+ *   while one of those markers is of this build's form ([KS_RETIRED_MARKER_CURRENT_TAG]): an earlier build cannot
+ *   read such a file, yet marks a format-4 generation it leaves when its name lookup misses the pointer, having
+ *   received nothing from it, so its marker alone does not show that anything there reached the current generation;
  * - an archive of this version's form (`keryx-archive-…`, [CloudBackupForm.CURRENT]) once it is itself
  *   that old by the server's clock.
  *
@@ -51,34 +58,37 @@ object StaleCloudFiles {
     private val POINTER_NAME = SYNC_POINTER_PATH.removePrefix("/")
 
     /**
-     * The listed name of [generation]'s retirement marker `ks-<gen>-retired.json`, placed for a generation
-     * no pointer is known to have named (a first device's or a reset's that lost the pointer write).
+     * The listed name of [generation]'s retirement marker `ks-<gen>-v4-retired.json`, placed for a generation
+     * no pointer is known to have named (a first device's or a reset's that lost the pointer write), or one this device
+     * leaves after receiving from it.
      */
     fun markerName(generation: String): String {
         require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
-        return "$MARKER_PREFIX$generation$KS_RETIRED_MARKER_SUFFIX"
+        return "$MARKER_PREFIX$generation$KS_RETIRED_MARKER_CURRENT_TAG$KS_RETIRED_MARKER_SUFFIX"
     }
 
     /**
-     * The listed name of the marker `ks-<gen>-<new>-retired.json` a reset places for [generation], the one it
-     * replaced by [replacedBy]. Naming the replacement gives every reset of a generation a marker of its own,
+     * The listed name of the marker `ks-<gen>-<new>-v4-retired.json` a reset or self-repair places for [generation],
+     * the one it replaced by [replacedBy]. Naming the replacement gives every reset of a generation a marker of its own,
      * dated by that reset — a generation made current again with its marker left in place and then replaced
      * once more is kept for the full grace period from the later reset ([deletable] goes by the newest marker).
      */
     fun markerName(generation: String, replacedBy: String): String {
         require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
         require(TransportFileName.isSyncId(replacedBy)) { "Not a generation id" }
-        return "$MARKER_PREFIX$generation-$replacedBy$KS_RETIRED_MARKER_SUFFIX"
+        return "$MARKER_PREFIX$generation-$replacedBy$KS_RETIRED_MARKER_CURRENT_TAG$KS_RETIRED_MARKER_SUFFIX"
     }
 
     /**
-     * The generation whose retirement marker — of either form ([markerName]) — is named [name], or `null` for any
-     * other name. Ids are fixed-length UUIDs, so the separating `-` is never confused with one inside an id.
+     * The generation whose retirement marker — of any form: this build's ([markerName]) or an earlier build's — is
+     * named [name], or `null` for any other name. Ids are fixed-length UUIDs, so the separating `-` is never confused
+     * with one inside an id.
      */
     fun markerGeneration(name: String): String? = SyncFileNames.markerGeneration(name)
 
     /**
-     * Whether [entries] (a listing) shows a retirement marker of either form ([markerName]) for [generation]. A
+     * Whether [entries] (a listing) shows a retirement marker of any form ([markerGeneration]) for [generation] — an
+     * earlier build's too, which sets off a self-repair though it never lets a file of transport format 4 go. A
      * marker is positive evidence: a listing that lags can miss one (the answer is then `false` until a later
      * listing shows it) but never shows one that is not there, so a `true` is never a listing artefact.
      */
@@ -106,7 +116,9 @@ object StaleCloudFiles {
      * generation. Archives do not depend on the pointer.
      *
      * The generations in [keep] — those this device still receives from ([works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE])
-     * — keep their transport files whatever their age: this device does not delete a file it has yet to receive.
+     * — keep their transport files whatever their age: this device does not delete a file it has yet to receive. A file
+     * of transport format 4 or later goes only from a generation with a marker of this build's form
+     * ([generationMayGo]); an earlier build's file goes from one with a marker of any form, as it always has.
      */
     fun deletable(
         entries: List<CloudFileEntry>,
@@ -117,11 +129,12 @@ object StaleCloudFiles {
         keep: Set<String> = emptySet(),
     ): List<String> {
         if (hasDuplicatePointer(entries)) return emptyList()
-        val retired = generationsMayGo(entries, currentGeneration, pointerRev) - keep
+        val retired = retiredGenerations(entries, currentGeneration, pointerRev).filterKeys { it !in keep }
         fun goes(entry: CloudFileEntry): Boolean {
             val transport = TransportFileName.parse(entry.name)
             return if (transport != null) {
-                transport.generation in retired
+                val markedByThisBuild = retired[transport.generation] ?: return false
+                markedByThisBuild || transport.hash.length == TRANSPORT_HASH_HEX_DIGITS_EARLIER
             } else {
                 cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
             }
@@ -138,25 +151,31 @@ object StaleCloudFiles {
     }
 
     /**
-     * Whether [deletable] may delete [generation]'s transport files by [entries] (a listing of the whole folder), with
-     * [currentGeneration] named by the pointer whose revision this sync holds, [pointerRev]: the generation has a
-     * retirement marker and is not [currentGeneration], its newest marker and the pointer at [pointerRev] are both
-     * [KS_STALE_GENERATION_GRACE_MS] old by the server's clock, and the listing shows one pointer revision. Judged by
-     * the cloud storage's clock alone, so no device's clock moves it. A generation whose marker is not listed (yet) may
-     * not go.
+     * Whether [deletable] may delete every transport file of [generation] by [entries] (a listing of the whole folder),
+     * with [currentGeneration] named by the pointer whose revision this sync holds, [pointerRev]: the generation has a
+     * retirement marker of this build's form ([markerName]) and is not [currentGeneration], its newest marker (of any
+     * form) and the pointer at [pointerRev] are both [KS_STALE_GENERATION_GRACE_MS] old by the server's clock, and the
+     * listing shows one pointer revision. Judged by the cloud storage's clock alone, so no device's clock moves it. A
+     * generation whose marker is not listed (yet), or that only an earlier build's marker retires — which never lets a
+     * file of transport format 4 go, and a lagging listing may not show such a file — may not go.
      */
     fun generationMayGo(entries: List<CloudFileEntry>, generation: String, currentGeneration: String, pointerRev: String?): Boolean =
-        generation in generationsMayGo(entries, currentGeneration, pointerRev)
+        retiredGenerations(entries, currentGeneration, pointerRev)[generation] == true
 
-    /** The generations [generationMayGo] holds for, by [entries]. */
-    private fun generationsMayGo(entries: List<CloudFileEntry>, currentGeneration: String, pointerRev: String?): Set<String> {
-        if (hasDuplicatePointer(entries) || !pointerSettled(entries, pointerRev)) return emptySet()
+    /**
+     * The generations whose files may go by their markers' and the pointer's age ([generationMayGo]'s rule, with a
+     * marker of any form), each with whether one of its markers is of this build's form.
+     */
+    private fun retiredGenerations(entries: List<CloudFileEntry>, currentGeneration: String, pointerRev: String?): Map<String, Boolean> {
+        if (hasDuplicatePointer(entries) || !pointerSettled(entries, pointerRev)) return emptyMap()
         // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
         // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
         // the generation waits for a listing that shows every age.
         val markerAges = mutableMapOf<String, Long?>()
+        val markedByThisBuild = mutableSetOf<String>()
         for (entry in entries) {
             val generation = markerGeneration(entry.name) ?: continue
+            if (SyncFileNames.isCurrentFormMarker(entry.name)) markedByThisBuild += generation
             val age = entry.serverAgeMillis
             markerAges[generation] = if (generation in markerAges) {
                 val known = markerAges[generation]
@@ -165,7 +184,8 @@ object StaleCloudFiles {
                 age
             }
         }
-        return markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }.keys
+        return markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }
+            .mapValues { (generation, _) -> generation in markedByThisBuild }
     }
 
     /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */

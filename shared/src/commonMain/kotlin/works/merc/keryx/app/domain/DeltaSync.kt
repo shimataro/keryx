@@ -92,7 +92,7 @@ internal enum class SyncHookPoint {
     /** Deleting the named cloud file of no current use (a retired generation's, or a `.bak`) is next. */
     BEFORE_STALE_DELETE,
 
-    /** Placing the named retirement marker (`ks-<gen>-retired.json`, or a reset's `ks-<gen>-<new>-retired.json`) is next. */
+    /** Placing the named retirement marker (`ks-<gen>-v4-retired.json`, or a reset's `ks-<gen>-<new>-v4-retired.json`) is next. */
     BEFORE_RETIRED_MARKER,
 
     /**
@@ -443,6 +443,7 @@ internal class DeltaSync(
      * finishes. Folding is governed by [compactionAllowed] instead.
      */
     suspend fun sync(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean = { true }): Result<SyncOutcome> {
+        recoverGenerationAnEarlierBuildLeft()
         repeat(SYNC_MAX_RETRY) {
             val handoff = LegacyHandoff()
             try {
@@ -1740,6 +1741,7 @@ internal class DeltaSync(
      */
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
+        recoverGenerationAnEarlierBuildLeft()
         val known = knownPointerRev()
         val own = ownGeneration()
         val lookup = when (val located = locatePointer(cloud, known).valueOrElse { return it }) {
@@ -2292,6 +2294,38 @@ internal class DeltaSync(
             setState(SYNC_STATE_KS_POINTER_REV_EARLIER, rev)
         } else {
             deleteState(SYNC_STATE_KS_POINTER_REV_EARLIER)
+        }
+    }
+
+    /**
+     * Takes up receiving from a generation of transport format 4 or later that an earlier build, run on this device
+     * after this build, left without receiving from it ("Moving from transport format 3" in
+     * `docs/sync-architecture.md`). Such a build cannot read that format's file names, and on Google Drive a name lookup
+     * missing the pointer — this build leaves no pointer revision where it would look ([writePointerRecord]) — has it
+     * leave the generation for one of its own, marking it with its form of marker, having received nothing. What
+     * another device sent there and nobody has received since would then go with the generation's files.
+     *
+     * Only an earlier build's join leaves [SYNC_STATE_KS_POINTER] naming another generation than
+     * [SYNC_STATE_KS_GENERATION] (every join of this build rewrites or removes it), and only this build writes it, so a
+     * record naming such a generation of format [SYNC_POINTER_FORMAT] or later shows exactly that case. The generation
+     * goes into the trailing-receive record ([SYNC_STATE_KS_TRAILING_RECEIVE]) with nothing seen — every file there is
+     * received again, merging nothing a second time that is already held — and the record is removed in the same
+     * transaction, so it is taken up once. While the generation is in the record, this device's own deletion leaves its
+     * files alone, and no device's deletes a file of that format there until a build of this format or later marks it
+     * ([StaleCloudFiles.generationMayGo]). A generation of [SYNC_POINTER_FORMAT_EARLIER] the earlier build could read,
+     * and received from as usual, is left as it is.
+     */
+    private fun recoverGenerationAnEarlierBuildLeft() {
+        db.transaction {
+            val record = PointerRecord.decode(state(SYNC_STATE_KS_POINTER)) ?: return@transaction
+            val own = ownGeneration()
+            if (record.generation == own || record.format < SYNC_POINTER_FORMAT) return@transaction
+            Log.warn(TAG, "Sync: an earlier build left generation ${record.generation} without receiving from it; receiving from it again")
+            val trailing = trailingRecordFull()
+            val seen = trailing.seen.toMutableMap()
+            if (record.generation !in seen) seen[record.generation] = emptySet()
+            saveTrailingRecord(trailing.copy(seen = seen))
+            deleteState(SYNC_STATE_KS_POINTER)
         }
     }
 

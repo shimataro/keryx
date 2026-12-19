@@ -58,7 +58,8 @@ cannot establish the cost, use confidence `Low` and say what measurement would s
 - Feed fetch: are `If-None-Match` / `If-Modified-Since` sent, and is a 304 handled without
   discarding the stored validators? Dropping them defeats conditional requests on every other poll.
 - Sync: are transport files gzip-compressed, and does a sync with nothing to do still cost no payload
-  (the pointer downloaded only when its rev differs from `ks_pointer_rev`, `sync_applied` skipping
+  (the pointer downloaded only when its rev differs from the one `ks_pointer_record` holds for this
+  device's generation — an earlier build's `ks_pointer_rev` when that key holds one without its mirror —, `sync_applied` skipping
   merged files, an empty outbox sending nothing)?
 
 ## Checklist — Compose

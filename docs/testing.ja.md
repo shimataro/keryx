@@ -333,8 +333,10 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     取得すること。支配するベースを確認できない間は支配されたベースを残すこと。同時に畳み込む 2 台（片方の畳み込みの
     中で強制する）が互いのベースを消さずに収束すること。
   - 古い世代と退避ファイル（純粋な規則は `StaleCloudFilesTest` — マーカーの名前、一覧に世代のマーカーが見えるか
-    （`isRetiredIn`: どちらの形でも、経過時間に関係なく見え、別の世代のマーカーでは見えない）、サーバー側の経過時間による削除対象の
-    選別、世代のマーカーのうち最も新しいものが決めること（古いマーカーと並んだリセットの `ks-<old>-<new>-retired.json`、
+    （`isRetiredIn`: 以前のビルドのものも含めどの形でも、経過時間に関係なく見え、別の世代のマーカーでは見えない）、以前の
+    ビルドのマーカーはその形式のファイル（ハッシュが 12 桁）だけを消してよくし、形式 4 のファイルと `generationMayGo` は
+    このビルドの形（`-v4`）のマーカーを待つこと、サーバー側の経過時間による削除対象の
+    選別、世代のマーカーのうち最も新しいものが決めること（古いマーカーと並んだリセットの `ks-<old>-<new>-v4-retired.json`、
     経過時間が分からないマーカーがあればその世代を残すこと）、経過時間が不明な転送ファイルは世代のマーカーで削除されるが、
     経過時間が不明な退避は残ること、引退した世代はこの同期が読んだポインタが 30 日経つのも待つこと（1 ミリ秒足りなければ
     残り、ポインタの経過時間が——Drive が並べたどのエントリのものでも——分からないとき、ポインタが別のリビジョンで
@@ -345,7 +347,7 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     `AgeByServerClockTest` と各プロバイダーの `*StorageTest` — 一覧のページの `Date` からファイルのサーバー側の更新時刻を
     引いた値になり、どちらかが無いか読めなければ `null`。Drive の `fields` と Nextcloud の PROPFIND の本文がその時刻を
     求めること。`SyncDevice` を通したものは `StaleGenerationRetirementSyncTest`・`StaleCloudFilesGuardsSyncTest`・`StaleCloudFilesCapSyncTest`・`RetiredGenerationRepairSyncTest`（共通部分は `StaleCloudFilesSyncTestBase`）で、サーバーの時計は `FakeCloudStorage.serverClock`）:
-    リセットで `ks-<old>-<new>-retired.json` が置かれ、引退した世代はマーカーから、`keryx-archive-…` の退避は
+    リセットで `ks-<old>-<new>-v4-retired.json` が置かれ、引退した世代はマーカーから、`keryx-archive-…` の退避は
     書かれてから、サーバーの時計でちょうど 30 日で削除され、その 1 ミリ秒前には削除されない。端末の時計だけが進んでも
     何も削除されない。作成中の世代は削除されない — リセットしている端末とは**別の端末**が、リセットの途中（リセットする
     端末の `AFTER_SEND_UPLOAD` から強制）に自分の時計を 60 日進めてその世代を一覧に見ても、削除されない。マーカーの無い
