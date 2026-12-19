@@ -821,9 +821,11 @@ see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.m
 - **Both copies of a clone's duplicate `(device, seq)`.** `TransportFiles.finalizeBase` never drops the name of a
   `(device, seq)` it folded more than one copy of, so no vector implies either copy, and both stay for good. A copy
   that reaches a fold alone (the other already collected) is not affected: its name is dropped like any other.
-- **A delta whose modification time a listing does not show, and the later deltas of its device.** The vector extends
-  only over deltas whose server time is known, and only without a gap, so while one delta's time cannot be read,
-  neither it nor any later delta of that device is implied, and all stay named until the time can be read.
+- **A delta whose modification time a listing does not show, and possibly the later deltas of its device.** The
+  vector extends only over deltas whose server time is known, and only without a gap, so while one delta's time cannot
+  be read, a fold cannot extend the vector past it: that delta stays named, and so do the later deltas of its device,
+  until the time can be read. A later delta is dropped all the same where the vector an input base brings already
+  reaches past it (`TransportFiles.fold` carries an input base's vector over): that vector implies it.
 
 A device joining from a base does not download any of them: the base names them.
 
