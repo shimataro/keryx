@@ -139,7 +139,9 @@ object SyncValidationSql {
      * Check 8, a file's coverage ([state], read from the file of `ks_meta.format` [format]): a delta's coverage tables
      * are empty; a base's vector names well-formed devices and its covered names are deltas of its own generation.
      * A base written in transport format 4 or later carries chains of 64 hex digits (an unknown, empty one allowed in
-     * `ks_vector` only) and `ks_seen` copies that are deltas of its own generation at their own `(device, seq)`, at or
+     * `ks_vector` only), a `ks_vector` head with a known chain at `seq` 1 or above (no writer records a known chain for
+     * a device it has folded nothing of, and a fold would turn such a head into a checkpoint every reader rejects), and
+     * `ks_seen` copies that are deltas of its own generation at their own `(device, seq)`, at or
      * below that device's head; one migrated from an earlier format knows no chain — every `ks_vector` chain empty, no
      * fork, no `ks_seen` or `ks_checkpoint` row. Values are already type-checked (check 7). Returns the first problem,
      * or `null`.
@@ -167,6 +169,7 @@ object SyncValidationSql {
         if (state.heads.values.any { it.chain != TransportChain.UNKNOWN && !TransportChain.isChain(it.chain) }) {
             return "ks_vector holds a malformed chain"
         }
+        if (state.heads.values.any { it.chain != TransportChain.UNKNOWN && it.seq < 1 }) return "ks_vector holds a malformed head"
         for (copy in state.seen) {
             val parsed = TransportFileName.parse(copy.name) ?: return "ks_seen holds a malformed name"
             if (parsed.kind != TransportFileKind.DELTA) return "ks_seen names a base"

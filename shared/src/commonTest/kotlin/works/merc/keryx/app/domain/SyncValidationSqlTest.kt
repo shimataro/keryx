@@ -108,4 +108,18 @@ class SyncValidationSqlTest {
         val otherGeneration = TransportFileName("1f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, dev, 1, 1_000, "0123456789ab")
         assertNotNull(problem(base, emptyList(), listOf(otherGeneration.fileName)))
     }
+
+    @Test
+    fun aKnownVectorHeadInAFormat4BaseIsAtSequenceOneOrAbove() {
+        val chain = TransportChain.origin(dev)
+        fun problem(format: Long, head: VectorHead) = SyncValidationSql.coverageProblem(
+            base, format, CoverageState(mapOf(head.device to head), emptyMap(), emptySet(), emptySet()),
+        )
+        assertEquals("ks_vector holds a malformed head", problem(TransportSchema.VERSION, VectorHead(dev, 0, chain)))
+        assertEquals("ks_vector holds a malformed head", problem(TransportSchema.VERSION, VectorHead(dev, -1, chain)))
+        assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 1, chain)))
+        // An unknown chain (a head carried over from a migrated base) keeps its acceptance, and so does a migrated base.
+        assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 0, TransportChain.UNKNOWN)))
+        assertNull(problem(TransportSchema.VERSION - 1, VectorHead(dev, 0, TransportChain.UNKNOWN)))
+    }
 }
