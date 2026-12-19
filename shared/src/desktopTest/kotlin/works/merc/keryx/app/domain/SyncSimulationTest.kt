@@ -53,32 +53,38 @@ class SyncSimulationTest {
 
     private class Interrupt : RuntimeException("simulated crash")
 
-    private class Sim(seed: Int, skewed: Boolean = false) {
+    /** How far apart the devices' clocks run ([Sim.offsets]). */
+    private enum class Skew { NONE, HOURS, DAYS }
+
+    private class Sim(seed: Int, skew: Skew = Skew.NONE) {
         val random = Random(seed)
         var now = 1_700_000_000_000L
         val clock = Clock { now }
 
         /**
-         * Each device's clock offset from [now]. All zero unless [skewed]; then device 0 is clearly ahead
-         * (+6h..+12h), device 1 clearly behind (-12h..-6h) and device 2 anywhere in +-12h, all from a
-         * stream of their own so the main operation stream is unchanged. The offsets stay within +-12h,
-         * so any two clocks differ by less than `KS_RECEIVE_STALE_MARGIN_MS` (one day), which is what
-         * "Delta sync measures a delta's age by the clock of the device that wrote it" in
-         * `known-issues.md` says delta sync tolerates; a larger skew is that documented limitation, not a
-         * defect this test should trip on.
+         * Each device's clock offset from [now], the true time the cloud's server keeps ([FakeCloudStorage.serverClock]).
+         * All zero for [Skew.NONE]. For [Skew.HOURS], device 0 is clearly ahead (+6h..+12h), device 1 clearly behind
+         * (-12h..-6h) and device 2 anywhere in +-12h; for [Skew.DAYS] the same by days (+2d..+5d, -5d..-2d, +-5d), so two
+         * clocks can differ by more than the grace period `KS_DELTA_GRACE_MS`. All from a stream of their own, so the
+         * main operation stream is unchanged. Delta sync judges a delta's age, and whether a base's vector implies it,
+         * by the server's clock as well as the writing device's, so a skew of days is tolerated; only a listing lagging
+         * around the end of the grace period remains a documented limitation ("Delta sync measures a delta's age by the
+         * clock of the device that wrote it" in `known-issues.md`), which this test does not model.
          */
-        val offsets: List<Long> = if (skewed) {
-            val r = Random(seed * 31 + 13)
-            val h = 60 * 60 * 1000L
-            listOf(r.nextLong(6 * h, 12 * h), -r.nextLong(6 * h, 12 * h), r.nextLong(-12 * h, 12 * h))
-        } else {
-            listOf(0L, 0L, 0L)
+        val offsets: List<Long> = when (skew) {
+            Skew.NONE -> listOf(0L, 0L, 0L)
+            Skew.HOURS, Skew.DAYS -> {
+                val r = Random(seed * 31 + 13)
+                val unit = if (skew == Skew.HOURS) 60 * 60 * 1000L else MILLIS_PER_DAY
+                val (low, high) = if (skew == Skew.HOURS) 6 * unit to 12 * unit else 2 * unit to 5 * unit
+                listOf(r.nextLong(low, high), -r.nextLong(low, high), r.nextLong(-high, high))
+            }
         }
 
         /** The clock of device [index]: the shared time plus its offset (the shared [clock] when unskewed). */
         fun clockFor(index: Int): Clock = if (offsets[index] == 0L) clock else Clock { now + offsets[index] }
         val ids = idSource(Random(seed * 31 + 7))
-        val cloud = FakeCloudStorage()
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val urls = (1..6).map { "https://feeds.example/$it.xml" }
 
@@ -174,7 +180,17 @@ class SyncSimulationTest {
      */
     @Test
     fun devicesConvergeUnderRandomOperationsWithSkewedClocks() {
-        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skewed = true)
+        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.HOURS)
+    }
+
+    /**
+     * The same, with the devices' clocks days apart (see [Sim.offsets]) — further than the grace period between the
+     * fastest and the slowest — so a delta's creation time can be days off the server's when it is written: no change
+     * may be lost to garbage collection or to a vector implying a delta it never folded.
+     */
+    @Test
+    fun devicesConvergeUnderRandomOperationsWithClocksDaysApart() {
+        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.DAYS)
     }
 
     @Test
@@ -611,8 +627,8 @@ class SyncSimulationTest {
         return file
     }
 
-    private fun runSimulation(seed: Int, operations: Int, legacyStart: Boolean = false, skewed: Boolean = false) = runBlocking {
-        val sim = Sim(seed, skewed)
+    private fun runSimulation(seed: Int, operations: Int, legacyStart: Boolean = false, skew: Skew = Skew.NONE) = runBlocking {
+        val sim = Sim(seed, skew)
         val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it) }
         try {
             var oldBuildWrites = 0
@@ -656,11 +672,14 @@ class SyncSimulationTest {
             }
             // The run must have exercised what it is about, or it proves nothing.
             val written = sim.cloud.written.mapNotNull(TransportFileName::parse)
+            // Garbage collection of deltas, which judges their age by the server's clock.
+            val deletedDeltas = sim.cloud.deleted.mapNotNull(TransportFileName::parse).count { it.kind == TransportFileKind.DELTA }
             val stats = "syncs=${sim.syncs} crashes=${sim.crashes} interleavings=${sim.interleavings} " +
                 "bases=${written.count { it.kind == TransportFileKind.BASE }} deltas=${written.count { it.kind == TransportFileKind.DELTA }} " +
-                "deletes=${sim.cloud.deleteCount} generations=${written.map { it.generation }.distinct().size}"
+                "deletes=${sim.cloud.deleteCount} deletedDeltas=$deletedDeltas generations=${written.map { it.generation }.distinct().size}"
             assertTrue(sim.crashes > 0 && sim.interleavings > 0, "seed $seed: $stats")
             assertTrue(written.count { it.kind == TransportFileKind.BASE } > 3 && sim.cloud.deleteCount > 0, "seed $seed: $stats")
+            assertTrue(deletedDeltas > 0, "seed $seed: no delta was garbage-collected ($stats)")
             assertTrue(sim.sharedNameOps > 0, "seed $seed: no shared-name operation ran ($stats)")
             assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
             if (legacyStart) assertTrue(oldBuildWrites > 0, "seed $seed: no older build wrote")

@@ -5,8 +5,10 @@ import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SchemaVersionException
+import works.merc.keryx.app.data.cloud.CloudFileEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -24,17 +26,20 @@ class TransportCoverageTest {
 
     private val baseCreatedAt = KS_DELTA_GRACE_MS + 10_000
 
+    /** The device-time rules alone: no delta below is in the listing in hand. */
+    private val unlisted: (TransportFileName) -> ServerSeen = { ServerSeen.Unlisted }
+
     private fun base(n: Long, vector: Map<String, Long>, covered: Map<String, Long?> = emptyMap(), createdAt: Long = baseCreatedAt, device: String = a) =
         BaseCoverage(TransportFileName(gen, TransportFileKind.BASE, device, n, createdAt, "0123456789ab").fileName, vector, covered, createdAt)
 
     @Test
     fun aBaseCoversByItsVectorOrByName() {
         val coverage = base(1, mapOf(a to 3), mapOf(delta(b, 2).fileName to 10))
-        assertTrue(coverage.covers(delta(a, 1)))
-        assertTrue(coverage.covers(delta(a, 3)))
-        assertFalse(coverage.covers(delta(a, 4)))
-        assertTrue(coverage.covers(delta(b, 2)))
-        assertFalse(coverage.covers(delta(b, 1)))
+        assertTrue(coverage.covers(delta(a, 1), ServerSeen.Unlisted))
+        assertTrue(coverage.covers(delta(a, 3), ServerSeen.Unlisted))
+        assertFalse(coverage.covers(delta(a, 4), ServerSeen.Unlisted))
+        assertTrue(coverage.covers(delta(b, 2), ServerSeen.Unlisted))
+        assertFalse(coverage.covers(delta(b, 1), ServerSeen.Unlisted))
         assertTrue(coverage.coversSeq(b, 2))
         assertFalse(coverage.coversSeq(b, 1))
     }
@@ -43,81 +48,81 @@ class TransportCoverageTest {
     fun aVectorDoesNotImplyADuplicateItListsNoneOf() {
         val listed = delta(a, 2)
         val coverage = base(1, mapOf(a to 3), mapOf(listed.fileName to 10))
-        assertTrue(coverage.covers(listed))
-        assertFalse(coverage.covers(delta(a, 2, "ba9876543210")), "a clone's duplicate the base never folded")
-        assertTrue(coverage.covers(delta(a, 1)))
+        assertTrue(coverage.covers(listed, ServerSeen.Unlisted))
+        assertFalse(coverage.covers(delta(a, 2, "ba9876543210"), ServerSeen.Unlisted), "a clone's duplicate the base never folded")
+        assertTrue(coverage.covers(delta(a, 1), ServerSeen.Unlisted))
     }
 
     @Test
     fun aVectorImpliesOnlyDeltasCreatedByItsCutoff() {
         val coverage = base(1, mapOf(a to 3))
         assertEquals(baseCreatedAt - KS_DELTA_GRACE_MS, coverage.vectorCutoff)
-        assertTrue(coverage.covers(delta(a, 2, createdAt = coverage.vectorCutoff)))
+        assertTrue(coverage.covers(delta(a, 2, createdAt = coverage.vectorCutoff), ServerSeen.Unlisted))
         val young = delta(a, 2, "ba9876543210", createdAt = coverage.vectorCutoff + 1)
-        assertFalse(coverage.covers(young), "a copy of an implied (device, seq) created after the cutoff was never folded")
+        assertFalse(coverage.covers(young, ServerSeen.Unlisted), "a copy of an implied (device, seq) created after the cutoff was never folded")
         assertTrue(coverage.coversSeq(a, 2), "the seq itself stays covered, for the cursor and gaps")
-        assertFalse(coverage.coveredBefore(young, cutoff = Long.MAX_VALUE))
+        assertFalse(coverage.coveredBefore(young, ServerSeen.Unlisted, cutoff = Long.MAX_VALUE))
 
         val listed = base(2, mapOf(a to 3), mapOf(young.fileName to young.createdAt))
-        assertTrue(listed.covers(young), "a name the base lists is covered whatever its age")
+        assertTrue(listed.covers(young, ServerSeen.Unlisted), "a name the base lists is covered whatever its age")
     }
 
     @Test
     fun aDeltaIsCollectableOnceOldEnough() {
         val explicit = delta(a, 5)
         val coverage = base(1, mapOf(a to 3), mapOf(explicit.fileName to 1_000, delta(a, 6).fileName to null))
-        assertTrue(coverage.coveredBefore(delta(a, 2), cutoff = 1_000), "an implied delta by the creation time in its name")
-        assertFalse(coverage.coveredBefore(delta(a, 2), cutoff = 999))
-        assertTrue(coverage.coveredBefore(explicit, cutoff = 1_000))
-        assertFalse(coverage.coveredBefore(explicit, cutoff = 999))
-        assertFalse(coverage.coveredBefore(delta(a, 6), cutoff = baseCreatedAt - 1), "unknown time: the base's own")
-        assertTrue(coverage.coveredBefore(delta(a, 6), cutoff = baseCreatedAt))
-        assertFalse(coverage.coveredBefore(delta(a, 9), cutoff = Long.MAX_VALUE), "not covered at all")
+        assertTrue(coverage.coveredBefore(delta(a, 2), ServerSeen.Unlisted, cutoff = 1_000), "an implied delta by the creation time in its name")
+        assertFalse(coverage.coveredBefore(delta(a, 2), ServerSeen.Unlisted, cutoff = 999))
+        assertTrue(coverage.coveredBefore(explicit, ServerSeen.Unlisted, cutoff = 1_000))
+        assertFalse(coverage.coveredBefore(explicit, ServerSeen.Unlisted, cutoff = 999))
+        assertFalse(coverage.coveredBefore(delta(a, 6), ServerSeen.Unlisted, cutoff = baseCreatedAt - 1), "unknown time: the base's own")
+        assertTrue(coverage.coveredBefore(delta(a, 6), ServerSeen.Unlisted, cutoff = baseCreatedAt))
+        assertFalse(coverage.coveredBefore(delta(a, 9), ServerSeen.Unlisted, cutoff = Long.MAX_VALUE), "not covered at all")
     }
 
     @Test
     fun dominationIsAStrictOrder() {
         val small = base(1, mapOf(a to 2), mapOf(delta(b, 4).fileName to 0))
         val large = base(2, mapOf(a to 3, b to 4))
-        assertTrue(large.dominates(small))
-        assertFalse(small.dominates(large))
+        assertTrue(large.dominates(small, unlisted))
+        assertFalse(small.dominates(large, unlisted))
 
         val equalLow = base(3, mapOf(a to 3, b to 4), device = a)
         val equalHigh = base(3, mapOf(a to 3, b to 4), device = b)
-        assertTrue(equalHigh.dominates(equalLow) != equalLow.dominates(equalHigh), "equal coverage: exactly one dominates, by name")
-        assertFalse(equalLow.dominates(equalLow))
+        assertTrue(equalHigh.dominates(equalLow, unlisted) != equalLow.dominates(equalHigh, unlisted), "equal coverage: exactly one dominates, by name")
+        assertFalse(equalLow.dominates(equalLow, unlisted))
 
         val incomparable = base(4, mapOf(a to 5))
-        assertFalse(incomparable.dominates(large))
-        assertFalse(large.dominates(incomparable))
+        assertFalse(incomparable.dominates(large, unlisted))
+        assertFalse(large.dominates(incomparable, unlisted))
     }
 
     @Test
     fun anOlderBaseNeverDominatesANewerOne() {
         val newer = base(1, mapOf(a to 2))
         val olderButLarger = base(2, mapOf(a to 3), createdAt = baseCreatedAt - 1)
-        assertFalse(olderButLarger.dominates(newer), "its vector cutoff is earlier: it may not imply what the newer one does")
-        assertFalse(newer.dominates(olderButLarger))
+        assertFalse(olderButLarger.dominates(newer, unlisted), "its vector cutoff is earlier: it may not imply what the newer one does")
+        assertFalse(newer.dominates(olderButLarger, unlisted))
     }
 
     @Test
     fun equalCoverageIsDecidedByCreationTimeThenByName() {
         val earlier = base(1, mapOf(a to 3), device = b)
         val later = base(1, mapOf(a to 3), createdAt = baseCreatedAt + 1, device = a)
-        assertTrue(later.dominates(earlier), "the later one wins although its name is smaller")
-        assertFalse(earlier.dominates(later))
+        assertTrue(later.dominates(earlier, unlisted), "the later one wins although its name is smaller")
+        assertFalse(earlier.dominates(later, unlisted))
 
         val sameTimeLow = base(2, mapOf(a to 3), device = a)
         val sameTimeHigh = base(2, mapOf(a to 3), device = b)
-        assertTrue(sameTimeHigh.dominates(sameTimeLow))
-        assertFalse(sameTimeLow.dominates(sameTimeHigh))
+        assertTrue(sameTimeHigh.dominates(sameTimeLow, unlisted))
+        assertFalse(sameTimeLow.dominates(sameTimeHigh, unlisted))
     }
 
     @Test
     fun aBaseDoesNotDominateOneListingADuplicateItLacks() {
         val withClone = base(1, mapOf(a to 1), mapOf(delta(a, 1).fileName to 0, delta(a, 1, "ba9876543210").fileName to 0))
         val implied = base(2, mapOf(a to 2))
-        assertFalse(implied.dominates(withClone), "a vector alone cannot vouch for both copies")
+        assertFalse(implied.dominates(withClone, unlisted), "a vector alone cannot vouch for both copies")
     }
 
     @Test
@@ -127,12 +132,104 @@ class TransportCoverageTest {
         val implying = base(1, mapOf(b to 1), createdAt = 2 * grace)
         val naming = base(2, mapOf(b to 1), mapOf(young.fileName to young.createdAt), createdAt = 3 * grace)
         val oldCopy = delta(b, 1)
-        assertTrue(implying.covers(oldCopy))
-        assertFalse(naming.covers(oldCopy), "naming the young copy stops the vector implying the old one")
-        assertFalse(naming.dominates(implying), "deleting it could remove the old copy's only cover")
+        assertTrue(implying.covers(oldCopy, ServerSeen.Unlisted))
+        assertFalse(naming.covers(oldCopy, ServerSeen.Unlisted), "naming the young copy stops the vector implying the old one")
+        assertFalse(naming.dominates(implying, unlisted), "deleting it could remove the old copy's only cover")
 
         val withoutName = base(2, mapOf(b to 1), createdAt = 3 * grace)
-        assertTrue(withoutName.dominates(implying))
+        assertTrue(withoutName.dominates(implying, unlisted))
+    }
+
+    /**
+     * A listed delta is implied by the vector only if, on top of the device-time rules, its server-side
+     * modification time is known and at or before the vector cutoff. Coverage by name ignores it.
+     */
+    @Test
+    fun aListedDeltaIsImpliedOnlyWhenTheServerSawItByTheCutoff() {
+        val coverage = base(1, mapOf(a to 3), mapOf(delta(b, 2).fileName to 10))
+        val cutoff = coverage.vectorCutoff
+        val implied = delta(a, 2)
+        assertTrue(coverage.covers(implied, ServerSeen.Listed(cutoff)), "modified exactly at the cutoff")
+        assertTrue(coverage.covers(implied, ServerSeen.Listed(0)))
+        assertFalse(coverage.covers(implied, ServerSeen.Listed(cutoff + 1)), "written after the cutoff by the server's clock")
+        assertFalse(coverage.covers(implied, ServerSeen.Listed(null)), "an unknown server time never implies")
+        assertTrue(coverage.covers(implied, ServerSeen.Unlisted), "unlisted: the device-time rules alone")
+
+        // The server's condition only narrows: a delta the device-time rules reject stays uncovered.
+        assertFalse(coverage.covers(delta(a, 4), ServerSeen.Listed(0)), "beyond the vector")
+        assertFalse(coverage.covers(delta(a, 2, "ba9876543210", createdAt = cutoff + 1), ServerSeen.Listed(0)), "young by the device's clock")
+
+        // A name the base lists is covered whatever the server says.
+        assertTrue(coverage.covers(delta(b, 2), ServerSeen.Listed(null)))
+        assertTrue(coverage.covers(delta(b, 2), ServerSeen.Listed(Long.MAX_VALUE)))
+    }
+
+    /** A delta written days late by a clock days behind: old by its name, young by the server. */
+    @Test
+    fun aDeltaFromAClockDaysBehindIsNotImpliedWhileTheServerSawItLate() {
+        val days = 3 * 24 * 60 * 60 * 1000L
+        val coverage = base(1, mapOf(a to 3), createdAt = 10 * days)
+        val lagging = delta(a, 2, createdAt = days)
+        assertTrue(coverage.covers(lagging, ServerSeen.Unlisted))
+        assertFalse(coverage.covers(lagging, ServerSeen.Listed(coverage.vectorCutoff + 1)))
+        assertFalse(coverage.coveredBefore(lagging, ServerSeen.Listed(coverage.vectorCutoff + 1), cutoff = Long.MAX_VALUE))
+        assertTrue(coverage.coveredBefore(lagging, ServerSeen.Listed(coverage.vectorCutoff), cutoff = days))
+        assertFalse(coverage.coveredBefore(lagging, ServerSeen.Listed(coverage.vectorCutoff), cutoff = days - 1), "the device-time cutoff still applies")
+    }
+
+    @Test
+    fun copiesOfOneNameAreSeenByTheirLatestTimeOrAsUnknown() {
+        val name = delta(a, 1).fileName
+        fun entry(modified: Long?, rev: String = "r") = CloudFileEntry(name, rev, 10, serverAgeMillis = 5, serverModifiedMillis = modified)
+        assertEquals(ServerSeen.Listed(7), ServerSeen.ofCopies(listOf(entry(7))))
+        assertEquals(ServerSeen.Listed(9), ServerSeen.ofCopies(listOf(entry(7, "r1"), entry(9, "r2"), entry(8, "r3"))), "the latest copy")
+        assertEquals(ServerSeen.Listed(null), ServerSeen.ofCopies(listOf(entry(7, "r1"), entry(null, "r2"))), "any unknown copy")
+        assertEquals(ServerSeen.Listed(null), ServerSeen.ofCopies(listOf(entry(null))))
+        assertFailsWith<IllegalArgumentException> { ServerSeen.ofCopies(emptyList()) }
+    }
+
+    @Test
+    fun theListingsServerTimeIsTheEarliestModifiedPlusAge() {
+        fun entry(age: Long?, modified: Long?) = CloudFileEntry("f", "r", 1, serverAgeMillis = age, serverModifiedMillis = modified)
+        assertNull(listingServerNow(emptyList()))
+        assertNull(listingServerNow(listOf(entry(null, 5), entry(5, null), entry(null, null))), "no entry carries both")
+        assertEquals(105, listingServerNow(listOf(entry(5, 100))))
+        assertEquals(
+            100,
+            listingServerNow(listOf(entry(10, 100), entry(0, 100), entry(null, 1), entry(1, null), entry(50, 60))),
+            "of several pages, the earliest",
+        )
+    }
+
+    @Test
+    fun aDeltaIsOldEnoughOnlyWhenEveryListedCopyIsByTheServersClock() {
+        fun entry(age: Long?) = CloudFileEntry("f", "r", 1, serverAgeMillis = age, serverModifiedMillis = 0)
+        assertFalse(listedCopiesOldEnough(emptyList()), "not listed")
+        assertTrue(listedCopiesOldEnough(listOf(entry(KS_DELTA_GRACE_MS))), "exactly the grace period")
+        assertFalse(listedCopiesOldEnough(listOf(entry(KS_DELTA_GRACE_MS - 1))))
+        assertFalse(listedCopiesOldEnough(listOf(entry(null))), "an unknown age")
+        assertTrue(listedCopiesOldEnough(listOf(entry(KS_DELTA_GRACE_MS), entry(10 * KS_DELTA_GRACE_MS))))
+        assertFalse(listedCopiesOldEnough(listOf(entry(10 * KS_DELTA_GRACE_MS), entry(KS_DELTA_GRACE_MS - 1))), "one young copy")
+        assertFalse(listedCopiesOldEnough(listOf(entry(10 * KS_DELTA_GRACE_MS), entry(null))), "one unknown copy")
+    }
+
+    /**
+     * [BaseCoverage.dominates] judges every vector implication by the lookup: a delta the other base names that this
+     * one's vector implies only by the device's clock, but the server saw after the cutoff, is not covered here.
+     */
+    @Test
+    fun dominationJudgesImplicationByTheListingsServerTimes() {
+        val named = delta(b, 1)
+        val small = base(1, mapOf(a to 1), mapOf(named.fileName to 1_000))
+        val large = base(2, mapOf(a to 1, b to 1))
+        assertTrue(large.dominates(small, unlisted))
+        assertTrue(large.dominates(small) { ServerSeen.Listed(large.vectorCutoff) })
+        assertFalse(large.dominates(small) { ServerSeen.Listed(large.vectorCutoff + 1) }, "the server saw it after the cutoff")
+        assertFalse(large.dominates(small) { ServerSeen.Listed(null) }, "the server's time is unknown")
+        val onlyNamed: (TransportFileName) -> ServerSeen = { if (it == named) ServerSeen.Listed(null) else ServerSeen.Unlisted }
+        assertFalse(large.dominates(small, onlyNamed), "the lookup is consulted per name")
+        val onlyOthers: (TransportFileName) -> ServerSeen = { if (it == named) ServerSeen.Listed(0) else ServerSeen.Listed(null) }
+        assertTrue(large.dominates(small, onlyOthers))
     }
 
     @Test

@@ -4,6 +4,7 @@ import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.MergeSchema
+import works.merc.keryx.app.domain.ServerSeen
 import works.merc.keryx.app.domain.TableSpec
 import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportFixtures
@@ -476,7 +477,7 @@ class TransportFilesTest {
             TransportFiles.fold(acc.absolutePath, transportFile(name).absolutePath, name, extendVector = false)
         }
 
-        TransportFiles.finalizeBase(acc.absolutePath)
+        TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
 
         val coverage = TransportFixtures.dump(acc, coverage = true)
         assertEquals(listOf("$DEV_A|2"), coverage.getValue("ks_vector"))
@@ -491,7 +492,7 @@ class TransportFilesTest {
         TransportFiles.fold(acc.absolutePath, transportFile(first).absolutePath, first, extendVector = false)
         TransportFiles.fold(acc.absolutePath, transportFile(duplicate).absolutePath, duplicate, extendVector = false)
 
-        TransportFiles.finalizeBase(acc.absolutePath)
+        TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
 
         val coverage = TransportFixtures.dump(acc, coverage = true)
         assertEquals(listOf("$DEV_A|1"), coverage.getValue("ks_vector"))
@@ -510,13 +511,13 @@ class TransportFilesTest {
         TransportFiles.fold(acc.absolutePath, fileA.absolutePath, baseA, extendVector = false)
         TransportFiles.fold(acc.absolutePath, otherFile.absolutePath, other, extendVector = false)
 
-        TransportFiles.finalizeBase(acc.absolutePath)
+        TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
 
         val coverage = TransportFixtures.dump(acc, coverage = true)
         assertEquals(listOf("$DEV_A|1"), coverage.getValue("ks_vector"))
         assertEquals(listOf("${young.fileName}|5000"), coverage.getValue("ks_covered"), "the vector does not imply a copy younger than the cutoff")
         val base = TransportFiles.readCoverage(acc.absolutePath, baseName(DEV_A, 1, createdAt = 2_000 + KS_DELTA_GRACE_MS))
-        assertTrue(base.covers(young))
+        assertTrue(base.covers(young, ServerSeen.Unlisted))
     }
 
     @Test
@@ -530,9 +531,71 @@ class TransportFilesTest {
         TransportFiles.fold(acc.absolutePath, fileA.absolutePath, baseA, extendVector = false)
         TransportFiles.fold(acc.absolutePath, otherFile.absolutePath, other, extendVector = false)
 
-        TransportFiles.finalizeBase(acc.absolutePath)
+        TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
 
         assertEquals(listOf("${unknown.fileName}|null"), TransportFixtures.dump(acc, coverage = true).getValue("ks_covered"))
+    }
+
+    /**
+     * On top of the device-time rules, a delta the fold's listing showed counts towards the vector, and loses its
+     * name, only with a known server-side time at or before the cutoff; one it did not show is judged by the
+     * device-time rules alone.
+     */
+    @Test
+    fun finalizeBaseImpliesAListedDeltaOnlyWhenTheServerSawItByTheCutoff() {
+        // The impliable cutoff is 2000; every delta was created at 1000 by its device's clock.
+        val acc = TransportFixtures.accumulator(createdAt = 2_000 + KS_DELTA_GRACE_MS)
+        val names = (1L..4L).map { deltaName(DEV_A, it) }
+        for (name in names) TransportFiles.fold(acc.absolutePath, transportFile(name).absolutePath, name, extendVector = false)
+        val (oldListed, unlisted, youngListed, unknownListed) = names
+
+        TransportFiles.finalizeBase(
+            acc.absolutePath,
+            serverModified = mapOf(oldListed.fileName to 2_000L, youngListed.fileName to 2_001L, unknownListed.fileName to null),
+        )
+
+        val coverage = TransportFixtures.dump(acc, coverage = true)
+        assertEquals(listOf("$DEV_A|2"), coverage.getValue("ks_vector"), "listed old and unlisted extend it; the listed young one stops it")
+        assertEquals(listOf(youngListed, unknownListed).map { "${it.fileName}|1000" }.sorted(), coverage.getValue("ks_covered"))
+
+        val base = TransportFiles.readCoverage(acc.absolutePath, baseName(DEV_A, 1, createdAt = 2_000 + KS_DELTA_GRACE_MS))
+        // What the writer decided agrees with what a reader of the same listing decides.
+        assertTrue(base.covers(oldListed, ServerSeen.Listed(2_000)))
+        assertTrue(base.covers(unlisted, ServerSeen.Unlisted))
+        assertTrue(base.covers(youngListed, ServerSeen.Listed(2_001)), "by name")
+        assertTrue(base.covers(unknownListed, ServerSeen.Listed(null)), "by name")
+    }
+
+    @Test
+    fun finalizeBaseKeepsEveryListedDeltaTheServerSawLate() {
+        // A device whose clock runs days behind: old by its names, written after the cutoff by the server's clock.
+        val acc = TransportFixtures.accumulator(createdAt = 2_000 + KS_DELTA_GRACE_MS)
+        val names = (1L..2L).map { deltaName(DEV_A, it) }
+        for (name in names) TransportFiles.fold(acc.absolutePath, transportFile(name).absolutePath, name, extendVector = false)
+
+        TransportFiles.finalizeBase(acc.absolutePath, serverModified = names.associate { it.fileName to 2_000L + KS_DELTA_GRACE_MS })
+
+        val coverage = TransportFixtures.dump(acc, coverage = true)
+        assertEquals(emptyList(), coverage.getValue("ks_vector"))
+        assertEquals(names.map { "${it.fileName}|1000" }, coverage.getValue("ks_covered"))
+    }
+
+    @Test
+    fun finalizeBaseDropsAnUnlistedNameItsVectorImpliesByTheDeviceRules() {
+        // An input base named delta 1 (since deleted, so not listed); delta 2 is listed and old by the server too.
+        val acc = TransportFixtures.accumulator(createdAt = 2_000 + KS_DELTA_GRACE_MS)
+        val gone = deltaName(DEV_A, 1)
+        val listed = deltaName(DEV_A, 2)
+        val input = baseName(DEV_B, 1)
+        val inputFile = transportFile(input, "INSERT INTO ks_covered (name, created_at) VALUES ('${gone.fileName}', 1000)")
+        TransportFiles.fold(acc.absolutePath, inputFile.absolutePath, input, extendVector = false)
+        TransportFiles.fold(acc.absolutePath, transportFile(listed).absolutePath, listed, extendVector = false)
+
+        TransportFiles.finalizeBase(acc.absolutePath, serverModified = mapOf(listed.fileName to 1_500L))
+
+        val coverage = TransportFixtures.dump(acc, coverage = true)
+        assertEquals(listOf("$DEV_A|2"), coverage.getValue("ks_vector"))
+        assertEquals(emptyList(), coverage.getValue("ks_covered"), "kept, an unlisted name would grow ks_covered without bound")
     }
 
     @Test

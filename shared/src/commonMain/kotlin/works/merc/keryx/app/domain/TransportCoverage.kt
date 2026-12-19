@@ -3,6 +3,57 @@ package works.merc.keryx.app.domain
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+
+/**
+ * What the listing in hand shows of a delta file, by the server's clock — what [BaseCoverage.covers] needs on
+ * top of the file's name to decide whether a base's vector implies it.
+ */
+sealed interface ServerSeen {
+    /**
+     * The listing shows the file. [modified] is its server-side modification time
+     * ([CloudFileEntry.serverModifiedMillis]); for a name listed more than once (Google Drive can hold two copies
+     * of one name) the latest of the copies', and `null` when any copy's is unknown.
+     */
+    data class Listed(val modified: Long?) : ServerSeen
+
+    /**
+     * The listing does not show the file (gone, or not listed yet): only the device-time rules apply, as before
+     * server times were taken into account. A name a base still names that has been deleted, or a delta of this
+     * device's own already deleted, must stay decidable, or a base would never be dominated and `sync_applied`
+     * would never be pruned.
+     */
+    data object Unlisted : ServerSeen
+
+    companion object {
+        /** What [copies] — every listing entry of one name, at least one — show ([Listed]). */
+        fun ofCopies(copies: Collection<CloudFileEntry>): Listed {
+            require(copies.isNotEmpty()) { "No listed copy" }
+            val times = copies.map { it.serverModifiedMillis }
+            return Listed(if (times.any { it == null }) null else times.maxOf { checkNotNull(it) })
+        }
+    }
+}
+
+/**
+ * The server's time of a listing, from its [entries]: the earliest `serverModifiedMillis + serverAgeMillis` over
+ * the entries that carry both (each is its page's HTTP `Date`; of several pages the earliest, which makes a base
+ * dated by it imply less, never more). `null` when no entry carries both — the server's time is then unknown.
+ */
+fun listingServerNow(entries: Collection<CloudFileEntry>): Long? =
+    entries.mapNotNull { entry ->
+        val modified = entry.serverModifiedMillis ?: return@mapNotNull null
+        val age = entry.serverAgeMillis ?: return@mapNotNull null
+        modified + age
+    }.minOrNull()
+
+/**
+ * Whether every listing entry of one name in [copies] is known, by the server's clock, to have been last modified at
+ * least [KS_DELTA_GRACE_MS] ago — what garbage collection requires of a delta on top of
+ * [BaseCoverage.coveredBefore]. `false` when there is no entry or any entry's age is unknown.
+ */
+fun listedCopiesOldEnough(copies: Collection<CloudFileEntry>): Boolean =
+    copies.isNotEmpty() && copies.all { (it.serverAgeMillis ?: return false) >= KS_DELTA_GRACE_MS }
 
 /**
  * What a base covers — its `ks_vector`, its explicit `ks_covered` names and its creation time — as
@@ -15,6 +66,13 @@ import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
  * implied `(device, seq)` created later (a cloned database's duplicate, a send uploaded late) is one
  * it never saw — and only while [covered] names no delta of the same `(device, seq)`: when two files
  * share a `(device, seq)` the base lists every one it folded, so a duplicate it never saw is not implied.
+ *
+ * On top of those device-time rules, a delta the listing in hand shows ([ServerSeen.Listed]) is implied only if
+ * its server-side modification time is known and at or before [vectorCutoff] too. A base this build folds is
+ * dated by the server's time of the listing it folded from ([listingServerNow]), so for it that compares two
+ * server times and does not depend on the writing device's clock; for an older base, dated by a device's clock,
+ * it can only make the vector imply less. A delta the listing does not show ([ServerSeen.Unlisted]) is judged by
+ * the device-time rules alone. Coverage by name is unaffected.
  */
 @Serializable
 data class BaseCoverage(
@@ -39,21 +97,28 @@ data class BaseCoverage(
         covered.keys.mapNotNullTo(mutableSetOf()) { TransportFileName.parse(it)?.let { n -> n.device to n.number } }
     }
 
-    /** Whether this base folded [delta] (see the class KDoc). */
-    fun covers(delta: TransportFileName): Boolean {
+    /**
+     * Whether this base folded [delta], which the listing in hand shows as [seen] (see the class KDoc).
+     */
+    fun covers(delta: TransportFileName, seen: ServerSeen): Boolean {
         if (delta.kind != TransportFileKind.DELTA) return false
         if (delta.fileName in covered) return true
-        return delta.number <= (vector[delta.device] ?: 0L) && delta.createdAt <= vectorCutoff &&
+        val impliedByDeviceTime = delta.number <= (vector[delta.device] ?: 0L) && delta.createdAt <= vectorCutoff &&
             (delta.device to delta.number) !in explicitSeqs
+        if (!impliedByDeviceTime) return false
+        return when (seen) {
+            ServerSeen.Unlisted -> true
+            is ServerSeen.Listed -> seen.modified != null && seen.modified <= vectorCutoff
+        }
     }
 
     /**
-     * Whether [delta], which this base covers, is old enough to be garbage-collected: created at or
-     * before [cutoff]. A delta its vector implies by the creation time in its name; an explicit one by
-     * its recorded creation time, or this base's own when unknown.
+     * Whether [delta], which this base covers ([covers] with [seen]), is old enough to be garbage-collected:
+     * created at or before [cutoff]. A delta its vector implies by the creation time in its name; an explicit
+     * one by its recorded creation time, or this base's own when unknown.
      */
-    fun coveredBefore(delta: TransportFileName, cutoff: Long): Boolean {
-        if (!covers(delta)) return false
+    fun coveredBefore(delta: TransportFileName, seen: ServerSeen, cutoff: Long): Boolean {
+        if (!covers(delta, seen)) return false
         if (delta.fileName !in covered) return delta.createdAt <= cutoff
         return (covered[delta.fileName] ?: createdAt) <= cutoff
     }
@@ -74,8 +139,13 @@ data class BaseCoverage(
      * The named-seq condition exists because [covers] stops letting the vector imply any copy of a
      * `(device, seq)` this base names: the copy [other]'s vector implies there is then not covered
      * here, and deleting [other] could remove that copy's only cover.
+     *
+     * [seen] tells what the listing in hand shows of a delta, for every [covers] check made here — whether
+     * this base covers a delta [other] names, and whether [other] covers one this base names. Both bases'
+     * vectors are judged by the same server times, so the server-time condition implies here everything it
+     * implies in [other] (whose cutoff is no later).
      */
-    fun dominates(other: BaseCoverage): Boolean {
+    fun dominates(other: BaseCoverage, seen: (TransportFileName) -> ServerSeen): Boolean {
         if (other.name == name) return false
         if (createdAt < other.createdAt) return false
         if (other.vector.any { (device, seq) -> (vector[device] ?: 0L) < seq }) return false
@@ -83,7 +153,7 @@ data class BaseCoverage(
         // Clone duplicates [other] lists must be listed here too: a vector cannot vouch for which copy
         // of a (device, seq) it folded.
         val duplicated = otherNames.groupBy { it.device to it.number }.filterValues { it.size > 1 }.values.flatten().toSet()
-        if (otherNames.any { if (it in duplicated) it.fileName !in covered else !covers(it) }) return false
+        if (otherNames.any { if (it in duplicated) it.fileName !in covered else !covers(it, seen(it)) }) return false
         // A (device, seq) this base names is no longer implied here by any other copy (see [covers]),
         // so the copy [other]'s vector implies at that seq would lose its cover.
         if (explicitSeqs.any { (device, seq) ->
@@ -93,7 +163,7 @@ data class BaseCoverage(
             return false
         }
         val strictlyMore = vector.any { (device, seq) -> seq > (other.vector[device] ?: 0L) } ||
-            covered.keys.mapNotNull(TransportFileName::parse).any { !other.covers(it) }
+            covered.keys.mapNotNull(TransportFileName::parse).any { !other.covers(it, seen(it)) }
         return strictlyMore || createdAt > other.createdAt || name > other.name
     }
 }

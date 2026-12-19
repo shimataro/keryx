@@ -1,0 +1,347 @@
+package works.merc.keryx.app.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudStorage
+import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.platform.TransportFiles
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlin.random.Random
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/**
+ * Delta age and vector implication judged by the server's clock on top of the writing device's
+ * (`docs/sync-architecture.md` "Bases and Garbage Collection"): a device whose clock runs days behind, a cloned
+ * database's duplicate written under such a clock, listings without server times, and bases an earlier version built
+ * by the device-time rules alone. The server's clock ([FakeCloudStorage.serverClock]) is the true time, [now].
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ServerClockSyncTest {
+    private val devices = mutableListOf<SyncDevice>()
+
+    /** The true time, which the server keeps. */
+    private var now = 1_700_000_000_000L
+    private val clock = Clock { now }
+    private val ids = idSource(Random(7))
+
+    @AfterTest
+    fun tearDown() {
+        devices.forEach { it.close() }
+    }
+
+    private fun TestScope.device(
+        label: String,
+        cloud: CloudStorage,
+        clock: Clock = this@ServerClockSyncTest.clock,
+        compactionAllowed: () -> Boolean = { true },
+        existingDbFile: File? = null,
+    ): SyncDevice =
+        SyncDevice(label, cloud, clock, backgroundScope, ids, compactionAllowed = compactionAllowed, existingDbFile = existingDbFile)
+            .also(devices::add)
+
+    private fun deltasOf(cloud: FakeCloudStorage, device: String? = null) =
+        cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && (device == null || it.device == device) }
+
+    private fun basesOf(cloud: FakeCloudStorage) = cloud.transportNames().filter { it.kind == TransportFileKind.BASE }
+
+    private fun SyncDevice.deviceId() = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID))
+
+    private suspend fun SyncDevice.syncOk() {
+        val result = repo.sync()
+        assertIs<Result.Ok<Unit>>(result, "$label: $result")
+    }
+
+    /** Sends one small change per sync, [count] times, a second apart by the true time. */
+    private suspend fun SyncDevice.churn(prefix: String, count: Int) {
+        repeat(count) { i ->
+            now += 1_000
+            db.insertFeed("$prefix$i", now = now)
+            syncOk()
+        }
+    }
+
+    /** The coverage of the base file [name] as stored in [cloud]. */
+    private fun coverageOf(cloud: FakeCloudStorage, name: TransportFileName): BaseCoverage {
+        val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName)) { "no ${name.fileName}" })
+        try {
+            return TransportFiles.readCoverage(plain.absolutePath, name)
+        } finally {
+            plain.delete()
+        }
+    }
+
+    /** A [CloudStorage] whose listing leaves out the names [hidden] accepts, as a lagging listing would. */
+    private class LaggingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
+        override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
+            is Result.Ok -> Result.Ok(r.value.filterNot { hidden(it.name) })
+            is Result.Err -> r
+        }
+    }
+
+    /** A [CloudStorage] whose listing reports no server time (age or modification) for the names [unknown] accepts. */
+    private class NoServerTimes(private val inner: FakeCloudStorage, private val unknown: (String) -> Boolean) : CloudStorage by inner {
+        override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
+            is Result.Ok -> Result.Ok(r.value.map { if (unknown(it.name)) it.copy(serverAgeMillis = null, serverModifiedMillis = null) else it })
+            is Result.Err -> r
+        }
+    }
+
+    // ---- A device whose clock runs days behind ----
+
+    /**
+     * A delta written by a device whose clock is five days behind carries a creation time five days old. By that time
+     * alone, a fold three days later would let its vector imply the delta and garbage collection would delete it at a
+     * true age of three days; by the server's clock it is neither implied nor collected before the grace period.
+     */
+    @Test
+    fun aDeltaFromAClockDaysBehindIsNotCollectedBeforeTheGracePeriodAndReachesEveryDevice() = slowTest {
+        val lag = 5 * MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val slow = device("slow", cloud, clock = Clock { now - lag })
+        now += 1_000
+        slow.syncOk()
+        now += 1_000
+        slow.db.insertFeed("fs", now = now - lag)
+        slow.syncOk()
+        val sent = deltasOf(cloud, slow.deviceId())
+        assertTrue(sent.isNotEmpty())
+        assertTrue(sent.all { it.createdAt <= now - lag }, "named by the device's lagging clock: $sent")
+
+        now += 3 * MILLIS_PER_DAY
+        val basesBefore = basesOf(cloud).toSet()
+        a.churn("x", 1)
+
+        val folded = basesOf(cloud).filterNot { it in basesBefore }
+        assertTrue(folded.isNotEmpty(), "a folds the pending deltas: ${basesOf(cloud)}")
+        val coverage = coverageOf(cloud, folded.single())
+        assertTrue(sent.all { it.fileName in coverage.covered }, "listed by name, not implied by the vector: $coverage")
+        assertTrue(deltasOf(cloud).containsAll(sent), "three days old by the server's clock: not collected: ${deltasOf(cloud)}")
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("fs"))
+
+        now += 5 * MILLIS_PER_DAY // eight days by the server's clock
+        a.churn("y", 1)
+
+        assertTrue(sent.none { it in deltasOf(cloud) }, "collected once past the grace period by the server's clock: ${deltasOf(cloud)}")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fs"))
+        assertTrue(c.db.hasFeed("x0"))
+        assertTrue(c.db.hasFeed("y0"))
+    }
+
+    // ---- A cloned database's duplicate (device, seq) ----
+
+    /**
+     * A copy of [a]'s database, whose listing does not show [a]'s newest base yet, writes its own delta 2 under the
+     * shared identity after a fold whose vector implies the original delta 2 — with its clock [lag] behind. The
+     * duplicate is not implied, is folded, and a device joining after it would have been collected still receives
+     * its change.
+     */
+    private suspend fun TestScope.aCloneDuplicateReachesALaterDevice(lag: Long) {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val shared = a.deviceId()
+        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        a.churn("x", 3) // deltas 2..4 of the shared identity
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        a.churn("y", 1) // a fold whose vector implies 2..4; the old deltas are collected
+        val implying = coverageOf(cloud, basesOf(cloud).single())
+        assertTrue((implying.vector[shared] ?: 0L) >= 2, "the vector implies the shared identity's delta 2: ${implying.vector}")
+        assertTrue(deltasOf(cloud, shared).none { it.number == 2L }, "the original delta 2 was collected")
+
+        val unseen = cloud.names()
+        val copy = device(
+            "copy", LaggingListing(cloud) { it in unseen }, clock = Clock { now - lag },
+            compactionAllowed = { false }, existingDbFile = copyFile,
+        )
+        copy.db.insertFeed("fc", now = now - lag)
+        copy.syncOk()
+        val duplicate = deltasOf(cloud, shared).single { it.number == 2L }
+        assertEquals(now - lag, duplicate.createdAt)
+        if (lag > KS_DELTA_GRACE_MS) {
+            assertTrue(implying.covers(duplicate, ServerSeen.Unlisted), "by the device-time rules alone the vector would imply it")
+        }
+
+        a.syncOk()
+        assertTrue(duplicate in deltasOf(cloud), "the server saw the duplicate after the vector's cutoff: not covered, not collected")
+        val coveringNow = basesOf(cloud).map { coverageOf(cloud, it) }
+        assertTrue(coveringNow.any { duplicate.fileName in it.covered }, "a fold lists the duplicate by name: $coveringNow")
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        a.syncOk()
+        a.syncOk()
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("x0"), "the original delta 2's change")
+        assertTrue(c.db.hasFeed("fc"), "the copy's delta 2's change was folded before its file was collected")
+    }
+
+    @Test
+    fun aCloneDuplicateWrittenUnderACorrectClockReachesALaterDevice() = slowTest {
+        aCloneDuplicateReachesALaterDevice(lag = 0)
+    }
+
+    @Test
+    fun aCloneDuplicateWrittenUnderAClockDaysBehindIsNotImpliedAndReachesALaterDevice() = slowTest {
+        aCloneDuplicateReachesALaterDevice(lag = KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY)
+    }
+
+    // ---- Listings without server times ----
+
+    @Test
+    fun withNoServerTimeAtAllNothingIsFoldedOrCollected() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val blind = NoServerTimes(cloud) { true }
+        val a = device("a", blind)
+        a.syncOk()
+        val firstBase = basesOf(cloud).single()
+
+        a.churn("x", 3)
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        a.churn("y", 1)
+
+        assertEquals(listOf(firstBase), basesOf(cloud), "no server time for the listing: folding is skipped")
+        assertEquals(4, deltasOf(cloud).size, "no delta is collected: ${deltasOf(cloud)}")
+        val c = device("c", blind)
+        c.syncOk()
+        assertTrue((0 until 3).all { c.db.hasFeed("x$it") })
+        assertTrue(c.db.hasFeed("y0"))
+    }
+
+    @Test
+    fun aDeltaWhoseServerTimeIsUnknownStaysNamedAndIsNotCollected() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        // Delta 2 of every device is listed without a server time.
+        val partial = NoServerTimes(cloud) { name ->
+            TransportFileName.parse(name)?.let { it.kind == TransportFileKind.DELTA && it.number == 2L } == true
+        }
+        val a = device("a", partial)
+        a.syncOk()
+        a.churn("x", 3) // deltas 2..4
+        val unknown = deltasOf(cloud).single { it.number == 2L }
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        a.churn("y", 1)
+
+        assertEquals(listOf(unknown), deltasOf(cloud).filter { it.number <= 4L }, "only the delta of unknown age stays: ${deltasOf(cloud)}")
+        val base = coverageOf(cloud, basesOf(cloud).single())
+        assertTrue(unknown.fileName in base.covered, "its name stays listed: $base")
+        assertTrue((base.vector[a.deviceId()] ?: 0L) < 2L, "the vector does not extend over it: ${base.vector}")
+        val c = device("c", partial)
+        c.syncOk()
+        assertTrue((0 until 3).all { c.db.hasFeed("x$it") })
+        assertTrue(c.db.hasFeed("y0"))
+    }
+
+    // ---- Bases an earlier version built ----
+
+    /**
+     * Builds, as an earlier version would, a base of every base and delta now in [cloud] — dated by that device's
+     * clock ([createdAt]) and finalized by the device-time rules alone (no listed server time) — and stores it.
+     */
+    private fun plantOldRuleBase(cloud: FakeCloudStorage, device: String, createdAt: Long): TransportFileName {
+        val meta = TransportMeta(generationOf(cloud), TransportFileKind.BASE, device, 1, createdAt)
+        val acc = File.createTempFile("keryx-old-base-", ".db")
+        try {
+            TransportFiles.createEmpty(acc.absolutePath, meta)
+            for (input in cloud.transportNames().sortedBy { it.kind != TransportFileKind.BASE }) {
+                val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(input.fileName)))
+                try {
+                    TransportFiles.fold(acc.absolutePath, plain.absolutePath, input, extendVector = false)
+                } finally {
+                    plain.delete()
+                }
+            }
+            TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
+            val name = meta.fileName(SyncFiles.sha256Hex(acc).take(12))
+            cloud.put(name.fileName, SyncFiles.gzip(acc))
+            return name
+        } finally {
+            acc.delete()
+        }
+    }
+
+    /**
+     * Garbage collection as an earlier version runs it, at its device's time [deviceNow]: a base another dominates
+     * and a delta a base covers and created at least the grace period ago, all by the device-time rules alone.
+     */
+    private fun collectByOldRules(cloud: FakeCloudStorage, deviceNow: Long) {
+        val unlisted: (TransportFileName) -> ServerSeen = { ServerSeen.Unlisted }
+        val bases = basesOf(cloud).map { coverageOf(cloud, it) }
+        val deleted = mutableSetOf<String>()
+        for (base in bases.sortedBy { it.name }) {
+            if (bases.any { it.name !in deleted && it.dominates(base, unlisted) }) {
+                cloud.files.remove(base.name)
+                deleted += base.name
+            }
+        }
+        val alive = bases.filter { it.name !in deleted }
+        for (delta in deltasOf(cloud)) {
+            if (alive.any { it.coveredBefore(delta, ServerSeen.Unlisted, deviceNow - KS_DELTA_GRACE_MS) }) cloud.files.remove(delta.fileName)
+        }
+    }
+
+    /**
+     * An earlier version's device, its clock two days ahead, folds everything into a base dated by its clock and
+     * collects by the device-time rules, while this version folds and collects by the server's. A device that was away
+     * and one joining afterwards still receive every change, and once this version's base is dated no earlier than
+     * the old one, it dominates and replaces it.
+     */
+    @Test
+    fun aBaseAnEarlierVersionBuiltByItsDeviceClockLosesNoChange() = slowTest {
+        val ahead = 2 * MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val away = device("away", cloud)
+        away.syncOk()
+        a.churn("x", 3)
+
+        val old = plantOldRuleBase(cloud, ids(), createdAt = now + ahead)
+        now += 1_000
+        a.churn("y", 1)
+        assertTrue(old in basesOf(cloud), "this version's base, dated earlier, does not dominate the old one: ${basesOf(cloud)}")
+
+        // The old device, a day before the grace period passes by the true time, collects by its clock.
+        now += KS_DELTA_GRACE_MS - MILLIS_PER_DAY
+        collectByOldRules(cloud, deviceNow = now + ahead)
+        assertTrue(deltasOf(cloud).none { it.number in 2L..4L }, "the old device collected the x deltas: ${deltasOf(cloud)}")
+
+        now += 3 * MILLIS_PER_DAY
+        a.churn("z", 1)
+        a.syncOk()
+        assertFalse(old in basesOf(cloud), "a base dated after the old one dominates it: ${basesOf(cloud)}")
+
+        away.syncOk()
+        val c = device("c", cloud)
+        c.syncOk()
+        for (d in listOf(away, c)) {
+            assertTrue((0 until 3).all { d.db.hasFeed("x$it") }, d.label)
+            assertTrue(d.db.hasFeed("y0"), d.label)
+            assertTrue(d.db.hasFeed("z0"), d.label)
+        }
+    }
+}

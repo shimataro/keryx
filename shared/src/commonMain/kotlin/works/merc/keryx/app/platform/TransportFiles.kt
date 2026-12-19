@@ -7,6 +7,7 @@ import works.merc.keryx.app.domain.BaseCoverage
 import works.merc.keryx.app.domain.DeltaExportSql
 import works.merc.keryx.app.domain.MergeSchema
 import works.merc.keryx.app.domain.ReduceSql
+import works.merc.keryx.app.domain.ServerSeen
 import works.merc.keryx.app.domain.SqliteFailureCategory
 import works.merc.keryx.app.domain.SyncValidationSql
 import works.merc.keryx.app.domain.TableSpec
@@ -278,20 +279,34 @@ object TransportFiles {
      * - the vector is extended over the covered deltas that continue it without a gap, **counting only
      *   deltas created at or before the impliable cutoff** — `KS_DELTA_GRACE_MS` before the base's own
      *   `ks_meta.created_at`, exactly [BaseCoverage.vectorCutoff] — by `ks_covered.created_at` (an
-     *   unknown time never counts); see "Bases and Garbage Collection";
+     *   unknown time never counts) **and**, for a delta the fold's listing showed, by its server-side
+     *   modification time in [serverModified] (an unknown one never counts); see "Bases and Garbage Collection";
      * - a covered name is removed from `ks_covered` only when the extended vector implies it **and** it
-     *   was created at or before the impliable cutoff (a known `created_at`) — a younger one, such as a
-     *   clone's duplicate of a `(device, seq)` an input base already implied, is not implied by this
+     *   was created at or before the impliable cutoff (a known `created_at`) **and**, when the fold's listing
+     *   showed it, its known server-side modification time is at or before that cutoff too — a younger one, such
+     *   as a clone's duplicate of a `(device, seq)` an input base already implied, is not implied by this
      *   base's vector ([BaseCoverage.covers]), so dropping its name would leave it covered by nothing —
      *   and never where two covered names share a `(device, seq)` (a cloned database): those stay
      *   listed, so a duplicate this base never folded is not implied by its vector;
+     * - a covered name the fold's listing did not show (one an input base named, since deleted) is judged by the
+     *   device-time rules alone, as a reader judges an unlisted delta ([ServerSeen.Unlisted]): keeping every such
+     *   name would grow `ks_covered` without bound. Should that delta appear in a later listing after all, a reader
+     *   applies the server-time condition to it, and one that fails it is covered by nothing and folded again;
      * - tables a platform's connection adds to a file it opens for writing (requery's
      *   `android_metadata`) are dropped, as [DeltaExporter] does.
      *
+     * The impliable cutoff is read from the base's own `ks_meta.created_at`, which a fold sets to the server's
+     * time of the listing it folded from ([works.merc.keryx.app.domain.listingServerNow]) — so the writer compares
+     * the same server times a reader later compares with [BaseCoverage.vectorCutoff].
+     *
      * The file is complete afterwards: hash it as it is and never open it for writing again (on
      * Android that would add `android_metadata` back and change its bytes).
+     *
+     * @param serverModified per delta file name the fold's listing showed, that delta's server-side modification
+     * time ([ServerSeen.ofCopies]: the latest of its copies', `null` when any copy's is unknown). A name present with
+     * `null` is listed with an unknown time; a name absent is not listed.
      */
-    fun finalizeBase(path: String) {
+    fun finalizeBase(path: String, serverModified: Map<String, Long?>) {
         TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
             check(connection.userVersion() == TransportSchema.VERSION) { "The base is not a current transport file" }
             connection.transaction {
@@ -301,7 +316,11 @@ object TransportFiles {
                     .associate { it[0].orEmpty() to (it[1]?.toLongOrNull() ?: 0L) }
                 val rows = connection.queryRows("SELECT name, created_at FROM main.ks_covered")
                 val covered = rows.mapNotNull { it[0]?.let(TransportFileName::parse) }
+                // Listed: a known server-side modification time at or before the cutoff. Unlisted: no condition.
+                fun oldByServer(name: String): Boolean =
+                    name !in serverModified || serverModified[name]?.let { it <= impliableCutoff } == true
                 val impliable = rows.filter { (it[1]?.toLongOrNull() ?: Long.MAX_VALUE) <= impliableCutoff }
+                    .filter { row -> row[0]?.let(::oldByServer) == true }
                     .mapNotNull { it[0]?.let(TransportFileName::parse) }
                 val extended = TransportVector.extend(vector, impliable)
                 for ((device, seq) in extended) {
@@ -319,7 +338,7 @@ object TransportFiles {
                     val duplicated = groups.getValue(name.device to name.number).size > 1
                     val old = createdAtByName[name.fileName]?.let { it <= impliableCutoff } == true
                     // A parsed name: lowercase hex, digits, '-' and '.' only.
-                    if (implied && !duplicated && old) connection.exec("DELETE FROM main.ks_covered WHERE name = '${name.fileName}'")
+                    if (implied && !duplicated && old && oldByServer(name.fileName)) connection.exec("DELETE FROM main.ks_covered WHERE name = '${name.fileName}'")
                 }
                 DeltaExportSql.platformCleanupStatements.forEach(connection::exec)
             }

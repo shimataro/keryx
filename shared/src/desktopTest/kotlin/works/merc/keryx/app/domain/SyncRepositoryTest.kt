@@ -950,6 +950,8 @@ class SyncRepositoryTest {
     @Test
     fun aCopysLateDuplicateOfAnImpliedSeqStaysReachableThroughGarbageCollection() = runTest {
         val cloud = FakeCloudStorage()
+        // The server keeps the devices' time, so the grace period passes by both clocks.
+        cloud.serverClock = { now }
         val a = device("a", cloud)
         a.syncOk()
         val shared = a.deviceId()
@@ -1000,6 +1002,8 @@ class SyncRepositoryTest {
     @Test
     fun foldingBuildsADominatingBaseAndGarbageCollectionKeepsEverythingReachable() = runTest {
         val cloud = FakeCloudStorage()
+        // The server keeps the devices' time, so the grace period passes by both clocks.
+        cloud.serverClock = { now }
         val a = device("a", cloud)
         a.syncOk()
         val firstBase = basesOf(cloud).single()
@@ -1028,6 +1032,8 @@ class SyncRepositoryTest {
     @Test
     fun aNewBaseListsExplicitlyOnlyWhatItsVectorDoesNotImply() = runTest {
         val cloud = FakeCloudStorage()
+        // The server keeps the devices' time, so the grace period passes by both clocks.
+        cloud.serverClock = { now }
         val a = device("a", cloud)
         a.syncOk()
         a.churn("x", 3)
@@ -1293,6 +1299,8 @@ class SyncRepositoryTest {
     @Test
     fun aKnownBaseThatALaterReceiveStillNeedsStaysCachedAfterAFailedReceive() = runTest {
         val cloud = FakeCloudStorage()
+        // The server keeps the devices' time, so the grace period passes by both clocks.
+        cloud.serverClock = { now }
         val a = device("a", cloud)
         a.syncOk()
         val b = device("b", cloud)
@@ -1429,6 +1437,8 @@ class SyncRepositoryTest {
     @Test
     fun prefetchingUnknownBasesStopsWhenTheNetworkStopsAllowingFolding() = runTest {
         val cloud = FakeCloudStorage()
+        // The server keeps the devices' time, so the grace period passes by both clocks.
+        cloud.serverClock = { now }
         var allowed = false
         val a = device("a", cloud, compactionAllowed = { allowed })
         a.syncOk()
@@ -1464,6 +1474,8 @@ class SyncRepositoryTest {
     @Test
     fun aDeviceAwayLongerThanTheGracePeriodFetchesTheBasesForWhatWasCollected() = runTest {
         val cloud = FakeCloudStorage()
+        // The server keeps the devices' time, so the grace period passes by both clocks.
+        cloud.serverClock = { now }
         val a = device("a", cloud)
         a.syncOk()
         val b = device("b", cloud)
