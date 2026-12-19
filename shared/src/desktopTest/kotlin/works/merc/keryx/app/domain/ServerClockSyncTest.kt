@@ -933,7 +933,7 @@ class ServerClockSyncTest {
      * own — no rejoin.
      */
     @Test
-    fun anOwnDeltaListedWithoutAServerTimeStaysUntilABaseNamesItAndIsNotTakenForACloneWhenListedAgain() = slowTest {
+    fun anOwnDeltaListedWithoutAServerTimeStaysInSyncAppliedAndIsNotTakenForACloneWhenListedAgain() = slowTest {
         val cloud = FakeCloudStorage()
         cloud.serverClock = { now }
         val (own, listing, sent) = sendRewritten(cloud)
@@ -957,7 +957,7 @@ class ServerClockSyncTest {
         now = sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
         hidden = true
         own.syncOk()
-        assertTrue(delta.fileName in own.applied(), "only a base naming it covers it: kept")
+        assertTrue(delta.fileName in own.applied(), "no vector implies an unknown time: kept")
         assertEquals(mapOf<String, Long?>(delta.fileName to null), own.ownListed(), "its record stays with it")
 
         hidden = false
@@ -1012,7 +1012,7 @@ class ServerClockSyncTest {
         now = sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
         listing.rewrite = { entries -> entries.filterNot { it.name == delta.fileName } }
         own.syncOk()
-        assertTrue(delta.fileName in own.applied(), "only a base naming it covers it: kept")
+        assertTrue(delta.fileName in own.applied(), "no vector implies an unknown time: kept")
 
         listing.rewrite = untimedCopy
         now += 1_000

@@ -598,7 +598,8 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    listing showed them with. This step records that time for each of its own names in `sync_applied` the listing shows
    (`ks_own_listed`, the latest of the times seen). Once a listing shows a copy of the name whose time is unknown —
    its only copy, or one of several — the record holds "unknown" for good, since step 2 takes such a name, listed
-   again, as one no vector implies; only a base naming it explicitly then covers it. A name leaves the record when it
+   again, as one no vector implies; no base's vector then implies it (and a base naming it keeps it anyway, see above),
+   so the name stays until the generation changes or the connection is cleared. A name leaves the record when it
    leaves `sync_applied`. A copy listed again later has no later server time, so a listing that does not
    show a just-sent delta yet, or a lagging one that hides it for a while, never makes it look like a clone's once it
    is listed again (step 2 of the sync flow) — whether or not this device's clock runs behind the server's. A name
@@ -608,8 +609,7 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    long — which is also the only way a name never listed can be listed again — a name dropped this
    way can be listed again and taken for a clone's: an unneeded rejoin (one full send), with no data lost. Keeping the
    names costs only about eight days' worth of this device's own names in `sync_applied` — longer for a name recorded
-   with an unknown time, which stays until a known base names it (a fold whose listing shows the delta without a time
-   names it) or the generation changes.
+   with an unknown time, which stays until the generation changes (or the connection is cleared).
 
 ### Sending
 

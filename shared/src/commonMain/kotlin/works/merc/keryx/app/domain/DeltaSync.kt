@@ -3180,7 +3180,8 @@ internal class DeltaSync(
      * covers them by the latest server-side modification time a listing showed them with ([SYNC_STATE_KS_OWN_LISTED],
      * [ServerSeen.Listed]), which this step records for every own name in `sync_applied` the listing shows — as unknown
      * for good once a listing shows a copy whose time is unknown ([ServerSeen.ofCopies], [OwnListedRecord.merge]), so
-     * that only a base naming it explicitly covers it, as for step 2 once it is listed again. That is the
+     * that no vector implies it, as for step 2 once it is listed again; since a base naming it keeps it anyway, such a
+     * name stays until the generation changes or the connection is cleared. That is the
      * server-time rule step 2's clone detection judges a listed file by, and a copy of the same file listed again later
      * has no later server time, so a delta a lagging listing hid for a while is never mistaken for a clone's duplicate
      * once it is listed again — whether or not this device's clock runs behind the server's. A name never listed
@@ -3218,8 +3219,9 @@ internal class DeltaSync(
     /**
      * Whether an unlisted delta of this device's own may leave `sync_applied` (see [dropUnlisted]): old by this device's
      * own clock, and covered by a known base as [seen] — [ServerSeen.Listed] at its recorded server time when a listing
-     * has shown it ([OwnListedRecord]; with an unknown time, only a base naming it explicitly covers it), otherwise
-     * [ServerSeen.Unlisted], the device-time rules alone.
+     * has shown it ([OwnListedRecord]; with an unknown time no base covers it here: no vector implies it, and a name a
+     * known base names never reaches this check — [dropUnlisted] keeps it), otherwise [ServerSeen.Unlisted], the
+     * device-time rules alone.
      */
     private fun ownDeltaPrunable(name: TransportFileName, seen: ServerSeen, known: Collection<BaseCoverage>, now: Long): Boolean {
         if (now - name.createdAt < KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS) return false

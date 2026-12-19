@@ -210,9 +210,10 @@ object SyncBaseCache {
  * time it showed it with, persisted in `sync_state.ks_own_listed`: the latest of the times seen, or `null` once any
  * listing showed a copy of it whose time is unknown — sticky, since step 2's clone detection takes such a name, listed
  * again, as [ServerSeen.Listed] with an unknown time ([ServerSeen.ofCopies]), which a base's vector never implies.
- * Step 6 ([DeltaSync]'s `dropUnlisted`) lets a recorded name leave `sync_applied` only once a known base covers it as
- * [ServerSeen.Listed] at the recorded time (with `null`, only a base naming it explicitly does), so a copy of the same
- * file listed again later is covered by step 2's clone rule too.
+ * Step 6 ([DeltaSync]'s `dropUnlisted`) lets a recorded name leave `sync_applied` only once a known base's vector
+ * implies it as [ServerSeen.Listed] at the recorded time, so a copy of the same file listed again later is covered by
+ * step 2's clone rule too. A name recorded as `null` is never implied by a vector, and step 6 keeps any name a known
+ * base names, so it stays until `sync_applied` is cleared (joining another generation, or disconnecting).
  */
 object OwnListedRecord {
     private val json = Json { ignoreUnknownKeys = true }
