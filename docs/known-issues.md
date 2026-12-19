@@ -691,13 +691,15 @@ Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nex
 Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
 documentation of conditional requests for `If-Match` and how a missing item is answered.
 
-## Delta sync: a delta missing from a folding device's listing for about the grace period can be implied without being folded
+## Delta sync: a clone's duplicate that one listing misses can be implied without being folded
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: not fixed — closing it needs every provider's listing to show a file within a bounded time of its
-creation, which Google Drive and OneDrive do not promise. Clock differences between devices no longer reach it:
-delta age and vector implication are judged by the cloud storage's clock (below). Devices still on an earlier build
+**Status**: not fixed — it needs a cloned database (only a copy of a device's database writes a duplicate of that
+device's `(device, seq)`) and one listing that misses a file already the grace period old. Closing it needs the vector
+to tell the copies of a `(device, seq)` apart ("What a real fix would need"), a change of the transport format planned
+as a separate change. Clock differences between devices no longer reach it: delta age and vector implication are
+judged by the cloud storage's clock (below). Devices still on an earlier build
 (v0.30.0 and later, before this change) keep judging by the writing device's clock, so their deletions and receives
 keep the clock case described below until they are updated.
 
@@ -715,18 +717,29 @@ clock): the listing's server-side modification time (`CloudFileEntry.serverModif
 (or the folding device's clock, when that is earlier).
 A clock running days behind therefore no longer makes a delta look old. What remains:
 
-- **A listing lag lasting about the grace period.** A duplicate uploaded before a base's cutoff but still missing
-  from the listing of the device that folds that base — at least `KS_DELTA_GRACE_MS` after its upload — is implied
-  without having been folded: that base does not fold it, receivers that know the base skip it, and once it is
-  collected a device joining afterwards does not get it. Only the folding device's listing has to lack it: when
-  another device has already folded the duplicate into a base that implies it by its vector alone, the base folded
-  without it can dominate that base, and garbage collection can then delete the duplicate as well, leaving its change
-  in no file. Ordinary listing delays are far shorter. The same holds for a base's creation shown
-  late: garbage collection deletes a delta, or a base another dominates, on a base's account only once that base is
-  `KS_DELTA_GRACE_MS` old by the server's clock, so another device's listing has had that long to show it. Only if its
-  listing still lacks the base after that, while it shows the deleted file gone, can that device fold from an older
-  base one dated later that lacks a change only the unseen base holds — a clone's duplicate the older base implies by
-  another copy, say — and that then dominates the unseen base, leaving the change in no file.
+- **One listing that misses an old file.** A duplicate uploaded before a base's cutoff but missing from the listing
+  that base is folded from is implied without having been folded: that base does not fold it, receivers that know the
+  base skip it, and once it is collected a device joining afterwards does not get it. No lasting listing lag is
+  needed: a single listing that misses a file already at least `KS_DELTA_GRACE_MS` old is enough, since a file that
+  old is before the cutoff and the age rules above do not hold it back. Only the folding device's one listing has to
+  lack it — even when another device has already folded the duplicate. The path that loses a change:
+  1. An old base O implies `(d, s)` by its vector, through another copy.
+  2. A cloned database writes a duplicate X of `(d, s)`.
+  3. A base B folds X and implies it by its vector alone: once X is old enough, `TransportFiles.finalizeBase` drops
+     its name, as for any copy of a `(device, seq)` folded alone.
+  4. One listing on a device D misses both X, by then at least the grace period old, and the young base B.
+  5. D folds a base C from O. C is dated later than B, implies `(d, s)` through O's vector, and lacks X's change.
+  6. C dominates B — it implies by its vector everything B implies — and garbage collection, once C is old by the
+     server's clock, deletes B and then X, which C's vector implies.
+  7. X's change is in no file. Devices that received X keep it, devices that did not never get it, and a device
+     joining later starts from C: the devices diverge.
+
+  The same holds for a base's creation shown late: garbage collection deletes a delta, or a base another dominates,
+  on a base's account only once that base is `KS_DELTA_GRACE_MS` old by the server's clock, but a single listing of
+  another device that misses that base — already that old — while it shows the deleted file gone is enough for that
+  device to fold, from an older base, one dated later that lacks a change only the unseen base holds — a clone's
+  duplicate the older base implies by another copy, say — and that then dominates the unseen base, leaving the change
+  in no file.
 - **A modification time set by someone else.** Nextcloud's `getlastmodified` can be set by another client (the
   Nextcloud desktop client restoring a file, a `PROPPATCH`). A file copied back into `/Keryx` with an old time looks
   old by the server's clock too. Keryx never sets it; the other three providers' times are the server's own.
@@ -754,20 +767,25 @@ the readers agree.
 ### Ruled out
 
 - **The base's own server time** — not known before its upload, and a later copy would push it forward.
-- **Listing every folded delta in `ks_covered`** (no vector implication) — closes the lag case, but the list grows
-  with every delta ever written, which is what the vector exists to avoid.
+- **Listing every folded delta in `ks_covered`** (no vector implication) — closes the missed-listing case, but the
+  list grows with every delta ever written, which is what the vector exists to avoid.
+- **A longer grace period** — one listing that misses a file older than the period is enough whatever its length, so
+  this only moves the threshold.
 
 ### What a real fix would need
 
-Every provider's listing showing a file within a bounded time of its creation, and every device on a build that
-judges by the server's clock.
+Copy identity in the vector: `ks_vector` vouching only for the copies of each `(device, seq)` a fold actually folded,
+told apart by name, rather than for every copy up to a number. C would then neither imply X nor dominate B, whose
+vector passes through X, so neither is deleted, and a fold of both keeps X's change. It changes the transport format,
+and is planned as a separate change. Devices still on an earlier build keep the clock case until every device is on a
+build that judges by the server's clock.
 
 ## Delta sync: a base naming one copy of a `(device, seq)` stops implying the other copies
 
 **Triage**: `Accepted as spec`
 
-**Status**: not fixed — no data is lost, and the extra work ends with the next fold. Dropping the rule would reopen
-the listing-lag case above, and earlier builds rely on it.
+**Status**: not fixed — no data is lost, and the extra work ends with the next fold. Dropping the rule would widen
+the missed-listing case above, and earlier builds rely on it.
 
 ### Symptom
 
@@ -785,19 +803,19 @@ until the young name ages past the grace period and is pruned, or a later fold a
 ### Diagnosis
 
 With the server-clock age rule (entry above), a copy the base never folded is young by the server's clock and is not
-implied anyway; the clock case no longer needs this rule. It still matters for a duplicate missing from the folding device's
-listing until after a base's cutoff (the listing-lag case above): when the base names another copy of that `(device, seq)`,
-this rule keeps the vector from implying it. Earlier builds, which judge by device clocks, also depend on it.
+implied anyway; the clock case no longer needs this rule. It still matters for a duplicate missing from the listing a base
+is folded from (the missed-listing case above): when the base names another copy of that `(device, seq)`, this rule
+keeps the vector from implying it. Earlier builds, which judge by device clocks, also depend on it.
 
 ### Ruled out
 
-- **Dropping the rule** — removes the extra fetch and fold, but widens the listing-lag case, and the clock case for
-  devices still on an earlier build.
+- **Dropping the rule** — removes the extra fetch and fold, but widens the missed-listing case, and the clock case
+  for devices still on an earlier build.
 
 ### What a real fix would need
 
-The same as the entry above: a bounded listing lag on every provider, and every device on a build that judges by the
-server's clock.
+The same as the entry above: copy identity in the vector, so that a base's vector never vouches for a copy it did not
+fold and this rule is no longer needed, and every device on a build that judges by the server's clock.
 
 ## Delta sync: a delta a base only names stays in the cloud storage
 
@@ -805,8 +823,8 @@ server's clock.
 
 **Status**: not fixed — nothing is lost; the cost is cloud storage. Deleting a delta on a base's name alone can lose
 its change (below), so a delta goes only once a base implies it by its vector. Devices still on an earlier build keep
-deleting by name, as "An earlier build on the same account" in "Delta sync: a delta missing from a folding device's
-listing for about the grace period can be implied without being folded" above describes, until they are updated.
+deleting by name, as "An earlier build on the same account" in "Delta sync: a clone's duplicate that one listing
+misses can be implied without being folded" above describes, until they are updated.
 
 ### Symptom
 

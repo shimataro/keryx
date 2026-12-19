@@ -68,9 +68,10 @@ class SyncSimulationTest {
          * (-12h..-6h) and device 2 anywhere in +-12h; for [Skew.DAYS] the same by days (+2d..+5d, -5d..-2d, +-5d), so two
          * clocks can differ by more than the grace period `KS_DELTA_GRACE_MS`. All from a stream of their own, so the
          * main operation stream is unchanged. Delta sync judges a delta's age, and whether a base's vector implies it,
-         * by the server's clock as well as the writing device's, so a skew of days is tolerated; only a listing lagging
-         * around the end of the grace period remains a documented limitation ("Delta sync measures a delta's age by the
-         * clock of the device that wrote it" in `known-issues.md`), which this test does not model.
+         * by the server's clock as well as the writing device's, so a skew of days is tolerated; only a single
+         * listing that misses a clone's duplicate already the grace period old remains a documented limitation ("Delta
+         * sync: a clone's duplicate that one listing misses can be implied without being folded" in `known-issues.md`),
+         * which this test does not model.
          */
         val offsets: List<Long> = when (skew) {
             Skew.NONE -> listOf(0L, 0L, 0L)

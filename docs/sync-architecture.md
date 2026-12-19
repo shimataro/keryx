@@ -691,11 +691,13 @@ an input base's vector already reaches its `(device, seq)` (a clone's late dupli
 not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
 `(device, seq)` uploaded after the base's cutoff by the server's clock is not implied, whatever the writing device's
 clock said (see "Transport schema"), so to be implied without having been folded, a duplicate would have had to be
-uploaded before that cutoff and still be missing, at least the grace period after its upload, from the listing a base
-is folded from. That one device's listing is enough, even when another device has already folded the duplicate: the
-base folded without it can dominate the one that folded it and implies it by its vector alone, and garbage collection
-can then delete the duplicate as well — see "Delta sync: a delta missing from a folding device's listing for about the
-grace period can be implied without being folded" in [known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
+uploaded before that cutoff and be missing from the listing a base is folded from. That takes no lasting listing lag:
+a single listing that misses a duplicate already at least the grace period old (together with a young base that folded
+it) is enough, even when another device has already folded the duplicate: the base folded without it can dominate the
+one that folded it and implies it by its vector alone, and garbage collection can then delete the duplicate as well,
+leaving its change in no file. It needs a cloned database, and closing it needs the vector to tell the copies of a
+`(device, seq)` apart, a transport format change planned separately — see "Delta sync: a clone's duplicate that one
+listing misses can be implied without being folded" in [known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
 the base's creation time (an earlier one when the device's clock is behind, which only makes the vector imply less)
 and judges each delta by that listing, and a reader compares the delta's server modification
 time from its own listing with the base's creation time. A modification time is never earlier than the upload that
@@ -747,7 +749,9 @@ extended, is read by the same rule: it implies no delta file of that number crea
   as for a delta's deletion above: listed, and every listed copy of its name at least `KS_DELTA_GRACE_MS` old. A base
   dominated within the last grace period therefore stays until its dominator is that old — another device's listing
   may not show the dominator yet, and that device could otherwise fold, from the base it does see, one dated later that
-  lacks a change only the unseen base holds and that then dominates it. The price is cloud storage: up to one grace
+  lacks a change only the unseen base holds and that then dominates it. This narrows the hole without closing it: a
+  single listing that misses a dominator already that old still opens it (the
+  [known-issues.md](known-issues.md) entry named above). The price is cloud storage: up to one grace
   period's worth of superseded bases (one per fold in that time) stays before it goes; nothing is lost.
 
 **Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the

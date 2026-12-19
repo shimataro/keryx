@@ -3585,8 +3585,12 @@ internal class DeltaSync(
      * listing does not show (one this sync just folded) is never the reason. Until then another device's listing can
      * show the deleted file gone but not the base, and fold — from an older base whose vector implies a delta's
      * `(device, seq)` by another copy (a clone's duplicate) — a base dated after it that lacks that delta's change,
-     * which would then dominate the base holding it and leave the change in no file. Waiting that long leaves the hole
-     * open only to a listing lag lasting the grace period. Because a base never deletes another before it is that old,
+     * which would then dominate the base holding it and leave the change in no file. Waiting that long narrows the hole
+     * but does not close it: no lasting listing lag is needed, since a single listing that misses a file already that
+     * old — the base, or a clone's duplicate together with the young base that folded it and implies it by its vector
+     * alone — is enough. Closing it needs the vector to tell the copies of a `(device, seq)` apart, a transport
+     * format change planned separately (`known-issues.md`, "Delta sync: a clone's duplicate that one listing misses
+     * can be implied without being folded"). Because a base never deletes another before it is that old,
      * a base at least that old always stays for deltas to go on the account of, however often folds come; the price is
      * the bases dominated within the last grace period, kept until their dominator is old enough.
      *
