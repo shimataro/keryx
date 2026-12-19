@@ -122,4 +122,20 @@ class SyncValidationSqlTest {
         assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 0, TransportChain.UNKNOWN)))
         assertNull(problem(TransportSchema.VERSION - 1, VectorHead(dev, 0, TransportChain.UNKNOWN)))
     }
+
+    @Test
+    fun aCheckpointLiesWithinItsDevicesHead() {
+        val other = "b1b2c3d4-e5f6-4789-8abc-def012345678"
+        val chain = TransportChain.origin(dev)
+        val forkChain = TransportChain.origin(other)
+        val head = VectorHead(dev, 2, chain)
+        fun problem(checkpoint: VectorHead) = SyncValidationSql.coverageProblem(
+            base, TransportSchema.VERSION, CoverageState(mapOf(dev to head), emptyMap(), emptySet(), setOf(checkpoint)),
+        )
+        assertEquals("ks_checkpoint lies beyond the vector", problem(VectorHead(dev, 3, forkChain)))
+        assertEquals("ks_checkpoint lies beyond the vector", problem(VectorHead(other, 1, forkChain)))
+        // A losing fork at the head's own seq, and a checkpoint below the head, stay accepted.
+        assertNull(problem(VectorHead(dev, 2, forkChain)))
+        assertNull(problem(VectorHead(dev, 1, forkChain)))
+    }
 }

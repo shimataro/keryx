@@ -142,7 +142,8 @@ object SyncValidationSql {
      * `ks_vector` only), a `ks_vector` head with a known chain at `seq` 1 or above (no writer records a known chain for
      * a device it has folded nothing of, and a fold would turn such a head into a checkpoint every reader rejects), and
      * `ks_seen` copies that are deltas of its own generation at their own `(device, seq)`, at or
-     * below that device's head; one migrated from an earlier format knows no chain — every `ks_vector` chain empty, no
+     * below that device's head, and `ks_checkpoint` heads at or below their device's head (a losing fork is never above
+     * the winner, and a fold's [CoverageState.combine] would otherwise move a head backward); one migrated from an earlier format knows no chain — every `ks_vector` chain empty, no
      * fork, no `ks_seen` or `ks_checkpoint` row. Values are already type-checked (check 7). Returns the first problem,
      * or `null`.
      */
@@ -181,6 +182,7 @@ object SyncValidationSql {
         for (head in state.checkpoints) {
             if (!TransportFileName.isSyncId(head.device)) return "ks_checkpoint names a malformed device"
             if (head.seq < 1 || !TransportChain.isChain(head.chain)) return "ks_checkpoint holds a malformed head"
+            if (head.seq > (state.heads[head.device]?.seq ?: 0L)) return "ks_checkpoint lies beyond the vector"
         }
         return null
     }
