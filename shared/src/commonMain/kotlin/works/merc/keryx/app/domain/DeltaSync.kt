@@ -3170,11 +3170,13 @@ internal class DeltaSync(
      * [KS_RECEIVE_STALE_MARGIN_MS] since the name's creation time, which this device's clock wrote, so no other device's
      * clock is involved (a clock set back, an age negative or small, only keeps the name longer) — **and** a known base
      * covers them by the latest server-side modification time a listing showed them with ([SYNC_STATE_KS_OWN_LISTED],
-     * [ServerSeen.Listed]), which this step records for every own name in `sync_applied` the listing shows. That is the
+     * [ServerSeen.Listed]), which this step records for every own name in `sync_applied` the listing shows — as unknown
+     * for good once a listing shows a copy whose time is unknown ([ServerSeen.ofCopies], [OwnListedRecord.merge]), so
+     * that only a base naming it explicitly covers it, as for step 2 once it is listed again. That is the
      * server-time rule step 2's clone detection judges a listed file by, and a copy of the same file listed again later
      * has no later server time, so a delta a lagging listing hid for a while is never mistaken for a clone's duplicate
-     * once it is listed again — whether or not this device's clock runs behind the server's. A name never listed with a
-     * server time (sent and deleted between two syncs of a device that syncs less often than the grace period, say)
+     * once it is listed again — whether or not this device's clock runs behind the server's. A name never listed
+     * (sent and deleted between two syncs of a device that syncs less often than the grace period, say)
      * is judged by the device-time rules alone ([ServerSeen.Unlisted]), or it would stay in `sync_applied` for good.
      * A name leaving `sync_applied` leaves the record with it.
      */
@@ -3187,13 +3189,14 @@ internal class DeltaSync(
         val record = before.toMutableMap()
         for ((name, copies) in listing.copies) {
             if (name.device != self || name.fileName !in applied) continue
-            val modified = copies.mapNotNull { it.serverModifiedMillis }.maxOrNull() ?: continue
-            record[name.fileName] = maxOf(record[name.fileName] ?: modified, modified)
+            val key = name.fileName
+            record[key] = OwnListedRecord.merge(key in record, record[key], ServerSeen.ofCopies(copies))
         }
         val stale = applied.filter { name ->
             if (name in listed || name in namedByBases) return@filter false
             val parsed = TransportFileName.parse(name) ?: return@filter true
-            parsed.kind == TransportFileKind.BASE || parsed.device != self || ownDeltaPrunable(parsed, record[name], known, now)
+            parsed.kind == TransportFileKind.BASE || parsed.device != self ||
+                ownDeltaPrunable(parsed, if (name in record) ServerSeen.Listed(record[name]) else ServerSeen.Unlisted, known, now)
         }.toSet()
         // Names no longer in `sync_applied` (leaving it now, or before) leave the record.
         record.keys.retainAll { it in applied && it !in stale }
@@ -3206,12 +3209,12 @@ internal class DeltaSync(
 
     /**
      * Whether an unlisted delta of this device's own may leave `sync_applied` (see [dropUnlisted]): old by this device's
-     * own clock, and covered by a known base at [listedAt] — the latest server time a listing showed it with — or, when
-     * no listing showed it with one, by the device-time rules.
+     * own clock, and covered by a known base as [seen] — [ServerSeen.Listed] at its recorded server time when a listing
+     * has shown it ([OwnListedRecord]; with an unknown time, only a base naming it explicitly covers it), otherwise
+     * [ServerSeen.Unlisted], the device-time rules alone.
      */
-    private fun ownDeltaPrunable(name: TransportFileName, listedAt: Long?, known: Collection<BaseCoverage>, now: Long): Boolean {
+    private fun ownDeltaPrunable(name: TransportFileName, seen: ServerSeen, known: Collection<BaseCoverage>, now: Long): Boolean {
         if (now - name.createdAt < KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS) return false
-        val seen = if (listedAt != null) ServerSeen.Listed(listedAt) else ServerSeen.Unlisted
         return known.any { it.covers(name, seen) }
     }
 
@@ -3786,10 +3789,10 @@ internal class DeltaSync(
 
     private fun saveBases(bases: Collection<BaseCoverage>) = setState(SYNC_STATE_KS_BASES, SyncBaseCache.encode(bases.distinctBy { it.name }))
 
-    private fun loadOwnListed(): Map<String, Long> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
+    private fun loadOwnListed(): Map<String, Long?> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
 
     /** Saves [listed] ([OwnListedRecord]), or removes the stored record when it is empty. */
-    private fun saveOwnListed(listed: Map<String, Long>) {
+    private fun saveOwnListed(listed: Map<String, Long?>) {
         if (listed.isEmpty()) deleteState(SYNC_STATE_KS_OWN_LISTED) else setState(SYNC_STATE_KS_OWN_LISTED, OwnListedRecord.encode(listed))
     }
 

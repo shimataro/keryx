@@ -377,7 +377,7 @@ const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
- * showed it with (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
+ * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
  * server-time rule step 2's clone detection judges a listed file by.
  */
 const val SYNC_STATE_KS_OWN_LISTED = "ks_own_listed"

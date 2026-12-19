@@ -243,12 +243,29 @@ class TransportCoverageTest {
     }
 
     @Test
+    fun theOwnListedRecordMergeKeepsTheLatestTimeAndAnUnknownOneForGood() {
+        assertEquals(5L, OwnListedRecord.merge(present = false, recorded = null, seen = ServerSeen.Listed(5L)), "first sighting")
+        assertEquals(null, OwnListedRecord.merge(present = false, recorded = null, seen = ServerSeen.Listed(null)), "first sighting, unknown")
+        assertEquals(7L, OwnListedRecord.merge(present = true, recorded = 7L, seen = ServerSeen.Listed(5L)), "never lowered")
+        assertEquals(9L, OwnListedRecord.merge(present = true, recorded = 7L, seen = ServerSeen.Listed(9L)), "raised")
+        assertEquals(null, OwnListedRecord.merge(present = true, recorded = 7L, seen = ServerSeen.Listed(null)), "turns unknown")
+        assertEquals(null, OwnListedRecord.merge(present = true, recorded = null, seen = ServerSeen.Listed(9L)), "stays unknown")
+    }
+
+    @Test
     fun theOwnListedRecordRoundTripsAndDecodesAnythingUnreadableAsEmpty() {
-        val record = mapOf(delta(a, 2).fileName to 1_700_000_000_123L, delta(a, 1).fileName to 0L, delta(a, 3).fileName to Long.MAX_VALUE)
+        val record = mapOf(
+            delta(a, 2).fileName to 1_700_000_000_123L,
+            delta(a, 1).fileName to 0L,
+            delta(a, 3).fileName to Long.MAX_VALUE,
+            delta(a, 4).fileName to null,
+        )
         assertEquals(record, OwnListedRecord.decode(OwnListedRecord.encode(record)))
         assertEquals(OwnListedRecord.encode(record), OwnListedRecord.encode(record.entries.reversed().associate { it.key to it.value }), "order-independent")
         assertEquals(emptyMap(), OwnListedRecord.decode(OwnListedRecord.encode(emptyMap())))
         assertEquals(mapOf("x" to 1L), OwnListedRecord.decode("""{"listed":{"x":1},"extra":true}"""), "unknown keys are ignored")
+        assertEquals(mapOf("x" to null, "y" to 2L), OwnListedRecord.decode("""{"listed":{"x":null,"y":2}}"""), "an unknown time decodes as null")
+        assertTrue(""""${delta(a, 4).fileName}":null""" in OwnListedRecord.encode(record), "an unknown time is stored as null")
         for (bad in listOf(null, "", "{not json", "[]", "{}", """{"listed":[]}""", """{"listed":{"x":"y"}}""", """{"listed":null}""")) {
             assertEquals(emptyMap(), OwnListedRecord.decode(bad), "$bad")
         }

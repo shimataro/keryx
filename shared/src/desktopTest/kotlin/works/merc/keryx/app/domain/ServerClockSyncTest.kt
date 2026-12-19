@@ -499,7 +499,7 @@ class ServerClockSyncTest {
     // ---- The listed server time of this device's own deltas (`ks_own_listed`) ----
 
     /** [SYNC_STATE_KS_OWN_LISTED], decoded. */
-    private fun SyncDevice.ownListed(): Map<String, Long> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
+    private fun SyncDevice.ownListed(): Map<String, Long?> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
 
     private fun SyncDevice.applied(): List<String> = db.sync_bookkeepingQueries.appliedAll().executeAsList()
 
@@ -691,6 +691,118 @@ class ServerClockSyncTest {
         a.syncOk()
         assertEquals(mapOf(own.fileName to later), a.ownListed(), "an earlier server time does not lower it")
         assertTrue(own.fileName in a.applied())
+    }
+
+    /**
+     * A device with one delta of its own, sent at the returned time, whose listing passes through the returned
+     * [RewrittenListing]. The device folds nothing, and no other device does either.
+     */
+    private suspend fun TestScope.sendRewritten(cloud: FakeCloudStorage): Triple<SyncDevice, RewrittenListing, Pair<TransportFileName, Long>> {
+        device("a", cloud).syncOk()
+        val listing = RewrittenListing(cloud)
+        val own = device("own", listing, compactionAllowed = { false })
+        now += 1_000
+        own.syncOk()
+        now += 1_000
+        val sentAt = now
+        own.db.insertFeed("fo", now = now)
+        own.syncOk()
+        return Triple(own, listing, deltasOf(cloud, own.deviceId()).single() to sentAt)
+    }
+
+    /**
+     * Every listed copy of an own delta shows no server time. Step 2 takes such a name, listed again, as one no vector
+     * implies ([ServerSeen.ofCopies]), so the record keeps it as unknown: a base covering it only by its vector does not
+     * let it leave `sync_applied` once it is old and a listing lag hides it, and listed again it is still this device's
+     * own — no rejoin.
+     */
+    @Test
+    fun anOwnDeltaListedWithoutAServerTimeStaysUntilABaseNamesItAndIsNotTakenForACloneWhenListedAgain() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val (own, listing, sent) = sendRewritten(cloud)
+        val (delta, sentAt) = sent
+        val self = own.deviceId()
+        var hidden = false
+        listing.rewrite = { entries ->
+            entries.filterNot { hidden && it.name == delta.fileName }
+                .map { if (it.name == delta.fileName) it.copy(serverModifiedMillis = null, serverAgeMillis = null) else it }
+        }
+
+        now = sentAt + KS_DELTA_GRACE_MS
+        val base = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sentAt + KS_DELTA_GRACE_MS))
+        assertTrue(base.covers(delta, ServerSeen.Unlisted), "implied by its vector: $base")
+        assertFalse(base.covers(delta, ServerSeen.Listed(null)), "not with an unknown server time: $base")
+        assertFalse(delta.fileName in base.covered, "not named: $base")
+        own.syncOk()
+        assertTrue(base.name in SyncBaseCache.decode(own.state(SYNC_STATE_KS_BASES)), "the device knows the base")
+        assertEquals(mapOf<String, Long?>(delta.fileName to null), own.ownListed(), "recorded as listed with an unknown time")
+
+        now = sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+        hidden = true
+        own.syncOk()
+        assertTrue(delta.fileName in own.applied(), "only a base naming it covers it: kept")
+        assertEquals(mapOf<String, Long?>(delta.fileName to null), own.ownListed(), "its record stays with it")
+
+        hidden = false
+        now += 1_000
+        own.syncOk()
+        assertEquals(self, own.deviceId(), "listed again with no server time, it is still its own: no rejoin")
+        assertTrue(delta.fileName in own.applied())
+    }
+
+    /**
+     * Two copies of an own delta's name, one with a server time a base's vector reaches and one without: the record
+     * turns unknown and stays so when a later listing shows only the timed copy, so the name is not dropped through
+     * the timed copy's time, and listed again with both copies it is not taken for a clone's.
+     */
+    @Test
+    fun anOwnDeltaWithOneCopyOfUnknownServerTimeIsRecordedAsUnknownForGood() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val (own, listing, sent) = sendRewritten(cloud)
+        val (delta, sentAt) = sent
+        val self = own.deviceId()
+        now += 1_000
+        own.syncOk()
+        assertEquals(mapOf<String, Long?>(delta.fileName to sentAt), own.ownListed(), "one copy, at its server time")
+
+        val untimedCopy: (List<CloudFileEntry>) -> List<CloudFileEntry> = { entries ->
+            entries.flatMap { e ->
+                if (e.name != delta.fileName) {
+                    listOf(e)
+                } else {
+                    listOf(e, e.copy(rev = e.rev + "-dup", serverModifiedMillis = null, serverAgeMillis = null))
+                }
+            }
+        }
+        listing.rewrite = untimedCopy
+        now += 1_000
+        own.syncOk()
+        assertEquals(mapOf<String, Long?>(delta.fileName to null), own.ownListed(), "a copy of unknown time: unknown")
+
+        listing.rewrite = { it }
+        now += 1_000
+        own.syncOk()
+        assertEquals(mapOf<String, Long?>(delta.fileName to null), own.ownListed(), "sticky: the timed copy alone does not restore a time")
+
+        now = sentAt + KS_DELTA_GRACE_MS
+        val base = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sentAt + KS_DELTA_GRACE_MS))
+        assertTrue(base.covers(delta, ServerSeen.Listed(sentAt)), "the timed copy alone is implied: $base")
+        assertFalse(base.covers(delta, ServerSeen.Listed(null)), "both copies are not: $base")
+        own.syncOk()
+        assertTrue(base.name in SyncBaseCache.decode(own.state(SYNC_STATE_KS_BASES)), "the device knows the base")
+
+        now = sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+        listing.rewrite = { entries -> entries.filterNot { it.name == delta.fileName } }
+        own.syncOk()
+        assertTrue(delta.fileName in own.applied(), "only a base naming it covers it: kept")
+
+        listing.rewrite = untimedCopy
+        now += 1_000
+        own.syncOk()
+        assertEquals(self, own.deviceId(), "listed again with both copies, it is still its own: no rejoin")
+        assertTrue(delta.fileName in own.applied())
     }
 
     /** Joining another generation clears the record together with `sync_applied`. */

@@ -192,25 +192,38 @@ object SyncBaseCache {
 }
 
 /**
- * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
- * showed it with, persisted in `sync_state.ks_own_listed`. Step 6 ([DeltaSync]'s `dropUnlisted`) lets a recorded name
- * leave `sync_applied` only once a known base covers it at that time ([ServerSeen.Listed]), so a copy of the same file
- * listed again later is covered by step 2's clone rule too.
+ * For each of this device's own delta names in `sync_applied` that a listing has shown, what server-side modification
+ * time it showed it with, persisted in `sync_state.ks_own_listed`: the latest of the times seen, or `null` once any
+ * listing showed a copy of it whose time is unknown — sticky, since step 2's clone detection takes such a name, listed
+ * again, as [ServerSeen.Listed] with an unknown time ([ServerSeen.ofCopies]), which a base's vector never implies.
+ * Step 6 ([DeltaSync]'s `dropUnlisted`) lets a recorded name leave `sync_applied` only once a known base covers it as
+ * [ServerSeen.Listed] at the recorded time (with `null`, only a base naming it explicitly does), so a copy of the same
+ * file listed again later is covered by step 2's clone rule too.
  */
 object OwnListedRecord {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Serializable
-    private data class Stored(val listed: Map<String, Long>)
+    private data class Stored(val listed: Map<String, Long?>)
 
     /** Decodes [text]; anything unreadable is an empty record (as [SyncBaseCache.decode]). */
-    fun decode(text: String?): Map<String, Long> {
+    fun decode(text: String?): Map<String, Long?> {
         if (text.isNullOrEmpty()) return emptyMap()
         return runCatching { json.decodeFromString(Stored.serializer(), text).listed }.getOrDefault(emptyMap())
     }
 
-    fun encode(listed: Map<String, Long>): String =
+    fun encode(listed: Map<String, Long?>): String =
         json.encodeToString(Stored.serializer(), Stored(listed.entries.sortedBy { it.key }.associate { it.key to it.value }))
+
+    /**
+     * What a record holding [recorded] for a name (`present`: whether it holds the name at all) holds once a listing
+     * shows the name's copies as [seen]: `null` if either is unknown, otherwise the later of the two.
+     */
+    fun merge(present: Boolean, recorded: Long?, seen: ServerSeen.Listed): Long? = when {
+        !present -> seen.modified
+        recorded == null || seen.modified == null -> null
+        else -> maxOf(recorded, seen.modified)
+    }
 }
 
 /**
