@@ -40,6 +40,9 @@ import kotlin.test.assertTrue
 class ServerClockSyncTest {
     private val devices = mutableListOf<SyncDevice>()
 
+    /** Database files a test creates outside a device; deleted after the devices are closed. */
+    private val tempFiles = mutableListOf<File>()
+
     /** The true time, which the server keeps. */
     private var now = 1_700_000_000_000L
     private val clock = Clock { now }
@@ -48,6 +51,8 @@ class ServerClockSyncTest {
     @AfterTest
     fun tearDown() {
         devices.forEach { it.close() }
+        // A device deletes its own file on close; this covers a file created before a device took it.
+        tempFiles.forEach { it.delete() }
     }
 
     private fun TestScope.device(
@@ -233,7 +238,7 @@ class ServerClockSyncTest {
         val a = device("a", cloud)
         a.syncOk()
         val shared = a.deviceId()
-        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        val copyFile = File.createTempFile("keryx-clone-", ".db").also(tempFiles::add)
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
@@ -299,7 +304,7 @@ class ServerClockSyncTest {
         val a = device("a", cloud, compactionAllowed = { false })
         a.syncOk()
         val shared = a.deviceId()
-        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        val copyFile = File.createTempFile("keryx-clone-", ".db").also(tempFiles::add)
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3)
         val lastSeq = checkNotNull(a.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
@@ -353,7 +358,7 @@ class ServerClockSyncTest {
         val a = device("a", cloud)
         a.syncOk()
         val shared = a.deviceId()
-        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        val copyFile = File.createTempFile("keryx-clone-", ".db").also(tempFiles::add)
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
@@ -466,7 +471,7 @@ class ServerClockSyncTest {
         val a = device("a", cloud, compactionAllowed = { folding })
         a.syncOk()
         val shared = a.deviceId()
-        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        val copyFile = File.createTempFile("keryx-clone-", ".db").also(tempFiles::add)
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity, not folded yet
         val unseen = cloud.names()
@@ -1114,7 +1119,7 @@ class ServerClockSyncTest {
         val a = device("a", cloud)
         a.syncOk()
         val shared = a.deviceId()
-        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        val copyFile = File.createTempFile("keryx-clone-", ".db").also(tempFiles::add)
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
