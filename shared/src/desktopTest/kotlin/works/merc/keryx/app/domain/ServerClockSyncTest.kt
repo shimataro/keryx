@@ -147,6 +147,40 @@ class ServerClockSyncTest {
         assertTrue(c.db.hasFeed("y0"))
     }
 
+    /**
+     * A device whose clock runs [lag] behind the server folds a base: it is dated no later than the device's clock,
+     * not by the listing's later server time, so an earlier version — which reads the vector's cutoff against the
+     * deltas' creation times alone ([ServerSeen.Unlisted]) — does not imply through it a duplicate the fold never saw
+     * created between the device's cutoff and the server's (which it would then collect, losing its change).
+     */
+    @Test
+    fun aBaseFoldedUnderAClockBehindTheServerIsDatedNoLaterThanTheDevicesClock() = slowTest {
+        val lag = 2 * MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val deviceClock = Clock { now - lag }
+        val a = device("a", cloud, clock = deviceClock)
+        a.syncOk()
+        a.churn("x", 3) // deltas 2..4
+        now += KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY
+        val basesBefore = basesOf(cloud).toSet()
+        a.churn("y", 1)
+        val foldedAt = deviceClock.nowMillis()
+
+        val folded = basesOf(cloud).filterNot { it in basesBefore }.single()
+        val coverage = coverageOf(cloud, folded)
+        assertTrue(coverage.createdAt <= foldedAt, "dated no later than the device's clock: ${coverage.createdAt} > $foldedAt")
+        assertEquals(coverage.createdAt, folded.createdAt)
+        val self = a.deviceId()
+        assertTrue((coverage.vector[self] ?: 0L) >= 2L, "the vector implies delta 2: ${coverage.vector}")
+
+        // A clone's duplicate delta 2 the fold never saw, created between the device's cutoff and the server's.
+        val original = TransportFileName(generationOf(cloud), TransportFileKind.DELTA, self, 2, 0L, "0".repeat(12))
+        val duplicate = original.copy(createdAt = now - KS_DELTA_GRACE_MS - lag / 2)
+        assertTrue(duplicate.createdAt > foldedAt - KS_DELTA_GRACE_MS)
+        assertFalse(coverage.covers(duplicate, ServerSeen.Unlisted), "an earlier version's rules do not imply it: $coverage")
+    }
+
     // ---- A cloned database's duplicate (device, seq) ----
 
     /**
@@ -301,6 +335,46 @@ class ServerClockSyncTest {
         for (delta in deltasOf(cloud)) {
             if (alive.any { it.coveredBefore(delta, ServerSeen.Unlisted, deviceNow - KS_DELTA_GRACE_MS) }) cloud.files.remove(delta.fileName)
         }
+    }
+
+    /**
+     * A device's own delta, which a base an earlier version built implies by the device-time rules but not by the
+     * server's (its folding device's clock behind), leaves `sync_applied` while a lagging listing does not show it.
+     * Listed again, it is still this device's own: covered by the same rule that let it go, not a clone's, so the
+     * device keeps its identity rather than rejoining.
+     */
+    @Test
+    fun anOwnDeltaPrunedWhileUnlistedIsNotTakenForACloneOnceListedAgain() = slowTest {
+        val lag = MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        var hidden = emptySet<String>()
+        val slow = device("slow", LaggingListing(cloud) { it in hidden }, clock = Clock { now - lag }, compactionAllowed = { false })
+        now += 1_000
+        slow.syncOk()
+        now += 1_000
+        val sentAt = now
+        slow.db.insertFeed("fs", now = now - lag)
+        slow.syncOk()
+        val self = slow.deviceId()
+        val own = deltasOf(cloud, self).single()
+
+        // An earlier version, its clock behind, folds it at the true time sentAt + grace + 2 days but dated
+        // sentAt + grace - 1 s: its cutoff lies between the delta's creation time and its server time.
+        now = sentAt + KS_DELTA_GRACE_MS + 2 * MILLIS_PER_DAY
+        val old = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sentAt + KS_DELTA_GRACE_MS - 1_000))
+        assertTrue(old.covers(own, ServerSeen.Unlisted), "implied by the device-time rules: $old")
+        assertFalse(old.covers(own, ServerSeen.Listed(sentAt)), "not implied by the server's time: $old")
+
+        hidden = setOf(own.fileName)
+        slow.syncOk()
+        assertFalse(slow.db.sync_bookkeepingQueries.appliedAll().executeAsList().contains(own.fileName), "pruned from sync_applied while unlisted")
+
+        hidden = emptySet()
+        slow.syncOk()
+        assertEquals(self, slow.deviceId(), "the device's own delta listed again is not a clone's: no rejoin")
     }
 
     /**

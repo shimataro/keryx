@@ -711,7 +711,8 @@ Two rules of "Bases and Garbage Collection" in [sync-architecture.md](sync-archi
 
 Both rules now require the age by the cloud storage's clock as well as by `ks_meta.created_at` (the writing device's
 clock): the listing's server-side modification time (`CloudFileEntry.serverModifiedMillis`) and age
-(`serverAgeMillis`), and a folded base's creation time taken from the server time of the listing it was folded from.
+(`serverAgeMillis`), and a folded base's creation time taken from the server time of the listing it was folded from
+(or the folding device's clock, when that is earlier).
 A clock running days behind therefore no longer makes a delta look old. What remains:
 
 - **A listing lag lasting about the grace period.** A duplicate uploaded before a base's cutoff but missing from
@@ -723,7 +724,9 @@ A clock running days behind therefore no longer makes a delta look old. What rem
   old by the server's clock too. Keryx never sets it; the other three providers' times are the server's own.
 - **An earlier build on the same account.** It deletes and implies by device clocks alone. A rule a new build applies
   is only ever stricter, so the new build loses nothing of its own through it, but a delta an earlier build collects
-  early is gone for every device.
+  early is gone for every device. A new build dates the bases it folds no later than its own clock (the earlier of
+  the listing's server time and the device's clock), so a base it folds never widens what an earlier build implies —
+  and may collect — beyond what a base dated by that device's clock would.
 
 Where the server time is unknown (a listing entry without a readable modification time, or a page without `Date`), the
 delta is not deleted and no vector implies it, and a fold whose listing has no server time at all is skipped. Nothing
@@ -733,9 +736,10 @@ is lost; the cloud storage keeps the deltas, and a new device downloads more unt
 
 A server's modification time is never earlier than the upload that created the file, so a delta resent or
 re-uploaded only looks younger — the safe side for both rules. The fold writes the listing's server time
-(`listingServerNow`, the earliest page's) as the base's creation time and extends the vector only over deltas that
-listing showed old enough; a reader compares the delta's server modification time from its own listing with that
-same value, so the writer and the readers agree.
+(`listingServerNow`, the earliest page's) as the base's creation time — or the device's clock when that is earlier,
+which only makes the vector imply less — and extends the vector only over deltas that listing showed old enough; a
+reader compares the delta's server modification time from its own listing with that same value, so the writer and
+the readers agree.
 
 ### Ruled out
 
@@ -784,19 +788,22 @@ this rule keeps the vector from implying it. Earlier builds, which judge by devi
 The same as the entry above: a bounded listing lag on every provider, and every device on a build that judges by the
 server's clock.
 
-## Delta sync: a base built by an earlier build under a clock running behind cannot dominate a newer input base
+## Delta sync: a base dated by a clock running behind cannot dominate a newer input base
 
 **Triage**: `Accepted as spec`
 
-**Status**: not fixed — no data is lost, and it lasts only as long as the clock difference. Bases folded by this
-build are not affected.
+**Status**: not fixed — no data is lost, and it lasts only as long as the clock difference. Applies to bases an
+earlier build folded on a device whose clock runs behind, and to bases this build folds on a device whose clock runs
+behind the server.
 
 ### Symptom
 
 `BaseCoverage.dominates()` requires `createdAt >= other.createdAt`. A base folded by this build takes its creation
-time from the server time of its listing, so between such bases the comparison is on one clock. A base an earlier
-build folded carries its device's clock; folded on a device whose clock runs behind, it cannot dominate an input base
-created later by another clock. Both stay, so garbage collection does not delete the input base, and every fold
+time from the server time of its listing, or from the folding device's clock when that is earlier, so between bases
+folded on devices whose clocks are not behind the server the comparison is on one clock. A base an earlier build
+folded carries its device's clock, and a base this build folds on a device whose clock runs behind the server carries
+that clock too; either, folded under a clock running behind, cannot dominate an input base created later by another
+clock. Both stay, so garbage collection does not delete the input base, and every fold
 downloads it again as an input — until a later fold builds a base that dominates both.
 
 ### Diagnosis
@@ -808,11 +815,14 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 
 - **Giving a new base the latest creation time among its inputs** — an input base from a clock running ahead would
   pass its future time on to every later base, whose vectors would then imply deltas that are still young.
+- **Dating this build's bases by the listing's server time alone** — on a device whose clock runs behind the server,
+  that is later than the device's clock, and an earlier build, which reads the cutoff against the deltas' creation
+  times alone, would then imply (and collect) a duplicate the fold never saw: data loss, where this case loses nothing.
 
 ### What a real fix would need
 
-Every device on a build that folds with the server's time; the remaining bases of earlier builds are then replaced
-by the next folds.
+Every device on a build that judges implication by the server's time too; bases could then be dated by the
+listing's server time alone, and the remaining bases dated by a clock running behind are replaced by the next folds.
 
 ## Delta sync: a row's search tokens are not replaced when its text changes
 

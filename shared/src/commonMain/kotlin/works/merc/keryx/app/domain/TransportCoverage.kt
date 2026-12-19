@@ -69,9 +69,12 @@ fun listedCopiesOldEnough(copies: Collection<CloudFileEntry>): Boolean =
  *
  * On top of those device-time rules, a delta the listing in hand shows ([ServerSeen.Listed]) is implied only if
  * its server-side modification time is known and at or before [vectorCutoff] too. A base this build folds is
- * dated by the server's time of the listing it folded from ([listingServerNow]), so for it that compares two
- * server times and does not depend on the writing device's clock; for an older base, dated by a device's clock,
- * it can only make the vector imply less. A delta the listing does not show ([ServerSeen.Unlisted]) is judged by
+ * dated by the earlier of the server's time of the listing it folded from ([listingServerNow]) and the folding
+ * device's clock — never later than that clock, so an earlier build, which reads the cutoff by the device-time
+ * rules alone, implies no more through it than through a base dated by the clock. With the folding device's clock
+ * not behind, that compares two server times and does not depend on the writing device's clock; for a base dated
+ * by a device's clock (an older one, or one folded under a clock running behind), it can only make the vector
+ * imply less. A delta the listing does not show ([ServerSeen.Unlisted]) is judged by
  * the device-time rules alone. Coverage by name is unaffected.
  */
 @Serializable

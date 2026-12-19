@@ -2420,7 +2420,10 @@ internal class DeltaSync(
      * Step 2's rule: a delta carrying this device's identity that it did not write — a `seq <=
      * ks_last_seq` it never committed, or a `seq > ks_last_seq` that is not its pending send — means a
      * copy of this database writes as the same device. A delta of its own that a known base covers is
-     * not counted (it may have been garbage-collected and still be listed for a while).
+     * not counted (it may have been garbage-collected and still be listed for a while). Coverage here is judged as
+     * [dropUnlisted] judges it before pruning a delta of its own from `sync_applied` ([ServerSeen.Unlisted], the
+     * device-time rules alone): a delta pruned while a lagging listing hid it, and listed again with a server time
+     * after the base's cutoff (a base an earlier version dated by a clock running behind), is still this device's own.
      */
     private fun cloneDetectedInListing(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
@@ -2430,7 +2433,7 @@ internal class DeltaSync(
         val known = loadBases().values
         return listing.deltas.keys.any { name ->
             name.device == self && if (name.number <= last) {
-                name.fileName !in applied && known.none { it.covers(name, listing.seen(name)) }
+                name.fileName !in applied && known.none { it.covers(name, ServerSeen.Unlisted) }
             } else {
                 name != attemptName
             }
@@ -3439,9 +3442,15 @@ internal class DeltaSync(
         val inputDeltas = listing.deltaNames.filter { d -> inputBases.none { it.covers(d, listing.seen(d)) } }
         if (inputDeltas.isEmpty()) return Result.Ok(null)
         // The base is dated by the server's time of this listing, so whether its vector implies a delta compares two
-        // server times (the delta's listed modification time against this one), never the writing device's clock.
-        val createdAt = listing.serverNow?.takeIf { it >= 0 } ?: run {
+        // server times (the delta's listed modification time against this one), never the writing device's clock —
+        // but never later than this device's clock: an earlier build reads the cutoff against the deltas' creation
+        // times alone, and a date past this device's time would let it imply more than the base would by that time.
+        val serverNow = listing.serverNow?.takeIf { it >= 0 } ?: run {
             Log.warn(TAG, "Folding skipped: the listing carries no server time")
+            return Result.Ok(null)
+        }
+        val createdAt = minOf(clock.nowMillis(), serverNow).takeIf { it >= 0 } ?: run {
+            Log.warn(TAG, "Folding skipped: the device's clock is before 1970")
             return Result.Ok(null)
         }
         val number = (listing.bases.keys.filter { it.device == self }.maxOfOrNull { it.number } ?: 0L) + 1

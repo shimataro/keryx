@@ -170,7 +170,8 @@ encoded in its name rather than in a folder.
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
   `ks_meta.created_at`: for a delta, and a generation's first base, the writing device's clock; for a folded base, the
-  server time of the listing it was folded from (see "Bases and Garbage Collection"). Whether a base's vector may
+  earlier of the server time of the listing it was folded from and the folding device's clock (see "Bases and Garbage
+  Collection"). Whether a base's vector may
   imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
   time (see "Transport schema").
 - `<hash12>` is the first 12 hex digits of the SHA-256 of the *uncompressed* file. Two files with the same name
@@ -448,7 +449,9 @@ Everything below runs under `SyncRepository`'s `mutex`.
    write — a `seq ≤ ks_last_seq` whose name is not in `sync_applied`, or a `seq > ks_last_seq` that is not the
    `ks_attempt` name — means the database was cloned (restored from a backup, or copied to another machine) and both
    copies are writing as the same device: this device rejoins under a new identity. A delta of its own that a known
-   base covers is not counted (it may have been garbage-collected and still be listed for a while). After receiving,
+   base covers is not counted (it may have been garbage-collected and still be listed for a while) — covers by the
+   device-time rules alone, as step 6 judges before dropping such a delta from `sync_applied`: one dropped while a
+   lagging listing hid it may be listed again with a server time after the base's cutoff, and is still its own. After receiving,
    a known base covering a delta of this device's identity above `ks_last_seq` means the same — a copy restored from a
    backup older than the grace period sees the original's newer deltas only through the bases — and the device rejoins
    before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
@@ -649,8 +652,12 @@ rows its guards reject (a feed whose URL main holds under another id, an article
 base built from it would silently drop them for every other
 device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>`, `n` one above this device's highest listed
 base, and `<createdAt>` is the server time of the listing the fold works from (`listingServerNow`: per listed file
-its server modification time plus its age, the earliest of them), not the device's clock. A listing with no server
-time at all folds nothing; the fold waits for one that has it. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
+its server modification time plus its age, the earliest of them) — or the folding device's clock when that is
+earlier. Never later than the device's clock, because an earlier build reads the base's cutoff against the deltas'
+creation times alone (device time): a date past the folding device's clock would move that cutoff later and let the
+earlier build imply — and collect — a delta the fold never saw. With the device's clock not behind the server, the
+creation time is the listing's server time. A listing with no server time at all folds nothing; the fold waits for one
+that has it. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
 gap — **counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
 (`ks_covered.created_at` against the base's `ks_meta.created_at`), and for a delta the fold's listing shows, only
 when its server modification time is that old too (a listed delta whose time is unknown is never counted) — the same
@@ -664,7 +671,8 @@ clock said (see "Transport schema"), so to be implied without having been folded
 uploaded before that cutoff and stay invisible to every listing for the whole grace period — see "Delta sync: a delta
 missing from every listing for about the grace period can be implied without being folded" in
 [known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
-the base's creation time and judges each delta by that listing, and a reader compares the delta's server modification
+the base's creation time (an earlier one when the device's clock is behind, which only makes the vector imply less)
+and judges each delta by that listing, and a reader compares the delta's server modification
 time from its own listing with the base's creation time. A modification time is never earlier than the upload that
 created the file, so a resent or re-uploaded file only looks younger. The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
 extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account, and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
