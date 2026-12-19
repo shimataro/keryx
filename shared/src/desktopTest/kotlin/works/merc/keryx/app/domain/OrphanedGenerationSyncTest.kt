@@ -8,6 +8,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.Result
@@ -19,6 +20,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.insertFeed
 
 /**
@@ -131,7 +133,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(orphanFiles, transportsOf(cloud, orphan), "nothing of the orphaned generation is deleted before it is received")
         val expected = setOf("f0", "a1", "b1", "c1", "c2")
         assertEquals(expected, feedIds(d), "d received what only the overwritten generation held")
-        assertTrue(StaleCloudFiles.markerName(orphan) in markersIn(cloud), "d marks it once received: ${markersIn(cloud)}")
+        assertTrue(StaleCloudFiles.receiptMarkerName(orphan, gb) in cloud.names(), "d marks it once received: ${cloud.names()}")
 
         now += 1_000
         b.syncOk()
@@ -210,7 +212,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         x.syncOk()
         val expected = setOf("fx", "fy", "fz", "fzLast")
         assertEquals(expected, feedIds(x), "x received the overwritten reset's generation")
-        assertTrue(StaleCloudFiles.markerName(orphan) in markersIn(cloud), "and marked it once received: ${markersIn(cloud)}")
+        assertTrue(StaleCloudFiles.receiptMarkerName(orphan, g2) in cloud.names(), "and marked it once received: ${cloud.names()}")
         assertFalse(x.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(g1), "the generation the reset discarded is not received from")
         assertEquals(orphanFiles, transportsOf(cloud, orphan))
 
@@ -270,7 +272,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         val expected = setOf("fa", "fb", "fz", "fzLast")
         assertEquals(expected, feedIds(a), "a received the overwritten repair's generation")
-        assertTrue(StaleCloudFiles.markerName(orphan) in markersIn(cloud), "and marked it once received: ${markersIn(cloud)}")
+        assertTrue(StaleCloudFiles.receiptMarkerName(orphan, g2) in cloud.names(), "and marked it once received: ${cloud.names()}")
 
         val c = device("c", cloud)
         c.syncOk()
@@ -311,6 +313,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2)
         assertFalse(StaleCloudFiles.markerName(g2) in markersIn(cloud), "the generation being created is not marked: ${markersIn(cloud)}")
+        assertTrue(receiptsOf(cloud, g2).isEmpty(), "nor given a receipt: ${cloud.names()}")
         assertFalse(y.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(g2), "nor received from")
 
         now += 60_000
@@ -319,5 +322,133 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         x.syncOk()
         assertEquals(g2, generationOf(cloud), "nothing was repaired")
         assertEquals(setOf("fx", "fy"), feedIds(y))
+    }
+
+    /** The receipt markers [cloud] holds for [generation] ([StaleCloudFiles.receiptMarkerName]). */
+    private fun receiptsOf(cloud: FakeCloudStorage, generation: String): Set<String> =
+        cloud.names().filterTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.first == generation }
+
+    /** What [overwrittenReset] leaves: the devices, the pointer's generation, the orphaned one and what only it holds. */
+    private class OverwrittenReset(val x: SyncDevice, val w: SyncDevice, val g2: String, val orphan: String)
+
+    /**
+     * x and y reset g1 at once and x's write overwrites y's (g3) unnoticed, after z joined g3 and sent `fz` and `fzLast`
+     * there (as [anOverwrittenResetIsReceivedByTheRemainingDevices]); y and z never sync again. w joins x's generation, g2,
+     * within the hour, so it does not take g3 up yet. [hooks] runs, once, the action registered for a hook point of x's.
+     */
+    private suspend fun TestScope.overwrittenReset(
+        cloud: FakeCloudStorage,
+        hooks: MutableMap<SyncHookPoint, suspend (String) -> Unit>,
+    ): OverwrittenReset {
+        var duringWrite: (suspend () -> Unit)? = null
+        val x = device("x", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) duringWrite?.let { duringWrite = null; it() }
+            hooks.remove(point)?.invoke(name)
+        })
+        val y = device("y", cloud)
+        val z = device("z", cloud)
+        val w = device("w", cloud)
+        x.db.insertFeed("fx", now = 1)
+        x.syncOk()
+        y.db.insertFeed("fy", now = 2)
+        y.syncOk()
+        x.syncOk()
+        var g3: String? = null
+        duringWrite = {
+            now += 60_000
+            assertIs<Result.Ok<Unit>>(y.repo.resetCloudData())
+            g3 = generationOf(cloud)
+            now += 1_000
+            z.db.insertFeed("fz", now = 3)
+            z.syncOk()
+            now += 1_000
+            z.db.insertFeed("fzLast", now = 4)
+            z.syncOk()
+            now += 1_000
+            cloud.skipNextRevisionCheck = true
+        }
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(x.repo.resetCloudData())
+        val g2 = generationOf(cloud)
+        val orphan = checkNotNull(g3)
+        assertTrue(g2 != orphan, "x's write overwrote y's pointer")
+        now += 60_000
+        w.syncOk()
+        assertEquals(g2, w.generation())
+        assertFalse(w.db.hasFeed("fz"), "w joined within the hour, before taking the orphaned generation up")
+        return OverwrittenReset(x, w, g2, orphan)
+    }
+
+    /**
+     * x takes the orphaned generation up and receives it in full, but before its send goes out, w resets x's generation
+     * (g2, which does not hold `fz`) to g4. x's send still lands in g2, which the reset discarded: x places no receipt
+     * marker for the orphaned generation (the pointer it re-reads first is no longer the one it worked with), and x never
+     * syncs again. A device joining g4 later still takes the orphaned generation up and gets `fz`.
+     */
+    @Test
+    fun noReceiptIsPlacedOnceAResetReplacedTheGenerationTheSendWentInto() = slowTest {
+        val cloud = FakeCloudStorage()
+        val hooks = mutableMapOf<SyncHookPoint, suspend (String) -> Unit>()
+        val s = overwrittenReset(cloud, hooks)
+        now += KS_ORPHAN_SETTLE_MS
+        var g4: String? = null
+        hooks[SyncHookPoint.BEFORE_SEND_UPLOAD] = {
+            now += 1_000
+            assertIs<Result.Ok<Unit>>(s.w.repo.resetCloudData())
+            g4 = generationOf(cloud)
+            now += 1_000
+        }
+        s.x.syncOk()
+        assertTrue(s.x.db.hasFeed("fz"), "x received the orphaned generation")
+        val reset = checkNotNull(g4) { "w reset inside x's send" }
+        assertTrue(reset != s.g2)
+        assertTrue(receiptsOf(cloud, s.orphan).isEmpty(), "no receipt once the pointer changed: ${cloud.names()}")
+        assertFalse(StaleCloudFiles.markerName(s.orphan) in cloud.names(), "nor any other marker of this build's")
+        // x never syncs again.
+
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(reset, d.generation())
+        assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(d), "d took the orphaned generation up")
+    }
+
+    /**
+     * x takes the orphaned generation up, receives it in full and sends it into g2; right before its receipt marker naming
+     * g2 is placed — after the pointer was read again — w resets g2 (which does not hold `fz`) to g4, discarding what x
+     * sent there. x never syncs again. The receipt names a generation a reset replaced, so it counts for nothing: long
+     * past the grace period, a device of g4 neither deletes the orphaned generation's files nor takes it for received — it
+     * takes it up, gets `fz`, and marks it naming g4.
+     */
+    @Test
+    fun aReceiptNamingAGenerationAResetReplacedDoesNotCount() = slowTest {
+        val cloud = FakeCloudStorage()
+        val hooks = mutableMapOf<SyncHookPoint, suspend (String) -> Unit>()
+        val s = overwrittenReset(cloud, hooks)
+        now += KS_ORPHAN_SETTLE_MS
+        var g4: String? = null
+        hooks[SyncHookPoint.BEFORE_RETIRED_MARKER] = { name ->
+            assertEquals(s.orphan, SyncFileNames.receiptMarker(name)?.first, "the receipt marker is next: $name")
+            now += 1_000
+            assertIs<Result.Ok<Unit>>(s.w.repo.resetCloudData())
+            g4 = generationOf(cloud)
+            now += 1_000
+        }
+        s.x.syncOk()
+        val reset = checkNotNull(g4) { "w reset right before x's receipt marker" }
+        assertTrue(StaleCloudFiles.receiptMarkerName(s.orphan, s.g2) in cloud.names(), "x's receipt names g2: ${cloud.names()}")
+        val orphanFiles = transportsOf(cloud, s.orphan)
+        // x never syncs again; w, in g4, syncs long past the grace period.
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        s.w.syncOk()
+        s.w.syncOk()
+        assertEquals(orphanFiles, transportsOf(cloud, s.orphan), "nothing of the orphaned generation went")
+        assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(s.w), "w took the orphaned generation up")
+        assertTrue(StaleCloudFiles.receiptMarkerName(s.orphan, reset) in cloud.names(), "and marked it naming g4: ${cloud.names()}")
+
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(d), "a device joining later gets fz")
     }
 }

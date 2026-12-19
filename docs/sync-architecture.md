@@ -134,6 +134,7 @@ encoded in its name rather than in a folder.
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-v4-retired.json                            ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
+/ks-<gen>-<into>-v4-received.json                    ← receipt marker: empty; orphaned generation <gen> was received in full and sent into <into> ("Orphaned generations")
 /ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
@@ -509,8 +510,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
    for that receive first ("Orphaned generations" under "Stale Generations and Archives").
-4. **Send** (see "Sending"); then mark every generation this device receives from that is unmarked and has been
-   received in full ("Orphaned generations").
+4. **Send** (see "Sending"); then place a receipt marker for every generation this device receives from that is
+   unmarked and has been received in full ("Orphaned generations").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
 7. Record `last_synced_at`.
@@ -834,8 +835,9 @@ promise that nothing is deleted.
   `ks-<gen>-<new>-retired.json`), and reads only that form; this build reads both. Either form retires the generation —
   it sets off the self-repair below and dates the retirement — but only this build's form lets a file of transport
   format 4 or later go ("What" below): this build places a marker only once what the generation holds has reached
-  the current generation (received before leaving it, or received in full and sent as an orphaned generation's, below) or
-  is discarded by a reset, while an earlier build, which cannot
+  the current generation (received before leaving it) or
+  is discarded by a reset — an orphaned generation received in full gets a receipt marker instead, which counts only
+  while the generation its changes were sent into does ("Orphaned generations" below) —, while an earlier build, which cannot
   read that format's file names, marks a format-4 generation having received nothing from it whenever its name lookup
   misses the pointer ("Moving from transport format 3"). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
@@ -1085,7 +1087,7 @@ promise that nothing is deleted.
     unnoticed" in [known-issues.md](known-issues.md)), handled as below.
 - **Self-repair.** A pointer can still name a generation that must not be current: through Google Drive's duplicate
   pointer, or a device running an earlier build re-creating a removed pointer for its own retired generation. Its files may already be gone, and a receive waits for a base until a listing shows it, so the
-  devices would wait for ever. So when step 2's listing shows a marker of any form (an earlier build's included) for the generation the pointer
+  devices would wait for ever. So when step 2's listing shows a marker of any form (an earlier build's included, or a receipt marker) for the generation the pointer
   names, or that generation is in this device's `ks_retire_lost`, the sync replaces it as a reset does ("Joining,
   Reset, Disconnect"), but leaves it as a device with no pointer leaves its own ("Never pointed at again" above). It
   first receives what the generation's files hold — an exhaustive receive that never waits for what is gone, so a change
@@ -1139,7 +1141,8 @@ promise that nothing is deleted.
   takes up such a generation (`DeltaSync.orphanedGenerations`): one its listing shows that
   - has a transport file of the current format (a 32-digit hash) — an earlier build's generation (a 12-digit hash
     alone) keeps that build's rules, and what earlier builds left unmarked stays for good;
-  - has no retirement marker of this build's form (`-v4`; an earlier build's marker alone shows nothing was received);
+  - has no retirement marker of this build's form (`-v4`; an earlier build's marker alone shows nothing was received),
+    and no receipt marker that counts (below);
   - is neither the generation the pointer names, one this device already receives from, the generation the pointer
     names in `"replaced"` (a reset discards it; a pointer read without its download is downloaded for that field only
     when such a generation is listed), nor one this device is retiring itself (`ks_retire_lost`, a reset's pending or
@@ -1159,25 +1162,39 @@ promise that nothing is deleted.
   received twice —, merged with capture on, so what it holds goes out with this sync's send; bases wait for a network
   that allows a bulk transfer; unusable files and files of a newer transport schema are handled as there. Once every
   file the listing showed there has been received — recorded as seen, nothing awaiting an update, no other unseen file
-  recorded — and after this sync's send has gone out, the device places the fixed-form marker `ks-<gen>-v4-retired.json`
-  (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync); the same applies to any generation this
-  device receives from whose listing shows no marker of this build's form, such as one an earlier build left
-  ("Moving from transport format 3"). Only that marker lets a file of the current format go ("What" below), so no file of
-  an orphaned generation is deleted before a device has received it and sent what it holds; the marker sets the usual
-  30 days going, and the marking device goes on receiving from the generation until its files may go, so a file listed
-  only later is still carried over. A device that sees the marker before taking the generation up does not take it up:
-  what the generation held reaches it through the marking device's send.
+  recorded — and after this sync's send has gone out, the device places a **receipt marker**
+  `ks-<gen>-<into>-v4-received.json` (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync),
+  `<into>` being the generation the pointer names — the one that send went into (what this device merged earlier went
+  there with its own sends, or the full send of its join). Right before placing it, the device reads the pointer's
+  revision again and places nothing if it is no longer the one the sync worked with. The same applies to any generation
+  this device receives from whose listing shows no retirement marker of this build's form, such as one an earlier build
+  left ("Moving from transport format 3"). A receipt marker **counts** only while `<into>` is the generation the pointer
+  names, or one a device left after receiving from it: it has this build's fixed-form marker (`ks-<into>-v4-retired.json`),
+  none of the replaced form (`ks-<into>-<new>-v4-retired.json`), and is not the pointer's `"replaced"` (downloaded for
+  that field only when such a receipt is listed) (`StaleCloudFiles.counted`). A reset discards the generation it
+  replaces, and what was sent into it with it; so should one replace `<into>` — even right after the re-read — the
+  receipt stops counting, and every device takes the orphaned generation up again, receives it, and places a receipt
+  naming its own current generation (a self-repair's marker cannot be told from a reset's, so it is taken as one). Only
+  a receipt that counts, or a retirement marker of this build's form, lets a file of the current format go ("What"
+  below), so no file of an orphaned generation is deleted before a device has received it and sent what it holds into a
+  generation the devices still receive from; the receipt sets the usual 30 days going, and the marking device goes on
+  receiving from the generation until its files may go — placing a receipt naming the new generation should the pointer
+  change meanwhile — so a file listed only later is still carried over. A device that sees a receipt that counts before
+  taking the generation up does not take it up: what the generation held reaches it through the marking device's send.
+  Any receipt marker, counted or not, sets off the self-repair above should the pointer name the generation.
 
   What it costs: every device downloads an orphaned generation's files once (at least its writer's full base), an
   hour or more after the race; devices taking it up at the same time each send what changed for them, a duplicate the
-  merge's idempotence makes harmless; and two devices marking it place the same marker. A generation that never
+  merge's idempotence makes harmless; two devices marking it in the same generation place the same receipt marker; and a
+  reset or self-repair replacing the generation a receipt names has every device take the orphaned generation up
+  again, downloading its files once more. A generation that never
   becomes orphaned costs nothing but a comparison on the listing — except a reset's replaced generation whose marker
   was never placed, for which every sync downloads the pointer (a few bytes) to read its `"replaced"`. Should every device that syncs stop for good with an
   orphaned generation's files unreceived, those files stay, unmarked, in the cloud storage.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
   this sync read from the pointer — a file of transport format 4 or later (a 32-digit hash) only when one of the
   generation's markers is of this build's form (`-v4`; an earlier build's alone keeps it, see "Retirement marker"
-  above), an earlier build's file (a 12-digit hash) with a marker of any form —, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
+  above) or one of its receipt markers counts ("Orphaned generations" above), an earlier build's file (a 12-digit hash) with a marker of any form —, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
   lowercase UUID. Each archive gets a new id, so no two ever share a name — not two made in one second, nor an archive
   made by a device whose clock runs behind and one another device has already deleted while a lagging listing still
   shows it, which a sync deleting that name would otherwise remove in its place. The marker itself, the pointer, the
@@ -1196,7 +1213,7 @@ promise that nothing is deleted.
 - **The cloud storage's clock.** Age is the listing response's `Date` header minus the file's server-side
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that
-  replaced it, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
+  replaced it, a receipt marker included, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
   one could be the newest — **and** the pointer this sync read is 30 days old too; an archive goes once it is itself —
   every file listed under its name, since Google Drive can hold two files of one name and a delete by name removes
   both, so an archive sharing its name with a younger one, or one of unknown age, stays.
@@ -1357,7 +1374,7 @@ What it costs: the earlier build's switch is followed by another (the self-repai
 and receive; and the device taken up again downloads the left generation's files once more. A format-4 generation only
 an earlier build marked — no device of this build that was in it syncs again — is an orphaned generation to every
 device of this build ("Orphaned generations" under "Stale Generations and Archives"): one of them receives from it and
-places this build's marker, and its files go 30 days later (see "Delta sync: an earlier build that misses a format-4
+places its receipt marker, and its files go 30 days later (see "Delta sync: an earlier build that misses a format-4
 pointer leaves its generation unreceived" in [known-issues.md](known-issues.md)).
 
 An interruption at any step leaves the next sync to start the move again from the pointer. A pointer creation an

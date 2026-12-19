@@ -1,8 +1,8 @@
 package works.merc.keryx.app.core
 
 /**
- * The exact shapes of the `ks-…` names Keryx writes to the sync folder — transport files and retirement
- * markers ("Cloud File Structure" in `docs/sync-architecture.md`). Kept in `core` so the storage layer can
+ * The exact shapes of the `ks-…` names Keryx writes to the sync folder — transport files, retirement markers and
+ * receipt markers ("Cloud File Structure" in `docs/sync-architecture.md`). Kept in `core` so the storage layer can
  * tell its own files from a user's ([isKeryxSyncFileName]) without reaching into `domain`, which builds and
  * reads these names (`TransportFileName`, `StaleCloudFiles`) from the same patterns.
  */
@@ -27,10 +27,20 @@ internal object SyncFileNames {
     /**
      * `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json` — an earlier build's form, or with
      * [KS_RETIRED_MARKER_CURRENT_TAG] before the suffix (`ks-<gen>-v4-retired.json`, `ks-<gen>-<new>-v4-retired.json`),
-     * the form this build places; group 1 is the retired generation, group 2 the tag (empty in the earlier form).
+     * the form this build places; group 1 is the retired generation, group 2 `-<new>` (empty in the fixed form), group 3
+     * the tag (empty in the earlier form).
      */
     private val RETIRED_MARKER = Regex(
-        "^ks-($UUID)(?:-$UUID)?(${Regex.escape(KS_RETIRED_MARKER_CURRENT_TAG)})?${Regex.escape(KS_RETIRED_MARKER_SUFFIX)}$",
+        "^ks-($UUID)(-$UUID)?(${Regex.escape(KS_RETIRED_MARKER_CURRENT_TAG)})?${Regex.escape(KS_RETIRED_MARKER_SUFFIX)}$",
+    )
+
+    /**
+     * `ks-<gen>-<into>-v4-received.json` ([KS_RECEIPT_MARKER_SUFFIX]): the receipt marker a device places for a
+     * generation it received in full as an orphaned one, `<into>` the generation it sent what it received into; groups:
+     * generation, into. An earlier build matches only `-retired.json` names, so it leaves this one alone.
+     */
+    private val RECEIPT_MARKER = Regex(
+        "^ks-($UUID)-($UUID)${Regex.escape(KS_RETIRED_MARKER_CURRENT_TAG)}${Regex.escape(KS_RECEIPT_MARKER_SUFFIX)}$",
     )
 
     /** Whether [value] is a well-formed generation or device id. */
@@ -40,8 +50,23 @@ internal object SyncFileNames {
     fun markerGeneration(name: String): String? = RETIRED_MARKER.matchEntire(name)?.groupValues?.get(1)
 
     /**
+     * Whether [name] is a retirement marker of this build's form that names the generation which replaced the retired
+     * one (`ks-<gen>-<new>-v4-retired.json`, placed for a generation a reset or a self-repair replaced), as opposed to the
+     * fixed form `ks-<gen>-v4-retired.json`, an earlier build's form, or no marker at all.
+     */
+    fun isReplacedFormMarker(name: String): Boolean =
+        RETIRED_MARKER.matchEntire(name)?.groupValues?.let { it[2].isNotEmpty() && it[3].isNotEmpty() } == true
+
+    /**
+     * The generation a receipt marker named [name] retires and the generation it names as the one what it held was sent
+     * into ([RECEIPT_MARKER]), or `null` for any other name.
+     */
+    fun receiptMarker(name: String): Pair<String, String>? =
+        RECEIPT_MARKER.matchEntire(name)?.groupValues?.let { it[1] to it[2] }
+
+    /**
      * Whether [name] is a retirement marker of the form this build places ([KS_RETIRED_MARKER_CURRENT_TAG]), as opposed
      * to an earlier build's, or no marker at all.
      */
-    fun isCurrentFormMarker(name: String): Boolean = RETIRED_MARKER.matchEntire(name)?.groupValues?.get(2)?.isNotEmpty() == true
+    fun isCurrentFormMarker(name: String): Boolean = RETIRED_MARKER.matchEntire(name)?.groupValues?.get(3)?.isNotEmpty() == true
 }

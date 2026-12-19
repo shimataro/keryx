@@ -62,13 +62,38 @@ internal class StaleGenerationCollector(
         } else {
             StaleCloudFiles.markerName(generation, replacedBy)
         }
+        return placeMarker(cloud, name, generation)
+    }
+
+    /**
+     * Places the receipt marker of [generation], an orphaned generation this device received in full and sent what it
+     * holds into [into] ([StaleCloudFiles.receiptMarkerName]), the way [markRetired] places a retirement marker, and
+     * logs a failure instead of returning it, as [markRetiredBestEffort] does: the next sync tries again.
+     */
+    suspend fun markReceivedBestEffort(cloud: CloudStorage, generation: String, into: String): Boolean {
+        val placed = try {
+            placeMarker(cloud, StaleCloudFiles.receiptMarkerName(generation, into), generation)
+        } catch (e: IOException) {
+            Log.warn(TAG, "Stale files: writing generation $generation's receipt marker locally failed: ${e.message}")
+            return false
+        }
+        return when (placed) {
+            is Result.Ok -> true
+            is Result.Err -> {
+                Log.warn(TAG, "Stale files: placing generation $generation's receipt marker failed: ${placed.exception.message}")
+                false
+            }
+        }
+    }
+
+    private suspend fun placeMarker(cloud: CloudStorage, name: String, generation: String): Result<Unit> {
         val path = FileIO.join(tempDir, "ks-retired-marker.json")
         try {
             FileIO.writeText(path, "")
             testHook()?.invoke(SyncHookPoint.BEFORE_RETIRED_MARKER, name)
             return when (val created = cloud.create(cloudPathOf(name), path)) {
                 is Result.Ok -> {
-                    Log.info(TAG, "Stale files: marked generation $generation as retired")
+                    Log.info(TAG, "Stale files: placed $name for generation $generation")
                     Result.Ok(Unit)
                 }
                 is Result.Err -> if (created.exception is SyncConflictException) markerConfirmed(cloud, name, created) else created

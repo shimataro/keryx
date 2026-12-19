@@ -803,7 +803,7 @@ generation switches, with a full send and receive on every device; the updated d
 generation's files once more; and when no device of this build that was in the generation syncs again, only the
 earlier build's marker is there, so every other device of this build takes the generation up as an orphaned one
 ("Orphaned generations" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)),
-downloading its files once, and the first to have received them all places this build's marker.
+downloading its files once, and the first to have received them all places its receipt marker.
 
 ### Ruled out
 
