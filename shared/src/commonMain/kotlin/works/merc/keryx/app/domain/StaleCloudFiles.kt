@@ -12,6 +12,14 @@ import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS_EARLIER
 import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.platform.Sha256
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.putJsonArray
 
 /**
  * Which cloud files of no current use a sync deletes — "Stale Generations and Archives" in
@@ -29,8 +37,9 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  *   received nothing from it, so its marker alone does not show that anything there reached the current generation.
  *   A **receipt marker** (`ks-<gen>-<into>-v4-received.json`, [receiptMarkerName]) — placed for an orphaned generation
  *   by a device that received it in full and sent what it holds into `<into>` — counts as one of this build's markers
- *   only while it is [counted]: `<into>` is the generation the pointer names, or was left by a device that received
- *   from it. A reset discards the generation it replaces, and what was sent into it with it, so a receipt naming such a
+ *   only while it is counted ([countedReceipts]): `<into>` is the generation the pointer names, or was left by a device
+ *   that received from it — and accounts only for the files its body names, so the generation goes only once the
+ *   counted receipts name every file listed of it ([receiptCoverage]). A reset discards the generation it replaces, and what was sent into it with it, so a receipt naming such a
  *   generation no longer shows that anything reached a generation the devices receive from; the orphaned generation is
  *   then neither deleted nor taken for received, and every device takes it up again;
  * - an archive of this version's form (`keryx-archive-…`, [CloudBackupForm.CURRENT]) once it is itself
@@ -87,21 +96,48 @@ object StaleCloudFiles {
     }
 
     /**
-     * The listed name of the receipt marker `ks-<gen>-<into>-v4-received.json` a device places for [generation], an
-     * orphaned generation it received in full, once what it held went out with a send into [into], the generation the
-     * pointer named ("Orphaned generations" in `docs/sync-architecture.md`). Naming [into] lets every device tell whether
-     * that send still counts ([counted]).
+     * The listed name of the receipt marker `ks-<gen>-<into>-<hash>-v4-received.json` a device places for [generation],
+     * an orphaned generation it received in full, once what it held went out with a send into [into], the generation the
+     * pointer named ("Orphaned generations" in `docs/sync-architecture.md`); its body ([receiptBody]) names [files], the
+     * files of [generation] it accounts for, and `<hash>` is that body's hash, so two receipts with different bodies
+     * never share a name — a `create` that finds the name taken finds the same body. Naming [into] lets every device tell
+     * whether that send still counts ([countedReceipts]).
      */
-    fun receiptMarkerName(generation: String, into: String): String {
+    fun receiptMarkerName(generation: String, into: String, files: Collection<String>): String {
         require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
         require(TransportFileName.isSyncId(into)) { "Not a generation id" }
-        return "$MARKER_PREFIX$generation-$into$KS_RETIRED_MARKER_CURRENT_TAG$KS_RECEIPT_MARKER_SUFFIX"
+        return "$MARKER_PREFIX$generation-$into-${receiptHash(receiptBody(files))}$KS_RETIRED_MARKER_CURRENT_TAG$KS_RECEIPT_MARKER_SUFFIX"
+    }
+
+    /** A receipt marker's body: `{"files":[…]}`, [files] sorted and without duplicates, so equal sets give equal bodies. */
+    fun receiptBody(files: Collection<String>): String =
+        buildJsonObject { putJsonArray("files") { files.distinct().sorted().forEach { add(JsonPrimitive(it)) } } }.toString()
+
+    private fun receiptHash(body: String): String =
+        Sha256.digest(body.encodeToByteArray()).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+            .take(SyncFileNames.RECEIPT_HASH_HEX_DIGITS)
+
+    /**
+     * The file names the receipt marker [name] accounts for, read from its [body]: `null` when [name] is no receipt
+     * marker, the body's hash is not the one its name carries, or it is not a `{"files":[…]}` of strings — a body that
+     * cannot be trusted accounts for nothing.
+     */
+    fun receiptFiles(name: String, body: String): Set<String>? {
+        val parsed = SyncFileNames.receiptMarker(name) ?: return null
+        if (receiptHash(body) != parsed.hash) return null
+        return try {
+            val files = Json.parseToJsonElement(body).jsonObject["files"]?.jsonArray ?: return null
+            files.mapTo(mutableSetOf()) { element -> (element as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null }
+        } catch (e: IllegalArgumentException) {
+            null
+        }
     }
 
     /**
      * What a sync knows of the generation the pointer it read names in `"replaced"` — the one a reset discarded:
      * [generation] when [known] (`null` for none named), nothing when the pointer's fields were not read. A receipt marker
-     * naming a generation other than the pointer's counts only when that is known not to be the discarded one ([counted]).
+     * naming a generation other than the pointer's counts only when that is known not to be the discarded one
+     * ([countedReceipts]).
      */
     class PointerReplaced private constructor(val known: Boolean, val generation: String?) {
         companion object {
@@ -114,8 +150,8 @@ object StaleCloudFiles {
     }
 
     /**
-     * The generations [entries] (a listing of the whole folder) shows a **counted** receipt marker for
-     * ([receiptMarkerName]): one whose `<into>` is [currentGeneration], the generation the pointer this sync read names,
+     * The **counted** receipt markers [entries] (a listing of the whole folder) shows ([receiptMarkerName]), by the
+     * generation each retires: one whose `<into>` is [currentGeneration], the generation the pointer this sync read names,
      * or a generation that was left by a device that received from it — it has a marker of this build's fixed form
      * (`ks-<into>-v4-retired.json`, placed by a device that left it after receiving from it), no marker of this build's
      * replaced form (`ks-<into>-<new>-v4-retired.json`, placed for a generation a reset or a self-repair replaced — a
@@ -123,9 +159,10 @@ object StaleCloudFiles {
      * generation [replaced] names as discarded (which must be known: [PointerReplaced.NOT_KNOWN] counts only receipts
      * naming [currentGeneration]). A receipt naming any other generation — one a reset discarded, with what was sent
      * into it — does not show that what the orphaned generation held reached a generation the devices receive from, so
-     * it neither retires the orphaned generation nor keeps it from being taken up again.
+     * it neither retires the orphaned generation nor keeps it from being taken up again. A counted receipt accounts only
+     * for the files its body names ([receiptCoverage]).
      */
-    fun counted(entries: List<CloudFileEntry>, currentGeneration: String, replaced: PointerReplaced): Set<String> {
+    fun countedReceipts(entries: List<CloudFileEntry>, currentGeneration: String, replaced: PointerReplaced): Map<String, Set<String>> {
         val fixed = mutableSetOf<String>()
         val replacedForm = mutableSetOf<String>()
         for (entry in entries) {
@@ -136,18 +173,65 @@ object StaleCloudFiles {
         fun carried(into: String): Boolean =
             into == currentGeneration ||
                 (replaced.known && into != replaced.generation && into in fixed && into !in replacedForm)
-        return entries.mapNotNullTo(mutableSetOf()) { entry ->
-            SyncFileNames.receiptMarker(entry.name)?.takeIf { (_, into) -> carried(into) }?.first
+        val counted = mutableMapOf<String, MutableSet<String>>()
+        for (entry in entries) {
+            val receipt = SyncFileNames.receiptMarker(entry.name) ?: continue
+            if (carried(receipt.into)) counted.getOrPut(receipt.generation) { mutableSetOf() } += entry.name
+        }
+        return counted
+    }
+
+    /** What the counted receipt markers of a listing account for ([receiptCoverage]). */
+    class ReceiptCoverage(
+        /** The generations whose every listed transport file a counted receipt names. */
+        val covered: Set<String>,
+        /** The generations not covered as far as known, a counted receipt of which could not be read this time. */
+        val unknown: Set<String>,
+    ) {
+        companion object {
+            val NONE = ReceiptCoverage(emptySet(), emptySet())
         }
     }
 
     /**
-     * Whether [counted] could depend on what the pointer's `"replaced"` names: [entries] shows a receipt marker naming a
+     * Which generations [counted] ([countedReceipts]) accounts for by [entries]: a generation is **covered** when every
+     * transport file the listing shows of it is named by the body of one of its counted receipts ([bodies], by marker
+     * name: the files its body names, an empty set for a body that cannot be trusted, `null` — or no entry — for one that
+     * could not be read this time). A receipt accounts only for the files its writer received: one a listing did not
+     * show it yet — Google Drive's or OneDrive's listing lagging — is in no receipt, so a device that lists it takes the
+     * generation up and receives it. A generation not covered by the bodies read, with a counted receipt not read, is
+     * **unknown**: neither covered nor taken up this time.
+     */
+    fun receiptCoverage(
+        entries: List<CloudFileEntry>,
+        counted: Map<String, Set<String>>,
+        bodies: Map<String, Set<String>?>,
+    ): ReceiptCoverage {
+        if (counted.isEmpty()) return ReceiptCoverage.NONE
+        val listed = mutableMapOf<String, MutableSet<String>>()
+        for (entry in entries) {
+            val name = TransportFileName.parse(entry.name) ?: continue
+            if (name.generation in counted) listed.getOrPut(name.generation) { mutableSetOf() } += entry.name
+        }
+        val covered = mutableSetOf<String>()
+        val unknown = mutableSetOf<String>()
+        for ((generation, receipts) in counted) {
+            val named = receipts.flatMapTo(mutableSetOf()) { bodies[it].orEmpty() }
+            when {
+                listed[generation].orEmpty().all { it in named } -> covered += generation
+                receipts.any { bodies[it] == null } -> unknown += generation
+            }
+        }
+        return ReceiptCoverage(covered, unknown)
+    }
+
+    /**
+     * Whether [countedReceipts] could depend on what the pointer's `"replaced"` names: [entries] shows a receipt marker naming a
      * generation other than [currentGeneration] that has a marker of this build's fixed form and none of its replaced
      * form. Only then is the pointer downloaded for that field when it was not read.
      */
     fun countingNeedsReplaced(entries: List<CloudFileEntry>, currentGeneration: String): Boolean {
-        val intos = entries.mapNotNullTo(mutableSetOf()) { SyncFileNames.receiptMarker(it.name)?.second } - currentGeneration
+        val intos = entries.mapNotNullTo(mutableSetOf()) { SyncFileNames.receiptMarker(it.name)?.into } - currentGeneration
         if (intos.isEmpty()) return false
         return intos.any { into ->
             entries.any { markerGeneration(it.name) == into && SyncFileNames.isCurrentFormMarker(it.name) && !SyncFileNames.isReplacedFormMarker(it.name) } &&
@@ -171,7 +255,7 @@ object StaleCloudFiles {
      * listing shows it) but never shows one that is not there, so a `true` is never a listing artefact.
      */
     fun isRetiredIn(entries: List<CloudFileEntry>, generation: String): Boolean =
-        entries.any { markerGeneration(it.name) == generation || SyncFileNames.receiptMarker(it.name)?.first == generation }
+        entries.any { markerGeneration(it.name) == generation || SyncFileNames.receiptMarker(it.name)?.generation == generation }
 
     /**
      * The names in [entries] (a listing of the whole folder) to delete, with [currentGeneration] named
@@ -195,9 +279,9 @@ object StaleCloudFiles {
      *
      * The generations in [keep] — those this device still receives from ([works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE])
      * — keep their transport files whatever their age: this device does not delete a file it has yet to receive. A file
-     * of transport format 4 or later goes only from a generation with a marker of this build's form, or a receipt marker
-     * [counted] by [replaced] ([generationMayGo]); an earlier build's file goes from one with a marker of any form, as it
-     * always has.
+     * of transport format 4 or later goes only from a generation with a marker of this build's form, or one in [covered]
+     * — the counted receipt markers name every listed file of it ([receiptCoverage]) — ([generationMayGo]); an earlier
+     * build's file goes from one with a marker of any form, as it always has.
      */
     fun deletable(
         entries: List<CloudFileEntry>,
@@ -206,10 +290,10 @@ object StaleCloudFiles {
         limit: Int = KS_STALE_DELETE_MAX_PER_SYNC,
         after: String? = null,
         keep: Set<String> = emptySet(),
-        replaced: PointerReplaced = PointerReplaced.NOT_KNOWN,
+        covered: Set<String> = emptySet(),
     ): List<String> {
         if (hasDuplicatePointer(entries)) return emptyList()
-        val retired = retiredGenerations(entries, currentGeneration, pointerRev, replaced).filterKeys { it !in keep }
+        val retired = retiredGenerations(entries, currentGeneration, pointerRev, covered).filterKeys { it !in keep }
         fun goes(entry: CloudFileEntry): Boolean {
             val transport = TransportFileName.parse(entry.name)
             return if (transport != null) {
@@ -233,7 +317,7 @@ object StaleCloudFiles {
     /**
      * Whether [deletable] may delete every transport file of [generation] by [entries] (a listing of the whole folder),
      * with [currentGeneration] named by the pointer whose revision this sync holds, [pointerRev]: the generation has a
-     * retirement marker of this build's form ([markerName]) or a receipt marker [counted] by [replaced], and is not
+     * retirement marker of this build's form ([markerName]) or is in [covered] ([receiptCoverage]), and is not
      * [currentGeneration], its newest marker (of any form, receipt markers included, counted or not) and the pointer at [pointerRev] are both [KS_STALE_GENERATION_GRACE_MS] old by the server's clock, and the
      * listing shows one pointer revision. Judged by the cloud storage's clock alone, so no device's clock moves it. A
      * generation whose marker is not listed (yet), or that only an earlier build's marker retires — which never lets a
@@ -244,28 +328,28 @@ object StaleCloudFiles {
         generation: String,
         currentGeneration: String,
         pointerRev: String?,
-        replaced: PointerReplaced = PointerReplaced.NOT_KNOWN,
-    ): Boolean = retiredGenerations(entries, currentGeneration, pointerRev, replaced)[generation] == true
+        covered: Set<String> = emptySet(),
+    ): Boolean = retiredGenerations(entries, currentGeneration, pointerRev, covered)[generation] == true
 
     /**
      * The generations whose files may go by their markers' and the pointer's age ([generationMayGo]'s rule, with a
-     * marker of any form, receipt markers included), each with whether one of its markers is of this build's form or a
-     * receipt marker [counted] by [replaced].
+     * marker of any form, receipt markers included), each with whether one of its markers is of this build's form or it
+     * is in [covered] ([receiptCoverage]).
      */
     private fun retiredGenerations(
         entries: List<CloudFileEntry>,
         currentGeneration: String,
         pointerRev: String?,
-        replaced: PointerReplaced,
+        covered: Set<String>,
     ): Map<String, Boolean> {
         if (hasDuplicatePointer(entries) || !pointerSettled(entries, pointerRev)) return emptyMap()
         // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
         // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
         // the generation waits for a listing that shows every age.
         val markerAges = mutableMapOf<String, Long?>()
-        val markedByThisBuild = counted(entries, currentGeneration, replaced).toMutableSet()
+        val markedByThisBuild = covered.toMutableSet()
         for (entry in entries) {
-            val generation = markerGeneration(entry.name) ?: SyncFileNames.receiptMarker(entry.name)?.first ?: continue
+            val generation = markerGeneration(entry.name) ?: SyncFileNames.receiptMarker(entry.name)?.generation ?: continue
             if (SyncFileNames.isCurrentFormMarker(entry.name)) markedByThisBuild += generation
             val age = entry.serverAgeMillis
             markerAges[generation] = if (generation in markerAges) {

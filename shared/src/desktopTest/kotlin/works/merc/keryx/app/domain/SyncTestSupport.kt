@@ -369,6 +369,9 @@ internal class FakeCloudStorage : CloudStorage {
     /** Runs at the start of every [list] call. */
     var listHook: (suspend () -> Unit)? = null
 
+    /** Names every [list] leaves out while it is true for them, as a listing lagging behind a write would. */
+    var listingHides: (String) -> Boolean = { false }
+
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> {
         listHook?.invoke()
         listCount++
@@ -379,7 +382,7 @@ internal class FakeCloudStorage : CloudStorage {
         val visible = files.filter { (_, f) -> f.visibleFromListing <= listings }.map { (name, f) -> entry(name, f) }
         val ghostEntries = ghosts.filter { (_, g) -> g.second >= listings }.map { (name, g) -> entry(name, g.first) }
         ghosts.entries.removeAll { it.value.second < listings }
-        val all = (visible + ghostEntries).filter { it.name.startsWith(prefix) }
+        val all = (visible + ghostEntries).filter { it.name.startsWith(prefix) && !listingHides(it.name) }
         return Result.Ok(if (duplicateNames) all.flatMap { listOf(it, it.copy(rev = it.rev + "-dup")) } else all)
     }
 }

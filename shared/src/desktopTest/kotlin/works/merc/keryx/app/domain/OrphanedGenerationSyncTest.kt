@@ -133,7 +133,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(orphanFiles, transportsOf(cloud, orphan), "nothing of the orphaned generation is deleted before it is received")
         val expected = setOf("f0", "a1", "b1", "c1", "c2")
         assertEquals(expected, feedIds(d), "d received what only the overwritten generation held")
-        assertTrue(StaleCloudFiles.receiptMarkerName(orphan, gb) in cloud.names(), "d marks it once received: ${cloud.names()}")
+        assertTrue(hasReceipt(cloud, orphan, gb), "d marks it once received: ${cloud.names()}")
 
         now += 1_000
         b.syncOk()
@@ -212,7 +212,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         x.syncOk()
         val expected = setOf("fx", "fy", "fz", "fzLast")
         assertEquals(expected, feedIds(x), "x received the overwritten reset's generation")
-        assertTrue(StaleCloudFiles.receiptMarkerName(orphan, g2) in cloud.names(), "and marked it once received: ${cloud.names()}")
+        assertTrue(hasReceipt(cloud, orphan, g2), "and marked it once received: ${cloud.names()}")
         assertFalse(x.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(g1), "the generation the reset discarded is not received from")
         assertEquals(orphanFiles, transportsOf(cloud, orphan))
 
@@ -272,7 +272,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         val expected = setOf("fa", "fb", "fz", "fzLast")
         assertEquals(expected, feedIds(a), "a received the overwritten repair's generation")
-        assertTrue(StaleCloudFiles.receiptMarkerName(orphan, g2) in cloud.names(), "and marked it once received: ${cloud.names()}")
+        assertTrue(hasReceipt(cloud, orphan, g2), "and marked it once received: ${cloud.names()}")
 
         val c = device("c", cloud)
         c.syncOk()
@@ -326,7 +326,11 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** The receipt markers [cloud] holds for [generation] ([StaleCloudFiles.receiptMarkerName]). */
     private fun receiptsOf(cloud: FakeCloudStorage, generation: String): Set<String> =
-        cloud.names().filterTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.first == generation }
+        cloud.names().filterTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.generation == generation }
+
+    /** Whether [cloud] holds a receipt marker for [generation] naming [into] as the generation its changes went into. */
+    private fun hasReceipt(cloud: FakeCloudStorage, generation: String, into: String): Boolean =
+        receiptsOf(cloud, generation).any { SyncFileNames.receiptMarker(it)?.into == into }
 
     /** What [overwrittenReset] leaves: the devices, the pointer's generation, the orphaned one and what only it holds. */
     private class OverwrittenReset(val x: SyncDevice, val w: SyncDevice, val g2: String, val orphan: String)
@@ -428,7 +432,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         now += KS_ORPHAN_SETTLE_MS
         var g4: String? = null
         hooks[SyncHookPoint.BEFORE_RETIRED_MARKER] = { name ->
-            assertEquals(s.orphan, SyncFileNames.receiptMarker(name)?.first, "the receipt marker is next: $name")
+            assertEquals(s.orphan, SyncFileNames.receiptMarker(name)?.generation, "the receipt marker is next: $name")
             now += 1_000
             assertIs<Result.Ok<Unit>>(s.w.repo.resetCloudData())
             g4 = generationOf(cloud)
@@ -436,7 +440,7 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         }
         s.x.syncOk()
         val reset = checkNotNull(g4) { "w reset right before x's receipt marker" }
-        assertTrue(StaleCloudFiles.receiptMarkerName(s.orphan, s.g2) in cloud.names(), "x's receipt names g2: ${cloud.names()}")
+        assertTrue(hasReceipt(cloud, s.orphan, s.g2), "x's receipt names g2: ${cloud.names()}")
         val orphanFiles = transportsOf(cloud, s.orphan)
         // x never syncs again; w, in g4, syncs long past the grace period.
 
@@ -445,10 +449,54 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         s.w.syncOk()
         assertEquals(orphanFiles, transportsOf(cloud, s.orphan), "nothing of the orphaned generation went")
         assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(s.w), "w took the orphaned generation up")
-        assertTrue(StaleCloudFiles.receiptMarkerName(s.orphan, reset) in cloud.names(), "and marked it naming g4: ${cloud.names()}")
+        assertTrue(hasReceipt(cloud, s.orphan, reset), "and marked it naming g4: ${cloud.names()}")
 
         val d = device("d", cloud)
         d.syncOk()
         assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(d), "a device joining later gets fz")
+    }
+
+    /**
+     * x takes the orphaned generation up while its listing does not show z's last delta there (`fzLast`), nor the base z
+     * folded it into, yet: x receives the rest, sends it into g2 and places a receipt naming only what it received; x
+     * never syncs again. w's listing shows them, which no receipt names, so — long past the grace period — w takes the
+     * generation up and gets `fzLast`, and no device deletes anything of it before; once w's receipt names every file,
+     * they go 30 days later.
+     */
+    @Test
+    fun aFileNoReceiptNamesHasTheGenerationTakenUpAgain() = slowTest {
+        val cloud = FakeCloudStorage()
+        val s = overwrittenReset(cloud, mutableMapOf())
+        // z's delta carrying `fzLast`, and the base z folded it into: the files z wrote last.
+        val late = transportsOf(cloud, s.orphan).filterTo(mutableSetOf()) { name ->
+            SyncFiles.query(checkNotNull(cloud.bytesOf(name)), "SELECT id FROM feeds WHERE id = 'fzLast'").isNotEmpty()
+        }
+        assertTrue(late.any { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }, "z's last delta: $late")
+        now += KS_ORPHAN_SETTLE_MS
+        cloud.listingHides = { it in late }
+        s.x.syncOk()
+        cloud.listingHides = { false }
+        assertTrue(s.x.db.hasFeed("fz"), "x received what its listing showed")
+        assertFalse(s.x.db.hasFeed("fzLast"), "but not the delta it did not show")
+        assertTrue(hasReceipt(cloud, s.orphan, s.g2), "x placed its receipt: ${cloud.names()}")
+        val orphanFiles = transportsOf(cloud, s.orphan)
+        assertTrue(orphanFiles.containsAll(late))
+        // x never syncs again.
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        s.w.syncOk()
+        assertEquals(orphanFiles, transportsOf(cloud, s.orphan), "nothing of the orphaned generation went before w received it")
+        assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(s.w), "w took the generation up again and got the delta")
+        assertEquals(2, receiptsOf(cloud, s.orphan).size, "w's receipt names the delta too: ${cloud.names()}")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        repeat(2) {
+            now += 1_000
+            s.w.syncOk()
+        }
+        assertTrue(transportsOf(cloud, s.orphan).isEmpty(), "once every file is named, they go: ${transportsOf(cloud, s.orphan)}")
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(d))
     }
 }

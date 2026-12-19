@@ -363,8 +363,8 @@ internal class DeltaSync(
      * listing entry of each listed delta, as [Listing.copies]. [markable]: the listing shows no retirement marker of this
      * build's form for the generation, and one of its files is older than the pointer this sync read, by the server's
      * clock ([generationsPredatingPointer]) — so once every listed file has been received, this device places its receipt
-     * marker ([markReceivedGenerations]); [receiptListed]: the listing already shows the receipt marker naming the
-     * generation the pointer names ([StaleCloudFiles.receiptMarkerName]).
+     * marker ([markReceivedGenerations]); [covered]: the receipt markers that count already name every file the listing
+     * shows of it ([StaleCloudFiles.receiptCoverage]), so this device places none.
      */
     private class TrailingFiles(
         val deltas: Map<TransportFileName, CloudFileEntry>,
@@ -373,7 +373,7 @@ internal class DeltaSync(
         val copies: Map<TransportFileName, List<CloudFileEntry>>,
         val revs: Map<TransportFileName, Set<String>> = emptyMap(),
         val markable: Boolean = false,
-        val receiptListed: Boolean = false,
+        val covered: Boolean = false,
     ) {
         val names: Set<String> get() = (deltas.keys + bases.keys).mapTo(mutableSetOf()) { it.fileName }
     }
@@ -2616,12 +2616,22 @@ internal class DeltaSync(
         // What the pointer's `"replaced"` names decides whether a receipt marker naming a generation other than the
         // pointer's counts; it is downloaded only when that matters. Without [read] (a receive before leaving, which
         // deletes nothing and ends no trailing receive), such a receipt counts for nothing.
-        val replaced = read?.replaced(download = StaleCloudFiles.countingNeedsReplaced(entries, generation))
-            ?: StaleCloudFiles.PointerReplaced.NOT_KNOWN
+        val currentFormMarked = entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }
+            .mapNotNullTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it.name) }
+        val coverage = if (read == null) {
+            StaleCloudFiles.ReceiptCoverage.NONE
+        } else {
+            val replaced = read.replaced(download = StaleCloudFiles.countingNeedsReplaced(entries, generation))
+            // A counted receipt marker's body is read only for a generation no retirement marker of this build's form
+            // already retires (whose files go by that marker alone), other than the current one.
+            val counted = StaleCloudFiles.countedReceipts(entries, generation, replaced)
+                .filterKeys { it != generation && it !in currentFormMarked }
+            StaleCloudFiles.receiptCoverage(entries, counted, stale.receiptBodies(cloud, counted.values.flatten().toSet()))
+        }
         val orphans = if (read == null) {
             emptySet()
         } else {
-            (orphanedGenerations(entries, generation, pointerRev, replaced) - recorded)
+            (orphanedGenerations(entries, generation, pointerRev, currentFormMarked + coverage.covered + coverage.unknown) - recorded)
                 .takeIf { it.isNotEmpty() }
                 ?.let { orphansAmong(read, it) }
                 .orEmpty()
@@ -2649,8 +2659,6 @@ internal class DeltaSync(
                 baseCopies.getOrPut(name) { mutableListOf() } += entry
             }
         }
-        val currentFormMarked = entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }
-            .mapNotNullTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it.name) }
         val predating = generationsPredatingPointer(entries, pointerRev)
         return Result.Ok(
             Listing(
@@ -2663,7 +2671,7 @@ internal class DeltaSync(
                     after = state(SYNC_STATE_KS_STALE_DELETE_AFTER),
                     // A generation this device still receives from keeps its files until that receive is over.
                     keep = trailingGenerations,
-                    replaced = replaced,
+                    covered = coverage.covered,
                 ),
                 currentRetired = StaleCloudFiles.isRetiredIn(entries, generation) || stale.isRecordedLost(generation),
                 copies = copies[generation].orEmpty(),
@@ -2672,11 +2680,11 @@ internal class DeltaSync(
                     TrailingFiles(
                         deltas = deltas[left].orEmpty(),
                         bases = bases[left].orEmpty(),
-                        mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev, replaced),
+                        mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev, coverage.covered),
                         copies = copies[left].orEmpty(),
                         revs = revs[left].orEmpty(),
                         markable = left !in currentFormMarked && left in predating,
-                        receiptListed = entries.any { it.name == StaleCloudFiles.receiptMarkerName(left, generation) },
+                        covered = left in coverage.covered,
                     )
                 },
                 duplicatePointer = StaleCloudFiles.hasDuplicatePointer(entries),
@@ -2718,8 +2726,10 @@ internal class DeltaSync(
      * The **orphaned** generations [entries] shows ("Orphaned generations" under "Stale Generations and Archives"): a
      * generation other than [generation] that has a file of the current transport format (a hash of
      * [TRANSPORT_HASH_HEX_DIGITS] digits — an earlier build's generation keeps that build's rules), no retirement marker of
-     * this build's form, no receipt marker that counts ([StaleCloudFiles.counted] by [replaced]: one naming a generation a
-     * reset discarded does not, so the generation is taken up again), and a file older than the pointer this sync read
+     * this build's form, is not [excluded] — those, plus the generations whose receipt markers that count name every
+     * listed file ([StaleCloudFiles.receiptCoverage]: one naming a generation a reset discarded does not count, and one
+     * accounts only for the files it names, so a file a lagging listing hid from its writer has the generation taken up
+     * again), or that cannot be told this time —, and has a file older than the pointer this sync read
      * ([generationsPredatingPointer]). Google Drive's
      * non-atomic revision check can let two pointer writes both succeed (a move from format 3, a self-repair, a reset), so
      * the overwritten one's generation is pointed at by nothing, while it may hold changes no other device has — the
@@ -2733,13 +2743,11 @@ internal class DeltaSync(
         entries: List<CloudFileEntry>,
         generation: String,
         pointerRev: String?,
-        replaced: StaleCloudFiles.PointerReplaced,
+        excluded: Set<String>,
     ): Set<String> {
         val predating = generationsPredatingPointer(entries, pointerRev)
         if (predating.isEmpty()) return emptySet()
-        val marked = entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }
-            .mapNotNullTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it.name) } +
-            StaleCloudFiles.counted(entries, generation, replaced)
+        val marked = excluded
         return entries.mapNotNullTo(mutableSetOf()) { entry ->
             TransportFileName.parse(entry.name)
                 ?.takeIf { it.hash.length == TRANSPORT_HASH_HEX_DIGITS }
@@ -2816,15 +2824,18 @@ internal class DeltaSync(
 
     /**
      * After this sync's send into [generation], the generation the pointer names: places the receipt marker
-     * `ks-<gen>-<generation>-v4-received.json` ([StaleCloudFiles.receiptMarkerName]) of every generation this device
-     * receives from ([Listing.trailing]) that the listing shows unmarked by this build's retirement markers and with a file
-     * older than the pointer ([TrailingFiles.markable]), once every file the listing showed there has been received —
-     * recorded as seen, with no file awaiting an update and no other unseen file recorded. What those files hold has then
+     * `ks-<gen>-<generation>-<hash>-v4-received.json` ([StaleCloudFiles.receiptMarkerName]) — its body naming every file
+     * of the generation this device has recorded as seen — of every generation this device receives from
+     * ([Listing.trailing]) that the listing shows unmarked by this build's retirement markers and with a file older than
+     * the pointer ([TrailingFiles.markable]), and whose listed files the receipts that count do not all name yet
+     * ([TrailingFiles.covered]), once every file the listing showed there has been received — recorded as seen, with no
+     * file awaiting an update and no other unseen file recorded. A file received since an earlier receipt — one a lagging
+     * listing hid then — thus gets a receipt of its own, naming it too. What those files hold has then
      * gone out with a send into [generation] — this one, or the full send of this device's join of [generation], since what
      * was merged stays in this device's state — so the marker never comes before the changes reached [generation].
      *
      * The marker names [generation], and counts only while [generation] is the pointer's or was left by a device that
-     * received from it ([StaleCloudFiles.counted]): should a reset replace [generation] — discarding what was sent into it —
+     * received from it ([StaleCloudFiles.countedReceipts]): should a reset replace [generation] — discarding what was sent into it —
      * the marker stops counting, and every device takes the generation up again, this one included (it places a marker
      * naming the new generation once its send there has gone out). The pointer's revision is read again right before
      * placing any marker, and nothing is placed unless it is still the one this sync worked with, so a marker is not
@@ -2836,7 +2847,7 @@ internal class DeltaSync(
     private suspend fun markReceivedGenerations(cloud: CloudStorage, generation: String, listing: Listing) {
         var pointerChecked = false
         for ((left, files) in listing.trailing.entries.sortedBy { it.key }) {
-            if (!files.markable || files.receiptListed || files.names.isEmpty()) continue
+            if (!files.markable || files.covered || files.names.isEmpty()) continue
             val record = trailingRecordFull()
             val seen = record.seen[left] ?: continue
             val complete = files.names.all { it in seen } &&
@@ -2852,7 +2863,7 @@ internal class DeltaSync(
                 pointerChecked = true
             }
             Log.info(TAG, "Sync: every listed file of generation $left is received and sent into $generation; placing its receipt marker")
-            stale.markReceivedBestEffort(cloud, left, into = generation)
+            stale.markReceivedBestEffort(cloud, left, into = generation, files = seen)
         }
     }
 

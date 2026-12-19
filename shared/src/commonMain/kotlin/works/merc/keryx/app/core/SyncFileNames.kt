@@ -35,13 +35,22 @@ internal object SyncFileNames {
     )
 
     /**
-     * `ks-<gen>-<into>-v4-received.json` ([KS_RECEIPT_MARKER_SUFFIX]): the receipt marker a device places for a
-     * generation it received in full as an orphaned one, `<into>` the generation it sent what it received into; groups:
-     * generation, into. An earlier build matches only `-retired.json` names, so it leaves this one alone.
+     * `ks-<gen>-<into>-<hash>-v4-received.json` ([KS_RECEIPT_MARKER_SUFFIX]): the receipt marker a device places for a
+     * generation it received in full as an orphaned one, `<into>` the generation it sent what it received into, `<hash>`
+     * the first [RECEIPT_HASH_HEX_DIGITS] hex digits of the SHA-256 of its body — the names of the files it received —
+     * so markers with different bodies never share a name; groups: generation, into, hash. An earlier build matches only
+     * `-retired.json` names, so it leaves this one alone.
      */
     private val RECEIPT_MARKER = Regex(
-        "^ks-($UUID)-($UUID)${Regex.escape(KS_RETIRED_MARKER_CURRENT_TAG)}${Regex.escape(KS_RECEIPT_MARKER_SUFFIX)}$",
+        "^ks-($UUID)-($UUID)-([0-9a-f]{$RECEIPT_HASH_HEX_DIGITS})" +
+            "${Regex.escape(KS_RETIRED_MARKER_CURRENT_TAG)}${Regex.escape(KS_RECEIPT_MARKER_SUFFIX)}$",
     )
+
+    /** How many hex digits of its body's SHA-256 a receipt marker's name carries ([RECEIPT_MARKER]). */
+    const val RECEIPT_HASH_HEX_DIGITS = 16
+
+    /** A receipt marker's name, parsed ([receiptMarker]). */
+    data class ReceiptMarkerName(val generation: String, val into: String, val hash: String)
 
     /** Whether [value] is a well-formed generation or device id. */
     fun isSyncId(value: String): Boolean = SYNC_ID.matches(value)
@@ -58,11 +67,11 @@ internal object SyncFileNames {
         RETIRED_MARKER.matchEntire(name)?.groupValues?.let { it[2].isNotEmpty() && it[3].isNotEmpty() } == true
 
     /**
-     * The generation a receipt marker named [name] retires and the generation it names as the one what it held was sent
-     * into ([RECEIPT_MARKER]), or `null` for any other name.
+     * The generation a receipt marker named [name] retires, the generation it names as the one what it held was sent
+     * into, and its body's hash ([RECEIPT_MARKER]), or `null` for any other name.
      */
-    fun receiptMarker(name: String): Pair<String, String>? =
-        RECEIPT_MARKER.matchEntire(name)?.groupValues?.let { it[1] to it[2] }
+    fun receiptMarker(name: String): ReceiptMarkerName? =
+        RECEIPT_MARKER.matchEntire(name)?.groupValues?.let { ReceiptMarkerName(it[1], it[2], it[3]) }
 
     /**
      * Whether [name] is a retirement marker of the form this build places ([KS_RETIRED_MARKER_CURRENT_TAG]), as opposed

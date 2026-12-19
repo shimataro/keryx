@@ -134,7 +134,7 @@ encoded in its name rather than in a folder.
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-v4-retired.json                            ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
-/ks-<gen>-<into>-v4-received.json                    ← receipt marker: empty; orphaned generation <gen> was received in full and sent into <into> ("Orphaned generations")
+/ks-<gen>-<into>-<hash>-v4-received.json             ← receipt marker: orphaned generation <gen>'s files named in its body ({"files":[…]}, <hash> its hash) were received and sent into <into> ("Orphaned generations")
 /ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
@@ -1142,7 +1142,7 @@ promise that nothing is deleted.
   - has a transport file of the current format (a 32-digit hash) — an earlier build's generation (a 12-digit hash
     alone) keeps that build's rules, and what earlier builds left unmarked stays for good;
   - has no retirement marker of this build's form (`-v4`; an earlier build's marker alone shows nothing was received),
-    and no receipt marker that counts (below);
+    and is not covered by the receipt markers that count (below) — one of its listed files is named by none of them;
   - is neither the generation the pointer names, one this device already receives from, the generation the pointer
     names in `"replaced"` (a reset discards it; a pointer read without its download is downloaded for that field only
     when such a generation is listed), nor one this device is retiring itself (`ks_retire_lost`, a reset's pending or
@@ -1163,38 +1163,51 @@ promise that nothing is deleted.
   that allows a bulk transfer; unusable files and files of a newer transport schema are handled as there. Once every
   file the listing showed there has been received — recorded as seen, nothing awaiting an update, no other unseen file
   recorded — and after this sync's send has gone out, the device places a **receipt marker**
-  `ks-<gen>-<into>-v4-received.json` (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync),
-  `<into>` being the generation the pointer names — the one that send went into (what this device merged earlier went
+  `ks-<gen>-<into>-<hash>-v4-received.json` (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync),
+  whose body, `{"files":[…]}`, names every file of the generation the device has recorded as seen (`<hash>` is the
+  first 16 hex digits of the body's SHA-256, so two receipts with different bodies never share a name), and
+  `<into>` is the generation the pointer names — the one that send went into (what this device merged earlier went
   there with its own sends, or the full send of its join). Right before placing it, the device reads the pointer's
   revision again and places nothing if it is no longer the one the sync worked with. The same applies to any generation
   this device receives from whose listing shows no retirement marker of this build's form, such as one an earlier build
   left ("Moving from transport format 3"). A receipt marker **counts** only while `<into>` is the generation the pointer
   names, or one a device left after receiving from it: it has this build's fixed-form marker (`ks-<into>-v4-retired.json`),
   none of the replaced form (`ks-<into>-<new>-v4-retired.json`), and is not the pointer's `"replaced"` (downloaded for
-  that field only when such a receipt is listed) (`StaleCloudFiles.counted`). A reset discards the generation it
+  that field only when such a receipt is listed) (`StaleCloudFiles.countedReceipts`). A reset discards the generation it
   replaces, and what was sent into it with it; so should one replace `<into>` — even right after the re-read — the
   receipt stops counting, and every device takes the orphaned generation up again, receives it, and places a receipt
-  naming its own current generation (a self-repair's marker cannot be told from a reset's, so it is taken as one). Only
-  a receipt that counts, or a retirement marker of this build's form, lets a file of the current format go ("What"
-  below), so no file of an orphaned generation is deleted before a device has received it and sent what it holds into a
-  generation the devices still receive from; the receipt sets the usual 30 days going, and the marking device goes on
-  receiving from the generation until its files may go — placing a receipt naming the new generation should the pointer
-  change meanwhile — so a file listed only later is still carried over. A device that sees a receipt that counts before
-  taking the generation up does not take it up: what the generation held reaches it through the marking device's send.
-  Any receipt marker, counted or not, sets off the self-repair above should the pointer name the generation.
+  naming its own current generation (a self-repair's marker cannot be told from a reset's, so it is taken as one).
+  A receipt accounts only for the files its body names: a listing that lags (Google Drive's, OneDrive's) can hide a
+  file from the device that placed it. So the generation is **covered** only once every transport file a listing shows
+  of it is named by a receipt that counts (`StaleCloudFiles.receiptCoverage`); a device whose listing shows a file no
+  such receipt names takes the generation up as above — receives it, and places a receipt of its own naming that file
+  too —, and so does the marking device should it list such a file later, while it still receives from the generation.
+  A receipt's body is read only for a generation no retirement marker of this build's form retires, once per receipt
+  (its name stands for one body) and kept in memory; a body whose hash is not the name's, or that cannot be parsed,
+  names nothing, and a generation one of whose receipts could not be read this time is neither covered nor taken up
+  until a later sync reads it. Only a retirement marker of this build's form, or a generation covered, lets a file of
+  the current format go ("What" below), so no file of an orphaned generation is deleted before a device has received it
+  and sent what it holds into a generation the devices still receive from; the receipt sets the usual 30 days going, and
+  the marking device goes on receiving from the generation until its files may go — placing a receipt naming the new
+  generation should the pointer change meanwhile — so a file listed only later is still carried over, whichever device
+  lists it. A device whose listing shows the generation covered before taking it up does not take it up: what the
+  generation held reaches it through the marking devices' sends. Any receipt marker, counted or not, sets off the
+  self-repair above should the pointer name the generation.
 
   What it costs: every device downloads an orphaned generation's files once (at least its writer's full base), an
   hour or more after the race; devices taking it up at the same time each send what changed for them, a duplicate the
-  merge's idempotence makes harmless; two devices marking it in the same generation place the same receipt marker; and a
-  reset or self-repair replacing the generation a receipt names has every device take the orphaned generation up
-  again, downloading its files once more. A generation that never
+  merge's idempotence makes harmless; two devices that received the same files place the same receipt marker, a device
+  whose listing showed a file another's did not places one more, and every device reads each receipt's body (a few
+  bytes per file name) once per launch while the generation is not retired otherwise; a file a receipt does not name,
+  and a reset or self-repair replacing the generation a receipt names, have every device that sees it take the orphaned
+  generation up again, downloading its files once more. A generation that never
   becomes orphaned costs nothing but a comparison on the listing — except a reset's replaced generation whose marker
   was never placed, for which every sync downloads the pointer (a few bytes) to read its `"replaced"`. Should every device that syncs stop for good with an
   orphaned generation's files unreceived, those files stay, unmarked, in the cloud storage.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
   this sync read from the pointer — a file of transport format 4 or later (a 32-digit hash) only when one of the
   generation's markers is of this build's form (`-v4`; an earlier build's alone keeps it, see "Retirement marker"
-  above) or one of its receipt markers counts ("Orphaned generations" above), an earlier build's file (a 12-digit hash) with a marker of any form —, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
+  above) or the receipt markers that count name every listed file of it ("Orphaned generations" above), an earlier build's file (a 12-digit hash) with a marker of any form —, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
   lowercase UUID. Each archive gets a new id, so no two ever share a name — not two made in one second, nor an archive
   made by a device whose clock runs behind and one another device has already deleted while a lagging listing still
   shows it, which a sync deleting that name would otherwise remove in its place. The marker itself, the pointer, the

@@ -270,14 +270,22 @@ const val KS_RETIRED_MARKER_SUFFIX = "-retired.json"
 const val KS_RETIRED_MARKER_CURRENT_TAG = "-v4"
 
 /**
- * The name suffix of a **receipt marker**, `ks-<gen>-<into>-v4-received.json` (with [KS_RETIRED_MARKER_CURRENT_TAG]
- * before it): placed by a device that received every listed file of `<gen>`, an orphaned generation, and sent what they
- * hold into `<into>`, its current generation ("Orphaned generations" under "Stale Generations and Archives" in
- * `docs/sync-architecture.md`). It retires `<gen>` only while `<into>` is the generation the pointer names, or was itself
- * left by a device that received from it — not one a reset or a self-repair replaced (`domain/StaleCloudFiles`). It
- * does not end in [KS_RETIRED_MARKER_SUFFIX], so an earlier build ignores it; it is never deleted.
+ * The name suffix of a **receipt marker**, `ks-<gen>-<into>-<hash>-v4-received.json` (with
+ * [KS_RETIRED_MARKER_CURRENT_TAG] before it): placed by a device that received every listed file of `<gen>`, an
+ * orphaned generation, and sent what they hold into `<into>`, its current generation ("Orphaned generations" under "Stale
+ * Generations and Archives" in `docs/sync-architecture.md`). Its body names the files it received (`<hash>` is its
+ * hash), and it accounts for those alone. It retires `<gen>` only while `<into>` is the generation the pointer names, or
+ * was itself left by a device that received from it — not one a reset or a self-repair replaced — and only once the
+ * receipt markers that count name every listed file of `<gen>` (`domain/StaleCloudFiles`). It does not end in
+ * [KS_RETIRED_MARKER_SUFFIX], so an earlier build ignores it; it is never deleted.
  */
 const val KS_RECEIPT_MARKER_SUFFIX = "-received.json"
+
+/**
+ * The largest receipt marker body ([KS_RECEIPT_MARKER_SUFFIX]) a sync reads; a larger one is taken as naming no file,
+ * so it lets nothing go and keeps no generation from being taken up.
+ */
+const val KS_RECEIPT_MARKER_MAX_BYTES = 16L * 1024 * 1024
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 

@@ -464,14 +464,19 @@ class StaleCloudFilesTest {
 
     private val other = "55555555-5555-5555-5555-555555555555"
 
-    private fun receipt(generation: String, into: String, age: Long? = grace) =
-        CloudFileEntry(StaleCloudFiles.receiptMarkerName(generation, into), "r-$into", 0, age)
+    private fun receipt(generation: String, into: String, files: Set<String> = emptySet(), age: Long? = grace) =
+        CloudFileEntry(StaleCloudFiles.receiptMarkerName(generation, into, files), "r-$into-${files.size}", 0, age)
 
     @Test
     fun aReceiptMarkerNameRoundTripsAndIsOursButNoRetirementMarker() {
-        val name = StaleCloudFiles.receiptMarkerName(old, current)
-        assertEquals("ks-$old-$current-v4-received.json", name)
-        assertEquals(old to current, SyncFileNames.receiptMarker(name))
+        val files = setOf("b", "a")
+        val name = StaleCloudFiles.receiptMarkerName(old, current, files)
+        assertTrue(name.startsWith("ks-$old-$current-") && name.endsWith("-v4-received.json"), name)
+        val parsed = SyncFileNames.receiptMarker(name)
+        assertEquals(old, parsed?.generation)
+        assertEquals(current, parsed?.into)
+        assertEquals(name, StaleCloudFiles.receiptMarkerName(old, current, listOf("a", "b", "a")), "the same set, the same name")
+        assertTrue(name != StaleCloudFiles.receiptMarkerName(old, current, setOf("a")), "another set, another name")
         assertNull(StaleCloudFiles.markerGeneration(name), "an earlier build's pattern, and this build's retirement one, miss it")
         assertNull(TransportFileName.parse(name))
         assertTrue(works.merc.keryx.app.core.isKeryxSyncFileName(name))
@@ -480,27 +485,64 @@ class StaleCloudFilesTest {
     }
 
     @Test
+    fun aReceiptBodyIsTrustedOnlyWhenItsHashIsTheNames() {
+        val files = setOf("x", "y")
+        val name = StaleCloudFiles.receiptMarkerName(old, current, files)
+        assertEquals(files, StaleCloudFiles.receiptFiles(name, StaleCloudFiles.receiptBody(files)))
+        assertNull(StaleCloudFiles.receiptFiles(name, StaleCloudFiles.receiptBody(setOf("x"))), "another body")
+        assertNull(StaleCloudFiles.receiptFiles(name, ""), "an empty one")
+        assertNull(StaleCloudFiles.receiptFiles(StaleCloudFiles.markerName(old), StaleCloudFiles.receiptBody(files)), "no receipt")
+    }
+
+    @Test
     fun aReceiptCountsWhileTheGenerationItNamesIsThePointersOrWasLeftAfterAReceive() {
         val notKnown = StaleCloudFiles.PointerReplaced.NOT_KNOWN
         val none = StaleCloudFiles.PointerReplaced.of(null)
-        assertEquals(setOf(old), StaleCloudFiles.counted(listOf(receipt(old, current)), current, notKnown), "naming the pointer's generation")
-        assertEquals(emptySet(), StaleCloudFiles.counted(listOf(receipt(old, other)), current, none), "naming a generation with no marker")
+        fun counted(entries: List<CloudFileEntry>, replaced: StaleCloudFiles.PointerReplaced) =
+            StaleCloudFiles.countedReceipts(entries, current, replaced).keys
+        assertEquals(setOf(old), counted(listOf(receipt(old, current)), notKnown), "naming the pointer's generation")
+        assertEquals(emptySet(), counted(listOf(receipt(old, other)), none), "naming a generation with no marker")
         val left = listOf(receipt(old, other), marker(other))
-        assertEquals(setOf(old), StaleCloudFiles.counted(left, current, none), "naming one a device left after receiving from it")
-        assertEquals(emptySet(), StaleCloudFiles.counted(left, current, notKnown), "only once the pointer's replaced is known")
-        assertEquals(emptySet(), StaleCloudFiles.counted(left, current, StaleCloudFiles.PointerReplaced.of(other)), "not the generation a reset discarded")
-        assertEquals(emptySet(), StaleCloudFiles.counted(left + resetMarker(other, current), current, none), "not one a reset replaced")
+        assertEquals(setOf(old), counted(left, none), "naming one a device left after receiving from it")
+        assertEquals(emptySet(), counted(left, notKnown), "only once the pointer's replaced is known")
+        assertEquals(emptySet(), counted(left, StaleCloudFiles.PointerReplaced.of(other)), "not the generation a reset discarded")
+        assertEquals(emptySet(), counted(left + resetMarker(other, current), none), "not one a reset replaced")
         assertTrue(StaleCloudFiles.countingNeedsReplaced(left, current))
         assertFalse(StaleCloudFiles.countingNeedsReplaced(listOf(receipt(old, current), marker(current)), current))
         assertFalse(StaleCloudFiles.countingNeedsReplaced(left + resetMarker(other, current), current))
     }
 
     @Test
-    fun aGenerationOnlyAReceiptRetiresGoesOnlyWhileTheReceiptCounts() {
+    fun aGenerationIsCoveredOnlyOnceTheCountedReceiptsNameEveryListedFile() {
+        val base = transport4(old, TransportFileKind.BASE, 1)
+        val delta = transport4(old, TransportFileKind.DELTA, 2)
+        val partial = receipt(old, current, setOf(base))
+        val rest = receipt(old, current, setOf(delta))
+        val listed = entries(base, delta)
+        fun coverage(receipts: List<CloudFileEntry>, bodies: Map<String, Set<String>?>) = StaleCloudFiles.receiptCoverage(
+            listed + receipts,
+            StaleCloudFiles.countedReceipts(listed + receipts, current, StaleCloudFiles.PointerReplaced.NOT_KNOWN),
+            bodies,
+        )
+        val one = coverage(listOf(partial), mapOf(partial.name to setOf(base)))
+        assertTrue(old !in one.covered && old !in one.unknown, "a listed file no receipt names")
+        val both = coverage(listOf(partial, rest), mapOf(partial.name to setOf(base), rest.name to setOf(delta)))
+        assertTrue(old in both.covered, "two receipts together")
+        val unread = coverage(listOf(partial, rest), mapOf(partial.name to setOf(base), rest.name to null))
+        assertTrue(old in unread.unknown && old !in unread.covered, "one could not be read")
+        val untrusted = coverage(listOf(partial, rest), mapOf(partial.name to setOf(base), rest.name to emptySet()))
+        assertTrue(old !in untrusted.covered && old !in untrusted.unknown, "one that cannot be trusted names nothing")
+    }
+
+    @Test
+    fun aGenerationOnlyAReceiptRetiresGoesOnlyWhileCovered() {
         val files = entries(transport4(old, TransportFileKind.BASE, 1), transport4(old, TransportFileKind.DELTA, 2))
-        assertEquals(files.map { it.name }.sorted(), deletableSettled(files + receipt(old, current)), "counted and old enough")
-        assertTrue(deletableSettled(files + receipt(old, other)).isEmpty(), "naming a generation a reset discarded")
-        assertTrue(deletableSettled(files + receipt(old, current, age = grace - 1)).isEmpty(), "the receipt is young yet")
-        assertTrue(deletableSettled(files + receipt(old, current) + receipt(old, other, age = null)).isEmpty(), "a receipt of unknown age could be the newest")
+        val listed = files + receipt(old, current) + pointer()
+        assertEquals(files.map { it.name }.sorted(), StaleCloudFiles.deletable(listed, current, pointerRev, covered = setOf(old)), "covered and old enough")
+        assertTrue(StaleCloudFiles.deletable(listed, current, pointerRev).isEmpty(), "not covered")
+        val young = files + receipt(old, current, age = grace - 1) + pointer()
+        assertTrue(StaleCloudFiles.deletable(young, current, pointerRev, covered = setOf(old)).isEmpty(), "the receipt is young yet")
+        val unknownAge = listed + receipt(old, other, setOf("z"), age = null)
+        assertTrue(StaleCloudFiles.deletable(unknownAge, current, pointerRev, covered = setOf(old)).isEmpty(), "a receipt of unknown age could be the newest")
     }
 }

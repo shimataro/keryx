@@ -3,6 +3,9 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.io.IOException
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
+import works.merc.keryx.app.core.KS_RECEIPT_MARKER_MAX_BYTES
 import works.merc.keryx.app.core.KS_RETIRED_MARKER_CURRENT_TAG
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
@@ -67,18 +70,23 @@ internal class StaleGenerationCollector(
 
     /**
      * Places the receipt marker of [generation], an orphaned generation this device received in full and sent what it
-     * holds into [into] ([StaleCloudFiles.receiptMarkerName]), the way [markRetired] places a retirement marker, and
-     * logs a failure instead of returning it, as [markRetiredBestEffort] does: the next sync tries again.
+     * holds into [into] ([StaleCloudFiles.receiptMarkerName]), its body naming [files], the way [markRetired] places a
+     * retirement marker, and logs a failure instead of returning it, as [markRetiredBestEffort] does: the next sync tries
+     * again. The body is known from then on without a download ([receiptBodies]).
      */
-    suspend fun markReceivedBestEffort(cloud: CloudStorage, generation: String, into: String): Boolean {
+    suspend fun markReceivedBestEffort(cloud: CloudStorage, generation: String, into: String, files: Set<String>): Boolean {
+        val name = StaleCloudFiles.receiptMarkerName(generation, into, files)
         val placed = try {
-            placeMarker(cloud, StaleCloudFiles.receiptMarkerName(generation, into), generation)
+            placeMarker(cloud, name, generation, StaleCloudFiles.receiptBody(files))
         } catch (e: IOException) {
             Log.warn(TAG, "Stale files: writing generation $generation's receipt marker locally failed: ${e.message}")
             return false
         }
         return when (placed) {
-            is Result.Ok -> true
+            is Result.Ok -> {
+                receiptBodyCache[name] = files
+                true
+            }
             is Result.Err -> {
                 Log.warn(TAG, "Stale files: placing generation $generation's receipt marker failed: ${placed.exception.message}")
                 false
@@ -86,10 +94,57 @@ internal class StaleGenerationCollector(
         }
     }
 
-    private suspend fun placeMarker(cloud: CloudStorage, name: String, generation: String): Result<Unit> {
+    /**
+     * The receipt markers' bodies read so far, by marker name ([receiptBodies]). A receipt's name carries its body's hash,
+     * so a name always stands for one body and an entry never goes out of date; only names no longer asked for are
+     * dropped.
+     */
+    private val receiptBodyCache = mutableMapOf<String, Set<String>>()
+
+    /**
+     * The files each receipt marker in [names] accounts for ([StaleCloudFiles.receiptFiles]): read from the cloud once
+     * and remembered by name. A body that cannot be trusted — its hash not the name's, unparsable, larger than
+     * [KS_RECEIPT_MARKER_MAX_BYTES] — accounts for nothing (an empty set, remembered too); one whose download failed is
+     * `null` (logged, tried again by the next sync). Entries for names not in [names] are forgotten.
+     */
+    suspend fun receiptBodies(cloud: CloudStorage, names: Set<String>): Map<String, Set<String>?> {
+        receiptBodyCache.keys.retainAll(names)
+        val bodies = mutableMapOf<String, Set<String>?>()
+        for (name in names.sorted()) {
+            receiptBodyCache[name]?.let { bodies[name] = it; continue }
+            val path = FileIO.join(tempDir, "ks-receipt-marker.json")
+            try {
+                when (val downloaded = cloud.download(cloudPathOf(name), path)) {
+                    is Result.Err -> {
+                        Log.warn(TAG, "Stale files: reading receipt marker $name failed; trying again next sync: ${downloaded.exception.message}")
+                        bodies[name] = null
+                    }
+                    is Result.Ok -> {
+                        val size = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
+                        val files = if (size > KS_RECEIPT_MARKER_MAX_BYTES) null else StaleCloudFiles.receiptFiles(name, FileIO.readText(path).orEmpty())
+                        if (files == null) Log.warn(TAG, "Stale files: receipt marker $name cannot be trusted; it accounts for no file")
+                        receiptBodyCache[name] = files.orEmpty()
+                        bodies[name] = files.orEmpty()
+                    }
+                }
+            } catch (e: IOException) {
+                Log.warn(TAG, "Stale files: reading receipt marker $name locally failed; trying again next sync: ${e.message}")
+                bodies[name] = null
+            } finally {
+                try {
+                    FileIO.delete(path)
+                } catch (e: IOException) {
+                    Log.warn(TAG, "Stale files: removing the receipt marker's temporary file failed: ${e.message}")
+                }
+            }
+        }
+        return bodies
+    }
+
+    private suspend fun placeMarker(cloud: CloudStorage, name: String, generation: String, body: String = ""): Result<Unit> {
         val path = FileIO.join(tempDir, "ks-retired-marker.json")
         try {
-            FileIO.writeText(path, "")
+            FileIO.writeText(path, body)
             testHook()?.invoke(SyncHookPoint.BEFORE_RETIRED_MARKER, name)
             return when (val created = cloud.create(cloudPathOf(name), path)) {
                 is Result.Ok -> {
