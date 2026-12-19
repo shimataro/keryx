@@ -376,6 +376,13 @@ const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**
+ * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
+ * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
+ * server-time rule step 2's clone detection judges a listed file by.
+ */
+const val SYNC_STATE_KS_OWN_LISTED = "ks_own_listed"
+
+/**
  * A reset's retirement whose pointer write has not been seen to win yet, `"<old>|<new>"`: recorded before the
  * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.

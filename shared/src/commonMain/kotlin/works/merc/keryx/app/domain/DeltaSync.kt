@@ -35,6 +35,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
@@ -295,29 +296,49 @@ internal class DeltaSync(
      * it) — which [syncAttempt] repairs by replacing it — and, for every generation this device still receives from
      * ([SYNC_STATE_KS_TRAILING_RECEIVE]), its files the same listing shows ([trailing]); and whether it shows the
      * pointer with more than one revision ([duplicatePointer], see [deleteDuplicatePointers]).
+     *
+     * [copies] holds every listing entry of each listed delta, duplicates included, for its server-side times
+     * ([seen], and garbage collection's age check, [listedCopiesOldEnough]); [baseCopies] the same for each listed
+     * base, for the age garbage collection requires of a base it deletes a delta on the account of; [serverNow] is the
+     * server's time of the listing ([listingServerNow]), which a fold dates its base by — `null` when unknown.
      */
     private class Listing(
         val deltas: Map<TransportFileName, CloudFileEntry>,
         val bases: MutableMap<TransportFileName, CloudFileEntry>,
         val doomed: List<String>,
         val currentRetired: Boolean,
+        val copies: Map<TransportFileName, List<CloudFileEntry>>,
+        val serverNow: Long?,
         val trailing: Map<String, TrailingFiles> = emptyMap(),
         val duplicatePointer: Boolean = false,
         val revs: Map<TransportFileName, Set<String>> = emptyMap(),
+        val baseCopies: Map<TransportFileName, List<CloudFileEntry>> = emptyMap(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
+
+        /**
+         * What this listing shows of the delta [name], for [BaseCoverage.covers]: its listed copies' server-side
+         * modification time. A delta added to [deltaNames] after the listing (this sync's own send) is taken as listed
+         * with an unknown time — it is in the cloud, and its server time is not known yet — so no base's vector implies
+         * it on the device-time rules alone (a resumed send's old creation time, say); only a name neither listed nor
+         * sent is [ServerSeen.Unlisted].
+         */
+        fun seen(name: TransportFileName): ServerSeen =
+            copies[name]?.let(ServerSeen::ofCopies) ?: if (name in deltaNames) ServerSeen.Listed(null) else ServerSeen.Unlisted
     }
 
     /**
      * A generation this device left and still receives from ([receiveTrailing]): its files a listing shows,
      * deduplicated as [Listing]'s, the revisions of every entry the listing shows per name ([revs], duplicates included —
      * the copies of one name Google Drive can hold, which the deduplication keeps one of), and whether that listing lets
-     * its files be deleted ([StaleCloudFiles.generationMayGo]), which is what ends the trailing receive.
+     * its files be deleted ([StaleCloudFiles.generationMayGo]), which is what ends the trailing receive. [copies]: every
+     * listing entry of each listed delta, as [Listing.copies].
      */
     private class TrailingFiles(
         val deltas: Map<TransportFileName, CloudFileEntry>,
         val bases: Map<TransportFileName, CloudFileEntry>,
         val mayGo: Boolean,
+        val copies: Map<TransportFileName, List<CloudFileEntry>>,
         val revs: Map<TransportFileName, Set<String>> = emptyMap(),
     ) {
         val names: Set<String> get() = (deltas.keys + bases.keys).mapTo(mutableSetOf()) { it.fileName }
@@ -741,8 +762,11 @@ internal class DeltaSync(
             bases = ownListing.bases,
             doomed = ownListing.doomed,
             currentRetired = ownListing.currentRetired,
+            copies = ownListing.copies,
+            serverNow = ownListing.serverNow,
             trailing = ownListing.trailing,
             duplicatePointer = ownListing.duplicatePointer,
+            baseCopies = ownListing.baseCopies,
             revs = (ownListing.deltas.keys + ownListing.bases.keys)
                 .associateWith { ownListing.revs[it].orEmpty() + recorded.copies[it.fileName].orEmpty() },
         )
@@ -890,7 +914,7 @@ internal class DeltaSync(
         return buildSet {
             (listing.deltas.keys + listing.bases.keys).filter { it.fileName in merged.applied }.mapTo(this) { it.fileName }
             complete.mapTo(this) { it.name }
-            listing.deltas.keys.filter { name -> complete.any { it.covers(name) } }.mapTo(this) { it.fileName }
+            listing.deltas.keys.filter { name -> complete.any { it.covers(name, listing.seen(name)) } }.mapTo(this) { it.fileName }
         }
     }
 
@@ -1070,6 +1094,9 @@ internal class DeltaSync(
             bases = files.bases.toMutableMap(),
             doomed = emptyList(),
             currentRetired = false,
+            copies = files.copies,
+            // Never folded into a base of its own.
+            serverNow = null,
             revs = unseen.associateWith { files.revs[it].orEmpty() + recorded[it.fileName].orEmpty() },
         )
         val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
@@ -2165,7 +2192,8 @@ internal class DeltaSync(
 
     /**
      * Joins [generation] ("Joining"): a new sync identity, and — in the same transaction — the cursors,
-     * `sync_applied`, the outbox, the base cache and a pending send cleared, recording on and a full send
+     * `sync_applied` (with its own names' listed times, [SYNC_STATE_KS_OWN_LISTED]), the outbox, the base cache and a
+     * pending send cleared, recording on and a full send
      * due, so every write from then on is recorded and everything before it is in the full send. Every
      * saved send file goes afterwards ([sweepPendingFiles]), orphans included.
      *
@@ -2235,6 +2263,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_ATTEMPT)
             deleteState(SYNC_STATE_KS_RECEIVED_AT)
             deleteState(SYNC_STATE_KS_BASES)
+            deleteState(SYNC_STATE_KS_OWN_LISTED)
             db.sync_bookkeepingQueries.clearCursors()
             db.sync_bookkeepingQueries.clearApplied()
             db.sync_bookkeepingQueries.clearOutbox()
@@ -2348,6 +2377,10 @@ internal class DeltaSync(
         val bases = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         // Every listed revision per name, by generation, before the deduplication below keeps one entry per name.
         val revs = mutableMapOf<String, MutableMap<TransportFileName, MutableSet<String>>>()
+        // Every listing entry of each delta, by generation, for its server-side times (duplicates included).
+        val copies = mutableMapOf<String, MutableMap<TransportFileName, MutableList<CloudFileEntry>>>()
+        // The same for each base of the current generation, for garbage collection's age check of a covering base.
+        val baseCopies = mutableMapOf<TransportFileName, MutableList<CloudFileEntry>>()
         for (entry in entries) {
             // Anything that does not match the pattern is not ours, and is ignored.
             val name = TransportFileName.parse(entry.name)
@@ -2356,6 +2389,11 @@ internal class DeltaSync(
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
             revs.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableSetOf() } += entry.rev
+            if (name.kind == TransportFileKind.DELTA) {
+                copies.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableListOf() } += entry
+            } else if (name.generation == generation) {
+                baseCopies.getOrPut(name) { mutableListOf() } += entry
+            }
         }
         val pointerRev = state(SYNC_STATE_KS_POINTER_REV)
         return Result.Ok(
@@ -2371,16 +2409,20 @@ internal class DeltaSync(
                     keep = trailingGenerations,
                 ),
                 currentRetired = StaleCloudFiles.isRetiredIn(entries, generation) || stale.isRecordedLost(generation),
+                copies = copies[generation].orEmpty(),
+                serverNow = listingServerNow(entries),
                 trailing = trailingGenerations.associateWith { left ->
                     TrailingFiles(
                         deltas = deltas[left].orEmpty(),
                         bases = bases[left].orEmpty(),
                         mayGo = StaleCloudFiles.generationMayGo(entries, left, generation, pointerRev),
+                        copies = copies[left].orEmpty(),
                         revs = revs[left].orEmpty(),
                     )
                 },
                 duplicatePointer = StaleCloudFiles.hasDuplicatePointer(entries),
                 revs = revs[generation].orEmpty(),
+                baseCopies = baseCopies,
             ),
         )
     }
@@ -2389,7 +2431,13 @@ internal class DeltaSync(
      * Step 2's rule: a delta carrying this device's identity that it did not write — a `seq <=
      * ks_last_seq` it never committed, or a `seq > ks_last_seq` that is not its pending send — means a
      * copy of this database writes as the same device. A delta of its own that a known base covers is
-     * not counted (it may have been garbage-collected and still be listed for a while).
+     * not counted (it may have been garbage-collected and still be listed for a while). Coverage here is judged by the
+     * strict rule, the listed file's server time included ([Listing.seen]), so a duplicate that a copy whose clock runs
+     * behind wrote under an old `seq` — new by the server's clock, so no base covers it — is detected. A delta of this
+     * device's own that a lagging listing hid is not mistaken for such a duplicate once it is listed again:
+     * [dropUnlisted] keeps an own delta's name in `sync_applied` until it is old by this device's own clock, long after
+     * any ordinary listing lag, and a known base covers it by the same server-time rule, at the latest server time a
+     * listing showed it with ([SYNC_STATE_KS_OWN_LISTED]) — which a copy listed again later does not exceed.
      */
     private fun cloneDetectedInListing(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
@@ -2399,7 +2447,7 @@ internal class DeltaSync(
         val known = loadBases().values
         return listing.deltas.keys.any { name ->
             name.device == self && if (name.number <= last) {
-                name.fileName !in applied && known.none { it.covers(name) }
+                name.fileName !in applied && known.none { it.covers(name, listing.seen(name)) }
             } else {
                 name != attemptName
             }
@@ -2522,7 +2570,7 @@ internal class DeltaSync(
             }
 
             fun deltasToFetch() = listing.deltas.keys.filter { name ->
-                name.fileName !in applied && fetchedBases.none { it.covers(name) }
+                name.fileName !in applied && fetchedBases.none { it.covers(name, listing.seen(name)) }
             }
 
             // A delta found gone counts as not listed ([gone]).
@@ -2581,7 +2629,7 @@ internal class DeltaSync(
                 // A merged base's explicitly covered names are recorded too, listed or not (garbage-
                 // collected meanwhile), so `lacks` does not fetch that base again for them.
                 val merged = fetchedBases.map { it.name } + fetchedDeltas.map { it.fileName } +
-                    listing.deltas.keys.filter { name -> fetchedBases.any { it.covers(name) } }.map { it.fileName } +
+                    listing.deltas.keys.filter { name -> fetchedBases.any { it.covers(name, listing.seen(name)) } }.map { it.fileName } +
                     fetchedBases.flatMap { it.covered.keys }.filter { TransportFileName.parse(it) != null }
                 val mergedSeqs = merged.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA }
                     .mapTo(mutableSetOf()) { it.device to it.number }
@@ -2611,7 +2659,7 @@ internal class DeltaSync(
                 fetchedBases.mapTo(this) { it.name }
                 fetchedDeltas.mapTo(this) { it.fileName }
                 gone.mapTo(this) { it.fileName }
-                listing.deltas.keys.filter { name -> name.fileName in applied || covering.any { it.covers(name) } }.mapTo(this) { it.fileName }
+                listing.deltas.keys.filter { name -> name.fileName in applied || covering.any { it.covers(name, listing.seen(name)) } }.mapTo(this) { it.fileName }
                 listing.bases.keys.filter { name -> knownBefore.any { it.name == name.fileName && !lacks(it) } }.mapTo(this) { it.fileName }
             }
             testHook?.invoke(SyncHookPoint.AFTER_RECEIVE, if (accumulatorCreated) accumulator else "")
@@ -3125,19 +3173,59 @@ internal class DeltaSync(
     /**
      * Step 6: names no longer listed leave `sync_applied` — except a name a known listed base ([known])
      * names explicitly, which `lacks` would otherwise take as missing and fetch that base for again.
-     * This device's own deltas stay until a known base covers them, so a listing that does not show a
-     * just-sent delta yet never makes it look like someone else's (step 2's clone rule).
+     *
+     * This device's own deltas stay until they are old by this device's own clock — at least [KS_DELTA_GRACE_MS] +
+     * [KS_RECEIVE_STALE_MARGIN_MS] since the name's creation time, which this device's clock wrote, so no other device's
+     * clock is involved (a clock set back, an age negative or small, only keeps the name longer) — **and** a known base
+     * covers them by the latest server-side modification time a listing showed them with ([SYNC_STATE_KS_OWN_LISTED],
+     * [ServerSeen.Listed]), which this step records for every own name in `sync_applied` the listing shows — as unknown
+     * for good once a listing shows a copy whose time is unknown ([ServerSeen.ofCopies], [OwnListedRecord.merge]), so
+     * that no vector implies it, as for step 2 once it is listed again; since a base naming it keeps it anyway, such a
+     * name stays until the generation changes or the connection is cleared. That is the
+     * server-time rule step 2's clone detection judges a listed file by, and a copy of the same file listed again later
+     * has no later server time, so a delta a lagging listing hid for a while is never mistaken for a clone's duplicate
+     * once it is listed again — whether or not this device's clock runs behind the server's. A name never listed
+     * (sent and deleted between two syncs of a device that syncs less often than the grace period, say)
+     * is judged by the device-time rules alone ([ServerSeen.Unlisted]), or it would stay in `sync_applied` for good.
+     * A name leaving `sync_applied` leaves the record with it.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
         val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.fileName } + listing.bases.keys.map { it.fileName }
         val namedByBases = known.flatMapTo(mutableSetOf()) { it.covered.keys }
-        val stale = appliedNames().filter { name ->
+        val now = clock.nowMillis()
+        val applied = appliedNames()
+        val before = loadOwnListed()
+        val record = before.toMutableMap()
+        for ((name, copies) in listing.copies) {
+            if (name.device != self || name.fileName !in applied) continue
+            val key = name.fileName
+            record[key] = OwnListedRecord.merge(key in record, record[key], ServerSeen.ofCopies(copies))
+        }
+        val stale = applied.filter { name ->
             if (name in listed || name in namedByBases) return@filter false
             val parsed = TransportFileName.parse(name) ?: return@filter true
-            parsed.kind == TransportFileKind.BASE || parsed.device != self || known.any { it.covers(parsed) }
+            parsed.kind == TransportFileKind.BASE || parsed.device != self ||
+                ownDeltaPrunable(parsed, if (name in record) ServerSeen.Listed(record[name]) else ServerSeen.Unlisted, known, now)
+        }.toSet()
+        // Names no longer in `sync_applied` (leaving it now, or before) leave the record.
+        record.keys.retainAll { it in applied && it !in stale }
+        if (stale.isEmpty() && record == before) return
+        db.transaction {
+            stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) }
+            saveOwnListed(record)
         }
-        if (stale.isEmpty()) return
-        db.transaction { stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) } }
+    }
+
+    /**
+     * Whether an unlisted delta of this device's own may leave `sync_applied` (see [dropUnlisted]): old by this device's
+     * own clock, and covered by a known base as [seen] — [ServerSeen.Listed] at its recorded server time when a listing
+     * has shown it ([OwnListedRecord]; with an unknown time no base covers it here: no vector implies it, and a name a
+     * known base names never reaches this check — [dropUnlisted] keeps it), otherwise [ServerSeen.Unlisted], the
+     * device-time rules alone.
+     */
+    private fun ownDeltaPrunable(name: TransportFileName, seen: ServerSeen, known: Collection<BaseCoverage>, now: Long): Boolean {
+        if (now - name.createdAt < KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS) return false
+        return known.any { it.covers(name, seen) }
     }
 
     // ---- Step 4: sending ----
@@ -3355,8 +3443,8 @@ internal class DeltaSync(
         val self = deviceId()
         val cache = loadBases().toMutableMap()
         fun listedKnown() = listing.bases.keys.mapNotNull { cache[it.fileName] }
-        fun nonDominated(bases: List<BaseCoverage>) = bases.filter { b -> bases.none { it.dominates(b) } }
-        fun uncovered(bases: List<BaseCoverage>) = listing.deltaNames.filter { d -> bases.none { it.covers(d) } }
+        fun nonDominated(bases: List<BaseCoverage>) = bases.filter { b -> bases.none { it.dominates(b, listing::seen) } }
+        fun uncovered(bases: List<BaseCoverage>) = listing.deltaNames.filter { d -> bases.none { it.covers(d, listing.seen(d)) } }
         fun thresholdMet(bases: List<BaseCoverage>): Boolean {
             val pending = uncovered(bases)
             if (pending.isEmpty()) return false
@@ -3405,15 +3493,27 @@ internal class DeltaSync(
         downloads: Downloads,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<Pair<BaseCoverage, CloudFileEntry>?> {
-        val inputDeltas = listing.deltaNames.filter { d -> inputBases.none { it.covers(d) } }
+        val inputDeltas = listing.deltaNames.filter { d -> inputBases.none { it.covers(d, listing.seen(d)) } }
         if (inputDeltas.isEmpty()) return Result.Ok(null)
+        // The base is dated by the server's time of this listing, so whether its vector implies a delta compares two
+        // server times (the delta's listed modification time against this one), never the writing device's clock —
+        // but never later than this device's clock: an earlier build reads the cutoff against the deltas' creation
+        // times alone, and a date past this device's time would let it imply more than the base would by that time.
+        val serverNow = listing.serverNow?.takeIf { it >= 0 } ?: run {
+            Log.warn(TAG, "Folding skipped: the listing carries no server time")
+            return Result.Ok(null)
+        }
+        val createdAt = minOf(clock.nowMillis(), serverNow).takeIf { it >= 0 } ?: run {
+            Log.warn(TAG, "Folding skipped: the device's clock is before 1970")
+            return Result.Ok(null)
+        }
         val number = (listing.bases.keys.filter { it.device == self }.maxOfOrNull { it.number } ?: 0L) + 1
         val accumulator = FileIO.join(tempDir, "ks-base.db")
         val gz = FileIO.join(tempDir, "ks-base.db.gz")
         try {
             setPhase(SyncPhase.PREPARING)
             // The name carries the same creation time, and finalizeBase derives the impliable cutoff from it.
-            val meta = TransportMeta(generation, TransportFileKind.BASE, self, number, clock.nowMillis())
+            val meta = TransportMeta(generation, TransportFileKind.BASE, self, number, createdAt)
             TransportFiles.createEmpty(accumulator, meta)
             // Each covered delta carries its creation time into ks_covered (TransportFiles.fold).
             for (name in inputBases.map { it.fileName }) {
@@ -3438,7 +3538,12 @@ internal class DeltaSync(
                 currentCoroutineContext().ensureActive()
                 TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
             }
-            TransportFiles.finalizeBase(accumulator)
+            // Every delta this listing shows (or this sync sent), with its server-side time; a name an input base
+            // carries that is in neither is unlisted.
+            TransportFiles.finalizeBase(
+                accumulator,
+                listing.deltaNames.associate { d -> d.fileName to (listing.seen(d) as? ServerSeen.Listed)?.modified },
+            )
             val hash = checkNotNull(ContentDigest.sha256File(accumulator)) { "The new base cannot be read" }.lowercase()
             val name = meta.fileName(hash.take(12))
             val coverage = TransportFiles.readCoverage(accumulator, name)
@@ -3469,20 +3574,46 @@ internal class DeltaSync(
 
     /**
      * Garbage collection, keeping every change reachable: a base goes only while another base strictly
-     * dominates it, and a delta only once a base covers it and the delta itself was created at least
-     * [KS_DELTA_GRACE_MS] ago ([BaseCoverage.coveredBefore]) — the covering base confirmed to exist
-     * (`metadata`) just before. Best effort: a
-     * failure is logged, and a later sync tries again.
+     * dominates it, and a delta only once a base that is not being deleted implies it by its vector, by the server
+     * time this listing shows, and the delta itself was created at least [KS_DELTA_GRACE_MS] ago
+     * ([BaseCoverage.coveredBefore]) — and every listed copy of it was last modified at least that long ago by the
+     * server's clock ([listedCopiesOldEnough]) — the dominating or covering base confirmed to exist (`metadata`) just
+     * before.
+     *
+     * The dominating or covering base must itself be at least [KS_DELTA_GRACE_MS] old by the server's clock: every
+     * listed copy of its name ([Listing.baseCopies]) with a known age that long ([listedCopiesOldEnough]). A base this
+     * listing does not show (one this sync just folded) is never the reason. Until then another device's listing can
+     * show the deleted file gone but not the base, and fold — from an older base whose vector implies a delta's
+     * `(device, seq)` by another copy (a clone's duplicate) — a base dated after it that lacks that delta's change,
+     * which would then dominate the base holding it and leave the change in no file. Waiting that long leaves the hole
+     * open only to a listing lag lasting the grace period. Because a base never deletes another before it is that old,
+     * a base at least that old always stays for deltas to go on the account of, however often folds come; the price is
+     * the bases dominated within the last grace period, kept until their dominator is old enough.
+     *
+     * A delta a base only names (`ks_covered`) is not deleted: once unlisted, its name is judged by the device-time
+     * rules when bases are weighed against each other, which could let an older base that never folded it dominate
+     * the one naming it. It goes once a later fold drops its name and extends its vector over it, and is old; in that
+     * collection the bases go first, while the delta is still listed, so the later base normally dominates the one
+     * naming it by the server-time rule. A naming base can still stay — its deletion failed, or the later base, dated
+     * earlier (folded on a clock running behind), does not dominate it — but the delta went only on the account of a
+     * base whose vector implies it by the server-time rule, which holds its change. Both copies of a clone's duplicate
+     * `(device, seq)`, whose names no fold drops, stay. Best effort: a failure is logged, and a later sync tries again.
      */
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()
         suspend fun exists(base: BaseCoverage): Boolean = confirmed.getOrPut(base.name) {
             cloud.metadata(cloudPathOf(base.name)).let { it is Result.Ok && it.value != null }
         }
+        // A base is the reason for deleting a file — another base it dominates, or a delta it covers — only once every
+        // listed copy of it is old enough by the server's clock, so every other device's listing has had the grace
+        // period to show it. A base this listing does not show (one this sync just folded) never is.
+        fun oldEnough(base: BaseCoverage): Boolean = listedCopiesOldEnough(listing.baseCopies[base.fileName].orEmpty())
         val deleted = mutableSetOf<String>()
         for (base in bases.sortedBy { it.name }) {
             currentCoroutineContext().ensureActive()
-            val dominator = bases.firstOrNull { it.name !in deleted && it.dominates(base) } ?: continue
+            val dominator = bases.firstOrNull {
+                it.name !in deleted && oldEnough(it) && it.dominates(base, listing::seen)
+            } ?: continue
             if (!exists(dominator)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, base.name)
             when (val r = cloud.delete(cloudPathOf(base.name))) {
@@ -3498,7 +3629,10 @@ internal class DeltaSync(
         val alive = bases.filter { it.name !in deleted }
         for (delta in listing.deltaNames.sortedBy { it.fileName }) {
             currentCoroutineContext().ensureActive()
-            val base = alive.firstOrNull { it.coveredBefore(delta, cutoff) } ?: continue
+            // Every listed copy must also be old enough by the server's clock: a copy whose age is unknown, or one
+            // written within the grace period (a clone's duplicate uploaded late, say), stays.
+            if (!listedCopiesOldEnough(listing.copies[delta].orEmpty())) continue
+            val base = alive.firstOrNull { oldEnough(it) && it.coveredBefore(delta, listing.seen(delta), cutoff) } ?: continue
             if (!exists(base)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, delta.fileName)
             val r = cloud.delete(cloudPathOf(delta.fileName))
@@ -3689,6 +3823,13 @@ internal class DeltaSync(
     }
 
     private fun saveBases(bases: Collection<BaseCoverage>) = setState(SYNC_STATE_KS_BASES, SyncBaseCache.encode(bases.distinctBy { it.name }))
+
+    private fun loadOwnListed(): Map<String, Long?> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
+
+    /** Saves [listed] ([OwnListedRecord]), or removes the stored record when it is empty. */
+    private fun saveOwnListed(listed: Map<String, Long?>) {
+        if (listed.isEmpty()) deleteState(SYNC_STATE_KS_OWN_LISTED) else setState(SYNC_STATE_KS_OWN_LISTED, OwnListedRecord.encode(listed))
+    }
 
     private companion object {
         const val TAG = "Sync"

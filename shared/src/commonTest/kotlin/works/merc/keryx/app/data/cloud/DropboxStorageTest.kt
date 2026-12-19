@@ -477,7 +477,10 @@ class DropboxStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(
-            listOf(CloudFileEntry("ks-a", "r1", 1, 3_600_000L), CloudFileEntry("ks-b", "r2", 1, 7_200_000L)),
+            listOf(
+                CloudFileEntry("ks-a", "r1", 1, 3_600_000L, 1_796_634_000_000L),
+                CloudFileEntry("ks-b", "r2", 1, 7_200_000L, 1_796_634_000_000L),
+            ),
             r.value,
             "each page's own Date",
         )
@@ -499,11 +502,13 @@ class DropboxStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(listOf(null, null), r.value.map { it.serverAgeMillis })
+        assertEquals(listOf(null, null), r.value.map { it.serverModifiedMillis }, "no or an unreadable server_modified")
 
         val noDate = storage { respond(listPage(datedFileEntry("ks-a", "r1", "2026-12-07T09:00:00Z"), hasMore = false), HttpStatusCode.OK) }
         val r2 = noDate.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r2)
         assertNull(r2.value.single().serverAgeMillis, "no Date header")
+        assertEquals(1_796_634_000_000L, r2.value.single().serverModifiedMillis, "the modification time does not need a Date header")
 
         val badDate = storage {
             respond(

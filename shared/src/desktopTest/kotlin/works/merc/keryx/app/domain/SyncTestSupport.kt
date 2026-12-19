@@ -47,7 +47,8 @@ import kotlin.uuid.Uuid
  * duplicate names in a listing ([duplicateNames], as Google Drive can return), a 404 for a missing
  * file, a create-only write that refuses an existing name, and a revision-checked replace. One-shot
  * queued results let a test force any failure. The server's own clock ([serverClock]) stamps every
- * write, and a listing reports each file's age by it ([CloudFileEntry.serverAgeMillis]).
+ * write, and a listing reports each file's age by it ([CloudFileEntry.serverAgeMillis]) and the stamp itself
+ * ([CloudFileEntry.serverModifiedMillis]).
  *
  * With [reservesCreates] it also reserves a create's identity as Google Drive does (a pre-generated file id,
  * [reserveCreate]): a create under a reservation stores the file with that id, and [metadataListed] of an entry whose rev
@@ -61,7 +62,7 @@ internal class FakeCloudStorage : CloudStorage {
 
     /**
      * The server's clock (Unix millis), independent of any device's: it stamps every write, and a
-     * listing reports each file's age as its current value minus the file's stamp.
+     * listing reports each file's age as its current value minus the file's stamp, and the stamp itself.
      */
     var serverClock: () -> Long = { 0L }
 
@@ -339,10 +340,16 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(ReservedCreate.Created(store(path, data, id = reserved)))
     }
 
+    /** The names [delete] removed, in order. */
+    val deleted = mutableListOf<String>()
+
     override suspend fun delete(path: String): Result<Unit> {
         deleteCount++
         deleteQueue.removeFirstOrNull()?.let { return it }
-        files.remove(base(path))?.let { ghosts[base(path)] = it to listings + ghostListings() }
+        files.remove(base(path))?.let {
+            ghosts[base(path)] = it to listings + ghostListings()
+            deleted += base(path)
+        }
         return Result.Ok(Unit)
     }
 
@@ -365,7 +372,7 @@ internal class FakeCloudStorage : CloudStorage {
         listings++
         listQueue.removeFirstOrNull()?.let { return it }
         val serverNow = serverClock()
-        fun entry(name: String, f: StoredFile) = CloudFileEntry(name, f.rev, f.bytes.size.toLong(), serverNow - f.modifiedAt)
+        fun entry(name: String, f: StoredFile) = CloudFileEntry(name, f.rev, f.bytes.size.toLong(), serverNow - f.modifiedAt, f.modifiedAt)
         val visible = files.filter { (_, f) -> f.visibleFromListing <= listings }.map { (name, f) -> entry(name, f) }
         val ghostEntries = ghosts.filter { (_, g) -> g.second >= listings }.map { (name, g) -> entry(name, g.first) }
         ghosts.entries.removeAll { it.value.second < listings }

@@ -252,6 +252,8 @@ create-only pointer write was made under, whether that pointer carried `"created
 outcome is known, so a creation whose response was lost is still found, or else settled by sending the same pointer
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
+`ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
+time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in

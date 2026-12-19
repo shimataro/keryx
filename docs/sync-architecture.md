@@ -65,9 +65,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   stamps, not by real time — and on an equal stamp (both clocks behind the stamp they already held, say) by their
   values, as every last-write-wins tie is (`SyncLww`) — so one made later in real time on a slower clock can lose; every device settles on the same side,
   and this is a last-write-wins outcome, not a loss. Ordering such changes by real time would need a clock every
-  device shares, which the providers do not offer. A device's clock also decides when its deltas are garbage-collected;
-  see "Delta sync measures a delta's age by the clock of the device that wrote it" in
-  [known-issues.md](known-issues.md).
+  device shares, which the providers do not offer. A delta's age, which decides when it is garbage-collected and
+  which bases imply it, is judged by the cloud storage's clock as well as the writer's ("Bases and Garbage
+  Collection"), so a device's clock running behind does not make its deltas look old.
 - **Only local changes are sent.** A change that arrived through a merge is never re-sent, so changes do not echo
   back and forth between devices. The one exception is a feed identity edge a merge discovers (a URL collision
   between main and the file): it is recorded for sending even inside the merge, since another device may never
@@ -169,8 +169,11 @@ encoded in its name rather than in a folder.
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
-  `ks_meta.created_at`. It puts a delta's age in its name, so whether a base's vector may imply that delta is decided
-  from the listing alone (see "Transport schema").
+  `ks_meta.created_at`: for a delta, and a generation's first base, the writing device's clock; for a folded base, the
+  earlier of the server time of the listing it was folded from and the folding device's clock (see "Bases and Garbage
+  Collection"). Whether a base's vector may
+  imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
+  time (see "Transport schema").
 - `<hash12>` is the first 12 hex digits of the SHA-256 of the *uncompressed* file. Two files with the same name
   therefore always have the same content, which is what lets every write be a plain `create` whose atomicity does
   not matter (Google Drive's is not atomic): a second `create` of the same name is the same file, and two different
@@ -285,8 +288,11 @@ Each file carries `PRAGMA user_version` and:
 
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
-creation times in the two names; `BaseCoverage.vectorCutoff`), and only while `ks_covered` names no delta of the
-same `(device, seq)`. Both rules keep a file the base never folded from being implied when two different files share
+creation times in the two names; `BaseCoverage.vectorCutoff`), only if the listing shows the delta's server-side
+modification time (`CloudFileEntry.serverModifiedMillis`; the latest of its copies, none unknown) no later than that
+cutoff too, and only while `ks_covered` names no delta of the same `(device, seq)`. A name no listing in hand shows
+(one an input base names, or one checked for domination) is judged by the creation times alone: a file that is not
+listed is not received, folded or deleted on that judgment. Both rules keep a file the base never folded from being implied when two different files share
 one `(device, seq)` — written by a cloned database, or by a send uploaded long after it was built. A copy created
 after the base's cutoff is never implied, so it is received, folded and kept like any delta no base covers; and of
 copies the base did fold, it lists every one, so a copy it never saw is not implied either. The vector still counts
@@ -349,7 +355,10 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 `<reservation>|<1 or 0>|<replaced>` — `<replaced>` being `-` for no such field, `null`, or a generation id —, kept from before
 the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's or a
+time — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
+names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
+without a time — see step 6 of "Receiving"),
+`ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
@@ -443,7 +452,12 @@ Everything below runs under `SyncRepository`'s `mutex`.
    write — a `seq ≤ ks_last_seq` whose name is not in `sync_applied`, or a `seq > ks_last_seq` that is not the
    `ks_attempt` name — means the database was cloned (restored from a backup, or copied to another machine) and both
    copies are writing as the same device: this device rejoins under a new identity. A delta of its own that a known
-   base covers is not counted (it may have been garbage-collected and still be listed for a while). After receiving,
+   base covers is not counted (it may have been garbage-collected and still be listed for a while) — covers by the
+   strict rule, the listed file's server time included ("Transport schema"), so a duplicate a copy whose clock runs
+   behind writes under an old `seq`, new by the server's clock and covered by no base, is detected. A delta of its own
+   that a lagging listing hid is not mistaken for one once listed again: its name stays in `sync_applied` until it is
+   old and a known base covers it by this same rule, at the latest server time a listing showed it with — which a copy
+   listed again does not exceed (step 6 under "Receiving"). After receiving,
    a known base covering a delta of this device's identity above `ks_last_seq` means the same — a copy restored from a
    backup older than the grace period sees the original's newer deltas only through the bases — and the device rejoins
    before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
@@ -577,8 +591,25 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    nothing to merge — runs `indexMissing()` again, notifies, and deletes the key.
 6. Names no longer listed are dropped from `sync_applied`; if one ever reappears, applying it again is harmless.
    A name a known listed base lists explicitly stays — step 1 would otherwise take it as missing and fetch that base
-   again on every sync. This device's own deltas stay until a known base covers them, so a listing that does not show
-   a just-sent delta yet never makes it look like a clone's (step 2).
+   again on every sync. This device's own deltas stay until they are old by this device's own clock —
+   `KS_DELTA_GRACE_MS` + `KS_RECEIVE_STALE_MARGIN_MS` since the creation time in the name, which that same clock wrote,
+   so no clock difference between devices enters; a clock set back only keeps the name longer — **and** a known base
+   covers them by the server-clock rule step 2 judges a listed file by, at the latest server modification time a
+   listing showed them with. This step records that time for each of its own names in `sync_applied` the listing shows
+   (`ks_own_listed`, the latest of the times seen). Once a listing shows a copy of the name whose time is unknown —
+   its only copy, or one of several — the record holds "unknown" for good, since step 2 takes such a name, listed
+   again, as one no vector implies; no base's vector then implies it (and a base naming it keeps it anyway, see above),
+   so the name stays until the generation changes or the connection is cleared. A name leaves the record when it
+   leaves `sync_applied`. A copy listed again later has no later server time, so a listing that does not
+   show a just-sent delta yet, or a lagging one that hides it for a while, never makes it look like a clone's once it
+   is listed again (step 2 of the sync flow) — whether or not this device's clock runs behind the server's. A name
+   never listed (a device that syncs less often than the grace period can see its delta deleted
+   before any listing shows it) is judged by the device-time rules alone, or it would stay in `sync_applied` for good.
+   What remains: should this device's clock jump forward by the grace period or more, or a listing lag last that
+   long — which is also the only way a name never listed can be listed again — a name dropped this
+   way can be listed again and taken for a clone's: an unneeded rejoin (one full send), with no data lost. Keeping the
+   names costs only about eight days' worth of this device's own names in `sync_applied` — longer for a name recorded
+   with an unknown time, which stays until the generation changes (or the connection is cleared).
 
 ### Sending
 
@@ -643,34 +674,81 @@ folded with `ReduceSql` into a new base. A base is **never built from the local 
 rows its guards reject (a feed whose URL main holds under another id, an article whose feed main lacks, say), and a
 base built from it would silently drop them for every other
 device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>`, `n` one above this device's highest listed
-base. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
+base, and `<createdAt>` is the server time of the listing the fold works from (`listingServerNow`: per listed file
+its server modification time plus its age, the earliest of them) — or the folding device's clock when that is
+earlier. Never later than the device's clock, because an earlier build reads the base's cutoff against the deltas'
+creation times alone (device time): a date past the folding device's clock would move that cutoff later and let the
+earlier build imply — and collect — a delta the fold never saw. With the device's clock not behind the server, the
+creation time is the listing's server time. A listing with no server time at all folds nothing; the fold waits for one
+that has it. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
 gap — **counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
-(`ks_covered.created_at` against the base's `ks_meta.created_at` — the same cutoff a reader applies when it decides
-what the vector implies); `ks_covered` then drops a folded delta's name only when the extended vector implies it and
-the delta is known (`ks_covered.created_at`) to have been created by that cutoff — never a copy of a `(device, seq)` it
+(`ks_covered.created_at` against the base's `ks_meta.created_at`), and for a delta the fold's listing shows, only
+when its server modification time is that old too (a listed delta whose time is unknown is never counted) — the same
+cutoff a reader applies when it decides what the vector implies; `ks_covered` then drops a folded delta's name only when the extended vector implies it and
+the delta is known (`ks_covered.created_at`, and for a listed delta its server time) to have been created by that cutoff — never a copy of a `(device, seq)` it
 folded more than one of — and keeps every other name (`TransportFiles.finalizeBase`). A younger name stays even where
 an input base's vector already reaches its `(device, seq)` (a clone's late duplicate, say): the new base's vector does
 not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
-`(device, seq)` created after the base's cutoff is not implied (see "Transport schema"), so to be implied without having
-been folded, a duplicate would have had to be created before that cutoff and stay invisible to every listing for the
-whole grace period — see "Delta sync measures a delta's age by the clock of the device that wrote it" in
-[known-issues.md](known-issues.md). The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
+`(device, seq)` uploaded after the base's cutoff by the server's clock is not implied, whatever the writing device's
+clock said (see "Transport schema"), so to be implied without having been folded, a duplicate would have had to be
+uploaded before that cutoff and still be missing, at least the grace period after its upload, from the listing a base
+is folded from. That one device's listing is enough, even when another device has already folded the duplicate: the
+base folded without it can dominate the one that folded it and implies it by its vector alone, and garbage collection
+can then delete the duplicate as well — see "Delta sync: a delta missing from a folding device's listing for about the
+grace period can be implied without being folded" in [known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
+the base's creation time (an earlier one when the device's clock is behind, which only makes the vector imply less)
+and judges each delta by that listing, and a reader compares the delta's server modification
+time from its own listing with the base's creation time. A modification time is never earlier than the upload that
+created the file, so a resent or re-uploaded file only looks younger. The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
 extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account, and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
 
 **Garbage collection** keeps "no change is ever unreachable" true:
 
-- A delta may be deleted only once a base covering it exists (confirmed with `metadata` just before) and the delta
-  itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago — its `ks_covered.created_at`, or for a delta the
-  vector implies, the creation time in its name (`BaseCoverage.coveredBefore`) — so a device that syncs within a week catches
-  up from deltas alone, without downloading a base. (The delta's own age, not the base's: bases are rebuilt more often
-  than weekly on an active account, and a rule on the base's age would never let a delta go.)
+- A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
+  vector** — by the server time this listing shows, as a reader judges it (`BaseCoverage.impliesByVector`) — the base
+  confirmed with `metadata` just before, and the delta itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago
+  by the creation time in its name (`BaseCoverage.coveredBefore`), and every listed copy of it is that
+  old by the server's clock too (`CloudFileEntry.serverAgeMillis`; a copy whose age is unknown keeps it) — so a device that syncs within a week catches
+  up from deltas alone, without downloading a base. The base itself must be that old by the server's clock as well:
+  this listing shows it, and every listed copy of its name with a known age of at least `KS_DELTA_GRACE_MS`
+  (`listedCopiesOldEnough`); a base this sync has just folded is never the reason. Otherwise another device whose
+  listing shows the delta gone but not yet the base could fold, from an older base whose vector implies the delta's
+  `(device, seq)` by another copy (a clone's duplicate), a base dated after it that lacks the delta's change, which
+  would then dominate the base holding it — the change in no file any more. Since a base deletes another only once it is
+  old itself (below), a base that old always stays however often bases are rebuilt, so deltas keep going on its
+  account; a delta therefore goes at the earliest about twice the grace period after it was written (a fold implying
+  it once it is old, and that fold old in turn).
+- A delta a base only names (`ks_covered`) is not deleted on that account. Once deleted, its name would no longer be
+  listed, and a base naming it would be weighed against other bases (below) by the device-time rules: an older base
+  whose vector implies the delta by its writer's clock alone — a clone's late duplicate, written by a clock running
+  behind, which that base never folded — could then dominate the base that names it, when that base is dated earlier
+  (folded on a clock running behind), and the delta's change would be in neither. A named delta goes instead once a
+  later fold, listing it, drops its name and extends its vector over it (`TransportFiles.finalizeBase`, once it is old
+  by both clocks): once that fold is old, in one collection the bases go first, while the delta is still listed, so the
+  later base dominates the one naming it by the server-time rule, and then the delta goes. So normally no base names a
+  delta once it leaves the listing. A naming base can still remain — when its deletion fails (logged, and tried again by
+  a later sync), or when the later base does not dominate it (dated earlier, folded on a clock running behind) — and the
+  device-time judgement of its unlisted name cannot cost the change either way: the delta went only on the account of a
+  base whose vector implies it by the server-time rule, and that base holds the change. The
+  price is cloud storage: a named delta stays past the grace period until the next fold, which comes only once new
+  deltas reach the thresholds above (a named delta does not count toward them), and the copies a fold names because
+  it cannot drop their names stay for good — both copies of a clone's duplicate `(device, seq)`, and, while a listing
+  shows no modification time for one delta of a device, that delta and every later one of that device, which the
+  vector cannot extend over. Nothing is lost, and a device joining from a base does not download them: the base
+  names them. See "Delta sync: a delta a base only names stays in the cloud storage" in
+  [known-issues.md](known-issues.md).
 - A base may be deleted only while another base strictly dominates it (confirmed with `metadata` just before): created
   no earlier (so the other's vector implies everything this one's does), a vector at least as high in every component,
   every delta it names explicitly covered by the other too — a clone copy it lists must be listed by the other, not
   merely implied —, no `(device, seq)` named by the other that this one's vector implies unless this one names it too
   (naming a seq stops a base's vector implying any other copy of it, so the copy this one implies there would lose its
   cover), and then more coverage, or for equal coverage a later creation time, or for an equal time too a greater
-  name. So two devices can never delete each other's bases.
+  name. So two devices can never delete each other's bases. The dominating base must also be old by the server's clock,
+  as for a delta's deletion above: listed, and every listed copy of its name at least `KS_DELTA_GRACE_MS` old. A base
+  dominated within the last grace period therefore stays until its dominator is that old — another device's listing
+  may not show the dominator yet, and that device could otherwise fold, from the base it does see, one dated later that
+  lacks a change only the unseen base holds and that then dominates it. The price is cloud storage: up to one grace
+  period's worth of superseded bases (one per fold in that time) stays before it goes; nothing is lost.
 
 **Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
 thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
