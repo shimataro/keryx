@@ -135,7 +135,9 @@ data class BaseCoverage(
      * server's — could dominate the one that names it, and the delta's change would be in neither. Left in place, it
      * is deleted once a later fold, listing it, drops its name and extends its vector over it: that same garbage
      * collection, the delta still listed, lets the later base dominate the one naming it by the server-time rule
-     * first. Both copies of a clone's duplicate `(device, seq)`, whose names no fold drops, are never deleted.
+     * first. The naming base can still stay — its deletion failed, or the later base, dated earlier (folded on a clock
+     * running behind), does not dominate it — but the delta goes only on the account of a base whose vector implies it
+     * by the server-time rule, which holds its change. Both copies of a clone's duplicate `(device, seq)`, whose names no fold drops, are never deleted.
      */
     fun coveredBefore(delta: TransportFileName, seen: ServerSeen, cutoff: Long): Boolean =
         impliesByVector(delta, seen) && delta.createdAt <= cutoff

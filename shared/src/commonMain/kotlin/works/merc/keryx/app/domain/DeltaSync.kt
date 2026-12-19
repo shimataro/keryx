@@ -3593,8 +3593,10 @@ internal class DeltaSync(
      * A delta a base only names (`ks_covered`) is not deleted: once unlisted, its name is judged by the device-time
      * rules when bases are weighed against each other, which could let an older base that never folded it dominate
      * the one naming it. It goes once a later fold drops its name and extends its vector over it, and is old; in that
-     * collection the bases go first, while the delta is still listed, so the later base dominates the one naming it
-     * by the server-time rule and no base naming a deleted delta is left. Both copies of a clone's duplicate
+     * collection the bases go first, while the delta is still listed, so the later base normally dominates the one
+     * naming it by the server-time rule. A naming base can still stay — its deletion failed, or the later base, dated
+     * earlier (folded on a clock running behind), does not dominate it — but the delta went only on the account of a
+     * base whose vector implies it by the server-time rule, which holds its change. Both copies of a clone's duplicate
      * `(device, seq)`, whose names no fold drops, stay. Best effort: a failure is logged, and a later sync tries again.
      */
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {

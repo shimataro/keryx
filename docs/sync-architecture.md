@@ -691,9 +691,11 @@ an input base's vector already reaches its `(device, seq)` (a clone's late dupli
 not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
 `(device, seq)` uploaded after the base's cutoff by the server's clock is not implied, whatever the writing device's
 clock said (see "Transport schema"), so to be implied without having been folded, a duplicate would have had to be
-uploaded before that cutoff and stay invisible to every listing for the whole grace period — see "Delta sync: a delta
-missing from every listing for about the grace period can be implied without being folded" in
-[known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
+uploaded before that cutoff and still be missing, at least the grace period after its upload, from the listing a base
+is folded from. That one device's listing is enough, even when another device has already folded the duplicate: the
+base folded without it can dominate the one that folded it and implies it by its vector alone, and garbage collection
+can then delete the duplicate as well — see "Delta sync: a delta missing from a folding device's listing for about the
+grace period can be implied without being folded" in [known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
 the base's creation time (an earlier one when the device's clock is behind, which only makes the vector imply less)
 and judges each delta by that listing, and a reader compares the delta's server modification
 time from its own listing with the base's creation time. A modification time is never earlier than the upload that
@@ -723,8 +725,11 @@ extended, is read by the same rule: it implies no delta file of that number crea
   (folded on a clock running behind), and the delta's change would be in neither. A named delta goes instead once a
   later fold, listing it, drops its name and extends its vector over it (`TransportFiles.finalizeBase`, once it is old
   by both clocks): once that fold is old, in one collection the bases go first, while the delta is still listed, so the
-  later base dominates the one naming it by the server-time rule, and then the delta goes. So by the time a delta leaves the
-  listing, no base names it any more, and the device-time judgement of an unlisted name cannot cost a change. The
+  later base dominates the one naming it by the server-time rule, and then the delta goes. So normally no base names a
+  delta once it leaves the listing. A naming base can still remain — when its deletion fails (logged, and tried again by
+  a later sync), or when the later base does not dominate it (dated earlier, folded on a clock running behind) — and the
+  device-time judgement of its unlisted name cannot cost the change either way: the delta went only on the account of a
+  base whose vector implies it by the server-time rule, and that base holds the change. The
   price is cloud storage: a named delta stays past the grace period until the next fold, which comes only once new
   deltas reach the thresholds above (a named delta does not count toward them), and the copies a fold names because
   it cannot drop their names stay for good — both copies of a clone's duplicate `(device, seq)`, and, while a listing

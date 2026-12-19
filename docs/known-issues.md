@@ -691,7 +691,7 @@ Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nex
 Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
 documentation of conditional requests for `If-Match` and how a missing item is answered.
 
-## Delta sync: a delta missing from every listing for about the grace period can be implied without being folded
+## Delta sync: a delta missing from a folding device's listing for about the grace period can be implied without being folded
 
 **Triage**: `Fixable with a redesign`
 
@@ -715,10 +715,13 @@ clock): the listing's server-side modification time (`CloudFileEntry.serverModif
 (or the folding device's clock, when that is earlier).
 A clock running days behind therefore no longer makes a delta look old. What remains:
 
-- **A listing lag lasting about the grace period.** A duplicate uploaded before a base's cutoff but missing from
-  every listing until that base was built — at least `KS_DELTA_GRACE_MS` later — is implied without having been
-  folded: no device folds it, receivers that know the base skip it, and once it is collected a device joining
-  afterwards does not get it. Ordinary listing delays are far shorter. The same holds for a base's creation shown
+- **A listing lag lasting about the grace period.** A duplicate uploaded before a base's cutoff but still missing
+  from the listing of the device that folds that base — at least `KS_DELTA_GRACE_MS` after its upload — is implied
+  without having been folded: that base does not fold it, receivers that know the base skip it, and once it is
+  collected a device joining afterwards does not get it. Only the folding device's listing has to lack it: when
+  another device has already folded the duplicate into a base that implies it by its vector alone, the base folded
+  without it can dominate that base, and garbage collection can then delete the duplicate as well, leaving its change
+  in no file. Ordinary listing delays are far shorter. The same holds for a base's creation shown
   late: garbage collection deletes a delta, or a base another dominates, on a base's account only once that base is
   `KS_DELTA_GRACE_MS` old by the server's clock, so another device's listing has had that long to show it. Only if its
   listing still lacks the base after that, while it shows the deleted file gone, can that device fold from an older
@@ -782,8 +785,8 @@ until the young name ages past the grace period and is pruned, or a later fold a
 ### Diagnosis
 
 With the server-clock age rule (entry above), a copy the base never folded is young by the server's clock and is not
-implied anyway; the clock case no longer needs this rule. It still matters for a duplicate missing from every listing
-until after a base's cutoff (the listing-lag case above): when the base names another copy of that `(device, seq)`,
+implied anyway; the clock case no longer needs this rule. It still matters for a duplicate missing from the folding device's
+listing until after a base's cutoff (the listing-lag case above): when the base names another copy of that `(device, seq)`,
 this rule keeps the vector from implying it. Earlier builds, which judge by device clocks, also depend on it.
 
 ### Ruled out
@@ -802,8 +805,8 @@ server's clock.
 
 **Status**: not fixed — nothing is lost; the cost is cloud storage. Deleting a delta on a base's name alone can lose
 its change (below), so a delta goes only once a base implies it by its vector. Devices still on an earlier build keep
-deleting by name, as "An earlier build on the same account" in "Delta sync: a delta missing from every listing for
-about the grace period can be implied without being folded" above describes, until they are updated.
+deleting by name, as "An earlier build on the same account" in "Delta sync: a delta missing from a folding device's
+listing for about the grace period can be implied without being folded" above describes, until they are updated.
 
 ### Symptom
 
@@ -835,7 +838,11 @@ not by the server's; a base E, folded on a clock running behind and so dated ear
 deleted on E's name; with X unlisted, O covered it by the device-time rules and dominated E, and E was deleted —
 leaving X's change in no file. Requiring a vector closes this: the fold that drops X's name lists X, so in its garbage
 collection, which deletes bases before deltas, the new base dominates E by the server-time rule while X is still
-listed, and only then is X deleted. By the time a delta leaves the listing, no base names it any more.
+listed, and only then is X deleted. So normally no base names a delta once it leaves the listing. One can still
+remain when its deletion fails (logged, and tried again by a later sync) or when the later base does not dominate it —
+dated earlier, folded on a clock running behind. Its name, then judged by the device-time rules, cannot cost the
+change either way: the delta went only on the account of a base whose vector implies it by the server-time rule, and
+that base holds the change.
 
 ### Ruled out
 
