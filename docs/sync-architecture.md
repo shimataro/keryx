@@ -1294,7 +1294,11 @@ generation it left sees nothing to wait for, so it ends once the generation's fi
   them so —, and a record of format 4 or later there puts the generation into `ks_trailing_receive` with nothing seen,
   removing the record in the same transaction, at the start of its next sync or reset
   (`DeltaSync.recoverGenerationAnEarlierBuildLeft`). Every file there is then received ("Receiving afterwards"), and
-  this device's own deletion leaves them alone meanwhile.
+  this device's own deletion leaves them alone meanwhile. The same transaction removes the generation from
+  `ks_retire_lost`, where the earlier build recorded it before its marker and only its next sync would forget it: left
+  there, this build's step 1 would place its own form of marker for the generation — which lets every device delete its
+  files — before this device has received from it, and would take the generation for a retired one to repair should
+  the pointer name it.
 
 What it costs: the earlier build's switch is followed by another (the self-repair or move above), each with a full send
 and receive; the device taken up again downloads the left generation's files once more; and a format-4 generation only

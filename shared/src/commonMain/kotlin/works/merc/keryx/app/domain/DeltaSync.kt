@@ -2312,8 +2312,13 @@ internal class DeltaSync(
      * received again, merging nothing a second time that is already held — and the record is removed in the same
      * transaction, so it is taken up once. While the generation is in the record, this device's own deletion leaves its
      * files alone, and no device's deletes a file of that format there until a build of this format or later marks it
-     * ([StaleCloudFiles.generationMayGo]). A generation of [SYNC_POINTER_FORMAT_EARLIER] the earlier build could read,
-     * and received from as usual, is left as it is.
+     * ([StaleCloudFiles.generationMayGo]). The earlier build's [SYNC_STATE_KS_RETIRE_LOST] entry for the generation —
+     * recorded before its marker, forgotten only by its next sync — is removed in the same transaction
+     * ([StaleGenerationCollector.forgetLost]), so this build never places its own marker for the generation on that
+     * entry's account ([StaleGenerationCollector.recoverRetireLost]) before it has received from it, and
+     * [StaleGenerationCollector.isRecordedLost] never takes a sound generation the pointer names for a retired one; a
+     * marker of its own form the earlier build already placed counts as it did. A generation of
+     * [SYNC_POINTER_FORMAT_EARLIER] the earlier build could read, and received from as usual, is left as it is.
      */
     private fun recoverGenerationAnEarlierBuildLeft() {
         db.transaction {
@@ -2326,6 +2331,7 @@ internal class DeltaSync(
             if (record.generation !in seen) seen[record.generation] = emptySet()
             saveTrailingRecord(trailing.copy(seen = seen))
             deleteState(SYNC_STATE_KS_POINTER)
+            stale.forgetLost(record.generation)
         }
     }
 

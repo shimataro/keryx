@@ -19,6 +19,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -662,9 +663,11 @@ class ChainedVectorSyncTest {
      * its receive before leaving the format-4 generation lists none of that format's files (their 32-digit hashes are
      * not names it knows), so it merges nothing; it marks the generation with its own form of marker
      * (`ks-<gen>-retired.json`), creates a generation of format 3 whose base holds [feeds] (its full state), and the
-     * pointer it creates (`"created":true`) is the one every lookup by name reads. Its join of the new generation
-     * leaves this build's pointer record alone, and its receive from the generation it left ended once that
-     * generation's files might go — it saw nothing there to wait for. Returns the generation left.
+     * pointer it creates (`"created":true`) is the one every lookup by name reads. It records the generation it left
+     * in `ks_retire_lost` before its marker, as its `markLostGeneration` does, and its single sync since never forgets
+     * it. Its join of the new generation leaves this build's pointer record alone, and its receive from the generation
+     * it left ended once that generation's files might go — it saw nothing there to wait for. Returns the generation
+     * left.
      */
     private fun leaveAsAnEarlierBuildThatMissedThePointer(cloud: FakeCloudStorage, d: SyncDevice, vararg feeds: String): String {
         val left = generationOf(cloud)
@@ -683,6 +686,7 @@ class ChainedVectorSyncTest {
             d.db.sync_stateQueries.upsert(SYNC_STATE_KS_DEVICE_ID, device)
             d.db.sync_stateQueries.upsert(SYNC_STATE_KS_LAST_SEQ, "1")
             d.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_REV_EARLIER, cloud.files.getValue(pointerName).rev)
+            d.db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_LOST, left)
             for (key in listOf(SYNC_STATE_KS_ATTEMPT, SYNC_STATE_KS_BASES, SYNC_STATE_KS_OWN_LISTED, SYNC_STATE_KS_DEPARTURE_COPIES, SYNC_STATE_KS_TRAILING_RECEIVE)) {
                 d.db.sync_stateQueries.delete(key)
             }
@@ -730,6 +734,55 @@ class ChainedVectorSyncTest {
             n.compactingSync()
         }
         assertEquals(leftFiles, filesOf(cloud, left), "an earlier build's marker alone lets no format-4 file go")
+
+        repeat(2) {
+            now += 1_000
+            a.syncOk()
+        }
+        assertTrue(a.db.hasFeed("from-e"), "a took up receiving from the generation its earlier build left")
+        now += 1_000
+        n.syncOk()
+        for (d in listOf(a, n)) assertTrue(listOf("from-a", "from-e").all { d.db.hasFeed(it) }, d.label)
+    }
+
+    /**
+     * The earlier build's `ks_retire_lost` entry for the format-4 generation it left is dropped as the device, once
+     * updated, takes the generation up: its first sync of this build (which moves from the earlier build's format-3
+     * pointer and does not reach the trailing receive) places no marker of this build's form for the generation, so no
+     * device deletes the generation's files while this device has yet to receive from them — even past the grace
+     * period, while it stays offline and another device collects.
+     */
+    @Test
+    fun anEarlierBuildsLostEntryNeverMarksTheGenerationItLeftBeforeItIsReceived() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val e = device("e", cloud)
+        a.syncOk()
+        e.syncOk()
+        now += 1_000
+        e.db.insertFeed("from-e", now = now)
+        e.syncOk()
+        val left = leaveAsAnEarlierBuildThatMissedThePointer(cloud, a, "from-a")
+        val leftFiles = filesOf(cloud, left)
+
+        now += 1_000
+        a.syncOk()
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "a moved from its earlier build's generation")
+        assertFalse(a.db.hasFeed("from-e"), "a has not received from the left generation yet")
+        assertTrue(a.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(left), "the left generation is received from")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "the earlier build's lost entry is dropped")
+        assertFalse("ks-$left-v4-retired.json" in cloud.names(), "no marker of this build's form before it is received")
+
+        now += 1_000
+        val n = device("n", cloud)
+        n.syncOk()
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        repeat(2) {
+            now += 1_000
+            n.compactingSync()
+        }
+        assertEquals(leftFiles, filesOf(cloud, left), "no file of the unreceived generation goes")
 
         repeat(2) {
             now += 1_000

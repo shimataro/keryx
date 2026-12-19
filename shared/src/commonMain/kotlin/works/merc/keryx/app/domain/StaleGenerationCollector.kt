@@ -253,6 +253,19 @@ internal class StaleGenerationCollector(
     }
 
     /**
+     * Removes [generation] from [SYNC_STATE_KS_RETIRE_LOST]: an earlier build's entry for a generation of the current
+     * transport format that this build takes up for the trailing receive ([DeltaSync]'s
+     * `recoverGenerationAnEarlierBuildLeft`, in its transaction). That earlier build records the generation it leaves
+     * there before its own form of marker, and only its next sync would forget it; left in place, [recoverRetireLost]
+     * would place this build's marker for the generation — which lets every device delete its files once old — before
+     * this device has received from it, and [isRecordedLost] would take a sound generation the pointer names for a
+     * retired one.
+     */
+    fun forgetLost(generation: String) {
+        writeRetireLost(retireLost() - generation)
+    }
+
+    /**
      * Whether [generation] lost the pointer write here and is still recorded ([markLostGeneration]): its marker may
      * not be placed yet, this device has not left it since, or the pointer last read named it.
      */
