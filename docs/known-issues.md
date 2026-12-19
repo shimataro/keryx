@@ -691,74 +691,69 @@ Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nex
 Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
 documentation of conditional requests for `If-Match` and how a missing item is answered.
 
-## Delta sync measures a delta's age by the clock of the device that wrote it
+## Delta sync: a delta missing from every listing for about the grace period can be implied without being folded
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: not fixed — closing it needs a time source the devices share, which the providers do not offer
-in a form every one of them supports (a redesign outside delta sync's scope). With ordinary clocks nothing
-happens; a clock far behind delays another device's convergence, and in one case (a cloned database writing under a
-shared identity) can leave a change unreachable for devices that join later. That case is also reachable with
-correct clocks, through a provider listing that lags for about the grace period.
+**Status**: not fixed — closing it needs every provider's listing to show a file within a bounded time of its
+creation, which Google Drive and OneDrive do not promise. Clock differences between devices no longer reach it:
+delta age and vector implication are judged by the cloud storage's clock (below). Devices still on an earlier build
+(v0.30.0 and later, before this change) keep judging by the writing device's clock, so their deletions and receives
+keep the clock case described below until they are updated.
 
 ### Symptom
 
-Two rules of "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md) compare a delta's
-creation time — `ks_meta.created_at`, also in its name, from the writing device's clock — with another device's clock:
+Two rules of "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md) depend on a delta's age:
 
-- a delta is garbage-collected once it is `KS_DELTA_GRACE_MS` old by the collecting device's clock, and
-- a base's `ks_vector` implies only deltas created at least `KS_DELTA_GRACE_MS` before the base itself, by the base's
-  own creation time — the folding device's clock (so a duplicate of an implied `(device, seq)`, written by a cloned
-  database, is not taken as folded when it was not).
+- a delta is garbage-collected only once it is `KS_DELTA_GRACE_MS` old, and
+- a base's `ks_vector` implies only deltas created at least `KS_DELTA_GRACE_MS` before the base itself (so a
+  duplicate of an implied `(device, seq)`, written by a cloned database, is not taken as folded when it was not).
 
-A device whose clock runs far behind writes deltas that look old at once. Its delta can then be collected as
-soon as a base covers it, before a device that last received less than a week ago lists it. That device sees no
-gap when the writer has gone quiet, and merges the change only when its own last receive becomes older than
-`KS_DELTA_GRACE_MS − KS_RECEIVE_STALE_MARGIN_MS` and it fetches the bases — up to six days late.
+Both rules now require the age by the cloud storage's clock as well as by `ks_meta.created_at` (the writing device's
+clock): the listing's server-side modification time (`CloudFileEntry.serverModifiedMillis`) and age
+(`serverAgeMillis`), and a folded base's creation time taken from the server time of the listing it was folded from.
+A clock running days behind therefore no longer makes a delta look old. What remains:
 
-Two cases can leave a change unreachable:
+- **A listing lag lasting about the grace period.** A duplicate uploaded before a base's cutoff but missing from
+  every listing until that base was built — at least `KS_DELTA_GRACE_MS` later — is implied without having been
+  folded: no device folds it, receivers that know the base skip it, and once it is collected a device joining
+  afterwards does not get it. Ordinary listing delays are far shorter.
+- **A modification time set by someone else.** Nextcloud's `getlastmodified` can be set by another client (the
+  Nextcloud desktop client restoring a file, a `PROPPATCH`). A file copied back into `/Keryx` with an old time looks
+  old by the server's clock too. Keryx never sets it; the other three providers' times are the server's own.
+- **An earlier build on the same account.** It deletes and implies by device clocks alone. A rule a new build applies
+  is only ever stricter, so the new build loses nothing of its own through it, but a delta an earlier build collects
+  early is gone for every device.
 
-- **A duplicate written under a clock off by days.** If the slow writer is a cloned copy of another device, a
-  duplicate it writes under the shared identity, of a `(device, seq)` a base already implies, carries a creation time
-  days in the past. It can then fall before that base's cutoff and be implied without having been folded: no device
-  folds it, receivers that know the base skip it, and once it is collected a device joining afterwards does not get
-  it (the devices that merged it while it was listed keep it).
-- **A listing lag lasting about the grace period.** With correct clocks, a duplicate created before a base's cutoff
-  but missing from every listing until that base was built — at least `KS_DELTA_GRACE_MS` later — is implied the same
-  way. Ordinary listing delays are far shorter.
-
-A send resumed after an interruption is not a third case: it is uploaded under its recorded name only within
-`KS_RESUME_MAX_AGE_MS` of its creation, and otherwise resent with a fresh creation time (step 0 of "Sync Flow").
+Where the server time is unknown (a listing entry without a readable modification time, or a page without `Date`), the
+delta is not deleted and no vector implies it, and a fold whose listing has no server time at all is skipped. Nothing
+is lost; the cloud storage keeps the deltas, and a new device downloads more until the times can be read again.
 
 ### Diagnosis
 
-The providers' listings carry no reliable server-side creation time across all four providers, so the age has to
-come from inside the file. `KS_RECEIVE_STALE_MARGIN_MS` (one day) absorbs ordinary clock differences and listing
-delay; only a clock off by more than that reaches the cases above. A receive time in this device's future (its
-clock set back since) is treated as stale, so a device's own clock jump never stops it from fetching the bases.
+A server's modification time is never earlier than the upload that created the file, so a delta resent or
+re-uploaded only looks younger — the safe side for both rules. The fold writes the listing's server time
+(`listingServerNow`, the earliest page's) as the base's creation time and extends the vector only over deltas that
+listing showed old enough; a reader compares the delta's server modification time from its own listing with that
+same value, so the writer and the readers agree.
 
 ### Ruled out
 
-- **The base's creation time instead of the delta's** — an active account rebuilds its base more often than
-  weekly, and a dominated base is deleted, so no base would ever reach the grace period and no delta would ever
-  be collected.
-- **Listing every folded delta in `ks_covered`** (no vector implication) — closes the clone case, but the list
-  grows with every delta ever written, which is what the vector exists to avoid.
+- **The base's own server time** — not known before its upload, and a later copy would push it forward.
+- **Listing every folded delta in `ks_covered`** (no vector implication) — closes the lag case, but the list grows
+  with every delta ever written, which is what the vector exists to avoid.
 
 ### What a real fix would need
 
-A creation time the server assigns, read from the listing of every provider (Dropbox's `server_modified`, Drive's
-`createdTime`, OneDrive's `createdDateTime`, Nextcloud's `getlastmodified`), carried into `CloudFileEntry` and used
-in place of `ks_meta.created_at` for both rules. That closes the clock case; the listing-lag case would also need
-every provider's listing to show a file within a bounded time of its creation, which Drive and OneDrive do not
-promise.
+Every provider's listing showing a file within a bounded time of its creation, and every device on a build that
+judges by the server's clock.
 
 ## Delta sync: a base naming one copy of a `(device, seq)` stops implying the other copies
 
 **Triage**: `Accepted as spec`
 
-**Status**: not fixed — no data is lost, and the extra work ends with the next fold. The simple way to close it
-would weaken the last defense against the clock case above.
+**Status**: not fixed — no data is lost, and the extra work ends with the next fold. Dropping the rule would reopen
+the listing-lag case above, and earlier builds rely on it.
 
 ### Symptom
 
@@ -774,36 +769,35 @@ until the young name ages past the grace period and is pruned, or a later fold a
 
 ### Diagnosis
 
-With correct clocks the rule is redundant: limiting the vector to deltas created before `vectorCutoff` already
-keeps it from implying a copy it never folded. A duplicate written under a clock running days behind (the first
-case of the entry above) looks old and passes that time limit; when the base names another copy of the same
-`(device, seq)`, this rule is what still keeps the vector from implying it. The same holds with correct clocks for a
-duplicate missing from every listing until after a base's cutoff (the second case of the entry above): when the base
-names another copy of that `(device, seq)`, this rule keeps the vector from implying it.
+With the server-clock age rule (entry above), a copy the base never folded is young by the server's clock and is not
+implied anyway; the clock case no longer needs this rule. It still matters for a duplicate missing from every listing
+until after a base's cutoff (the listing-lag case above): when the base names another copy of that `(device, seq)`,
+this rule keeps the vector from implying it. Earlier builds, which judge by device clocks, also depend on it.
 
 ### Ruled out
 
-- **Dropping the rule** — removes the extra fetch and fold, but widens both holes of the entry above: the
-  "duplicate written under a clock off by days" and the "listing lag lasting about the grace period".
+- **Dropping the rule** — removes the extra fetch and fold, but widens the listing-lag case, and the clock case for
+  devices still on an earlier build.
 
 ### What a real fix would need
 
-The same as the entry above: creation times the server assigns, read from every provider's listing in place of
-`ks_meta.created_at`. Once the writer's clock no longer decides a delta's age, and every provider's listing shows a
-file within a bounded time of its creation, the rule can be dropped safely.
+The same as the entry above: a bounded listing lag on every provider, and every device on a build that judges by the
+server's clock.
 
-## Delta sync: a base built under a clock running behind cannot dominate a newer input base
+## Delta sync: a base built by an earlier build under a clock running behind cannot dominate a newer input base
 
 **Triage**: `Accepted as spec`
 
-**Status**: not fixed — no data is lost, and it lasts only as long as the clock difference.
+**Status**: not fixed — no data is lost, and it lasts only as long as the clock difference. Bases folded by this
+build are not affected.
 
 ### Symptom
 
-`BaseCoverage.dominates()` requires `createdAt >= other.createdAt`. A base folded on a device whose clock runs
-behind therefore cannot dominate an input base created later by another device's clock. Both stay, so garbage
-collection does not delete the input base, and every fold downloads it again as an input — until the slow clock
-passes that base's creation time, or a device with a correct clock builds the next base.
+`BaseCoverage.dominates()` requires `createdAt >= other.createdAt`. A base folded by this build takes its creation
+time from the server time of its listing, so between such bases the comparison is on one clock. A base an earlier
+build folded carries its device's clock; folded on a device whose clock runs behind, it cannot dominate an input base
+created later by another clock. Both stay, so garbage collection does not delete the input base, and every fold
+downloads it again as an input — until a later fold builds a base that dominates both.
 
 ### Diagnosis
 
@@ -813,14 +807,12 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 ### Ruled out
 
 - **Giving a new base the latest creation time among its inputs** — an input base from a clock running ahead would
-  pass its future time on to every later base, whose vectors would then imply deltas that are still young, widening
-  the data-loss cases of the entry above.
+  pass its future time on to every later base, whose vectors would then imply deltas that are still young.
 
 ### What a real fix would need
 
-The same as the entry above: creation times the server assigns, used for bases too, so device clocks no longer
-enter the domination rule. Alternatively, a cutoff per vector component, which changes the transport format and
-the validation, folding, garbage-collection and domination rules.
+Every device on a build that folds with the server's time; the remaining bases of earlier builds are then replaced
+by the next folds.
 
 ## Delta sync: a row's search tokens are not replaced when its text changes
 

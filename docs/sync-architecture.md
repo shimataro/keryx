@@ -65,9 +65,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   stamps, not by real time — and on an equal stamp (both clocks behind the stamp they already held, say) by their
   values, as every last-write-wins tie is (`SyncLww`) — so one made later in real time on a slower clock can lose; every device settles on the same side,
   and this is a last-write-wins outcome, not a loss. Ordering such changes by real time would need a clock every
-  device shares, which the providers do not offer. A device's clock also decides when its deltas are garbage-collected;
-  see "Delta sync measures a delta's age by the clock of the device that wrote it" in
-  [known-issues.md](known-issues.md).
+  device shares, which the providers do not offer. A delta's age, which decides when it is garbage-collected and
+  which bases imply it, is judged by the cloud storage's clock as well as the writer's ("Bases and Garbage
+  Collection"), so a device's clock running behind does not make its deltas look old.
 - **Only local changes are sent.** A change that arrived through a merge is never re-sent, so changes do not echo
   back and forth between devices. The one exception is a feed identity edge a merge discovers (a URL collision
   between main and the file): it is recorded for sending even inside the merge, since another device may never
@@ -169,8 +169,10 @@ encoded in its name rather than in a folder.
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
-  `ks_meta.created_at`. It puts a delta's age in its name, so whether a base's vector may imply that delta is decided
-  from the listing alone (see "Transport schema").
+  `ks_meta.created_at`: for a delta, and a generation's first base, the writing device's clock; for a folded base, the
+  server time of the listing it was folded from (see "Bases and Garbage Collection"). Whether a base's vector may
+  imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
+  time (see "Transport schema").
 - `<hash12>` is the first 12 hex digits of the SHA-256 of the *uncompressed* file. Two files with the same name
   therefore always have the same content, which is what lets every write be a plain `create` whose atomicity does
   not matter (Google Drive's is not atomic): a second `create` of the same name is the same file, and two different
@@ -285,8 +287,11 @@ Each file carries `PRAGMA user_version` and:
 
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
-creation times in the two names; `BaseCoverage.vectorCutoff`), and only while `ks_covered` names no delta of the
-same `(device, seq)`. Both rules keep a file the base never folded from being implied when two different files share
+creation times in the two names; `BaseCoverage.vectorCutoff`), only if the listing shows the delta's server-side
+modification time (`CloudFileEntry.serverModifiedMillis`; the latest of its copies, none unknown) no later than that
+cutoff too, and only while `ks_covered` names no delta of the same `(device, seq)`. A name no listing in hand shows
+(one an input base names, or one checked for domination) is judged by the creation times alone: a file that is not
+listed is not received, folded or deleted on that judgment. Both rules keep a file the base never folded from being implied when two different files share
 one `(device, seq)` — written by a cloned database, or by a send uploaded long after it was built. A copy created
 after the base's cutoff is never implied, so it is received, folded and kept like any delta no base covers; and of
 copies the base did fold, it lists every one, so a copy it never saw is not implied either. The vector still counts
@@ -643,25 +648,33 @@ folded with `ReduceSql` into a new base. A base is **never built from the local 
 rows its guards reject (a feed whose URL main holds under another id, an article whose feed main lacks, say), and a
 base built from it would silently drop them for every other
 device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>`, `n` one above this device's highest listed
-base. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
+base, and `<createdAt>` is the server time of the listing the fold works from (`listingServerNow`: per listed file
+its server modification time plus its age, the earliest of them), not the device's clock. A listing with no server
+time at all folds nothing; the fold waits for one that has it. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
 gap — **counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
-(`ks_covered.created_at` against the base's `ks_meta.created_at` — the same cutoff a reader applies when it decides
-what the vector implies); `ks_covered` then drops a folded delta's name only when the extended vector implies it and
-the delta is known (`ks_covered.created_at`) to have been created by that cutoff — never a copy of a `(device, seq)` it
+(`ks_covered.created_at` against the base's `ks_meta.created_at`), and for a delta the fold's listing shows, only
+when its server modification time is that old too (a listed delta whose time is unknown is never counted) — the same
+cutoff a reader applies when it decides what the vector implies; `ks_covered` then drops a folded delta's name only when the extended vector implies it and
+the delta is known (`ks_covered.created_at`, and for a listed delta its server time) to have been created by that cutoff — never a copy of a `(device, seq)` it
 folded more than one of — and keeps every other name (`TransportFiles.finalizeBase`). A younger name stays even where
 an input base's vector already reaches its `(device, seq)` (a clone's late duplicate, say): the new base's vector does
 not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
-`(device, seq)` created after the base's cutoff is not implied (see "Transport schema"), so to be implied without having
-been folded, a duplicate would have had to be created before that cutoff and stay invisible to every listing for the
-whole grace period — see "Delta sync measures a delta's age by the clock of the device that wrote it" in
-[known-issues.md](known-issues.md). The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
+`(device, seq)` uploaded after the base's cutoff by the server's clock is not implied, whatever the writing device's
+clock said (see "Transport schema"), so to be implied without having been folded, a duplicate would have had to be
+uploaded before that cutoff and stay invisible to every listing for the whole grace period — see "Delta sync: a delta
+missing from every listing for about the grace period can be implied without being folded" in
+[known-issues.md](known-issues.md). Both sides compare the same values: the fold writes its listing's server time as
+the base's creation time and judges each delta by that listing, and a reader compares the delta's server modification
+time from its own listing with the base's creation time. A modification time is never earlier than the upload that
+created the file, so a resent or re-uploaded file only looks younger. The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
 extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account, and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
 
 **Garbage collection** keeps "no change is ever unreachable" true:
 
 - A delta may be deleted only once a base covering it exists (confirmed with `metadata` just before) and the delta
   itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago — its `ks_covered.created_at`, or for a delta the
-  vector implies, the creation time in its name (`BaseCoverage.coveredBefore`) — so a device that syncs within a week catches
+  vector implies, the creation time in its name (`BaseCoverage.coveredBefore`) — and every listed copy of it is that
+  old by the server's clock too (`CloudFileEntry.serverAgeMillis`; a copy whose age is unknown keeps it) — so a device that syncs within a week catches
   up from deltas alone, without downloading a base. (The delta's own age, not the base's: bases are rebuilt more often
   than weekly on an active account, and a rule on the base's age would never let a delta go.)
 - A base may be deleted only while another base strictly dominates it (confirmed with `metadata` just before): created
