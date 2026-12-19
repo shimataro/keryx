@@ -432,7 +432,10 @@ class OneDriveStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(
-            listOf(CloudFileEntry("ks-a", "e-ks-a", 1, 3_600_000L), CloudFileEntry("ks-b", "e-ks-b", 1, 7_199_500L)),
+            listOf(
+                CloudFileEntry("ks-a", "e-ks-a", 1, 3_600_000L, 1_796_634_000_000L),
+                CloudFileEntry("ks-b", "e-ks-b", 1, 7_199_500L, 1_796_634_000_500L),
+            ),
             r.value,
         )
         verify()
@@ -461,9 +464,11 @@ class OneDriveStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(listOf(null, null), r.value.map { it.serverAgeMillis })
+        assertEquals(listOf(null, null), r.value.map { it.serverModifiedMillis }, "no or an unreadable lastModifiedDateTime")
         val r2 = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r2)
         assertNull(r2.value.single().serverAgeMillis, "no Date header")
+        assertEquals(1_796_634_000_000L, r2.value.single().serverModifiedMillis, "the modification time does not need a Date header")
         val r3 = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r3)
         assertNull(r3.value.single().serverAgeMillis, "an unreadable Date header")

@@ -1130,7 +1130,10 @@ class GoogleDriveStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(
-            listOf(CloudFileEntry("ks-a", "F1:1", 1, 3_600_000L), CloudFileEntry("ks-b", "F2:1", 1, 7_200_000L)),
+            listOf(
+                CloudFileEntry("ks-a", "F1:1", 1, 3_600_000L, 1_796_634_000_000L),
+                CloudFileEntry("ks-b", "F2:1", 1, 7_200_000L, 1_796_634_000_000L),
+            ),
             r.value,
         )
         val fields = checkNotNull(history[0].url.parameters["fields"])
@@ -1161,9 +1164,11 @@ class GoogleDriveStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(listOf(null, null), r.value.map { it.serverAgeMillis }, "no or an unreadable modifiedTime")
+        assertEquals(listOf(null, null), r.value.map { it.serverModifiedMillis }, "no or an unreadable modifiedTime")
         val r2 = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r2)
         assertNull(r2.value.single().serverAgeMillis, "no Date header")
+        assertEquals(1_796_634_000_000L, r2.value.single().serverModifiedMillis, "the modification time does not need a Date header")
         val r3 = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r3)
         assertNull(r3.value.single().serverAgeMillis, "an unreadable Date header")

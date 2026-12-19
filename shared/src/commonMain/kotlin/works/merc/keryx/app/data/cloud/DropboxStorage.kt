@@ -314,8 +314,9 @@ class DropboxStorage(
                     ?: return@withToken Result.Err(CloudStorageException("Missing rev in list_folder entry"))
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("Missing size in list_folder entry"))
-                val age = ageByServerClock(serverNow, obj["server_modified"]?.jsonPrimitive?.contentOrNull)
-                entries += CloudFileEntry(name, rev, size, age)
+                val modified = obj["server_modified"]?.jsonPrimitive?.contentOrNull
+                val age = ageByServerClock(serverNow, modified)
+                entries += CloudFileEntry(name, rev, size, age, parseServerTime(modified))
             }
             if (page["has_more"]?.jsonPrimitive?.booleanOrNull != true) break
             val cursor = page["cursor"]?.jsonPrimitive?.content

@@ -67,8 +67,19 @@ sealed interface ReservedCreate {
  *   `lastModifiedDateTime`, Nextcloud `getlastmodified`). No upload sends a client-side time, so both
  *   are the server's. `null` when either is missing or cannot be read — a caller must then treat the
  *   file's age as unknown (see [serverAgeMillis]).
+ * @property serverModifiedMillis The file's server-side modification time itself (the same field
+ *   [serverAgeMillis] is computed from), as Unix millis by the server's clock. `null` when missing or
+ *   unreadable. Together with [serverAgeMillis] it gives the server's time of the listing
+ *   (`serverModifiedMillis + serverAgeMillis`), which is how a fold dates the base it builds by the server's
+ *   clock rather than the device's.
  */
-data class CloudFileEntry(val name: String, val rev: String, val size: Long, val serverAgeMillis: Long? = null)
+data class CloudFileEntry(
+    val name: String,
+    val rev: String,
+    val size: Long,
+    val serverAgeMillis: Long? = null,
+    val serverModifiedMillis: Long? = null,
+)
 
 /**
  * A server timestamp as Unix millis: an HTTP `Date` or a WebDAV `getlastmodified` (RFC 1123, always with a
