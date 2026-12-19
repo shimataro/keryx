@@ -192,6 +192,28 @@ object SyncBaseCache {
 }
 
 /**
+ * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
+ * showed it with, persisted in `sync_state.ks_own_listed`. Step 6 ([DeltaSync]'s `dropUnlisted`) lets a recorded name
+ * leave `sync_applied` only once a known base covers it at that time ([ServerSeen.Listed]), so a copy of the same file
+ * listed again later is covered by step 2's clone rule too.
+ */
+object OwnListedRecord {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Serializable
+    private data class Stored(val listed: Map<String, Long>)
+
+    /** Decodes [text]; anything unreadable is an empty record (as [SyncBaseCache.decode]). */
+    fun decode(text: String?): Map<String, Long> {
+        if (text.isNullOrEmpty()) return emptyMap()
+        return runCatching { json.decodeFromString(Stored.serializer(), text).listed }.getOrDefault(emptyMap())
+    }
+
+    fun encode(listed: Map<String, Long>): String =
+        json.encodeToString(Stored.serializer(), Stored(listed.entries.sortedBy { it.key }.associate { it.key to it.value }))
+}
+
+/**
  * The send this device recorded before uploading (`sync_state.ks_attempt`) — see step 2 of "Sending".
  *
  * @property highWaterSeq `S`, or `null` when the send covered no outbox entry (a full send from an

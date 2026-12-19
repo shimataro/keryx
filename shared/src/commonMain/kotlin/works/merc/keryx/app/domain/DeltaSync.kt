@@ -35,6 +35,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
@@ -2188,7 +2189,8 @@ internal class DeltaSync(
 
     /**
      * Joins [generation] ("Joining"): a new sync identity, and — in the same transaction — the cursors,
-     * `sync_applied`, the outbox, the base cache and a pending send cleared, recording on and a full send
+     * `sync_applied` (with its own names' listed times, [SYNC_STATE_KS_OWN_LISTED]), the outbox, the base cache and a
+     * pending send cleared, recording on and a full send
      * due, so every write from then on is recorded and everything before it is in the full send. Every
      * saved send file goes afterwards ([sweepPendingFiles]), orphans included.
      *
@@ -2258,6 +2260,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_ATTEMPT)
             deleteState(SYNC_STATE_KS_RECEIVED_AT)
             deleteState(SYNC_STATE_KS_BASES)
+            deleteState(SYNC_STATE_KS_OWN_LISTED)
             db.sync_bookkeepingQueries.clearCursors()
             db.sync_bookkeepingQueries.clearApplied()
             db.sync_bookkeepingQueries.clearOutbox()
@@ -2425,7 +2428,8 @@ internal class DeltaSync(
      * behind wrote under an old `seq` — new by the server's clock, so no base covers it — is detected. A delta of this
      * device's own that a lagging listing hid is not mistaken for such a duplicate once it is listed again:
      * [dropUnlisted] keeps an own delta's name in `sync_applied` until it is old by this device's own clock, long after
-     * any ordinary listing lag.
+     * any ordinary listing lag, and a known base covers it by the same server-time rule, at the latest server time a
+     * listing showed it with ([SYNC_STATE_KS_OWN_LISTED]) — which a copy listed again later does not exceed.
      */
     private fun cloneDetectedInListing(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
@@ -3161,30 +3165,55 @@ internal class DeltaSync(
     /**
      * Step 6: names no longer listed leave `sync_applied` — except a name a known listed base ([known])
      * names explicitly, which `lacks` would otherwise take as missing and fetch that base for again.
-     * This device's own deltas stay until a known base covers them ([ServerSeen.Unlisted]) **and** they are old by this
-     * device's own clock — at least [KS_DELTA_GRACE_MS] + [KS_RECEIVE_STALE_MARGIN_MS] since the name's creation time,
-     * which this device's clock wrote, so no other device's clock is involved. A listing that does not show a just-sent
-     * delta yet, or a lagging one that hides it for a while, therefore never makes it look like a clone's duplicate
-     * once it is listed again (step 2's clone rule, which judges by the listed file's server time). A clock set back
-     * (an age negative or small) only keeps the name longer.
+     *
+     * This device's own deltas stay until they are old by this device's own clock — at least [KS_DELTA_GRACE_MS] +
+     * [KS_RECEIVE_STALE_MARGIN_MS] since the name's creation time, which this device's clock wrote, so no other device's
+     * clock is involved (a clock set back, an age negative or small, only keeps the name longer) — **and** a known base
+     * covers them by the latest server-side modification time a listing showed them with ([SYNC_STATE_KS_OWN_LISTED],
+     * [ServerSeen.Listed]), which this step records for every own name in `sync_applied` the listing shows. That is the
+     * server-time rule step 2's clone detection judges a listed file by, and a copy of the same file listed again later
+     * has no later server time, so a delta a lagging listing hid for a while is never mistaken for a clone's duplicate
+     * once it is listed again — whether or not this device's clock runs behind the server's. A name never listed with a
+     * server time (sent and deleted between two syncs of a device that syncs less often than the grace period, say)
+     * is judged by the device-time rules alone ([ServerSeen.Unlisted]), or it would stay in `sync_applied` for good.
+     * A name leaving `sync_applied` leaves the record with it.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
         val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.fileName } + listing.bases.keys.map { it.fileName }
         val namedByBases = known.flatMapTo(mutableSetOf()) { it.covered.keys }
         val now = clock.nowMillis()
-        val stale = appliedNames().filter { name ->
+        val applied = appliedNames()
+        val before = loadOwnListed()
+        val record = before.toMutableMap()
+        for ((name, copies) in listing.copies) {
+            if (name.device != self || name.fileName !in applied) continue
+            val modified = copies.mapNotNull { it.serverModifiedMillis }.maxOrNull() ?: continue
+            record[name.fileName] = maxOf(record[name.fileName] ?: modified, modified)
+        }
+        val stale = applied.filter { name ->
             if (name in listed || name in namedByBases) return@filter false
             val parsed = TransportFileName.parse(name) ?: return@filter true
-            parsed.kind == TransportFileKind.BASE || parsed.device != self || ownDeltaPrunable(parsed, known, now)
+            parsed.kind == TransportFileKind.BASE || parsed.device != self || ownDeltaPrunable(parsed, record[name], known, now)
+        }.toSet()
+        // Names no longer in `sync_applied` (leaving it now, or before) leave the record.
+        record.keys.retainAll { it in applied && it !in stale }
+        if (stale.isEmpty() && record == before) return
+        db.transaction {
+            stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) }
+            saveOwnListed(record)
         }
-        if (stale.isEmpty()) return
-        db.transaction { stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) } }
     }
 
-    /** Whether an unlisted delta of this device's own may leave `sync_applied` (see [dropUnlisted]). */
-    private fun ownDeltaPrunable(name: TransportFileName, known: Collection<BaseCoverage>, now: Long): Boolean =
-        now - name.createdAt >= KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS &&
-            known.any { it.covers(name, ServerSeen.Unlisted) }
+    /**
+     * Whether an unlisted delta of this device's own may leave `sync_applied` (see [dropUnlisted]): old by this device's
+     * own clock, and covered by a known base at [listedAt] — the latest server time a listing showed it with — or, when
+     * no listing showed it with one, by the device-time rules.
+     */
+    private fun ownDeltaPrunable(name: TransportFileName, listedAt: Long?, known: Collection<BaseCoverage>, now: Long): Boolean {
+        if (now - name.createdAt < KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS) return false
+        val seen = if (listedAt != null) ServerSeen.Listed(listedAt) else ServerSeen.Unlisted
+        return known.any { it.covers(name, seen) }
+    }
 
     // ---- Step 4: sending ----
 
@@ -3756,6 +3785,13 @@ internal class DeltaSync(
     }
 
     private fun saveBases(bases: Collection<BaseCoverage>) = setState(SYNC_STATE_KS_BASES, SyncBaseCache.encode(bases.distinctBy { it.name }))
+
+    private fun loadOwnListed(): Map<String, Long> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
+
+    /** Saves [listed] ([OwnListedRecord]), or removes the stored record when it is empty. */
+    private fun saveOwnListed(listed: Map<String, Long>) {
+        if (listed.isEmpty()) deleteState(SYNC_STATE_KS_OWN_LISTED) else setState(SYNC_STATE_KS_OWN_LISTED, OwnListedRecord.encode(listed))
+    }
 
     private companion object {
         const val TAG = "Sync"

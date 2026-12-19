@@ -355,7 +355,9 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 `<reservation>|<1 or 0>|<replaced>` — `<replaced>` being `-` for no such field, `null`, or a generation id —, kept from before
 the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
 clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's or a
+time — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
+names in `sync_applied`, the latest server modification time a listing showed it with — see step 6 of "Receiving"),
+`ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_lost` (comma-separated
@@ -453,7 +455,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    strict rule, the listed file's server time included ("Transport schema"), so a duplicate a copy whose clock runs
    behind writes under an old `seq`, new by the server's clock and covered by no base, is detected. A delta of its own
    that a lagging listing hid is not mistaken for one once listed again: its name stays in `sync_applied` until it is
-   old (step 6 under "Receiving"). After receiving,
+   old and a known base covers it by this same rule, at the latest server time a listing showed it with — which a copy
+   listed again does not exceed (step 6 under "Receiving"). After receiving,
    a known base covering a delta of this device's identity above `ks_last_seq` means the same — a copy restored from a
    backup older than the grace period sees the original's newer deltas only through the bases — and the device rejoins
    before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
@@ -587,16 +590,21 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    nothing to merge — runs `indexMissing()` again, notifies, and deletes the key.
 6. Names no longer listed are dropped from `sync_applied`; if one ever reappears, applying it again is harmless.
    A name a known listed base lists explicitly stays — step 1 would otherwise take it as missing and fetch that base
-   again on every sync. This device's own deltas stay until a known base covers them (by the device-time rules alone)
-   **and** they are old by this device's own clock — `KS_DELTA_GRACE_MS` + `KS_RECEIVE_STALE_MARGIN_MS` since the
-   creation time in the name, which that same clock wrote, so no clock difference between devices enters; a clock set
-   back only keeps the name longer. A listing that does not show a just-sent delta yet, or a lagging one that hides it
-   for a while, therefore never makes it look like a clone's once it is listed again (step 2 of the sync flow). What
-   remains: should this device's clock jump forward by the grace period or more, or a listing lag last that long, or
-   an old delta of its own, its name already dropped, be hidden by a passing listing lag and listed again while the
-   only base covering it was dated by a clock running behind (so the server-clock rule does not cover it), a name
-   dropped this way can be listed again and taken for a clone's — an unneeded rejoin (one full send), with no data
-   lost. Keeping the names costs only about eight days' worth of this device's own names in `sync_applied`.
+   again on every sync. This device's own deltas stay until they are old by this device's own clock —
+   `KS_DELTA_GRACE_MS` + `KS_RECEIVE_STALE_MARGIN_MS` since the creation time in the name, which that same clock wrote,
+   so no clock difference between devices enters; a clock set back only keeps the name longer — **and** a known base
+   covers them by the server-clock rule step 2 judges a listed file by, at the latest server modification time a
+   listing showed them with. This step records that time for each of its own names in `sync_applied` the listing shows
+   (`ks_own_listed`, the latest of the times seen; a copy whose time is unknown adds nothing), and a name leaves the
+   record when it leaves `sync_applied`. A copy listed again later has no later server time, so a listing that does not
+   show a just-sent delta yet, or a lagging one that hides it for a while, never makes it look like a clone's once it
+   is listed again (step 2 of the sync flow) — whether or not this device's clock runs behind the server's. A name
+   never listed with a server time (a device that syncs less often than the grace period can see its delta deleted
+   before any listing shows it) is judged by the device-time rules alone, or it would stay in `sync_applied` for good.
+   What remains: should this device's clock jump forward by the grace period or more, or a listing lag last that
+   long — which is also the only way a name never listed with a server time can be listed again — a name dropped this
+   way can be listed again and taken for a clone's: an unneeded rejoin (one full send), with no data lost. Keeping the
+   names costs only about eight days' worth of this device's own names in `sync_applied`.
 
 ### Sending
 

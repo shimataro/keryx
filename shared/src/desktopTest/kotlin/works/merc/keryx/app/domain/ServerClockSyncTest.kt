@@ -7,9 +7,12 @@ import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -491,6 +494,228 @@ class ServerClockSyncTest {
         a.syncOk()
         assertFalse(own.fileName in applied(), "old by the device's own clock and covered by a known base: dropped")
         assertEquals(self, a.deviceId())
+    }
+
+    // ---- The listed server time of this device's own deltas (`ks_own_listed`) ----
+
+    /** [SYNC_STATE_KS_OWN_LISTED], decoded. */
+    private fun SyncDevice.ownListed(): Map<String, Long> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
+
+    private fun SyncDevice.applied(): List<String> = db.sync_bookkeepingQueries.appliedAll().executeAsList()
+
+    /** A [CloudStorage] whose listing passes through [rewrite] (a test changes it between syncs). */
+    private class RewrittenListing(private val inner: FakeCloudStorage, var rewrite: (List<CloudFileEntry>) -> List<CloudFileEntry> = { it }) :
+        CloudStorage by inner {
+        override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
+            is Result.Ok -> Result.Ok(rewrite(r.value))
+            is Result.Err -> r
+        }
+    }
+
+    /** A device whose clock runs [lag] behind the server, with one delta of its own sent at the true time it returns. */
+    private class SentBehind(val slow: SyncDevice, val own: TransportFileName, val sentAt: Long)
+
+    private suspend fun TestScope.sendBehind(lag: Long, cloud: FakeCloudStorage, hidden: (String) -> Boolean): SentBehind {
+        val slow = device("slow", LaggingListing(cloud, hidden), clock = Clock { now - lag }, compactionAllowed = { false })
+        now += 1_000
+        slow.syncOk()
+        now += 1_000
+        val sentAt = now
+        slow.db.insertFeed("fs", now = now - lag)
+        slow.syncOk()
+        val own = deltasOf(cloud, slow.deviceId()).single()
+        assertEquals(sentAt - lag, own.createdAt, "named by the device's lagging clock")
+        return SentBehind(slow, own, sentAt)
+    }
+
+    /**
+     * This device's clock runs a day behind the server. A base an earlier version built covers its own delta by the
+     * device-time rules but not by the server time a listing showed the delta with. Once the delta is
+     * [KS_DELTA_GRACE_MS] + [KS_RECEIVE_STALE_MARGIN_MS] old by the device's own clock, a passing listing lag hides it:
+     * its name stays in `sync_applied` (that base does not cover it at its recorded server time), so listed again it
+     * is still this device's own, not a clone's, and the device keeps its identity.
+     */
+    @Test
+    fun anOwnDeltaOldByTheDevicesClockThatABaseCoversOnlyByDeviceTimeIsNotTakenForACloneAfterAListingLag() = slowTest {
+        val lag = MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        device("a", cloud).syncOk()
+        var hidden = emptySet<String>()
+        val sent = sendBehind(lag, cloud) { it in hidden }
+        val slow = sent.slow
+        val own = sent.own
+        val sentAt = sent.sentAt
+        val self = slow.deviceId()
+
+        // The earlier version's base: its cutoff (sentAt - 1 s) lies between the delta's creation time and its server time.
+        now = sentAt + KS_DELTA_GRACE_MS
+        val old = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sentAt + KS_DELTA_GRACE_MS - 1_000))
+        assertTrue(old.covers(own, ServerSeen.Unlisted), "implied by the device-time rules: $old")
+        assertFalse(old.covers(own, ServerSeen.Listed(sentAt)), "not implied at its server time: $old")
+        assertFalse(own.fileName in old.covered, "implied by the vector, not named: $old")
+        slow.syncOk()
+        assertTrue(old.name in SyncBaseCache.decode(slow.state(SYNC_STATE_KS_BASES)), "slow knows the base")
+        assertEquals(sentAt, slow.ownListed()[own.fileName], "the listing showed the delta at its server time")
+
+        // Old enough by the device's own clock; a lagging listing hides the delta.
+        now = sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+        assertEquals(KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS, (now - lag) - own.createdAt)
+        hidden = setOf(own.fileName)
+        slow.syncOk()
+        assertTrue(own.fileName in slow.applied(), "not covered at its recorded server time: kept in sync_applied")
+        assertEquals(sentAt, slow.ownListed()[own.fileName], "its record stays with it")
+
+        hidden = emptySet()
+        slow.syncOk()
+        assertEquals(self, slow.deviceId(), "the device's own delta listed again is not a clone's: no rejoin")
+        assertTrue(own.fileName in slow.applied())
+    }
+
+    /**
+     * The same delta, once a base covers it at the server time a listing showed it with: it stays in `sync_applied`
+     * until it is [KS_DELTA_GRACE_MS] + [KS_RECEIVE_STALE_MARGIN_MS] old by the device's own clock — 1 ms short, kept —
+     * and at that age its name and its record leave together.
+     */
+    @Test
+    fun anOwnDeltaAndItsRecordLeaveOnceABaseCoversItAtItsListedServerTimeAndItIsOld() = slowTest {
+        val lag = MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val folder = device("folder", cloud)
+        folder.syncOk()
+        var hidden = emptySet<String>()
+        val sent = sendBehind(lag, cloud) { it in hidden }
+        val slow = sent.slow
+        val own = sent.own
+        val self = slow.deviceId()
+        now += 1_000
+        slow.syncOk()
+        assertEquals(sent.sentAt, slow.ownListed()[own.fileName])
+
+        now = sent.sentAt + KS_DELTA_GRACE_MS + 1_000
+        val basesBefore = basesOf(cloud).toSet()
+        folder.churn("f", 1)
+        val base = coverageOf(cloud, basesOf(cloud).filterNot { it in basesBefore }.single())
+        assertTrue(base.covers(own, ServerSeen.Listed(sent.sentAt)), "covered at its listed server time: $base")
+        assertFalse(own.fileName in base.covered, "implied by the vector, not named: $base")
+        hidden = setOf(own.fileName)
+
+        val prunableAt = sent.sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS // own age = grace + margin
+        now = prunableAt - 1
+        slow.syncOk()
+        assertTrue(base.name in SyncBaseCache.decode(slow.state(SYNC_STATE_KS_BASES)), "slow knows the base")
+        assertTrue(own.fileName in slow.applied(), "1 ms short of the age by the device's clock: kept")
+        assertEquals(sent.sentAt, slow.ownListed()[own.fileName])
+
+        now = prunableAt
+        slow.syncOk()
+        assertFalse(own.fileName in slow.applied(), "covered at its recorded server time and old: dropped")
+        assertFalse(own.fileName in slow.ownListed(), "its record leaves with it")
+        assertEquals(null, slow.state(SYNC_STATE_KS_OWN_LISTED), "an empty record is not stored")
+        assertEquals(self, slow.deviceId())
+    }
+
+    /**
+     * An own delta no listing ever showed with a server time (hidden from the moment it was sent) has no record: it is
+     * judged by the device-time rules alone, so a base that covers it only by device time lets it leave once it is
+     * old by the device's own clock, rather than keeping it in `sync_applied` for good.
+     */
+    @Test
+    fun anOwnDeltaNeverListedWithAServerTimeFallsBackToTheDeviceTimeRules() = slowTest {
+        val lag = MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        device("a", cloud).syncOk()
+        var hideOwn = false
+        lateinit var ownName: String
+        val sent = sendBehind(lag, cloud) { hideOwn && it == ownName }
+        val slow = sent.slow
+        val own = sent.own
+        ownName = own.fileName
+        hideOwn = true
+
+        now = sent.sentAt + KS_DELTA_GRACE_MS
+        val old = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sent.sentAt + KS_DELTA_GRACE_MS - 1_000))
+        assertTrue(old.covers(own, ServerSeen.Unlisted))
+        assertFalse(old.covers(own, ServerSeen.Listed(sent.sentAt)))
+        slow.syncOk()
+        assertTrue(own.fileName in slow.applied(), "not old enough by the device's clock: kept")
+        assertTrue(slow.ownListed().isEmpty(), "never listed: no record")
+
+        now = sent.sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+        slow.syncOk()
+        assertFalse(own.fileName in slow.applied(), "no record: the device-time rules let it leave")
+        assertEquals(sent.slow.deviceId(), slow.deviceId())
+    }
+
+    /**
+     * The record holds the latest server time any listing showed a delta with: a second copy listed later raises it,
+     * and a later listing showing only the earlier copy does not lower it.
+     */
+    @Test
+    fun theRecordKeepsTheLatestServerTimeAcrossListingsAndCopies() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val listing = RewrittenListing(cloud)
+        val a = device("a", listing, compactionAllowed = { false })
+        a.syncOk()
+        now += 1_000
+        val sentAt = now
+        a.db.insertFeed("a0", now = now)
+        a.syncOk()
+        val own = deltasOf(cloud, a.deviceId()).single()
+        assertTrue(a.ownListed().isEmpty(), "not listed yet when sent")
+
+        now += 1_000
+        a.syncOk()
+        assertEquals(mapOf(own.fileName to sentAt), a.ownListed())
+
+        // A second copy of the same name, modified 5 s later by the server's clock (as Google Drive can hold).
+        val later = sentAt + 5_000
+        listing.rewrite = { entries ->
+            entries.flatMap { e ->
+                if (e.name != own.fileName) {
+                    listOf(e)
+                } else {
+                    listOf(e, e.copy(rev = e.rev + "-dup", serverModifiedMillis = later, serverAgeMillis = now - later))
+                }
+            }
+        }
+        now += 1_000
+        a.syncOk()
+        assertEquals(mapOf(own.fileName to later), a.ownListed(), "the latest of the copies")
+
+        listing.rewrite = { it }
+        now += 1_000
+        a.syncOk()
+        assertEquals(mapOf(own.fileName to later), a.ownListed(), "an earlier server time does not lower it")
+        assertTrue(own.fileName in a.applied())
+    }
+
+    /** Joining another generation clears the record together with `sync_applied`. */
+    @Test
+    fun joiningAGenerationClearsTheRecord() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        now += 1_000
+        a.db.insertFeed("a0", now = now)
+        a.syncOk()
+        now += 1_000
+        a.syncOk()
+        assertTrue(a.ownListed().isNotEmpty(), "recorded before the join")
+
+        val newGeneration = ids()
+        now += 1_000
+        val (base, bytes) = SyncFiles.transportFile(TransportMeta(newGeneration, TransportFileKind.BASE, ids(), 1, now), feedRow("fx"))
+        cloud.put(base.fileName, bytes)
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(newGeneration).encodeToByteArray())
+        a.syncOk()
+
+        assertEquals(newGeneration, a.state(SYNC_STATE_KS_GENERATION))
+        assertEquals(null, a.state(SYNC_STATE_KS_OWN_LISTED), "cleared by the join")
     }
 
     /**

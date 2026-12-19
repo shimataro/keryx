@@ -243,6 +243,18 @@ class TransportCoverageTest {
     }
 
     @Test
+    fun theOwnListedRecordRoundTripsAndDecodesAnythingUnreadableAsEmpty() {
+        val record = mapOf(delta(a, 2).fileName to 1_700_000_000_123L, delta(a, 1).fileName to 0L, delta(a, 3).fileName to Long.MAX_VALUE)
+        assertEquals(record, OwnListedRecord.decode(OwnListedRecord.encode(record)))
+        assertEquals(OwnListedRecord.encode(record), OwnListedRecord.encode(record.entries.reversed().associate { it.key to it.value }), "order-independent")
+        assertEquals(emptyMap(), OwnListedRecord.decode(OwnListedRecord.encode(emptyMap())))
+        assertEquals(mapOf("x" to 1L), OwnListedRecord.decode("""{"listed":{"x":1},"extra":true}"""), "unknown keys are ignored")
+        for (bad in listOf(null, "", "{not json", "[]", "{}", """{"listed":[]}""", """{"listed":{"x":"y"}}""", """{"listed":null}""")) {
+            assertEquals(emptyMap(), OwnListedRecord.decode(bad), "$bad")
+        }
+    }
+
+    @Test
     fun thePointerRoundTripsAndRejectsWhatItCannotUse() {
         assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse(SyncPointer.encode(gen)))
         assertEquals(Result.Ok(SyncPointer.Parsed(gen, created = false)), SyncPointer.parse("""{"format":3,"generation":"$gen","extra":1}"""))
