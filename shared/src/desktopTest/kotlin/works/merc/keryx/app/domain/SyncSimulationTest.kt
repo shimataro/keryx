@@ -21,6 +21,7 @@ import java.io.File
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
@@ -668,7 +669,10 @@ class SyncSimulationTest {
                         record(sim, groups(device).filter { it !in before })
                     }
                 }
-                if (sim.random.nextInt(100) < 3) sim.now += 3 * MILLIS_PER_DAY
+                // An absence of a whole grace period: a delta is collected only once a fold that implies it is
+                // itself old by the server's clock (about twice the grace period after it was written), so shorter
+                // absences would rarely let a run reach a collection at all.
+                if (sim.random.nextInt(100) < 3) sim.now += KS_DELTA_GRACE_MS
             }
             // The run must have exercised what it is about, or it proves nothing.
             val written = sim.cloud.written.mapNotNull(TransportFileName::parse)

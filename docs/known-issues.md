@@ -718,7 +718,12 @@ A clock running days behind therefore no longer makes a delta look old. What rem
 - **A listing lag lasting about the grace period.** A duplicate uploaded before a base's cutoff but missing from
   every listing until that base was built — at least `KS_DELTA_GRACE_MS` later — is implied without having been
   folded: no device folds it, receivers that know the base skip it, and once it is collected a device joining
-  afterwards does not get it. Ordinary listing delays are far shorter.
+  afterwards does not get it. Ordinary listing delays are far shorter. The same holds for a base's creation shown
+  late: garbage collection deletes a delta, or a base another dominates, on a base's account only once that base is
+  `KS_DELTA_GRACE_MS` old by the server's clock, so another device's listing has had that long to show it. Only if its
+  listing still lacks the base after that, while it shows the deleted file gone, can that device fold from an older
+  base one dated later that lacks a change only the unseen base holds — a clone's duplicate the older base implies by
+  another copy, say — and that then dominates the unseen base, leaving the change in no file.
 - **A modification time set by someone else.** Nextcloud's `getlastmodified` can be set by another client (the
   Nextcloud desktop client restoring a file, a `PROPPATCH`). A file copied back into `/Keryx` with an old time looks
   old by the server's clock too. Keryx never sets it; the other three providers' times are the server's own.
@@ -807,8 +812,9 @@ see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.m
 `ks_covered` stays. Three kinds of delta files therefore stay in the cloud storage past the grace period:
 
 - **Deltas the latest fold named.** A fold names the deltas still within the grace period; they go once a later fold
-  drops their names, which happens only when new deltas reach the folding thresholds — a named delta does not count
-  toward them. On an account with few changes, they can stay for a long time.
+  drops their names and is itself `KS_DELTA_GRACE_MS` old by the server's clock; that fold happens only when new deltas
+  reach the folding thresholds — a named delta does not count toward them. On an account with few changes, they can
+  stay for a long time.
 - **Both copies of a clone's duplicate `(device, seq)`.** `TransportFiles.finalizeBase` never drops the name of a
   `(device, seq)` it folded more than one copy of, so no vector implies either copy, and both stay for good. A copy
   that reaches a fold alone (the other already collected) is not affected: its name is dropped like any other.

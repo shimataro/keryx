@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
@@ -95,6 +96,15 @@ class ServerClockSyncTest {
         return basesOf(cloud).filterNot { it in before }.singleOrNull() ?: error("$label folded no base: ${basesOf(cloud)}")
     }
 
+    /**
+     * Lets the bases folded so far become [KS_DELTA_GRACE_MS] old by the server's clock, which garbage collection
+     * requires of a base it deletes a delta on the account of, and syncs: a collection with nothing new to fold.
+     */
+    private suspend fun SyncDevice.collectOnceBasesAreOld() {
+        now += KS_DELTA_GRACE_MS
+        syncOk()
+    }
+
     /** The coverage of the base file [name] as stored in [cloud]. */
     private fun coverageOf(cloud: FakeCloudStorage, name: TransportFileName): BaseCoverage {
         val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName)) { "no ${name.fileName}" })
@@ -163,8 +173,11 @@ class ServerClockSyncTest {
         val f = a.foldWithBulk(cloud, "y")
 
         assertTrue(sent.none { it.fileName in coverageOf(cloud, f).covered }, "the later fold implies them by its vector")
-        assertTrue(sent.none { it in deltasOf(cloud) }, "collected once past the grace period by the server's clock: ${deltasOf(cloud)}")
-        assertEquals(listOf(f), basesOf(cloud), "the base that named them went in the same collection")
+        assertTrue(folded.single() in basesOf(cloud), "the later fold is new: the base that named them stays: ${basesOf(cloud)}")
+        assertTrue(deltasOf(cloud).containsAll(sent), "the base implying them is new: not collected yet: ${deltasOf(cloud)}")
+        a.collectOnceBasesAreOld()
+        assertEquals(listOf(f), basesOf(cloud), "the base that named them went once the later fold was old")
+        assertTrue(sent.none { it in deltasOf(cloud) }, "collected in the same collection: ${deltasOf(cloud)}")
         val c = device("c", cloud)
         c.syncOk()
         assertTrue(c.db.hasFeed("fs"))
@@ -224,7 +237,8 @@ class ServerClockSyncTest {
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
-        a.churn("y", 1) // a fold whose vector implies 2..4; the old deltas are collected
+        a.churn("y", 1) // a fold whose vector implies 2..4
+        a.collectOnceBasesAreOld() // the old deltas are collected
         val implying = coverageOf(cloud, basesOf(cloud).single())
         assertTrue((implying.vector[shared] ?: 0L) >= 2, "the vector implies the shared identity's delta 2: ${implying.vector}")
         assertTrue(deltasOf(cloud, shared).none { it.number == 2L }, "the original delta 2 was collected")
@@ -238,7 +252,8 @@ class ServerClockSyncTest {
         copy.syncOk()
         val duplicate = deltasOf(cloud, shared).single { it.number == 2L }
         assertEquals(now - lag, duplicate.createdAt)
-        if (lag > KS_DELTA_GRACE_MS) {
+        // The implying base is older than the grace period by now: a lag beyond twice that dates X before its cutoff.
+        if (lag > 2 * KS_DELTA_GRACE_MS) {
             assertTrue(implying.covers(duplicate, ServerSeen.Unlisted), "by the device-time rules alone the vector would imply it")
         }
 
@@ -263,7 +278,7 @@ class ServerClockSyncTest {
 
     @Test
     fun aCloneDuplicateWrittenUnderAClockDaysBehindIsNotImpliedAndReachesALaterDevice() = slowTest {
-        aCloneDuplicateReachesALaterDevice(lag = KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY)
+        aCloneDuplicateReachesALaterDevice(lag = 2 * KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY)
     }
 
     /**
@@ -327,12 +342,12 @@ class ServerClockSyncTest {
      * days behind — is folded and named by a base E whose folding device's clock is behind, so E is dated before O.
      * Were X collected on E's name alone, the next collection would judge the unlisted name by the device-time rules,
      * let O dominate E and delete it, and a device joining afterwards would get neither X nor E. X stays while only E
-     * names it, and goes only once a later fold implies it by its vector — which supersedes both O and E in the same
-     * collection.
+     * names it, and goes only once a later fold implies it by its vector and is itself old — which supersedes both O
+     * and E in that same collection, before X goes.
      */
     @Test
     fun aCloneDuplicateOnlyABaseDatedEarlierNamesIsNotCollectedAndReachesALaterDevice() = slowTest {
-        val lag = KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY
+        val lag = 2 * KS_DELTA_GRACE_MS + 3 * MILLIS_PER_DAY
         val cloud = FakeCloudStorage()
         cloud.serverClock = { now }
         val a = device("a", cloud)
@@ -342,7 +357,8 @@ class ServerClockSyncTest {
         Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
-        a.churn("y", 1) // O: its vector implies 2..4; the originals are collected
+        a.churn("y", 1) // O: its vector implies 2..4
+        a.collectOnceBasesAreOld() // the originals are collected
         val o = coverageOf(cloud, basesOf(cloud).single())
         assertTrue((o.vector[shared] ?: 0L) >= 2L, "O implies the shared identity's delta 2: ${o.vector}")
         assertTrue(deltasOf(cloud, shared).none { it.number == 2L }, "the original delta 2 was collected")
@@ -362,9 +378,9 @@ class ServerClockSyncTest {
         assertTrue(o.covers(x, ServerSeen.Unlisted), "by the device-time rules alone O implies X")
         assertFalse(o.covers(x, ServerSeen.Listed(now)), "by the server's time it does not")
 
-        // E: a device whose clock is a day behind folds O and X, naming X; E is dated before O.
+        // E: a device whose clock is behind by more than O's age folds O and X, naming X; E is dated before O.
         now += 1_000
-        val behind = device("behind", cloud, clock = Clock { now - MILLIS_PER_DAY })
+        val behind = device("behind", cloud, clock = Clock { now - KS_DELTA_GRACE_MS - MILLIS_PER_DAY })
         behind.syncOk()
         val eName = basesOf(cloud).single { it != TransportFileName.parse(o.name) }
         val e = coverageOf(cloud, eName)
@@ -382,13 +398,17 @@ class ServerClockSyncTest {
         assertTrue(x in deltasOf(cloud), "X, only named, is not collected: ${deltasOf(cloud)}")
         assertTrue(eName in basesOf(cloud), "E stays: ${basesOf(cloud)}")
 
-        // A later fold drops X's name and implies it by its vector: X, E and O all go in that same sync.
+        // A later fold drops X's name and implies it by its vector. Once F is old, E and O go in one collection, while
+        // X is still listed, and X after them.
         val f = collector.foldWithBulk(cloud, "z")
         val fCoverage = coverageOf(cloud, f)
         assertFalse(x.fileName in fCoverage.covered, "F no longer names X: $fCoverage")
         assertTrue(fCoverage.impliesByVector(x, ServerSeen.Listed(x.createdAt + lag)), "F implies X by its vector: $fCoverage")
-        assertFalse(x in deltasOf(cloud), "X is collected once F implies it: ${deltasOf(cloud)}")
-        assertEquals(listOf(f), basesOf(cloud), "O and E went in the same collection")
+        assertTrue(eName in basesOf(cloud), "F is new: E stays: ${basesOf(cloud)}")
+        assertTrue(x in deltasOf(cloud), "F is new: X is not collected yet: ${deltasOf(cloud)}")
+        collector.collectOnceBasesAreOld()
+        assertEquals(listOf(f), basesOf(cloud), "O and E went once F was old")
+        assertFalse(x in deltasOf(cloud), "X is collected in the same collection: ${deltasOf(cloud)}")
         val fresh = device("fresh", cloud)
         fresh.syncOk()
         assertTrue((0 until 10).all { fresh.db.hasFeed("fc$it") }, "X's change")
@@ -397,8 +417,8 @@ class ServerClockSyncTest {
 
     /**
      * The ordinary course: a fold names deltas still within the grace period; past it they stay while only named, and
-     * go once a later fold drops their names and implies them by its vector — in the same sync as the base that named
-     * them, so no base is left behind.
+     * go once a later fold drops their names and implies them by its vector and is itself old. The base that named them
+     * goes in that same collection first, while they are still listed, so no base is left naming a deleted delta.
      */
     @Test
     fun aNamedDeltaIsCollectedOnceALaterFoldImpliesItAlongWithTheBaseThatNamedIt() = slowTest {
@@ -422,8 +442,11 @@ class ServerClockSyncTest {
         val f = a.foldWithBulk(cloud, "c")
         val fCoverage = coverageOf(cloud, f)
         assertTrue(sent.none { it.fileName in fCoverage.covered }, "F implies them by its vector instead: $fCoverage")
-        assertTrue(sent.none { it in deltasOf(cloud) }, "collected once F implies them: ${deltasOf(cloud)}")
-        assertEquals(listOf(f), basesOf(cloud), "the base that named them went in the same sync")
+        assertEquals(listOf(e, f), basesOf(cloud).sortedBy { it.number }, "F is new: the base that named them stays")
+        assertTrue(deltasOf(cloud).containsAll(sent), "F is new: not collected yet: ${deltasOf(cloud)}")
+        a.collectOnceBasesAreOld()
+        assertEquals(listOf(f), basesOf(cloud), "the base that named them went once F was old")
+        assertTrue(sent.none { it in deltasOf(cloud) }, "collected in the same collection: ${deltasOf(cloud)}")
         val fresh = device("fresh", cloud)
         fresh.syncOk()
         assertTrue((0 until 3).all { fresh.db.hasFeed("x$it") })
@@ -464,6 +487,8 @@ class ServerClockSyncTest {
             val later = coverageOf(cloud, collector.foldWithBulk(cloud, "c$round-"))
             assertTrue(copies.all { it.fileName in later.covered }, "round $round: both copies still named: $later")
             assertTrue(copies.all { it in deltasOf(cloud) }, "round $round: neither copy collected: ${deltasOf(cloud)}")
+            collector.collectOnceBasesAreOld()
+            assertTrue(copies.all { it in deltasOf(cloud) }, "round $round: neither copy collected once the fold is old: ${deltasOf(cloud)}")
             assertEquals(listOf(TransportFileName.parse(later.name)), basesOf(cloud), "round $round: no base left behind")
         }
         assertTrue(deltasOf(cloud, shared).none { it.number in 3L..4L }, "the deltas after them are implied and collected")
@@ -520,7 +545,8 @@ class ServerClockSyncTest {
         // named, and a delta only named is not collected.
         val kept = deltasOf(cloud).filter { it.number <= 4L }
         assertEquals(listOf(2L, 3L, 4L), kept.map { it.number }.sorted(), "the delta of unknown age and those after it stay: ${deltasOf(cloud)}")
-        val base = coverageOf(cloud, basesOf(cloud).single())
+        // The latest fold (the bases it supersedes stay while it is new).
+        val base = coverageOf(cloud, basesOf(cloud).maxBy { it.number })
         assertTrue(kept.all { it.fileName in base.covered }, "their names stay listed: $base")
         assertTrue((base.vector[a.deviceId()] ?: 0L) < 2L, "the vector does not extend over it: ${base.vector}")
         val c = device("c", partial)
@@ -1050,7 +1076,9 @@ class ServerClockSyncTest {
         now += 3 * MILLIS_PER_DAY
         a.churn("z", 1)
         a.syncOk()
-        assertFalse(old in basesOf(cloud), "a base dated after the old one dominates it: ${basesOf(cloud)}")
+        assertTrue(old in basesOf(cloud), "the base dated after the old one is new: the old one stays: ${basesOf(cloud)}")
+        a.collectOnceBasesAreOld()
+        assertFalse(old in basesOf(cloud), "a base dated after the old one dominates it once it is old: ${basesOf(cloud)}")
 
         away.syncOk()
         val c = device("c", cloud)
@@ -1060,5 +1088,180 @@ class ServerClockSyncTest {
             assertTrue(d.db.hasFeed("y0"), d.label)
             assertTrue(d.db.hasFeed("z0"), d.label)
         }
+    }
+
+    // ---- A base's creation shown late in another device's listing ----
+
+    /** A [CloudStorage] whose deletes of the names [failing] accepts fail, as a transient error would. */
+    private class FailingDelete(private val inner: FakeCloudStorage, private val failing: (String) -> Boolean) : CloudStorage by inner {
+        override suspend fun delete(path: String): Result<Unit> =
+            if (failing(path.substringAfterLast('/'))) Result.Err(CloudStorageException("delete failed: $path")) else inner.delete(path)
+    }
+
+    /**
+     * A base B whose vector implies a clone's duplicate X — folded once X was old by the server's clock — is the only
+     * file holding X's change once X is deleted. B's collection fails to delete the base O it supersedes, whose vector
+     * implies X's original copy but not X. Another device's listing shows X gone but not B yet: it folds C from O, so
+     * C lacks X's change while dated after B with a vector no lower, and a later collection lets C dominate B. Were X
+     * deleted on B's account while B was new, no file would hold X's change any more: X stays until B's own listing
+     * entry is [KS_DELTA_GRACE_MS] old by the server's clock, so C folds X. (A new base deletes no other either: B would
+     * not delete O without the failure, nor C delete B while new; the failure keeps O for the rule that once did.)
+     */
+    @Test
+    fun aDeltaIsNotCollectedOnTheAccountOfABaseAnotherDevicesListingDoesNotShowYet() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val shared = a.deviceId()
+        val copyFile = File.createTempFile("keryx-clone-", ".db")
+        Files.copy(a.file.toPath(), copyFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        a.churn("x", 3) // deltas 2..4 of the shared identity
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        a.churn("y", 1) // O: its vector implies 2..4
+        a.collectOnceBasesAreOld() // the originals are collected
+        val oName = basesOf(cloud).single()
+        val o = coverageOf(cloud, oName)
+        assertTrue((o.vector[shared] ?: 0L) >= 4L, "O implies the shared identity's deltas 2..4: ${o.vector}")
+        assertTrue(deltasOf(cloud, shared).none { it.number == 2L }, "the original delta 2 was collected")
+
+        // The copy, whose listing shows nothing written so far, sends X: its own delta 2.
+        val unseen = cloud.names()
+        val copy = device(
+            "copy", LaggingListing(cloud) { it in unseen },
+            compactionAllowed = { false }, existingDbFile = copyFile,
+        )
+        now += 1_000
+        repeat(10) { copy.db.insertFeed("fc$it", now = now) }
+        copy.syncOk()
+        val x = deltasOf(cloud, shared).single { it.number == 2L }
+        assertFalse(o.covers(x, ServerSeen.Listed(now)), "O does not imply X by the server's time")
+
+        var eFolds = false
+        var hiddenFromE: String? = null
+        val e = device("e", LaggingListing(cloud) { it == hiddenFromE }, compactionAllowed = { eFolds })
+        now += 1_000
+        e.syncOk()
+        var folderFolds = false
+        val folder = device("folder", FailingDelete(cloud) { it == oName.fileName }, compactionAllowed = { folderFolds })
+        now += 1_000
+        folder.syncOk()
+        assertEquals(listOf(oName), basesOf(cloud), "nothing folded yet: ${basesOf(cloud)}")
+
+        // Past the grace period by the server's clock, the folder folds B: X is old, so B implies it by its vector.
+        // Deleting O fails.
+        now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
+        folderFolds = true
+        val bName = folder.foldWithBulk(cloud, "b")
+        val b = coverageOf(cloud, bName)
+        assertFalse(x.fileName in b.covered, "B implies X by its vector rather than naming it: $b")
+        assertTrue(b.impliesByVector(x, ServerSeen.Listed(x.createdAt)), "B implies X: $b")
+        assertTrue(oName in basesOf(cloud), "deleting O failed: ${basesOf(cloud)}")
+
+        // e's listing does not show B yet: it folds C from O.
+        hiddenFromE = bName.fileName
+        eFolds = true
+        now += 1_000
+        val cName = e.foldWithBulk(cloud, "e")
+        val c = coverageOf(cloud, cName)
+        assertTrue(c.createdAt >= b.createdAt, "C is dated no earlier than B: $c, $b")
+        assertTrue((c.vector[shared] ?: 0L) >= (b.vector[shared] ?: 0L), "C's vector is no lower than B's: $c, $b")
+
+        // e's listing catches up; later collections weigh C against B.
+        hiddenFromE = null
+        now += 1_000
+        e.syncOk()
+        now += 1_000
+        folder.syncOk()
+        now += 1_000
+        e.syncOk()
+
+        val fresh = device("fresh", cloud)
+        fresh.syncOk()
+        assertTrue(
+            (0 until 10).all { fresh.db.hasFeed("fc$it") },
+            "X's change reaches a device joining now: ${basesOf(cloud)} ${deltasOf(cloud)}",
+        )
+        assertTrue((0 until 3).all { fresh.db.hasFeed("x$it") }, "the original delta 2's change")
+        assertTrue(fresh.db.hasFeed("b0"))
+        assertTrue(fresh.db.hasFeed("e0"))
+    }
+
+    // ---- A base deletes another only once it is old ----
+
+    /**
+     * A base dominated by a newer one stays until the newer one is [KS_DELTA_GRACE_MS] old by the server's clock: a
+     * day before that it is kept, a device whose listing shows no server age for the dominating base keeps it even
+     * past that, and the next sync once it is old deletes it.
+     */
+    @Test
+    fun aSupersededBaseStaysUntilTheBaseDominatingItIsOldByTheServersClock() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val first = basesOf(cloud).single()
+        val e = a.foldWithBulk(cloud, "x")
+        assertTrue(coverageOf(cloud, e).dominates(coverageOf(cloud, first)) { ServerSeen.Listed(now) }, "E dominates the first base")
+        assertEquals(setOf(first, e), basesOf(cloud).toSet(), "E is new: the first base stays")
+
+        now += KS_DELTA_GRACE_MS - MILLIS_PER_DAY
+        a.syncOk()
+        assertEquals(setOf(first, e), basesOf(cloud).toSet(), "a day before E is old: the first base stays")
+
+        now += 2 * MILLIS_PER_DAY
+        val blind = device("blind", NoServerTimes(cloud) { it == e.fileName })
+        blind.syncOk()
+        assertEquals(setOf(first, e), basesOf(cloud).toSet(), "E's age unknown to this listing: the first base stays")
+
+        a.syncOk()
+        assertEquals(listOf(e), basesOf(cloud), "E is old: the first base goes")
+        val fresh = device("fresh", cloud)
+        fresh.syncOk()
+        assertTrue((0 until 40).all { fresh.db.hasFeed("x$it") })
+    }
+
+    /**
+     * Folds coming more often than the grace period never let a base become old before the next replaces it; since a
+     * base deletes another only once it is old itself, an old base always stays, and deltas keep being collected on
+     * its account. The bases kept are those folded within the last grace period plus that old one.
+     */
+    @Test
+    fun foldsMoreOftenThanTheGracePeriodStillCollectDeltasAndKeepTheBasesBounded() = slowTest {
+        val interval = 2 * MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val feeds = (0 until 40).map { "f$it" }
+        now += 1_000
+        feeds.forEach { a.db.insertFeed(it, now = now) }
+        a.syncOk()
+        val sent = mutableSetOf<TransportFileName>()
+        sent += deltasOf(cloud, a.deviceId())
+
+        repeat(12) { round ->
+            now += interval
+            // A change to every feed: a delta about the size of the base, enough for a fold on the next sync.
+            feeds.forEach { a.db.feedsQueries.updateCustomTitle("r$round", now, now, it) }
+            val before = basesOf(cloud).toSet()
+            a.syncOk()
+            sent += deltasOf(cloud, a.deviceId())
+            now += 1_000
+            a.syncOk()
+            assertTrue(basesOf(cloud).any { it !in before }, "round $round: a fold every ${interval / MILLIS_PER_DAY} days")
+            assertTrue(
+                basesOf(cloud).size <= (KS_DELTA_GRACE_MS / interval).toInt() + 2,
+                "round $round: the bases folded within the grace period plus one old base: ${basesOf(cloud)}",
+            )
+            // A delta is implied by a fold at most one interval after it is old, which is old an interval after that.
+            val due = sent.filter { it.createdAt <= now - 2 * KS_DELTA_GRACE_MS - 2 * interval }
+            assertTrue(due.none { it in deltasOf(cloud) }, "round $round: deltas due for collection are collected: ${deltasOf(cloud)}")
+        }
+        assertTrue(sent.any { it !in deltasOf(cloud) }, "deltas were collected: ${deltasOf(cloud)}")
+
+        val fresh = device("fresh", cloud)
+        fresh.syncOk()
+        assertTrue(feeds.all { fresh.db.feedsQueries.getById(it).executeAsOne().custom_title == "r11" }, "the latest change of every feed")
     }
 }

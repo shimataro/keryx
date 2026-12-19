@@ -959,7 +959,10 @@ class SyncRepositoryTest {
         Files.copy(a.file.toPath(), copyFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         a.churn("x", 3) // deltas 2..4 of the shared identity
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
-        a.churn("y", 1) // a fold whose vector now implies 2..4; the old deltas are collected
+        a.churn("y", 1) // a fold whose vector now implies 2..4
+        // Once that base is old by the server's clock too, the old deltas are collected.
+        now += KS_DELTA_GRACE_MS
+        a.syncOk()
         val implying = basesOf(cloud).single()
         val vector = SyncFiles.query(cloud.bytesOf(implying.fileName)!!, "SELECT device, seq FROM ks_vector").associate { it[0] to it[1]!!.toLong() }
         assertTrue(vector.getValue(shared) >= 2, "the vector implies the shared identity's delta 2: $vector")
@@ -1011,7 +1014,7 @@ class SyncRepositoryTest {
 
         a.churn("x", 5)
 
-        assertFalse(firstBase in basesOf(cloud), "the first base is dominated by a fold of it and deleted")
+        assertTrue(firstBase in basesOf(cloud), "the fold of the first base is new: the first base stays")
         val churned = cloud.written.drop(writtenBefore).mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA }
         assertEquals(5, churned.size)
         val deltasBefore = deltasOf(cloud)
@@ -1019,6 +1022,11 @@ class SyncRepositoryTest {
 
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
         a.churn("y", 1)
+        assertFalse(firstBase in basesOf(cloud), "the first base is deleted once the fold dominating it is old")
+        assertTrue(deltasOf(cloud).containsAll(deltasBefore), "the base covering them is new: not collected yet")
+        // Once that base is old by the server's clock too, garbage collection with nothing new to fold.
+        now += KS_DELTA_GRACE_MS
+        a.syncOk()
 
         val remaining = deltasOf(cloud)
         assertTrue(remaining.none { it in deltasBefore }, "deltas older than the grace period and covered by a base are deleted")
@@ -1040,7 +1048,8 @@ class SyncRepositoryTest {
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
         a.churn("y", 1)
 
-        val base = basesOf(cloud).single()
+        // The latest fold (the bases it supersedes stay while it is new).
+        val base = basesOf(cloud).maxBy { it.number }
         val bytes = cloud.bytesOf(base.fileName)!!
         val vector = SyncFiles.query(bytes, "SELECT device, seq FROM ks_vector").associate { it[0] to it[1]!!.toLong() }
         val covered = SyncFiles.query(bytes, "SELECT name FROM ks_covered").map { TransportFileName.parse(it[0]!!)!! }
@@ -1320,7 +1329,8 @@ class SyncRepositoryTest {
         assertTrue(vanishedFeeds.isNotEmpty(), "the hidden delta carries a feed")
         val downloaded = transportDownloads(cloud)
         b.syncOk()
-        val needed = basesOf(cloud).single().fileName
+        // a's fold (the first base, which it supersedes, stays while it is new).
+        val needed = basesOf(cloud).maxBy { it.number }.fileName
         assertTrue(b.state(SYNC_STATE_KS_BASES).orEmpty().contains(needed), "b records the base")
         assertTrue(vanished !in b.db.sync_bookkeepingQueries.appliedAll().executeAsList(), "but still lacks a delta it covers")
 
@@ -1442,16 +1452,17 @@ class SyncRepositoryTest {
         var allowed = false
         val a = device("a", cloud, compactionAllowed = { allowed })
         a.syncOk()
-        // b builds two bases a never looks at; the dominated first one is put back after b collects it.
+        // b builds two bases a never looks at, the first dominated by the second.
         val b = device("b", cloud)
         b.syncOk()
         b.churn("x", 5)
-        val firstOfB = basesOf(cloud).single()
-        assertEquals(b.deviceId(), firstOfB.device)
-        val firstBytes = checkNotNull(cloud.bytesOf(firstOfB.fileName))
+        // b's latest fold so far.
+        val firstOfB = basesOf(cloud).filter { it.device == b.deviceId() }.maxBy { it.number }
         b.churn("y", 5)
-        assertFalse(firstOfB in basesOf(cloud))
-        cloud.put(firstOfB.fileName, firstBytes)
+        val secondOfB = basesOf(cloud).filter { it.device == b.deviceId() }.maxBy { it.number }
+        // Every other base is dominated by b's latest, and stays only while that is new: removed here as b's collection
+        // removes them once it is old, without letting a stay away the grace period.
+        for (base in basesOf(cloud).filterNot { it == firstOfB || it == secondOfB }) cloud.files.remove(base.fileName)
         a.syncOk() // receives b's deltas without folding
         val basesBefore = basesOf(cloud)
         val deltasBefore = deltasOf(cloud)
@@ -1485,7 +1496,9 @@ class SyncRepositoryTest {
         a.churn("x", 2) // not folded yet: a base folding them now would only name them, which collects nothing
         now += KS_DELTA_GRACE_MS + MILLIS_PER_DAY
         folding = true
-        a.syncOk() // nothing new: a fold whose vector implies them, and garbage collection
+        a.syncOk() // nothing new: a fold whose vector implies them
+        now += KS_DELTA_GRACE_MS
+        a.syncOk() // garbage collection, once that base is old by the server's clock too
         assertTrue(deltasOf(cloud, a.deviceId()).isEmpty(), "every delta of a was collected")
 
         // b sees no delta of a above its cursor — nothing hints at a gap — yet it was away too long.

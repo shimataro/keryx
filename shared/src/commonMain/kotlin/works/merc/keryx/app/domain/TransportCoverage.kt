@@ -50,7 +50,8 @@ fun listingServerNow(entries: Collection<CloudFileEntry>): Long? =
 /**
  * Whether every listing entry of one name in [copies] is known, by the server's clock, to have been last modified at
  * least [KS_DELTA_GRACE_MS] ago — what garbage collection requires of a delta on top of
- * [BaseCoverage.coveredBefore]. `false` when there is no entry or any entry's age is unknown.
+ * [BaseCoverage.coveredBefore], and of the base it deletes that delta on the account of. `false` when there is no
+ * entry or any entry's age is unknown.
  */
 fun listedCopiesOldEnough(copies: Collection<CloudFileEntry>): Boolean =
     copies.isNotEmpty() && copies.all { (it.serverAgeMillis ?: return false) >= KS_DELTA_GRACE_MS }

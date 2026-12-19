@@ -707,16 +707,23 @@ extended, is read by the same rule: it implies no delta file of that number crea
   confirmed with `metadata` just before, and the delta itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago
   by the creation time in its name (`BaseCoverage.coveredBefore`), and every listed copy of it is that
   old by the server's clock too (`CloudFileEntry.serverAgeMillis`; a copy whose age is unknown keeps it) — so a device that syncs within a week catches
-  up from deltas alone, without downloading a base. (The delta's own age, not the base's: bases are rebuilt more often
-  than weekly on an active account, and a rule on the base's age would never let a delta go.)
+  up from deltas alone, without downloading a base. The base itself must be that old by the server's clock as well:
+  this listing shows it, and every listed copy of its name with a known age of at least `KS_DELTA_GRACE_MS`
+  (`listedCopiesOldEnough`); a base this sync has just folded is never the reason. Otherwise another device whose
+  listing shows the delta gone but not yet the base could fold, from an older base whose vector implies the delta's
+  `(device, seq)` by another copy (a clone's duplicate), a base dated after it that lacks the delta's change, which
+  would then dominate the base holding it — the change in no file any more. Since a base deletes another only once it is
+  old itself (below), a base that old always stays however often bases are rebuilt, so deltas keep going on its
+  account; a delta therefore goes at the earliest about twice the grace period after it was written (a fold implying
+  it once it is old, and that fold old in turn).
 - A delta a base only names (`ks_covered`) is not deleted on that account. Once deleted, its name would no longer be
   listed, and a base naming it would be weighed against other bases (below) by the device-time rules: an older base
   whose vector implies the delta by its writer's clock alone — a clone's late duplicate, written by a clock running
   behind, which that base never folded — could then dominate the base that names it, when that base is dated earlier
   (folded on a clock running behind), and the delta's change would be in neither. A named delta goes instead once a
   later fold, listing it, drops its name and extends its vector over it (`TransportFiles.finalizeBase`, once it is old
-  by both clocks): in that sync's collection the bases go first, while the delta is still listed, so the later base
-  dominates the one naming it by the server-time rule, and then the delta goes. So by the time a delta leaves the
+  by both clocks): once that fold is old, in one collection the bases go first, while the delta is still listed, so the
+  later base dominates the one naming it by the server-time rule, and then the delta goes. So by the time a delta leaves the
   listing, no base names it any more, and the device-time judgement of an unlisted name cannot cost a change. The
   price is cloud storage: a named delta stays past the grace period until the next fold, which comes only once new
   deltas reach the thresholds above (a named delta does not count toward them), and the copies a fold names because
@@ -731,7 +738,12 @@ extended, is read by the same rule: it implies no delta file of that number crea
   merely implied —, no `(device, seq)` named by the other that this one's vector implies unless this one names it too
   (naming a seq stops a base's vector implying any other copy of it, so the copy this one implies there would lose its
   cover), and then more coverage, or for equal coverage a later creation time, or for an equal time too a greater
-  name. So two devices can never delete each other's bases.
+  name. So two devices can never delete each other's bases. The dominating base must also be old by the server's clock,
+  as for a delta's deletion above: listed, and every listed copy of its name at least `KS_DELTA_GRACE_MS` old. A base
+  dominated within the last grace period therefore stays until its dominator is that old — another device's listing
+  may not show the dominator yet, and that device could otherwise fold, from the base it does see, one dated later that
+  lacks a change only the unseen base holds and that then dominates it. The price is cloud storage: up to one grace
+  period's worth of superseded bases (one per fold in that time) stays before it goes; nothing is lost.
 
 **Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
 thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
