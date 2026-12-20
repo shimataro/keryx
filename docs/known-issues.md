@@ -928,6 +928,39 @@ A positive proof that the file is gone: for example recording a revision (or Dri
 update when it is first met, so the lookup by revision can tell, or a provider operation that confirms a name's absence
 without lag.
 
+## Delta sync: an orphan deleted on a receipt into a generation a reset then discards survives only on the devices that merged it
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — data is lost only if every device holding the orphaned generation's rows never syncs again.
+
+### Symptom
+
+An orphaned generation is retired by a receipt marker naming the generation its taker sent it into ("Orphaned
+generations" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). Once that receipt
+is more than 30 days old, a sync deletes the orphaned generation's files; should a manual reset of the receipt's
+generation land around those deletions — by a device that has not synced within those 30 days, so never merged the
+orphaned generation —, the reset discards the generation the rows were forwarded into, and the orphaned generation can
+no longer be taken up again: its files are gone. Its rows then survive only through the full sends of the devices that
+merged them (the forwarding device, the devices that received the receipt's generation, the orphaned generation's
+writer); if every one of them never syncs again, they are lost. The race adds nothing over the serial order: a reset
+landing during the deletions reaches the same state as "delete all, then reset" (`StaleGenerationCollector.collect`),
+which loses the same rows in the same case — as a reset loses any data held only in the generation it discards.
+
+### Ruled out
+
+- **A reset taking up every orphaned generation first** — it narrows the loss but does not close it (a generation
+  already deleted is not there to take up), and costs every reset the orphans' downloads.
+- **A "retake" list in the pointer, naming the orphaned generations a reset's discard should have taken up again** —
+  deletions already in flight still land, so the files may be gone before any device reads the list.
+- **A cloud confirmation that survives a reset** (that the forwarded rows reached a generation still current) — no
+  provider offers one, and a reset replaces the pointer such a record would hang on.
+
+### What a real fix would need
+
+A reset that never discards data forwarded into the generation it replaces (merging it into its own base first, say),
+or never deleting an orphaned generation's files.
+
 ## Delta sync: a format-3 generation whose receipt stops counting is received only by the device that moved from it
 
 **Triage**: `Fixable with a redesign`, `Expires over time`

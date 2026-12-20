@@ -1279,7 +1279,15 @@ promise that nothing is deleted.
   (above). So once the pointer names another generation — whatever replaced `<into>`, even right after the re-read —
   the receipt stops counting, and every device takes the orphaned generation up again, receives it, and places a
   receipt naming its own current generation; what the orphaned generation held reaches the new generation through
-  those sends, and through the full sends of the devices that had merged it before.
+  those sends, and through the full sends of the devices that had merged it before. Taking it up again needs its files
+  to still exist: deletion on the authority of a counted receipt is final once the deleting sync's re-read of the
+  pointer has passed (`StaleGenerationCollector.collect`), and a reset that lands during the deletions reaches the same
+  state as the serial order "delete all, then reset". The orphaned generation's rows then survive such a reset only
+  through the full sends of the devices that merged them — the device that forwarded them, the devices that received
+  them from the generation the receipt names, the orphaned generation's writer — and through the resetting device's base
+  if it had merged them; like any data held only in the generation a reset discards, they survive in no other way (see
+  "Delta sync: an orphan deleted on a receipt into a generation a reset then discards survives only on the devices that
+  merged it" in [known-issues.md](known-issues.md)).
   A receipt accounts only for the files its body names: a listing that lags (Google Drive's, OneDrive's) can hide a
   file from the device that placed it. So the generation is **covered** only once every transport file a listing shows
   of it is named by a receipt that counts (`StaleCloudFiles.receiptCoverage`); a device whose listing shows a file no
