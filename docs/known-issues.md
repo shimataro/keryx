@@ -710,14 +710,16 @@ documentation of conditional requests for `If-Match` and how a missing item is a
 **Triage**: `Fixable with a redesign`
 
 **Status**: not fixed — nothing is lost: what a confirmed reset discarded can come back on every device. Only when the
-resetting device's marker failed, it never syncs again, no other device placed that marker either (one reading the
-pointer places it best effort, and not always), and that pointer was then replaced by a write that could not read it: a
+marker stays unplaced — the resetting device's placement failed and its retries (`ks_retire_confirmed`, each later
+sync) have not yet succeeded, and no other device placed it either (one reading the pointer places it best effort, and
+not always), and that pointer was then replaced by a write that could not read it: a
 reset over a pointer it reads as unusable, or an earlier build's reset.
 
 ### Symptom
 
 A reset of generation `<X>` to `<P>` places the marker `ks-<X>-<P>-v4-retired.json` after its pointer write, best
-effort; should that fail and the resetting device never sync again, the discard is kept in the cloud only by `<P>`'s
+effort; should that fail, the resetting device retries it in each later sync
+(`ks_retire_confirmed`), and until a placement succeeds the discard is kept in the cloud only by `<P>`'s
 pointer, whose `"replaced"` names `<X>`. A device whose sync knows that field places the marker too, best effort — not
 while its listing shows two pointers (Google Drive's duplicate) or no file of `<X>`, and a failure is only logged, for
 its next sync to try again — so a device can read the field and still place none. Every write of this build that
