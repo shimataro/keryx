@@ -713,7 +713,9 @@ documentation of conditional requests for `If-Match` and how a missing item is a
 marker stays unplaced — the resetting device's placement failed and its retries (`ks_retire_confirmed`, each later
 sync) have not yet succeeded, and no other device placed it either (one reading the pointer places it best effort, and
 not always), and that pointer was then replaced by a write that could not read it: a
-reset over a pointer it reads as unusable, or an earlier build's reset.
+reset over a pointer it reads as unusable, or an earlier build's reset. Such a write also drops the pointer's
+`"discarded"` list, so an earlier discard it carried can come back the same way while a device's listing does not show
+that discard's marker.
 
 ### Symptom
 
@@ -729,8 +731,15 @@ before it writes anything if it cannot ("Orphaned generations" under "Stale Gene
 
 - a reset over a pointer it reads as **unusable** — it does not parse, or is too large (a pointer that cannot be
   downloaded, or is of a newer format, fails the reset instead). Repairing such a pointer is what a reset is for, so it
-  goes on, and the field is gone with the pointer's content;
-- a reset by an **earlier build** (one without the `"replaced"` field), which writes a format-3 pointer over it.
+  goes on, and the field is gone with the pointer's content — and with it the pointer's `"discarded"` list, which
+  every other write of this build carries on (each earlier reset's discard, "Cloud File Structure" in
+  [sync-architecture.md](sync-architecture.md));
+- a reset by an **earlier build** (one without the `"replaced"` field), which writes a format-3 pointer over it and
+  drops the `"discarded"` list the same way.
+
+The same holds for every pair that list carried: a generation an earlier reset discarded, whose marker this build's
+next write placed before carrying the pair on, is left with only that marker once the list is dropped — and a device
+whose listing lags behind the marker, or whose storage lost it, can then take it up as below.
 
 `<X>` then stays unmarked while no pointer names it any more, and a device can take it up as an orphaned generation:
 once its listing shows the replacing pointer at a single revision and at least an hour (`KS_ORPHAN_SETTLE_MS`) old by

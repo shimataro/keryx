@@ -173,17 +173,23 @@ object StaleCloudFiles {
     }
 
     /**
-     * What a sync knows of the generation the pointer it read names in `"replaced"` — the one a reset discarded:
-     * [generation] when [known] (`null` for none named), nothing when the pointer's fields were not read. A generation a
-     * reset discarded is neither taken up as an orphaned generation nor left without that reset's marker.
+     * What a sync knows of the generation the pointer it read names in `"replaced"` — the one a reset discarded — and
+     * of the earlier resets' discards its `"discarded"` lists ([SyncPointer]): [generation] and [discarded] when [known]
+     * (`null` and empty for none named), nothing when the pointer's fields were not read. A generation a reset discarded
+     * is neither taken up as an orphaned generation nor left without that reset's marker.
      */
-    class PointerReplaced private constructor(val known: Boolean, val generation: String?) {
+    class PointerReplaced private constructor(
+        val known: Boolean,
+        val generation: String?,
+        val discarded: List<SyncPointer.Discard>,
+    ) {
         companion object {
-            /** The pointer's `"replaced"` was not read. */
-            val NOT_KNOWN = PointerReplaced(known = false, generation = null)
+            /** The pointer's fields were not read. */
+            val NOT_KNOWN = PointerReplaced(known = false, generation = null, discarded = emptyList())
 
-            /** The pointer's `"replaced"` names [generation] (`null`: none). */
-            fun of(generation: String?) = PointerReplaced(known = true, generation = generation)
+            /** The pointer's `"replaced"` names [generation] (`null`: none), and its `"discarded"` lists [discarded]. */
+            fun of(generation: String?, discarded: List<SyncPointer.Discard> = emptyList()) =
+                PointerReplaced(known = true, generation = generation, discarded = discarded)
         }
     }
 

@@ -128,7 +128,7 @@ Names are flat: Google Drive, OneDrive and Nextcloud address files by basename o
 encoded in its name rather than in a folder.
 
 ```bash
-/keryx-sync.json                                     ← pointer: {"format":4,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it); updated with a revision check
+/keryx-sync.json                                     ← pointer: {"format":4,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it, and "discarded":[…] carrying earlier resets' discards); updated with a revision check
 /ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>.db.gz       ← base: every synced row folded together (immutable)
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz     ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
@@ -169,6 +169,15 @@ encoded in its name rather than in a folder.
   never saw receives from it before leaving. A string that is not a generation id reads as unknown, like `null`; a
   missing field (an earlier build's reset) reads as before — as replacing whatever generation the reader is in. It was
   added without a format change either, and an earlier build ignores the field, as it does `"created"`.
+- The pointer's optional `"discarded"` carries every earlier reset's discard the pointer's lineage has recorded:
+  `[{"generation":"<X>","replacedBy":"<P>"}, …]`, each pair a generation `<X>` a reset discarded when it replaced it by
+  `<P>` — the pair that reset's marker `ks-<X>-<P>-v4-retired.json` names. Every write of this build that replaces a
+  pointer it has read — a reset, a self-repair, a move from transport format 3 — writes that pointer's list again, plus
+  the pointer's own `"replaced"` pair when it names a generation; the list is never pruned, and a creation (which read no
+  pointer) carries none. `"replaced"` names only the generation the last write replaced, so without the list the discard
+  of a reset two writes back would be recorded in the cloud by its marker alone ("Orphaned generations" under "Stale
+  Generations and Archives"). An entry that is not an object of two different generation ids is skipped, and a field
+  that is not an array reads as empty. Added without a format change too, and ignored by an earlier build.
 - The pointer's `format` is the transport format of the generation it names: 4 (chained vectors, "Transport schema")
   for every pointer this build writes. A format-3 pointer names an earlier build's generation, which this build
   receives from and replaces before sending, folding or deleting anything ("Moving from transport format 3"); an
@@ -1155,13 +1164,17 @@ promise that nothing is deleted.
     `ks-<X>-<P>-v4-retired.json` (`<P>` the pointer's generation) places it (`DeltaSync.markDiscardedGeneration`, best
     effort, not while the listing shows two pointers). Every write that replaces a pointer — a reset, a self-repair, a
     move from format 3 — first reads the pointer it replaces and places that marker, and fails before writing anything
-    if it cannot (`DeltaSync.keepDiscardBeforeReplacing`; the next attempt tries again): the write drops the field, the
-    only record of the discard in the cloud. So the discard outlives a resetting device whose own marker failed and that
-    never syncs again: a later pointer no longer names `<X>`, and without the marker `<X>` would look like an orphaned
-    generation, the data that reset discarded taken up again. Only a reset over an unusable pointer (one that does not
-    parse, or is too large — what a reset repairs) and an earlier build's reset replace it without reading the field
-    (see "Delta sync: a reset's discard can be undone when its pointer is replaced unread" in
-    [known-issues.md](known-issues.md)), and that can still happen then;
+    if it cannot (`DeltaSync.keepDiscardBeforeReplacing`; the next attempt tries again); it then carries the pair,
+    with the pointer's whole `"discarded"` list, into its own pointer's `"discarded"` ("Cloud File Structure"). A
+    generation that list names is not taken up either, and a sync that knows the list places the marker of every pair in
+    it whose generation it lists files of without that marker, as for `"replaced"`. So the discard outlives a resetting
+    device whose own marker failed and that never syncs again, and every later write: once a later pointer no longer
+    names `<X>` in `"replaced"`, a device whose listing lags behind the marker the next write placed — or one whose
+    storage lost it — would otherwise take `<X>` for an orphaned generation, the data that reset discarded taken up
+    again; the list keeps naming it, for every pointer that follows. Only a reset over an unusable pointer (one that does
+    not parse, or is too large — what a reset repairs) and an earlier build's reset replace it without reading the
+    fields, and drop the list with them (see "Delta sync: a reset's discard can be undone when its pointer is replaced
+    unread" in [known-issues.md](known-issues.md)), and that can still happen then;
   - has a file older than the pointer this sync read, by the server's clock (`serverModifiedMillis`), with the pointer
     listed at that revision alone and at least `KS_ORPHAN_SETTLE_MS` (one hour) old. Every pointer write is
     revision-checked against the pointer its writer read before uploading the new generation's base, so a generation
@@ -1308,7 +1321,8 @@ again" in [known-issues.md](known-issues.md).
   where it found none names its own generation if a pointer is known to have named it, else `null` — "Cloud File
   Structure"). Before anything is written it reads the pointer it replaces and places the marker of the generation that
   pointer names in `"replaced"`, failing if it cannot (a pointer that cannot be read for a reason other than being
-  unusable, or a marker that cannot be placed; "Orphaned generations" under "Stale Generations and Archives"). It looks
+  unusable, or a marker that cannot be placed; "Orphaned generations" under "Stale Generations and Archives"), and its
+  own pointer carries that pair and the replaced pointer's `"discarded"` list on in its `"discarded"`. It looks
   the pointer up as step 1 does, so a name lookup
   that lags finds it through the known pointer revision and the reset replaces it in place. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked

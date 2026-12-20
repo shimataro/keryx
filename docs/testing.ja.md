@@ -567,7 +567,7 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
   覆われた差分がいつ回収してよい古さになるか、厳密な順序としての支配（列挙された複製のコピーはベクトルだけでは
   満たせない）、ベースのキャッシュ、ポインタの解析（新しい形式は `SchemaVersionException`、使えないものは
   `CloudDataIncompatibleException`。`"created"` は往復し、JSON の真偽値 `true` のときだけ真、無ければ偽で、未知のフィールドは
-  無視する。`"replaced"` は世代の id か `null` として往復し、無ければ書かず、`null`・数値・不正な id は「不明」と読む）、記録した送信の符号化、`NetworkUsagePolicy.compactionAllowed`。`TransportFilesTest`
+  無視する。`"replaced"` は世代の id か `null` として往復し、無ければ書かず、`null`・数値・不正な id は「不明」と読む。`"discarded"` は順序どおり各組 1 回で往復し、空なら書かず、不正な項目は読み飛ばし、`discardsToCarry` は `"replaced"` の組を加える）、記録した送信の符号化、`NetworkUsagePolicy.compactionAllowed`。`TransportFilesTest`
   は、畳み込みが覆った差分ごとに既知で最も早い作成時刻を保つことと、`finalizeBase` が古い差分だけでベクトルを伸ばし
   複製のコピーを列挙したまま残すことを検証する。
 - 読書状態の遅延同期（`SyncRepositoryTest.kt`）：`scheduleDeferredSync` は長い窓を待ち、`scheduleSync` は短い窓を使い満了後に短い窓へ戻ること、構成の変更が保留中の遅延窓を縮めて 1 回の同期にまとめること、`flushPendingSync` は保留があるときだけ同期し実行中の同期を待つこと、キューに残るローカル書き込み（`PendingLocalWrites`。成功・失敗・破棄のいずれでも数え終わることを `SettingsRepositoryTest`・`SerialWriteQueueTest` で確認。既読・スターの書き込みは `HomeViewModelTest`）を上限付きで待つこと、`flushOnLeavingForeground` がアプリ自身の起動の印をスキップすること（`ExternalAppLaunchTest`）、未同期フラグがエラー結果・例外・キャンセルを越えて残り同期中の変更で立て直されること。`SyncSchedulerTest` は既定の `scheduleDeferredSync` の委譲。`ArticleRepositoryTest` は状態が変わらない既読・スターの書き込みが打刻も同期予約もしないこと。`RefreshCycleRunnerTest` は起動時サイクルの更新後の `scheduleSync`

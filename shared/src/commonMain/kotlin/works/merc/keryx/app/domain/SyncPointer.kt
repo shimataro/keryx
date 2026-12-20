@@ -1,14 +1,18 @@
 package works.merc.keryx.app.domain
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
@@ -40,8 +44,22 @@ import works.merc.keryx.app.core.SchemaVersionException
  * generation: a revision-checked write that created a pointer removed meanwhile, or (Google Drive) overwrote another
  * device's write, replaced a generation its writer never saw, and the devices in it must not leave it unreceived. It
  * is optional and was added without a format change for the same reason as `"created"`.
+ *
+ * An optional `"discarded"` lists every earlier reset's discard this pointer's lineage has carried, as
+ * `[{"generation":"<X>","replacedBy":"<P>"}, …]`: each a generation `<X>` a reset discarded when it replaced it by `<P>`
+ * — the pair the reset's marker `ks-<X>-<P>-v4-retired.json` names. Every pointer write of this build that reads the
+ * pointer it replaces (a reset, a self-repair, a move from format 3) writes that pointer's list again, plus its
+ * `"replaced"` pair when it names a generation ([Parsed.discardsToCarry]); the list is never pruned. A `"replaced"` is
+ * dropped by the next write over the pointer, so without the list a generation two resets back would no longer be told
+ * apart from an orphaned one (`docs/sync-architecture.md`, "Orphaned generations"). A creation never carries it (it read
+ * no pointer). It was added without a format change too, and an earlier build ignores it; an earlier build's reset, or a
+ * reset over a pointer that cannot be parsed, drops it ("Delta sync: a reset's discard can be undone when its pointer is
+ * replaced unread" in `docs/known-issues.md`).
  */
 object SyncPointer {
+
+    /** A generation a reset discarded ([generation]) and the one that reset replaced it by ([replacedBy]). */
+    data class Discard(val generation: String, val replacedBy: String)
 
     /** What a pointer's `"replaced"` field says about the generation its writer replaced. */
     sealed interface Replaced {
@@ -64,9 +82,21 @@ object SyncPointer {
         val created: Boolean,
         val replaced: Replaced = Replaced.Absent,
         val format: Long = SYNC_POINTER_FORMAT,
+        /** The earlier resets' discards the pointer carries (`"discarded"`), oldest first. */
+        val discarded: List<Discard> = emptyList(),
     ) {
         /** Whether the generation is an earlier build's ([SYNC_POINTER_FORMAT_EARLIER]), to be moved from. */
         val earlierFormat: Boolean get() = format < SYNC_POINTER_FORMAT
+    }
+
+    /**
+     * What a write replacing a pointer naming [generation], whose `"replaced"` is [replaced] and whose `"discarded"` is
+     * [discarded], writes as its own `"discarded"`: that list, plus the pair of the generation [replaced] names (when it
+     * names one other than [generation]) and [generation] — every discard the replaced pointer recorded, none dropped.
+     */
+    fun discardsToCarry(generation: String, replaced: Replaced, discarded: List<Discard>): List<Discard> {
+        val named = (replaced as? Replaced.Generation)?.generation?.takeIf { it != generation }
+        return (discarded + listOfNotNull(named?.let { Discard(it, generation) })).distinct()
     }
 
     /**
@@ -74,17 +104,21 @@ object SyncPointer {
      * pointer created where none was in place — and `"replaced"` unless [replaced] is [Replaced.Absent]: the generation
      * id, or JSON `null` for [Replaced.Unknown]. [format] is [SYNC_POINTER_FORMAT] for every pointer this build writes
      * of its own; only settling a creation an earlier build began ([SYNC_POINTER_FORMAT_EARLIER]) writes the format that
-     * creation had.
+     * creation had. [discarded] is written as `"discarded"` when not empty, each pair once.
      */
     fun encode(
         generation: String,
         created: Boolean = false,
         replaced: Replaced = Replaced.Absent,
         format: Long = SYNC_POINTER_FORMAT,
+        discarded: List<Discard> = emptyList(),
     ): String {
         require(format == SYNC_POINTER_FORMAT || format == SYNC_POINTER_FORMAT_EARLIER) { "Not a pointer format this build writes" }
         require(TransportFileName.isSyncId(generation)) { "Not a generation id" }
         if (replaced is Replaced.Generation) require(TransportFileName.isSyncId(replaced.generation)) { "Not a generation id" }
+        for (d in discarded) {
+            require(TransportFileName.isSyncId(d.generation) && TransportFileName.isSyncId(d.replacedBy)) { "Not a generation id" }
+        }
         return buildJsonObject {
             put("format", format)
             put("generation", generation)
@@ -94,6 +128,16 @@ object SyncPointer {
                 is Replaced.Generation -> put("replaced", replaced.generation)
                 Replaced.Unknown -> put("replaced", JsonNull)
             }
+            if (discarded.isNotEmpty()) {
+                putJsonArray("discarded") {
+                    for (d in discarded.distinct()) {
+                        addJsonObject {
+                            put("generation", d.generation)
+                            put("replacedBy", d.replacedBy)
+                        }
+                    }
+                }
+            }
         }.toString()
     }
 
@@ -101,7 +145,9 @@ object SyncPointer {
      * The generation [text] names, and whether it carries `"created":true` — the JSON boolean `true` only; a missing
      * field or any other value (a string, a number, `false`, `null`) is `false` — and what its `"replaced"` says: a
      * missing field is [Replaced.Absent], a string that is a generation id [Replaced.Generation], and anything else
-     * (`null`, a number, a malformed id) [Replaced.Unknown]. A `format` newer than
+     * (`null`, a number, a malformed id) [Replaced.Unknown]; `"discarded"` is read as its well-formed pairs — an entry
+     * that is not an object of two different generation ids is skipped, and a field that is not an array is empty. A
+     * `format` newer than
      * [SYNC_POINTER_FORMAT] is a [SchemaVersionException] ("update the app") whatever else the file holds; format
      * [SYNC_POINTER_FORMAT_EARLIER] is read as an earlier build's generation ([Parsed.earlierFormat]), which the caller
      * moves from rather than resets; anything that cannot be parsed, lacks a field, or carries an older format still or
@@ -131,7 +177,18 @@ object SyncPointer {
                 ?.let { Replaced.Generation(it) }
                 ?: Replaced.Unknown
         }
-        return Result.Ok(Parsed(generation, created, replaced, format))
+        return Result.Ok(Parsed(generation, created, replaced, format, discardedOf(root["discarded"])))
+    }
+
+    private fun discardedOf(field: JsonElement?): List<Discard> {
+        val entries = field as? JsonArray ?: return emptyList()
+        return entries.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            fun id(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { TransportFileName.isSyncId(it) }
+            val generation = id("generation") ?: return@mapNotNull null
+            val replacedBy = id("replacedBy")?.takeIf { it != generation } ?: return@mapNotNull null
+            Discard(generation, replacedBy)
+        }.distinct()
     }
 
     private fun incompatible(reason: String): Result.Err =

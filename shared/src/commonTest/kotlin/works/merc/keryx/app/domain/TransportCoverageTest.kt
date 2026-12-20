@@ -392,6 +392,40 @@ class TransportCoverageTest {
         }
     }
 
+    /**
+     * `"discarded"` — every earlier reset's discard the pointer carries — round-trips in order, each pair once, and is
+     * left out when empty; a reader skips an entry that is not an object of two different generation ids, and a field
+     * that is not an array reads as empty. [SyncPointer.discardsToCarry] adds the pointer's own `"replaced"` pair.
+     */
+    @Test
+    fun thePointerCarriesTheDiscardsOfEarlierResets() {
+        val x = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        val y = "1f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        val list = listOf(SyncPointer.Discard(x, y), SyncPointer.Discard(y, gen))
+        val text = SyncPointer.encode(gen, replaced = SyncPointer.Replaced.Unknown, discarded = list + list.first())
+        assertTrue(""""discarded":[{"generation":"$x","replacedBy":"$y"},{"generation":"$y","replacedBy":"$gen"}]""" in text, text)
+        assertEquals(
+            Result.Ok(SyncPointer.Parsed(gen, created = false, replaced = SyncPointer.Replaced.Unknown, discarded = list)),
+            SyncPointer.parse(text),
+        )
+        assertFalse("discarded" in SyncPointer.encode(gen))
+        fun read(field: String) = (SyncPointer.parse("""{"format":4,"generation":"$gen","discarded":$field}""") as Result.Ok).value.discarded
+        assertEquals(
+            listOf(SyncPointer.Discard(x, y)),
+            read(
+                """[{"generation":"$x","replacedBy":"$y"},{"generation":"$x"},{"generation":"$x","replacedBy":"$x"},"$x",3,""" +
+                    """{"generation":"NOT","replacedBy":"$y"},{"generation":"$x","replacedBy":"$y","extra":1}]""",
+            ),
+        )
+        for (notAList in listOf("null", "{}", "\"x\"", "3")) assertEquals(emptyList(), read(notAList), notAList)
+        assertEquals(
+            listOf(SyncPointer.Discard(x, y), SyncPointer.Discard(y, gen)),
+            SyncPointer.discardsToCarry(gen, SyncPointer.Replaced.Generation(y), listOf(SyncPointer.Discard(x, y))),
+        )
+        assertEquals(listOf(SyncPointer.Discard(x, y)), SyncPointer.discardsToCarry(gen, SyncPointer.Replaced.Unknown, listOf(SyncPointer.Discard(x, y))))
+        assertEquals(emptyList(), SyncPointer.discardsToCarry(gen, SyncPointer.Replaced.Generation(gen), emptyList()))
+    }
+
     @Test
     fun aSendAttemptRoundTripsAndRejectsMalformedRecords() {
         val name = delta(a, 7)

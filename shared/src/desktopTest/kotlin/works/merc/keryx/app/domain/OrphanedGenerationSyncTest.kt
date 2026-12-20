@@ -655,6 +655,77 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
     }
 
+    /**
+     * After a reset of g1 to g2 whose marker failed (its device never syncs again), b resets g2 to g3: its reset places
+     * g1's marker first and its pointer carries the discard on (`"discarded"`), though its `"replaced"` names only g2. A
+     * device that never was in g1, whose listing lags behind that marker, does not take g1 up past the settling hour —
+     * the pointer still records the discard — and the marker is not placed twice.
+     */
+    @Test
+    fun aDiscardTwoResetsBackIsNotTakenUpWhileTheListingLagsBehindItsMarker() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        failing = false
+        now += 60_000
+        val b = device("b", cloud)
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertNotEquals(r.g2, g3)
+        val marker = StaleCloudFiles.markerName(r.g1, r.g2)
+        assertTrue(marker in cloud.names(), "b's reset placed the marker for g1: ${markersIn(cloud)}")
+        val pointer = (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
+        assertEquals(SyncPointer.Replaced.Generation(r.g2), pointer.replaced)
+        assertEquals(listOf(SyncPointer.Discard(r.g1, r.g2)), pointer.discarded, "the pointer carries the first reset's discard")
+
+        cloud.listingHides = { it == marker }
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        now += 1_000
+        d.syncOk()
+        assertEquals(g3, d.generation())
+        assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
+        assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
+        assertTrue(transportGenerations(cloud).contains(r.g1), "its files stay until their marker lets them go")
+    }
+
+    /**
+     * Each reset carries every discard the pointer it replaces records: after resets g1→g2 (its marker failed), g2→g3 and
+     * g3→g4, the pointer names g3 as replaced and lists both earlier discards; and a device that sees g1 unmarked — its
+     * marker lost, as a storage may lose a write — places it again from that list, rather than taking g1 up.
+     */
+    @Test
+    fun everyResetCarriesTheDiscardsOfThePointerItReplaces() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        failing = false
+        val b = device("b", cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g4 = generationOf(cloud)
+        val pointer = (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
+        assertEquals(g4, pointer.generation)
+        assertEquals(SyncPointer.Replaced.Generation(g3), pointer.replaced)
+        assertEquals(listOf(SyncPointer.Discard(r.g1, r.g2), SyncPointer.Discard(r.g2, g3)), pointer.discarded)
+
+        val marker = StaleCloudFiles.markerName(r.g1, r.g2)
+        cloud.files.remove(marker)
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        now += 1_000
+        d.syncOk()
+        assertEquals(g4, d.generation())
+        assertTrue(marker in cloud.names(), "d placed the first reset's marker again from the pointer's list: ${markersIn(cloud)}")
+        assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
+        assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
+    }
+
     /** The generations [cloud] holds transport files of. */
     private fun transportGenerations(cloud: FakeCloudStorage): Set<String> = cloud.transportNames().mapTo(mutableSetOf()) { it.generation }
 
@@ -760,6 +831,9 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertNotEquals(r.g2, g3)
         assertEquals(g3, c.generation())
         assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "the self-repair placed the marker for g1: ${markersIn(cloud)}")
+        val pointer = (SyncPointer.parse(cloud.bytesOf(SYNC_POINTER_PATH)!!.decodeToString()) as Result.Ok).value
+        assertEquals(SyncPointer.Replaced.Unknown, pointer.replaced)
+        assertEquals(listOf(SyncPointer.Discard(r.g1, r.g2)), pointer.discarded, "the self-repair's pointer carries the discard on")
         assertDiscardStands(cloud, r.g1, g3)
     }
 }
