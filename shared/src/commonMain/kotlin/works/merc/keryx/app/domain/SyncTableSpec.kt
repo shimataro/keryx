@@ -27,8 +27,12 @@ enum class ColumnKind(val declaredType: String) {
     COUNT("INTEGER"),
 }
 
-/** One column of a synced (or transport metadata) table. */
-data class ColumnSpec(val name: String, val kind: ColumnKind, val notNull: Boolean)
+/**
+ * One column of a synced (or transport metadata) table. [default] is the SQL literal a generated `CREATE TABLE` gives
+ * it as its `DEFAULT` (`null`: none) — what a column a transport migration adds to existing rows needs, so the DDL of a
+ * fresh file and a migrated one agree on it.
+ */
+data class ColumnSpec(val name: String, val kind: ColumnKind, val notNull: Boolean, val default: String? = null)
 
 /**
  * One table of a cloud file's expected schema: its columns (with kinds and nullability) and its
@@ -58,8 +62,8 @@ data class TableSpec(val name: String, val columns: List<ColumnSpec>, val primar
     fun plus(vararg extra: ColumnSpec): TableSpec = copy(columns = columns + extra)
 }
 
-/** A NOT NULL column. */
-internal fun req(name: String, kind: ColumnKind) = ColumnSpec(name, kind, notNull = true)
+/** A NOT NULL column, with an optional SQL `DEFAULT` literal ([ColumnSpec.default]). */
+internal fun req(name: String, kind: ColumnKind, default: String? = null) = ColumnSpec(name, kind, notNull = true, default = default)
 
 /** A nullable column. */
 internal fun opt(name: String, kind: ColumnKind) = ColumnSpec(name, kind, notNull = false)

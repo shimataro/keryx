@@ -18,12 +18,17 @@ import works.merc.keryx.app.InMemoryFaviconMissStore
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
@@ -53,32 +58,50 @@ class SyncSimulationTest {
 
     private class Interrupt : RuntimeException("simulated crash")
 
-    private class Sim(seed: Int, skewed: Boolean = false) {
+    /** How far apart the devices' clocks run ([Sim.offsets]). */
+    private enum class Skew { NONE, HOURS, DAYS }
+
+    private class Sim(seed: Int, skew: Skew = Skew.NONE) {
         val random = Random(seed)
         var now = 1_700_000_000_000L
         val clock = Clock { now }
 
         /**
-         * Each device's clock offset from [now]. All zero unless [skewed]; then device 0 is clearly ahead
-         * (+6h..+12h), device 1 clearly behind (-12h..-6h) and device 2 anywhere in +-12h, all from a
-         * stream of their own so the main operation stream is unchanged. The offsets stay within +-12h,
-         * so any two clocks differ by less than `KS_RECEIVE_STALE_MARGIN_MS` (one day), which is what
-         * "Delta sync measures a delta's age by the clock of the device that wrote it" in
-         * `known-issues.md` says delta sync tolerates; a larger skew is that documented limitation, not a
-         * defect this test should trip on.
+         * Each device's clock offset from [now], the true time the cloud's server keeps ([FakeCloudStorage.serverClock]).
+         * All zero for [Skew.NONE]. For [Skew.HOURS], device 0 is clearly ahead (+6h..+12h), device 1 clearly behind
+         * (-12h..-6h) and device 2 anywhere in +-12h; for [Skew.DAYS] the same by days (+2d..+5d, -5d..-2d, +-5d), so two
+         * clocks can differ by more than the grace period `KS_DELTA_GRACE_MS`. All from a stream of their own, so the
+         * main operation stream is unchanged. Delta sync judges a delta's age, and whether a base's vector implies it,
+         * by the server's clock as well as the writing device's, so a skew of days is tolerated. Clones and listings
+         * that miss files are [devicesConvergeWithClonesAndListingsThatMissFiles]'s.
          */
-        val offsets: List<Long> = if (skewed) {
-            val r = Random(seed * 31 + 13)
-            val h = 60 * 60 * 1000L
-            listOf(r.nextLong(6 * h, 12 * h), -r.nextLong(6 * h, 12 * h), r.nextLong(-12 * h, 12 * h))
-        } else {
-            listOf(0L, 0L, 0L)
+        val offsets: List<Long> = when (skew) {
+            Skew.NONE -> listOf(0L, 0L, 0L)
+            Skew.HOURS, Skew.DAYS -> {
+                val r = Random(seed * 31 + 13)
+                val unit = if (skew == Skew.HOURS) 60 * 60 * 1000L else MILLIS_PER_DAY
+                val (low, high) = if (skew == Skew.HOURS) 6 * unit to 12 * unit else 2 * unit to 5 * unit
+                listOf(r.nextLong(low, high), -r.nextLong(low, high), r.nextLong(-high, high))
+            }
         }
 
         /** The clock of device [index]: the shared time plus its offset (the shared [clock] when unskewed). */
         fun clockFor(index: Int): Clock = if (offsets[index] == 0L) clock else Clock { now + offsets[index] }
         val ids = idSource(Random(seed * 31 + 7))
-        val cloud = FakeCloudStorage()
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
+
+        /**
+         * The clone and listing-gap decisions, from a stream of their own so the main operation stream is unchanged;
+         * drawn from only by [devicesConvergeWithClonesAndListingsThatMissFiles].
+         */
+        val gapRandom = Random(seed * 31 + 17)
+
+        /** The transport files the next listings leave out ([MissingListing]); none outside that scenario. */
+        var hidden: (String) -> Boolean = { false }
+
+        /** The cloud every device sees: [cloud] with [hidden]'s names left out of its listings. */
+        val listedCloud: CloudStorage = MissingListing(cloud) { hidden(it) }
+        var clones = 0
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val urls = (1..6).map { "https://feeds.example/$it.xml" }
 
@@ -140,9 +163,23 @@ class SyncSimulationTest {
         }
     }
 
-    private class Device(val sim: Sim, label: String, index: Int = 0) : AutoCloseable {
+    /** [inner] whose listings leave out the transport files [hidden] accepts, as a lagging listing would. */
+    private class MissingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
+        override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
+            is Result.Ok -> Result.Ok(r.value.filterNot { TransportFileName.parse(it.name) != null && hidden(it.name) })
+            is Result.Err -> r
+        }
+    }
+
+    private class Device(
+        val sim: Sim,
+        label: String,
+        index: Int = 0,
+        cloud: CloudStorage = sim.cloud,
+        existingDbFile: File? = null,
+    ) : AutoCloseable {
         val clock = sim.clockFor(index)
-        val sync = SyncDevice(label, sim.cloud, clock, sim.scope, sim.ids)
+        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, existingDbFile = existingDbFile)
         val db get() = sync.db
         val articles = ArticleRepository(db, FtsSearch(sync.driver), SyncScheduler {}, clock, Dispatchers.Unconfined)
         val feeds = FeedRepository(
@@ -174,7 +211,29 @@ class SyncSimulationTest {
      */
     @Test
     fun devicesConvergeUnderRandomOperationsWithSkewedClocks() {
-        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skewed = true)
+        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.HOURS)
+    }
+
+    /**
+     * The same, with the devices' clocks days apart (see [Sim.offsets]) — further than the grace period between the
+     * fastest and the slowest — so a delta's creation time can be days off the server's when it is written: no change
+     * may be lost to garbage collection or to a vector implying a delta it never folded.
+     */
+    @Test
+    fun devicesConvergeUnderRandomOperationsWithClocksDaysApart() {
+        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.DAYS)
+    }
+
+    /**
+     * The same, with clones and listings that miss files: now and then a device's database is copied and the copy,
+     * whose listing shows nothing written so far, makes a change, syncs once and is never seen again — its delta a
+     * duplicate of a `(device, seq)` the original also writes — and now and then a sync's listing leaves out a random
+     * part of the transport files, the bases folding them included. No change may be lost (transport format 4's
+     * chained vectors, "Bases and Garbage Collection" in `docs/sync-architecture.md`).
+     */
+    @Test
+    fun devicesConvergeWithClonesAndListingsThatMissFiles() {
+        for (seed in listOf(11, 23, 37)) runSimulation(seed, operations = 400, clonesAndGaps = true)
     }
 
     @Test
@@ -611,9 +670,15 @@ class SyncSimulationTest {
         return file
     }
 
-    private fun runSimulation(seed: Int, operations: Int, legacyStart: Boolean = false, skewed: Boolean = false) = runBlocking {
-        val sim = Sim(seed, skewed)
-        val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it) }
+    private fun runSimulation(
+        seed: Int,
+        operations: Int,
+        legacyStart: Boolean = false,
+        skew: Skew = Skew.NONE,
+        clonesAndGaps: Boolean = false,
+    ) = runBlocking {
+        val sim = Sim(seed, skew)
+        val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it, if (clonesAndGaps) sim.listedCloud else sim.cloud) }
         try {
             var oldBuildWrites = 0
             if (legacyStart) {
@@ -640,6 +705,7 @@ class SyncSimulationTest {
                 sim.cloud.ghostListings = { sim.random.nextLong(2) }
                 sim.cloud.duplicateNames = sim.random.nextInt(10) == 0
                 val device = devices[sim.random.nextInt(devices.size)]
+                if (clonesAndGaps) injectCloneOrGap(sim, devices)
                 when {
                     step == resetAt -> {
                         val result = device.sync.repo.resetCloudData()
@@ -652,18 +718,25 @@ class SyncSimulationTest {
                         record(sim, groups(device).filter { it !in before })
                     }
                 }
-                if (sim.random.nextInt(100) < 3) sim.now += 3 * MILLIS_PER_DAY
+                // An absence of a whole grace period: a delta is collected only once a fold that implies it is
+                // itself old by the server's clock (about twice the grace period after it was written), so shorter
+                // absences would rarely let a run reach a collection at all.
+                if (sim.random.nextInt(100) < 3) sim.now += KS_DELTA_GRACE_MS
             }
             // The run must have exercised what it is about, or it proves nothing.
             val written = sim.cloud.written.mapNotNull(TransportFileName::parse)
+            // Garbage collection of deltas, which judges their age by the server's clock.
+            val deletedDeltas = sim.cloud.deleted.mapNotNull(TransportFileName::parse).count { it.kind == TransportFileKind.DELTA }
             val stats = "syncs=${sim.syncs} crashes=${sim.crashes} interleavings=${sim.interleavings} " +
                 "bases=${written.count { it.kind == TransportFileKind.BASE }} deltas=${written.count { it.kind == TransportFileKind.DELTA }} " +
-                "deletes=${sim.cloud.deleteCount} generations=${written.map { it.generation }.distinct().size}"
+                "deletes=${sim.cloud.deleteCount} deletedDeltas=$deletedDeltas generations=${written.map { it.generation }.distinct().size}"
             assertTrue(sim.crashes > 0 && sim.interleavings > 0, "seed $seed: $stats")
             assertTrue(written.count { it.kind == TransportFileKind.BASE } > 3 && sim.cloud.deleteCount > 0, "seed $seed: $stats")
+            assertTrue(deletedDeltas > 0, "seed $seed: no delta was garbage-collected ($stats)")
             assertTrue(sim.sharedNameOps > 0, "seed $seed: no shared-name operation ran ($stats)")
             assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
             if (legacyStart) assertTrue(oldBuildWrites > 0, "seed $seed: no older build wrote")
+            if (clonesAndGaps) assertTrue(sim.clones > 0, "seed $seed: no clone wrote ($stats)")
             quiesce(sim, devices, seed)
 
             val dumps = devices.map { dump(it) }
@@ -712,6 +785,36 @@ class SyncSimulationTest {
      */
     private fun legacyOracle(): List<Group> = listOf("la1", "la2").map { id ->
         Group("article $id body", 1L, "<p>legacy body $id</p>|null")
+    }
+
+    /**
+     * [devicesConvergeWithClonesAndListingsThatMissFiles]'s chaos, drawn from [Sim.gapRandom]: the next listings leave
+     * out a random part of the transport files (or none), and now and then a clone of a device writes one change and
+     * vanishes.
+     */
+    private suspend fun injectCloneOrGap(sim: Sim, devices: List<Device>) {
+        val r = sim.gapRandom
+        val seedOfGap = r.nextInt()
+        sim.hidden = if (r.nextInt(5) == 0) { name -> Math.floorMod((name.hashCode() xor seedOfGap), 4) == 0 } else { _ -> false }
+        if (r.nextInt(100) < 2 && sim.clones < 4) {
+            val original = devices[r.nextInt(devices.size)]
+            val copy = File.createTempFile("keryx-sim-clone-", ".db")
+            Files.copy(original.sync.file.toPath(), copy.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            // The copy's listing shows nothing written so far, so it does not see the original's later deltas.
+            val unseen = sim.cloud.names()
+            val clone = Device(sim, "clone${sim.clones}-${original.sync.label}", 0, MissingListing(sim.cloud) { it in unseen }, copy)
+            try {
+                val before = groups(clone).toSet()
+                operate(sim, clone)
+                record(sim, groups(clone).filter { it !in before })
+                sim.tick()
+                val result = clone.sync.repo.sync()
+                if (result is Result.Err) fail("the clone's sync failed: ${result.exception}")
+                sim.clones++
+            } finally {
+                clone.close()
+            }
+        }
     }
 
     /** One sync of [device], possibly interrupted, failing transiently, or interleaved with another device's. */
@@ -981,6 +1084,7 @@ class SyncSimulationTest {
 
     /** Everyone syncs, with the cloud now consistent, until a whole round changes nothing. */
     private suspend fun quiesce(sim: Sim, devices: List<Device>, seed: Int) {
+        sim.hidden = { false }
         sim.cloud.listingDelay = { 0L }
         sim.cloud.ghostListings = { 0L }
         sim.cloud.duplicateNames = false

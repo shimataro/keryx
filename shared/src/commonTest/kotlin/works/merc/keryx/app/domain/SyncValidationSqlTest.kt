@@ -89,15 +89,53 @@ class SyncValidationSqlTest {
     @Test
     fun coverageRules() {
         val covered = TransportFileName(gen, TransportFileKind.DELTA, dev, 3, 1_000, "0123456789ab").fileName
-        assertNull(SyncValidationSql.coverageProblem(delta, emptyList(), emptyList()))
-        assertNotNull(SyncValidationSql.coverageProblem(delta, listOf(dev), emptyList()))
-        assertNotNull(SyncValidationSql.coverageProblem(delta, emptyList(), listOf(covered)))
+        fun state(devices: List<String>, names: List<String>) = CoverageState(
+            heads = devices.associateWith { VectorHead(it, 1, TransportChain.UNKNOWN) },
+            covered = names.associateWith { CoveredName(1_000, fork = false) },
+            seen = emptySet(),
+            checkpoints = emptySet(),
+        )
+        fun problem(name: TransportFileName, devices: List<String>, names: List<String>) =
+            SyncValidationSql.coverageProblem(name, TransportSchema.VERSION, state(devices, names))
+        assertNull(problem(delta, emptyList(), emptyList()))
+        assertNotNull(problem(delta, listOf(dev), emptyList()))
+        assertNotNull(problem(delta, emptyList(), listOf(covered)))
 
-        assertNull(SyncValidationSql.coverageProblem(base, listOf(dev), listOf(covered)))
-        assertNotNull(SyncValidationSql.coverageProblem(base, listOf("not-a-device"), emptyList()))
-        assertNotNull(SyncValidationSql.coverageProblem(base, emptyList(), listOf("keryx.db.gz")))
-        assertNotNull(SyncValidationSql.coverageProblem(base, emptyList(), listOf(base.fileName)))
+        assertNull(problem(base, listOf(dev), listOf(covered)))
+        assertNotNull(problem(base, listOf("not-a-device"), emptyList()))
+        assertNotNull(problem(base, emptyList(), listOf("keryx.db.gz")))
+        assertNotNull(problem(base, emptyList(), listOf(base.fileName)))
         val otherGeneration = TransportFileName("1f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", TransportFileKind.DELTA, dev, 1, 1_000, "0123456789ab")
-        assertNotNull(SyncValidationSql.coverageProblem(base, emptyList(), listOf(otherGeneration.fileName)))
+        assertNotNull(problem(base, emptyList(), listOf(otherGeneration.fileName)))
+    }
+
+    @Test
+    fun aKnownVectorHeadInAFormat4BaseIsAtSequenceOneOrAbove() {
+        val chain = TransportChain.origin(dev)
+        fun problem(format: Long, head: VectorHead) = SyncValidationSql.coverageProblem(
+            base, format, CoverageState(mapOf(head.device to head), emptyMap(), emptySet(), emptySet()),
+        )
+        assertEquals("ks_vector holds a malformed head", problem(TransportSchema.VERSION, VectorHead(dev, 0, chain)))
+        assertEquals("ks_vector holds a malformed head", problem(TransportSchema.VERSION, VectorHead(dev, -1, chain)))
+        assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 1, chain)))
+        // An unknown chain (a head carried over from a migrated base) keeps its acceptance, and so does a migrated base.
+        assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 0, TransportChain.UNKNOWN)))
+        assertNull(problem(TransportSchema.VERSION - 1, VectorHead(dev, 0, TransportChain.UNKNOWN)))
+    }
+
+    @Test
+    fun aCheckpointLiesWithinItsDevicesHead() {
+        val other = "b1b2c3d4-e5f6-4789-8abc-def012345678"
+        val chain = TransportChain.origin(dev)
+        val forkChain = TransportChain.origin(other)
+        val head = VectorHead(dev, 2, chain)
+        fun problem(checkpoint: VectorHead) = SyncValidationSql.coverageProblem(
+            base, TransportSchema.VERSION, CoverageState(mapOf(dev to head), emptyMap(), emptySet(), setOf(checkpoint)),
+        )
+        assertEquals("ks_checkpoint lies beyond the vector", problem(VectorHead(dev, 3, forkChain)))
+        assertEquals("ks_checkpoint lies beyond the vector", problem(VectorHead(other, 1, forkChain)))
+        // A losing fork at the head's own seq, and a checkpoint below the head, stay accepted.
+        assertNull(problem(VectorHead(dev, 2, forkChain)))
+        assertNull(problem(VectorHead(dev, 1, forkChain)))
     }
 }

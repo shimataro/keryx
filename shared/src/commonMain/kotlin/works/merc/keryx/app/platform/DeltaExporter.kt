@@ -2,9 +2,11 @@ package works.merc.keryx.app.platform
 
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
 import works.merc.keryx.app.domain.DeltaExportSql
+import works.merc.keryx.app.domain.TransportChain
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportMeta
+import works.merc.keryx.app.domain.VectorHead
 
 /**
  * A delta written by [DeltaExporter.exportDelta].
@@ -93,8 +95,8 @@ object DeltaExporter {
      * out ([DeltaExportSql.fullStatements]).
      *
      * @param vector the `ks_vector` rows to write in the same transaction — a full send uploaded as a
-     * base (the first device's, a reset's) covers its own delta `1` this way. Device ids must be sync
-     * ids.
+     * base (the first device's, a reset's) covers its own delta `1` this way, its chain entry made by
+     * [works.merc.keryx.app.domain.TransportChain.ownEntry]. Device ids must be sync ids, chains well-formed.
      * @return the export, whose `S` is the copy's outbox high-water mark (`null` for an empty outbox:
      * a file is still written, since a full send covers every row, not only recorded changes).
      * @throws IllegalStateException when the result would hold a dangling reference; nothing is left
@@ -105,9 +107,9 @@ object DeltaExporter {
         destPath: String,
         meta: TransportMeta,
         exceptPath: String?,
-        vector: Map<String, Long> = emptyMap(),
+        vector: List<VectorHead> = emptyList(),
     ): FullExport {
-        require(vector.all { (device, seq) -> TransportFileName.isSyncId(device) && seq >= 1 }) { "Malformed vector" }
+        require(vector.all { TransportFileName.isSyncId(it.device) && it.seq >= 1 && TransportChain.isChain(it.chain) }) { "Malformed vector" }
         val attachments = buildList {
             add(DeltaExportSql.SOURCE to snapshotPath)
             if (exceptPath != null) add(DeltaExportSql.EXCEPT to exceptPath)
@@ -116,8 +118,8 @@ object DeltaExporter {
             writeTransportFile(destPath, meta, attachments) { connection ->
                 val s = connection.highWaterMark()
                 DeltaExportSql.fullStatements(withExcept = exceptPath != null).forEach(connection::exec)
-                for ((device, seq) in vector) {
-                    connection.exec("INSERT INTO main.ks_vector (device, seq) VALUES ('$device', $seq)")
+                for (head in vector) {
+                    connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }
                 FullExport(s, finish(connection))
             },

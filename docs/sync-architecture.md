@@ -85,9 +85,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   stamps, not by real time — and on an equal stamp (both clocks behind the stamp they already held, say) by their
   values, as every last-write-wins tie is (`SyncLww`) — so one made later in real time on a slower clock can lose; every device settles on the same side,
   and this is a last-write-wins outcome, not a loss. Ordering such changes by real time would need a clock every
-  device shares, which the providers do not offer. A device's clock also decides when its deltas are garbage-collected;
-  see "Delta sync measures a delta's age by the clock of the device that wrote it" in
-  [known-issues.md](known-issues.md).
+  device shares, which the providers do not offer. A delta's age, which decides when it is garbage-collected and
+  which bases imply it, is judged by the cloud storage's clock as well as the writer's ("Bases and Garbage
+  Collection"), so a device's clock running behind does not make its deltas look old.
 - **Only local changes are sent.** A change that arrived through a merge is never re-sent, so changes do not echo
   back and forth between devices. The one exception is a feed identity edge a merge discovers (a URL collision
   between main and the file): it is recorded for sending even inside the merge, since another device may never
@@ -148,12 +148,14 @@ Names are flat: Google Drive, OneDrive and Nextcloud address files by basename o
 encoded in its name rather than in a folder.
 
 ```bash
-/keryx-sync.json                                     ← pointer: {"format":3,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it); updated with a revision check
-/ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz     ← base: every synced row folded together (immutable)
-/ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz   ← delta: device <dev>'s <seq>-th batch of changes (immutable)
+/keryx-sync.json                                     ← pointer: {"format":4,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it, and "discarded":[…] carrying earlier resets' discards); updated with a revision check
+/ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>.db.gz       ← base: every synced row folded together (immutable)
+/ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz     ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
-/ks-<gen>-retired.json                               ← retirement marker: empty; generation <gen> is never pointed at again
-/ks-<gen>-<new>-retired.json                         ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
+/ks-<gen>-v4-retired.json                            ← retirement marker: empty; generation <gen> is never pointed at again
+/ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
+/ks-<gen>-<into>-<hash>-v4-received.json             ← receipt marker: the files of <gen> — an orphaned generation, or one this device left after receiving from it or moved from — named in its body ({"files":[…]}, <hash> its hash) were received and sent into <into> ("Orphaned generations")
+/ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
 /keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
 ```
@@ -167,8 +169,9 @@ encoded in its name rather than in a folder.
   which never carry it. A
   device leaving a generation of its own for a pointer that carries it receives from that generation first, since no
   reset retired it (step 1). It stays until the next reset or self-repair rewrites the pointer. Only the JSON boolean
-  `true` counts; a missing field or any other value reads as not created. The format stays 3: every build since delta
-  sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a pointer as before (see "Cloud sync:
+  `true` counts; a missing field or any other value reads as not created. It was added without a format change (format
+  3 then): every build since delta sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a
+  pointer as before (see "Cloud sync:
   an earlier build rejoins a created pointer's generation without receiving from its own" in
   [known-issues.md](known-issues.md)).
 - The pointer's optional `"replaced"` names the generation a reset replaced when it wrote the pointer over another one
@@ -176,7 +179,7 @@ encoded in its name rather than in a folder.
   pointer it replaced could not be read — and always for a self-repair, which receives from the generation it replaces
   before leaving it, so every device in it does the same ("Self-repair" under "Stale Generations and Archives"). A
   pointer a reset creates where it found none carries it too: the reset's own generation when a pointer is known to
-  have named it (`ks_pointer_rev`), else `null` — so a device in a generation the reset never saw (one another device
+  have named it (the known pointer revision), else `null` — so a device in a generation the reset never saw (one another device
   created while no pointer was in place) receives from its own before leaving it, as for an overwritten pointer. Only a
   pointer a generation's first device creates (`"created":true`) never carries it. A device leaving a generation of its own for a pointer whose `"replaced"` names that very
   generation leaves it without a receive, as a reset discards the cloud data; for any other value it receives from its
@@ -184,14 +187,49 @@ encoded in its name rather than in a folder.
   created a pointer removed meanwhile (on a storage that does not refuse it), or overwrote another device's write
   unnoticed (Google Drive), still names only the generation its writer saw, so a device in a generation that writer
   never saw receives from it before leaving. A string that is not a generation id reads as unknown, like `null`; a
-  missing field (an earlier build's reset) reads as before — as replacing whatever generation the reader is in. The
-  format stays 3, and an earlier build ignores the field, as it does `"created"`.
+  missing field (an earlier build's reset) reads as before — as replacing whatever generation the reader is in. It was
+  added without a format change either, and an earlier build ignores the field, as it does `"created"`.
+- The pointer's optional `"discarded"` carries every earlier reset's discard the pointer's lineage has recorded:
+  `[{"generation":"<X>","replacedBy":"<P>"}, …]`, each pair a generation `<X>` a reset discarded when it replaced it by
+  `<P>` — the pair that reset's marker `ks-<X>-<P>-v4-retired.json` names. Every write of this build that replaces a
+  pointer it has read — a reset, a self-repair, a move from transport format 3 — writes that pointer's list again, plus
+  the pointer's own `"replaced"` pair when it names a generation, and a creation (which read no pointer) carries none.
+  The list is trimmed only when the pointer would exceed `SYNC_POINTER_DISCARDED_TRIM_BYTES` (half of
+  `SYNC_POINTER_MAX_BYTES`, the largest pointer read): the write then drops the oldest entries whose marker
+  `ks-<X>-<P>-v4-retired.json` a lookup by name finds — the confirmation a conflicting marker creation takes — until it
+  fits, and keeps every entry a lookup finds absent, wherever it is in the list. With too few entries confirmed, the
+  list stays past the threshold and grows by one entry per reset (about 110 bytes each), but never past
+  `SYNC_POINTER_MAX_BYTES`: should the pointer still exceed it, the write retires the oldest entries left one by one —
+  places the pair's marker the way any retirement marker is placed (written, or found by name after a conflict) — and
+  drops each once its marker is in place, until the pointer fits; the generation then goes the usual way, its files
+  deleted about 30 days after that marker. An entry naming the generation the new pointer names, or the one the pointer being replaced names, is never
+  retired: should the write then fail, the live pointer would name a marked generation, and every device would repair
+  it unasked.
+  A failed lookup, or a marker that cannot be placed or confirmed, is never taken as an absence: the write fails
+  before anything is uploaded and the next sync tries again, and a pointer whose content would still exceed
+  `SYNC_POINTER_MAX_BYTES` is never written. A dropped entry's generation is then kept from being taken up by its
+  marker alone, as before the list existed (see
+  [known-issues.md](known-issues.md#delta-sync-a-resets-discard-can-be-undone-when-its-pointer-is-replaced-unread)).
+  `"replaced"` names only the generation the last write replaced, so without the list the discard
+  of a reset two writes back would be recorded in the cloud by its marker alone ("Orphaned generations" under "Stale
+  Generations and Archives"). An entry that is not an object of two different generation ids is skipped, and a field
+  that is not an array reads as empty. Added without a format change too, and ignored by an earlier build.
+- The pointer's `format` is the transport format of the generation it names: 4 (chained vectors, "Transport schema")
+  for every pointer this build writes. A format-3 pointer names an earlier build's generation, which this build
+  receives from and replaces before sending, folding or deleting anything ("Moving from transport format 3"); an
+  earlier build reads format 4 as newer than it knows and stops ("update the app") before it lists, sends, folds or
+  deletes anything. Any other format is incompatible (a reset rewrites it), and a newer one asks for an update.
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
-  `ks_meta.created_at`. It puts a delta's age in its name, so whether a base's vector may imply that delta is decided
-  from the listing alone (see "Transport schema").
-- `<hash12>` is the first 12 hex digits of the SHA-256 of the *uncompressed* file. Two files with the same name
+  `ks_meta.created_at`: for a delta, and a generation's first base, the writing device's clock; for a folded base, the
+  earlier of the server time of the listing it was folded from and the folding device's clock (see "Bases and Garbage
+  Collection"). Whether a base's vector may
+  imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
+  time (see "Transport schema").
+- `<hash>` is the first 32 hex digits of the SHA-256 of the *uncompressed* file (12 in a generation of transport
+  format 3, which is still read; a name of either length parses, and a download is checked against the digits its name
+  carries). Two files with the same name
   therefore always have the same content, which is what lets every write be a plain `create` whose atomicity does
   not matter (Google Drive's is not atomic): a second `create` of the same name is the same file, and two different
   files never share a name. Every download is checked against it.
@@ -299,21 +337,39 @@ Each file carries `PRAGMA user_version` and:
 - `ks_meta(key, value)` — `format`, `generation`, `device` (the writing device), `created_at`, `kind` (`delta`/`base`)
   and `number` (the delta's `seq` or the base's `n`); generation, device, kind, number and creation time must match
   the file name;
-- `ks_vector(device, seq)` (bases only) — per device, the highest `seq` such that every delta `1..seq` is covered;
-- `ks_covered(name, created_at)` (bases only) — the delta files this base folded that its vector does **not** imply,
-  each with the delta's own creation time (its `ks_meta.created_at`; NULL when unknown).
+- `ks_vector(device, seq, chain)` (bases only) — per device, the head of its **chain** (version 4): the highest
+  `seq` folded, and a hash naming the exact copies folded at `1..seq` — `chain_0 = SHA-256(device)`,
+  `chain_s = SHA-256(chain_{s-1} ‖ name_s)` in lowercase hex (`TransportChain`). Two files can share a `(device, seq)`
+  — a cloned database's duplicate, or a send uploaded long after it was built — and the chain tells which one a fold
+  went through. A device's own first base (`b-<dev>-1`, "Joining") cannot put its own name in, since the name carries
+  the hash of the file; its entry is `SHA-256(chain_0 ‖ <its name without the hash> ‖ <a random UUID>)`, unique to
+  that file. A base migrated from version 3 has an empty (unknown) chain, which matches nothing;
+- `ks_covered(name, created_at, fork)` (bases only) — the delta files this base names: those its vector does
+  **not** imply, each with the delta's own creation time (its `ks_meta.created_at`; NULL when unknown), and `fork` 1
+  for a **fork** — a copy at a `seq` the vector reaches that is not on its chain. A fork is named for good;
+- `ks_seen(device, seq, name, chain)` (version 4, bases only) — the copies on the chains that the fold's listing
+  showed, each with the chain value right after it. It stays as large as the listing at most;
+- `ks_checkpoint(device, seq, chain)` (version 4, bases only) — the heads of the listed bases this base folded (and
+  the losing head of two lineages it met, below), so a later base can tell it folded every copy another base did.
 
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
-creation times in the two names; `BaseCoverage.vectorCutoff`), and only while `ks_covered` names no delta of the
-same `(device, seq)`. Both rules keep a file the base never folded from being implied when two different files share
-one `(device, seq)` — written by a cloned database, or by a send uploaded long after it was built. A copy created
-after the base's cutoff is never implied, so it is received, folded and kept like any delta no base covers; and of
-copies the base did fold, it lists every one, so a copy it never saw is not implied either. The vector still counts
-for the `(device, seq)` itself — the receiving cursor and the gap search go by sequence, not by file. `ks_covered`
-therefore stays small — the deltas of the last `KS_DELTA_GRACE_MS`, deltas past a gap, and clone
-copies — rather than growing with every delta ever folded (see "Bases and Garbage Collection" for when the vector may
-extend).
+creation times in the two names; `BaseCoverage.vectorCutoff`), only while `ks_covered` names no copy of the same
+`(device, seq)` (a fork among them), and — for a delta the listing in hand shows — only if this base folded that very
+copy (its name is in `ks_seen`) and the listing shows its server-side modification time
+(`CloudFileEntry.serverModifiedMillis`; the latest of its copies, none unknown) no later than that cutoff too. A name
+no listing in hand shows (one an input base names, or one checked for domination) is judged by the creation times
+alone: a file that is not listed is not received, folded or deleted on that judgment. So a copy the base never folded
+is never implied, whether a cloned database wrote it or a listing missed it, and whatever its age: it is received,
+folded and kept like any delta no base covers. The vector still counts for the `(device, seq)` itself — the receiving
+cursor and the gap search go by sequence, not by file. `ks_covered` therefore stays small — the deltas of the last
+`KS_DELTA_GRACE_MS`, deltas past a gap, and forks — rather than growing with every delta ever folded (see "Bases and
+Garbage Collection" for when the vector may extend).
+
+The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, and
+leaves `ks_meta.format` at 3, so validation holds a migrated file to version 3's coverage (no chain, fork, `ks_seen`
+or `ks_checkpoint` row). Such a base is received from — a generation of an earlier build, or one this device left —
+but never folded into a version-4 base: its vector says nothing of which copies it folded.
 
 `TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
 `KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
@@ -363,22 +419,39 @@ row of a tag, folder, feed or article moved onto its canonical id; that is not s
 move from the same edges.
 
 `sync_state` keys: `last_synced_at`, `ks_device_id`, `ks_generation`, `ks_last_seq`, `ks_attempt` (the file being
-sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_rev` (the pointer
-revision whose generation is `ks_generation`), `ks_pointer_pending` (the reservation a create-only pointer write was
+sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_record` (what this build
+knows of the pointer naming `ks_generation`, as `<format>|<generation>|<revision>`: the generation's transport format,
+the generation itself — a record naming another one was left by an earlier build's join and says nothing — and the
+pointer's revision, empty while none is known), `ks_pointer_rev` (the key an earlier build keeps that revision under;
+this build writes it only for a format-3 pointer, mirroring `ks_pointer_record`, and removes it otherwise — see step 1),
+`ks_pointer_pending` (the reservation a create-only pointer write was
 made under, whether the pointer carried `"created":true` and what it carried as `"replaced"`, as
-`<reservation>|<1 or 0>|<replaced>` — `<replaced>` being `-` for no such field, `null`, or a generation id —, kept from before
+`<reservation>|<1 or 0>|<replaced>|<format>` — `<replaced>` being `-` for no such field, `null`, or a generation id, and
+`<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
 the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
-clock), `ks_bases` (what this device knows of its generation's bases — each one's vector, `ks_covered` and creation
-time — so it can tell what a base covers without downloading it), `ks_retire_pending` (`<old>|<new>`: a reset's or a
+clock), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
+bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
+names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
+without a time — see step 6 of "Receiving"), `ks_own_written` (the exact name of every file this device uploaded in
+its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
+`ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
-marker is still to be placed — same section), `ks_retire_lost` (comma-separated
+marker is still to be placed — same section), `ks_retire_after_receive` (comma-separated `<old>|<new>` pairs: a move
+from transport format 3, or a self-repair of a generation awaiting this device's receipt, whose pointer write is known to
+have won, `<old>` retired by this device's receipt marker rather than a retirement marker, kept until every part of that
+receipt is placed; `ks_retire_pending` carries a third field, `received`, for such a move or repair until then — "Moving
+from transport format 3", "Self-repair"), `ks_retire_lost` (comma-separated
 generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — same section) — it lost the pointer write, or left the generation before any
 pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own generation it left because no pointer
 named it any more, or because a pointer that did not replace it by a reset — a created one, or one whose `"replaced"` names another generation or none — named another one (step 1's "Never pointed at again"), or that a reset left for the same reason — its pointer naming another generation, or none found while no pointer was known to have named it — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
-it — same section),
+it — same section), `ks_retire_lost_after_send` (comma-separated generations of `ks_retire_lost` this device left after
+receiving from them, retired by this device's receipt marker rather than a retirement marker; every sync's retry of the
+`ks_retire_lost` markers skips them, and such a generation leaves both records once every part of its receipt is
+placed — "Never pointed at again" in the same section),
 `ks_stale_delete_after` (the stale file a sync last tried to delete, where the next one goes on from — same section's
-"When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, with the names of its
+"When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, or took up as an orphaned one ("Orphaned generations" under "Stale Generations and Archives"), with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
 its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of, and, for every other file of it a listing showed and this device has not seen, the revisions of every copy of it learned of — kept until its files may be deleted, every file listed there has
 been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); "Receiving afterwards" under "Never pointed at again"), `ks_departure_copies` (JSON: this device's own generation it is leaving, with, per file name of it, the revisions of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it reached through a download's fallback by name or a failed download's lookup by name found — recorded as each is found, a fallback's before its contents are requested — so a failed or stopped attempt keeps them; cleared by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions that record holds for its unseen files with the transport schema version of each file awaiting an update — those recorded without a revision by name alone — so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — back in a generation it left, say — its ordinary receive records the copies of every file it holds (known copies and files awaiting an update alike) the same way — every listing entry before any download, and the copies its downloads, and compaction's, reach by name or a failed download's lookup by name finds — so the receive that leaves the generation again asks after them too; one naming another generation is ignored — same section), `ks_legacy_stub_rev`, `sync_index_pending` (present
@@ -409,9 +482,9 @@ Everything below runs under `SyncRepository`'s `mutex`.
    disconnecting. The sweep is best effort: a file that cannot be deleted is logged and left for the next sweep, and
    never stops the step around it (only a recorded send is ever uploaded).
 1. **Read the pointer.** `metadata(keryx-sync.json)`; the file is downloaded only when its revision differs from
-   `ks_pointer_rev`. When `metadata` finds no pointer but `ks_pointer_rev` is set, the pointer is looked up through
+   the known pointer revision (below). When `metadata` finds no pointer but a pointer revision is known, the pointer is looked up through
    that revision (`metadataListed`, "Listing"), since Google Drive's name lookup can miss it for a while after a write;
-   if it is still there, it is read through the same entry and counts as present. With no `ks_pointer_rev` but a
+   if it is still there, it is read through the same entry and counts as present. With no pointer revision known but a
    `ks_pointer_pending`, it is looked up the same way through that reservation: a pointer creation of this device's
    (a first device's, a replacement's, or a reset's with no pointer in place) is made under a
    reservation recorded before it ("Listing"), so one that landed with its response lost — which another device may
@@ -426,32 +499,44 @@ Everything below runs under `SyncRepository`'s `mutex`.
    gone, it was created and removed since, so it is absent and the record is dropped. If the creation sent again loses
    to another device's pointer of the same name that the name lookup missed, its file is deleted best-effort, the
    record is dropped, and the next attempt reads that pointer. Any other failure keeps the record and fails the sync. A failed
-   lookup (by revision or by reservation) fails the sync. `ks_pointer_pending` is dropped whenever `ks_pointer_rev` is
+   lookup (by revision or by reservation) fails the sync. `ks_pointer_pending` is dropped whenever the pointer revision is
    recorded (the write's own response, or a read of a pointer naming this device's generation), on every join, and
    when the creation conflicts (another device's pointer is in place, which the name lookup finds); any other failure
    of the creation keeps it, since the creation may have landed.
    - Neither the pointer nor a full `keryx.db.gz` exists (no file, or the stub) → this is the first device ("Joining") — unless this device
      already has a generation of its own (`ks_generation`: a first device interrupted before creating the pointer, or
      a generation whose pointer was removed from outside the app — whether or not this device has sent into it): it
-     then receives what the other devices sent into that generation, records it in `ks_retire_lost` and tries its
-     marker, and only then creates a new generation as the first device does and goes on with the sync there ("Never
+     then receives what the other devices sent into that generation, records it in `ks_retire_lost` (to be retired by its
+     receipt marker once a send has carried what it received), and only then creates a new generation as the first device does and goes on with the sync there ("Never
      pointed at again" under "Stale Generations and Archives"). Either way the pointer it creates carries
      `"created":true`.
    - No pointer, but `keryx.db.gz` holds a full database → migrate from the pre-delta format ("Migration").
    - A recorded `ks_retire_pending` is settled: it moves to `ks_retire_confirmed` if the pointer names the reset's new
      generation, and is dropped otherwise ("Stale Generations and Archives"). Every pair in `ks_retire_confirmed` and
-     every generation in `ks_retire_lost` gets its marker tried again, and leaves the record once it is placed — a
+     every generation in `ks_retire_lost` gets its marker tried again — but one in `ks_retire_lost_after_send`, which
+     gets a receipt marker instead ("Never pointed at again") —, and leaves the record once it is placed — a
      generation in `ks_retire_lost` only once it is no longer `ks_generation` too, and the pointer just read does not
      name it.
    - Its generation differs from `ks_generation` → rejoin ("Joining") — another device reset the cloud data, or found
      no pointer and created one. When this device has a generation and the pointer carries `"created":true`, or a
      `"replaced"` that names another generation or is `null`, no reset retired this device's generation, so before the
-     rejoin this device receives from it, records it in `ks_retire_lost` and tries its marker, as with no pointer
-     ("Never pointed at again"); with a reset's pointer whose `"replaced"` names this device's
+     rejoin this device receives from it and records it in `ks_retire_lost`, to be retired by its receipt marker, as
+     with no pointer ("Never pointed at again"); with a reset's pointer whose `"replaced"` names this device's
      generation — or an earlier build's, which carries neither field — it only marks a generation no pointer is known to
      have named ("Retirement marker" there), receiving nothing.
    - It cannot be parsed or lacks a field → `CloudDataIncompatibleException` (a reset rewrites it).
    - Its `format` is newer than this build knows → `SchemaVersionException` ("update the app").
+   - Its `format` is 3 → an earlier build's generation: it is received from and replaced, before anything else of
+     this step or the next ("Moving from transport format 3").
+   The pointer's revision is recorded with its format and generation (`ks_pointer_record`), and the download is
+   skipped on an unchanged revision only when the recorded format is 4. The **known pointer revision** is that record's
+   while `ks_pointer_rev` agrees with it — holding the same revision for a format-3 pointer, nothing for a format-4
+   one — and otherwise whatever `ks_pointer_rev` holds, which an earlier build wrote after this build last did: that
+   revision is read again, its format unknown, since its pointer may name a format-3 generation. A format-4 pointer's
+   revision is never left in `ks_pointer_rev`, the key an earlier build reads: an earlier build run on this device
+   again (the app downgraded) would otherwise skip downloading a pointer whose revision it holds, never meet its newer
+   format, and send its format-3 files into the format-4 generation. Without it, the earlier build downloads the
+   pointer and stops with `SchemaVersionException` before sending anything.
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
      wrote a full database there, which is absorbed ("Migration"). A local failure to read the downloaded file —
      unpacking it or reading its SQLite header, or SQLite failing to open or read it for a reason other than finding it
@@ -463,17 +548,29 @@ Everything below runs under `SyncRepository`'s `mutex`.
    write — a `seq ≤ ks_last_seq` whose name is not in `sync_applied`, or a `seq > ks_last_seq` that is not the
    `ks_attempt` name — means the database was cloned (restored from a backup, or copied to another machine) and both
    copies are writing as the same device: this device rejoins under a new identity. A delta of its own that a known
-   base covers is not counted (it may have been garbage-collected and still be listed for a while). After receiving,
+   base covers is not counted (it may have been garbage-collected and still be listed for a while) — covers by the
+   strict rule, the listed file's server time included ("Transport schema"), so a duplicate a copy whose clock runs
+   behind writes under an old `seq`, new by the server's clock and covered by no base, is detected. A delta of its own
+   that a lagging listing hid is not mistaken for one once listed again: its name stays in `sync_applied` until it is
+   old and a known base covers it by this same rule, at the latest server time a listing showed it with — which a copy
+   listed again does not exceed (step 6 under "Receiving"). And a file whose exact name — the hash included — this
+   device uploaded itself in its current generation (`ks_own_written`) is never counted, whatever `sync_applied`
+   holds: it is the very file this device wrote. After receiving,
    a known base covering a delta of this device's identity above `ks_last_seq` means the same — a copy restored from a
-   backup older than the grace period sees the original's newer deltas only through the bases — and the device rejoins
-   before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
+   backup older than the grace period sees the original's newer deltas only through the bases — as does a known listed
+   base naming as a fork a listed delta of this device's identity that is not in `sync_applied`, not the `ks_attempt`
+   name and not in `ks_own_written`; and the device rejoins before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
    apply both.
    If the listing shows a retirement marker of the generation the pointer names, or that generation is one this device
    created and recorded as lost (`ks_retire_lost`), the sync receives what that generation's files hold, replaces it as
    a reset does and ends there, before the ordinary receive ("Self-repair" under "Stale Generations and Archives").
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
-   afterwards" under "Never pointed at again").
-4. **Send** (see "Sending").
+   afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
+   for that receive first ("Orphaned generations" under "Stale Generations and Archives").
+4. **Send** (see "Sending"); then place a receipt marker for every generation this device receives from that is
+   unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
+   (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
+   transport format 3") included, which a receipt retires in place of a retirement marker.
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
 7. Record `last_synced_at`.
@@ -597,8 +694,29 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    nothing to merge — runs `indexMissing()` again, notifies, and deletes the key.
 6. Names no longer listed are dropped from `sync_applied`; if one ever reappears, applying it again is harmless.
    A name a known listed base lists explicitly stays — step 1 would otherwise take it as missing and fetch that base
-   again on every sync. This device's own deltas stay until a known base covers them, so a listing that does not show
-   a just-sent delta yet never makes it look like a clone's (step 2).
+   again on every sync. This device's own deltas stay until they are old by this device's own clock —
+   `KS_DELTA_GRACE_MS` + `KS_RECEIVE_STALE_MARGIN_MS` since the creation time in the name, which that same clock wrote,
+   so no clock difference between devices enters; a clock set back only keeps the name longer — **and** a known base
+   covers them by the server-clock rule step 2 judges a listed file by, at the latest server modification time a
+   listing showed them with. This step records that time for each of its own names in `sync_applied` the listing shows
+   (`ks_own_listed`, the latest of the times seen). Once a listing shows a copy of the name whose time is unknown —
+   its only copy, or one of several — the record holds "unknown" for good, since step 2 takes such a name, listed
+   again, as one no vector implies; no base's vector then implies it (and a base naming it keeps it anyway, see above),
+   so the name stays until the generation changes or the connection is cleared. A name leaves the record when it
+   leaves `sync_applied`. A copy listed again later has no later server time, so a listing that does not
+   show a just-sent delta yet, or a lagging one that hides it for a while, never makes it look like a clone's once it
+   is listed again (step 2 of the sync flow) — whether or not this device's clock runs behind the server's. A name
+   never listed (a device that syncs less often than the grace period can see its delta deleted
+   before any listing shows it) is judged by the device-time rules alone, or it would stay in `sync_applied` for good.
+   What remains: should this device's clock jump forward by the grace period or more, or a listing lag last that
+   long — which is also the only way a name never listed can be listed again — a name dropped this
+   way can be listed again, with a server time no known base covers or with none. It is still not taken for a clone's:
+   every name this device uploads is also kept, exact (the hash included), in `ks_own_written` — added in the
+   transaction that commits the send, cleared by a join and on a disconnect — and step 2 never counts a listed file of
+   such a name, nor a base naming one as a fork. That record grows by one name per send until the generation changes
+   (about a hundred bytes each), which is accepted. Keeping the names costs only about eight days' worth of this
+   device's own names in `sync_applied` — longer for a name recorded with an unknown time, which stays until the
+   generation changes (or the connection is cleared).
 
 ### Sending
 
@@ -662,35 +780,96 @@ failure to record one is a local failure, not the fold's, and fails the sync.
 folded with `ReduceSql` into a new base. A base is **never built from the local database**: the local merge skips
 rows its guards reject (a feed whose URL main holds under another id, an article whose feed main lacks, say), and a
 base built from it would silently drop them for every other
-device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>`, `n` one above this device's highest listed
-base. `ks_vector` combines the input bases' vectors and extends them over the folded deltas that continue them without a
-gap — **counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
-(`ks_covered.created_at` against the base's `ks_meta.created_at` — the same cutoff a reader applies when it decides
-what the vector implies); `ks_covered` then drops a folded delta's name only when the extended vector implies it and
-the delta is known (`ks_covered.created_at`) to have been created by that cutoff — never a copy of a `(device, seq)` it
-folded more than one of — and keeps every other name (`TransportFiles.finalizeBase`). A younger name stays even where
-an input base's vector already reaches its `(device, seq)` (a clone's late duplicate, say): the new base's vector does
-not imply it, so without its name the base would cover a delta it folded by neither rule. The age rule is what makes the vector safe to trust: a duplicate of an implied
-`(device, seq)` created after the base's cutoff is not implied (see "Transport schema"), so to be implied without having
-been folded, a duplicate would have had to be created before that cutoff and stay invisible to every listing for the
-whole grace period — see "Delta sync measures a delta's age by the clock of the device that wrote it" in
-[known-issues.md](known-issues.md). The first base of a generation (`b-<dev>-1`, "Joining"), whose vector `{dev: 1}` is written directly rather than
-extended, is read by the same rule: it implies no delta file of that number created after its cutoff. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account, and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
+device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>`, `n` one above this device's highest listed
+base, and `<createdAt>` is the server time of the listing the fold works from (`listingServerNow`: per listed file
+its server modification time plus its age, the earliest of them) — or the folding device's clock when that is
+earlier. Never later than the device's clock, because an earlier build reads the base's cutoff against the deltas'
+creation times alone (device time): a date past the folding device's clock would move that cutoff later and let the
+earlier build imply — and collect — a delta the fold never saw. With the device's clock not behind the server, the
+creation time is the listing's server time. A listing with no server time at all folds nothing; the fold waits for one
+that has it.
+
+The coverage is combined per device (`CoverageState.combine`). Two input bases whose heads for a device are one
+**lineage** — either side's head is the other's head, one of its checkpoints, or a chain value one of its `ks_seen`
+copies records — keep the longer head. Otherwise they **forked**: the higher `seq` heads (for an equal one, the
+greater chain, so every device decides alike), the other head becomes a checkpoint, and the losing side's `ks_seen`
+copies of that device that the winning side does not hold (the same `(device, seq, chain)`) become forks in
+`ks_covered`. A fork is never dropped, whatever a later listing shows: the vector never vouches for a copy off its
+chain. `ks_covered`, `ks_seen` and the checkpoints are unions, and every input base's heads become checkpoints. An
+input base of transport format 3 (no chains) is never folded.
+
+`TransportFiles.finalizeBase` then extends each head over the folded deltas that continue it without a gap —
+**counting only deltas created at least `KS_DELTA_GRACE_MS` before the base's own creation time**
+(`ks_covered.created_at` against the base's `ks_meta.created_at`), and for a delta the fold's listing shows, only
+when its server modification time is that old too (a listed delta whose time is unknown is never counted) — the same
+cutoff a reader applies when it decides what the vector implies. Of several copies of one `seq`, the smallest name
+goes on the chain; each copy taken is recorded in `ks_seen` with the chain after it, and its name leaves `ks_covered`
+unless another copy of its `(device, seq)` is named there too. Every other name at a `seq` the head reaches is a fork
+unless `ks_seen` holds it, and beside a fork the listed chain copy at its `seq` is named too, since a named `seq` is
+implied for no copy. `ks_seen` keeps only the names the fold's listing showed, and the checkpoints only the heads of
+the bases it showed. A younger name stays: the new base's vector does not imply it, so without its name the base would
+cover a delta it folded by neither rule.
+
+Since a vector implies only the copies on its chain, a copy a fold never saw — a clone's duplicate, or one missing from
+the fold's listing, however old — is never implied: it is named as a fork by a later fold that meets it, and no base
+that does not hold it can replace one that does (garbage collection, below). Both sides compare the same values: the
+fold writes its listing's server time as the base's creation time (an earlier one when the device's clock is behind,
+which only makes the vector imply less) and judges each delta by that listing, and a reader compares the delta's
+server modification time from its own listing with the base's creation time. A modification time is never earlier
+than the upload that created the file, so a resent or re-uploaded file only looks younger. The first base of a
+generation (`b-<dev>-1`, "Joining"), whose own chain entry is written directly rather than extended, is read by the
+same rule. The new base is uploaded with `create`; an "already exists" answer is taken as the same base being there
+without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account,
+and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
 
 **Garbage collection** keeps "no change is ever unreachable" true:
 
-- A delta may be deleted only once a base covering it exists (confirmed with `metadata` just before) and the delta
-  itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago — its `ks_covered.created_at`, or for a delta the
-  vector implies, the creation time in its name (`BaseCoverage.coveredBefore`) — so a device that syncs within a week catches
-  up from deltas alone, without downloading a base. (The delta's own age, not the base's: bases are rebuilt more often
-  than weekly on an active account, and a rule on the base's age would never let a delta go.)
+- A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
+  vector** — by the server time this listing shows, as a reader judges it (`BaseCoverage.impliesByVector`) — the base
+  confirmed with `metadata` just before, and the delta itself was created at least `KS_DELTA_GRACE_MS` (7 days) ago
+  by the creation time in its name (`BaseCoverage.coveredBefore`), and every listed copy of it is that
+  old by the server's clock too (`CloudFileEntry.serverAgeMillis`; a copy whose age is unknown keeps it) — so a device that syncs within a week catches
+  up from deltas alone, without downloading a base. The base itself must be that old by the server's clock as well:
+  this listing shows it, and every listed copy of its name with a known age of at least `KS_DELTA_GRACE_MS`
+  (`listedCopiesOldEnough`); a base this sync has just folded is never the reason. This keeps a device that
+  syncs within the grace period from finding a delta gone before the base that holds it shows in its listing. Since a base deletes another only once it is
+  old itself (below), a base that old always stays however often bases are rebuilt, so deltas keep going on its
+  account; a delta therefore goes at the earliest about twice the grace period after it was written (a fold implying
+  it once it is old, and that fold old in turn).
+- A delta a base only names (`ks_covered`, forks included) is not deleted on that account. Once deleted, its name would no longer be
+  listed, and a base naming it would be weighed against other bases (below) by the device-time rules: an older base
+  whose vector implies the delta by its writer's clock alone — a clone's late duplicate, written by a clock running
+  behind, which that base never folded — could then dominate the base that names it, when that base is dated earlier
+  (folded on a clock running behind), and the delta's change would be in neither. A named delta goes instead once a
+  later fold, listing it, drops its name and extends its vector over it (`TransportFiles.finalizeBase`, once it is old
+  by both clocks): once that fold is old, in one collection the bases go first, while the delta is still listed, so the
+  later base dominates the one naming it by the server-time rule, and then the delta goes. So normally no base names a
+  delta once it leaves the listing. A naming base can still remain — when its deletion fails (logged, and tried again by
+  a later sync), or when the later base does not dominate it (dated earlier, folded on a clock running behind) — and the
+  device-time judgement of its unlisted name cannot cost the change either way: the delta went only on the account of a
+  base whose vector implies it by the server-time rule, and that base holds the change. The
+  price is cloud storage: a named delta stays past the grace period until the next fold, which comes only once new
+  deltas reach the thresholds above (a named delta does not count toward them), and the copies a fold names because
+  it cannot drop their names stay for good — a fork and the chain's copy beside it, and, while a listing
+  shows no modification time for one delta of a device, that delta and every later one of that device, which the
+  vector cannot extend over. Nothing is lost, and a device joining from a base does not download them: the base
+  names them. See "Delta sync: a delta a base only names stays in the cloud storage" in
+  [known-issues.md](known-issues.md).
 - A base may be deleted only while another base strictly dominates it (confirmed with `metadata` just before): created
   no earlier (so the other's vector implies everything this one's does), a vector at least as high in every component,
   every delta it names explicitly covered by the other too — a clone copy it lists must be listed by the other, not
-  merely implied —, no `(device, seq)` named by the other that this one's vector implies unless this one names it too
-  (naming a seq stops a base's vector implying any other copy of it, so the copy this one implies there would lose its
-  cover), and then more coverage, or for equal coverage a later creation time, or for an equal time too a greater
-  name. So two devices can never delete each other's bases.
+  merely implied —, and then more coverage, or for equal coverage a later creation time, or for an equal time too a
+  greater name. On top of that the chains must show that the other folded every copy this one did
+  (`BaseCoverage.dominates`): each of this one's heads is the other's head, one of its checkpoints or a chain value of
+  its `ks_seen`; every fork this one names is a fork or a `ks_seen` copy of the other's; and every `ks_seen` copy of
+  this one's that the listing shows is a `ks_seen` copy or a fork of the other's. A head with an unknown chain (a base
+  migrated from version 3) is never matched. These only narrow the relation, so two devices can never delete each
+  other's bases. A base that never folded the copy another implies at a `seq` cannot replace it, so a fold whose
+  listing missed a file or a base leaves both in place until a fold that lists both replaces them. The dominating base
+  must also be old by the server's clock, as for a delta's deletion above: listed, and every listed copy of its name at
+  least `KS_DELTA_GRACE_MS` old. A base dominated within the last grace period therefore stays until its dominator is
+  that old. The price is cloud storage: up to one grace period's worth of superseded bases (one per fold in that time)
+  stays before it goes, and two forked bases stay until a fold of both; nothing is lost.
 
 **Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
 thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
@@ -704,7 +883,7 @@ A sync deletes only what this build — or a later one — has marked as never t
 with no marker, archives named `keryx-YYYYMMDD-HHMMSS(-N).db.gz.bak` — stays for good: they were made under the
 promise that nothing is deleted.
 
-- **Retirement marker.** An empty file `ks-<gen>-retired.json`, or `ks-<gen>-<new>-retired.json` when a reset replaced
+- **Retirement marker.** An empty file `ks-<gen>-v4-retired.json`, or `ks-<gen>-<new>-v4-retired.json` when a reset replaced
   `<gen>` by `<new>` (written with `create`; one already there is fine — but only once `metadata` finds it after the
   conflict, since a storage can answer a conflict having written nothing; otherwise the write counts as failed —, never deleted), marks generation `<gen>` as one
   the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
@@ -713,18 +892,30 @@ promise that nothing is deleted.
   once more — by a reset, or by the self-repair below, which places the same form of marker — is kept for 30 days from
   that later replacement. The markers alone do not guarantee that, though: a reset's
   marker is written after its pointer, best effort, and only the resetting device holds the record that finishes a
-  failed one, so for a while — or for good — other devices list the new pointer with only the generation's older
-  marker, which can already be past 30 days. The pointer's own age covers that (see "The cloud storage's clock"
-  below). It is placed only when that is known:
+  failed one — another device places it only once it reads that pointer ("Orphaned generations" below) —, so for a
+  while — or for good — other devices list the new pointer with only the generation's older marker, which can already
+  be past 30 days. The pointer's own age covers that (see "The cloud storage's clock"
+  below). An earlier build (transport format 3) places the same markers without `-v4` (`ks-<gen>-retired.json`,
+  `ks-<gen>-<new>-retired.json`), and reads only that form; this build reads both. Either form retires the generation —
+  it sets off the self-repair below and dates the retirement — but only this build's form lets a file of transport
+  format 4 or later go ("What" below): this build places a marker only once what the generation holds has reached
+  the current generation (received before leaving it) or
+  is discarded by a reset — an orphaned generation received in full, and a generation a device left after receiving
+  from it or moved from, gets a receipt marker instead, which counts only while the pointer names the generation its
+  changes were sent into ("Orphaned generations" below) —, while an earlier build, which cannot
+  read that format's file names, marks a format-4 generation having received nothing from it whenever its name lookup
+  misses the pointer ("Moving from transport format 3"). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
-    pointer's revision is `ks_pointer_rev`, else the downloaded pointer's, whose revision must be the one the write is
-    checked against). An unreadable pointer — which the reset repairs — leaves it unknown; the reset then marks its own
+    pointer's revision is the known pointer revision, else the downloaded pointer's, whose revision must be the one the write is
+    checked against). An unusable pointer — which the reset repairs — or one changed since it was found leaves it
+    unknown (any other failure to read the pointer fails the reset before anything is written, since the pointer may
+    record an earlier reset's discard, see "Orphaned generations" below); the reset then marks its own
     generation (`ks_generation`), which it leaves whatever the pointer named, the same way — recorded before the write,
     marked once the write is known to have won, never before the write: a write that fails leaves the pointer naming
     what it named, possibly that very generation, and a marker on it would set off a self-repair nobody asked for. It finds the
-    pointer as step 1 does — by name, then through `ks_pointer_rev` — so a name lookup that misses the pointer does not
+    pointer as step 1 does — by name, then through the known pointer revision — so a name lookup that misses the pointer does not
     make it create a second one. A reset that finds no pointer either way creates one, and records `ks_generation`, when a
-    pointer is known to have named it (`ks_pointer_rev` is set), as the generation it replaced — naming it in the
+    pointer is known to have named it (a pointer revision is known), as the generation it replaced — naming it in the
     pointer's `"replaced"` too, which is `null` otherwise — but a creation's
     success is not taken as winning: on Google Drive it can land next to a pointer both lookups missed, which goes on
     naming the old generation, so only the next sync's step 1, reading the pointer naming `<new>`, settles it (see
@@ -732,9 +923,10 @@ promise that nothing is deleted.
     a hidden pointer naming another generation). A reset leaving a generation of its own that the pointer it replaces
     does not name — the pointer names another generation, or none is found while no pointer is known to have named its
     own — does not discard it: it leaves it as a sync leaving it for such a pointer does, receiving from it, then
-    recording it in `ks_retire_lost` and marking it, as below, then joining ("Never pointed at again"). Before the
+    recording it in `ks_retire_lost`, then joining, and retiring it with a receipt marker after a later sync's send
+    ("Never pointed at again"). Before the
     pointer write it records `ks_retire_pending = <old>|<new>`; once the write is known to have won, the pair moves to
-    `ks_retire_confirmed` (in one transaction), the marker `ks-<old>-<new>-retired.json` is tried, and the pair leaves
+    `ks_retire_confirmed` (in one transaction), the marker `ks-<old>-<new>-v4-retired.json` is tried, and the pair leaves
     `ks_retire_confirmed` once it is placed. A confirmed pair is retried by every sync's step 1 with no winner to check,
     and a later reset's record never overwrites it. The write is known to have won when it succeeds; when the next
     sync's step 1 reads the pointer naming `<new>` (the write's outcome was never seen: its response lost, or the
@@ -742,13 +934,13 @@ promise that nothing is deleted.
     that reset first moves the pair still pending to `ks_retire_confirmed`. Otherwise step 1 drops the pending record,
     as a disconnect drops both records — either way the old generation only stays;
   - a reset that loses the pointer write, and a first device that loses the pointer's creation, mark the generation
-    they just created, with `ks-<gen>-retired.json`: only they knew of it. So does a device about to join the
+    they just created, with `ks-<gen>-v4-retired.json`: only they knew of it. So does a device about to join the
     generation the pointer names (step 1's rejoin) while leaving one of its own that no pointer is known to have named
-    (`ks_pointer_rev` is unset — every way its generation becomes the pointer's records that revision) and that it has
+    (no pointer revision is known — every way its generation becomes the pointer's records that revision) and that it has
     sent into (`ks_attempt` names a file of it, or `ks_last_seq ≥ 1`): a first device stopped after its base and before
     creating the pointer, or a reset whose pointer write failed without a conflict. A generation a pointer is known to have
     named is never marked this way — the reset that replaced it places its own marker. A pointer write that landed with
-    its response lost (a reset's, or a first device's creation) leaves `ks_pointer_rev` unset, though: if another
+    its response lost (a reset's, or a first device's creation) leaves the pointer revision unknown, though: if another
     device's reset replaces that pointer before this device reads it, the rejoin marks the generation and records it in
     `ks_retire_lost` too. The generation is retired anyway, so this loses nothing: when the reset marked it too, this
     only adds a marker, which can postpone its deletion (it goes once its newest marker and the pointer a sync reads are
@@ -764,29 +956,52 @@ promise that nothing is deleted.
     generation this device has lost or is leaving whatever any pointer write's outcome, and a pointer still naming it is
     repaired as above). A device leaving its own generation because no pointer names it any more, or for a pointer
     naming another that did not replace it by a reset ("Never pointed at again") — or a reset leaving it for such a
-    pointer, or with none found, as above — records and marks it the same way, whether or not a pointer once named it; one already recorded only gets
-    the same marker tried again, which is merely "already there". A disconnect drops the record, which only leaves the
-    generation unmarked.
+    pointer, or with none found, as above — records it the same way, whether or not a pointer once named it, but places
+    no retirement marker: it retires the generation with a receipt marker once a send has carried what it received from
+    it ("Never pointed at again" below). A disconnect drops the record, which only leaves the generation unmarked.
 - **Never pointed at again.** When no pointer is in place, this build never points at a generation that already has files.
   In step 1's `Pointer.Absent` case a device that has a generation of its own — a first device interrupted before
   creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
   from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
   leaves it, whether or not it has sent into it itself (its full send may have been deferred while the other devices
   sent theirs). It leaves in this order: first it receives what the other devices sent into the generation ("The
-  receive" below); then it records the generation in `ks_retire_lost` and tries its marker `ks-<gen>-retired.json`
-  ("Retirement marker" above); then it creates a new generation as the first device does ("Joining, Reset,
+  receive" below); then it records the generation in `ks_retire_lost` ("Retirement marker" above) and in
+  `ks_retire_lost_after_send`, in one transaction; then it creates a new generation as the first device does ("Joining, Reset,
   Disconnect") — joins it, uploads its full state as the base and creates the pointer (`create`, carrying
-  `"created":true`) — and goes on with the sync there. The record comes before the join, so however the attempt ends
-  after it — a failed full send, a pointer creation lost to another device, the process stopping — every later sync's
-  step 1 tries the marker again until it is placed. So every pointer this build writes names a generation created for
+  `"created":true`) — and goes on with the sync there. It places no retirement marker for the generation: it retires it
+  with a **receipt marker** `ks-<gen>-<into>-<hash>-v4-received.json`, as a device that took up an orphaned generation
+  does ("Orphaned generations" below), placed after a sync's send into `<into>`, the generation the pointer names, once
+  every file the listing shows of the generation has been received (recorded as seen, none awaiting an update, no
+  other unseen copy recorded) and the pointer is still at the revision that sync read. What the receive merged is in
+  this device's database alone until a send carries it, and a retirement marker would let any device delete the
+  generation's files 30 days later whatever became of that send: should this device stop before its send and never
+  sync again, or should a reset discard the generation the send went into — the device read the pointer, then a reset
+  replaced that generation, then its send went there —, a change only the left generation held, sent by a device that
+  has since stopped syncing, would go with them. A receipt counts only while the pointer names `<into>`, so in the
+  second case it stops counting, and every device takes the generation up again and receives from it — for a generation
+  of transport format 4. A format-3 one (a device joins it before moving from it, "Moving from transport format 3" step
+  2, and leaves it this way should the move not complete) is never taken up as an orphaned generation, so only this
+  device, which goes on receiving from it, does (see "Delta sync: a format-3 generation whose receipt stops counting is
+  received only by the device that moved from it" in [known-issues.md](known-issues.md)). Once every part
+  of the receipt is placed the generation leaves `ks_retire_lost_after_send` and `ks_retire_lost` together, in one
+  transaction; the receipt, counted or not, then has a pointer naming the generation repaired, as the lost record did.
+  Until then every sync's step 1 leaves the generation unmarked, and this device does not take it up as an orphaned
+  generation (another device may, for a format-4 generation, which only receives from it once more and places a receipt of its own after its
+  send); a restart neither loses the wait nor shortens it, and a generation this device is in again (a pointer naming
+  it once more, which the `ks_retire_lost` record has the sync repair — a repair that places no retirement marker for it,
+  "Self-repair" below) stays waiting until it has left it again, its receipt then naming the repair's generation. One
+  this device no longer receives from — its receive ended, which happens only once another marker lets its files go —
+  leaves both records with no receipt. The record comes before the join, so however the attempt ends after it — a
+  failed full send, a pointer creation lost to another device, the process stopping — a later sync places the
+  receipt. So every pointer this build writes names a generation created for
   it, and a generation retired by another device's reset is never made current again here, even once its pointer and
   its marker are both gone.
   - **The receive.** It is an ordinary receive ("Receiving"), so a change only a device that has since stopped syncing
     sent there is merged and carried by the new generation's base — the generation's files go 30 days after its
-    marker. It is exhaustive, though: as when joining, every listed base this device does not know, or knows to cover
+    receipt marker. It is exhaustive, though: as when joining, every listed base this device does not know, or knows to cover
     something it lacks, is fetched however recently the device received, since a change only a base holds — its delta
-    garbage-collected, perhaps still listed — would otherwise be left behind as seen ("Receiving afterwards" below). A device that sent nothing and finds nothing only places a marker of a generation without files, which is
-    harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
+    garbage-collected, perhaps still listed — would otherwise be left behind as seen ("Receiving afterwards" below). A device that sent nothing and finds nothing only places a receipt marker naming no file for a generation
+    without files, which is harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
     device's cursor below it while everything else is merged; the merged copy a receive keeps for a full send's
     except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
@@ -797,7 +1012,7 @@ promise that nothing is deleted.
     pins on the cloud rows). Failing the sync with it would offer the cloud-data reset and suspend automatic syncs
     ("Automatic-Sync Suspension"), and a reset replaces the generation the pointer names — a sound one — not the one
     being left, whose data a reset would discard anyway. So the receive stops there, and the device leaves the
-    generation all the same: the record, the marker, then the new generation or the join. A receive folds every file it
+    generation all the same: the record, then the new generation or the join, and the receipt marker after a send. A receive folds every file it
     fetches into one file and merges that once, in one transaction ("Receiving"), so nothing of the stopped receive is
     merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, and only
     what those syncs settled is recorded as seen. Every other file is left to the trailing receive ("Receiving
@@ -895,7 +1110,12 @@ promise that nothing is deleted.
     not at all, as a file gone meanwhile is. A file still found keeps the record — and the generation's files — until a
     listing shows it again and it is received, and a lookup that fails, or a file awaiting an update recorded without a
     revision, keeps it too, for the next sync to look again; while such a file stays, each sync in which the files may be
-    deleted makes up to one lookup per recorded revision, plus one by name, for it. Joining that generation also ends it, and a
+    deleted makes up to one lookup per recorded revision, plus one by name, for it. A generation this device would place
+    a receipt for — one still awaiting this device's own receipt ("Never pointed at again", "Moving from transport format
+    3"), or any other whose listing shows no retirement marker of this build's form, a file older than the pointer and a
+    file no receipt that counts names, such as an orphaned generation taken up ("Orphaned generations" under "Stale
+    Generations and Archives") — is looked up so in every sync, its files' age aside: they may go only once that receipt is placed, which waits for those files to be settled, so a file
+    found gone is recorded as seen then too, while the record stays until the files may go. Joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
     carried over — see "Delta sync: a delta reaching a left generation after its grace period is not carried over" in
     [known-issues.md](known-issues.md).
@@ -927,27 +1147,29 @@ promise that nothing is deleted.
     device leaving may download one base it would otherwise have skipped. An interrupted first
     device uploads its base once more instead of resuming. Since a reset's pointer names only the generation it
     replaced, a device that missed two or more of them while offline (its generation g0, the pointer
-    naming g2 and replacing g1) receives from g0 before leaving it and marks g0 once more, which postpones g0's deletion
-    by as much (it goes 30 days after its newest marker); files of g0 already gone do not hold the receive up ("The
+    naming g2 and replacing g1) receives from g0 before leaving it and places a receipt marker of g0 after its send, which postpones g0's
+    deletion by as much (it goes 30 days after its newest marker); files of g0 already gone do not hold the receive up ("The
     receive" above). After a reset whose pointer carries `"replaced":null` — one that could not read the pointer it
     replaced (the resetting device, too, receives from its own generation first), or one that found no pointer while
     no pointer was known to have named its own generation —, every device receives from its own generation before
-    moving, and one whose data there is unusable stops that receive and leaves all the same; so too after every self-repair. Each such device also tries the replaced generation's fixed-form marker
-    (`ks-<gen>-retired.json`), which only the first to leave places, so the generation's files may stay until 30 days
-    after that first device left it rather than after the repair.
+    moving, and one whose data there is unusable stops that receive and leaves all the same; so too after every self-repair. Each such device also retires the replaced generation with
+    its receipt marker after its send — none when the receipts that count already name every file of it, so normally only
+    the first to get there places one —, so the generation's files may stay until 30 days after that receipt rather than
+    after the repair.
   - **Races.** Of two devices replacing at once, one creates the pointer and the other loses the creation: it marks the
-    generation it created as lost, and its next attempt joins the winner's; both have already recorded and marked the
-    generation they left, under the one name. The winner's pointer carries `"created":true`, so the loser's next attempt
+    generation it created as lost, and its next attempt joins the winner's; both have already recorded the generation
+    they left, which each retires with its receipt after its send (the second finds the first's already naming every
+    file, and places none). The winner's pointer carries `"created":true`, so the loser's next attempt
     receives from the generation it had just created before joining — only its own base is there, so this costs at
     most one base download and changes no data. (It is not skipped for being in `ks_retire_lost`: a generation whose
     pointer write landed with its response lost is recorded there too, and may hold other devices' changes.) A reset or
     self-repair that loses its pointer write to another's goes the same way: the winner's `"replaced"` names at most the
     generation both replaced (a self-repair's names none), not the one the loser just created, so the loser's next sync
-    receives from that one (only its own base) and marks it again before joining, and goes on receiving from it until its files may go, which delays
+    receives from that one (only its own base) and records it again before joining (its lost marker is already there; the receipt follows its send), and goes on receiving from it until its files may go, which delays
     their deletion by one sync ("Receiving afterwards"). A
     replacement stopped after its base and before its pointer is replaced
-    again by the next sync, which marks the generation it created in turn; the first generation stays recorded until
-    its marker is placed.
+    again by the next sync, which records the generation it created in turn, retired by a receipt after its send; the first
+    generation stays recorded until its marker or receipt is placed.
   - **Network.** The replacement is a full send, and so is the rejoin for a created pointer, so an automatic sync that
     may not make a bulk transfer stops before either — and before the receive — ("Network Gate") and changes nothing
     in the cloud or in the device's generation.
@@ -963,15 +1185,21 @@ promise that nothing is deleted.
     unnoticed" in [known-issues.md](known-issues.md)), handled as below.
 - **Self-repair.** A pointer can still name a generation that must not be current: through Google Drive's duplicate
   pointer, or a device running an earlier build re-creating a removed pointer for its own retired generation. Its files may already be gone, and a receive waits for a base until a listing shows it, so the
-  devices would wait for ever. So when step 2's listing shows a marker of either form for the generation the pointer
+  devices would wait for ever. So when step 2's listing shows a marker of any form (an earlier build's included, or a receipt marker) for the generation the pointer
   names, or that generation is in this device's `ks_retire_lost`, the sync replaces it as a reset does ("Joining,
   Reset, Disconnect"), but leaves it as a device with no pointer leaves its own ("Never pointed at again" above). It
   first receives what the generation's files hold — an exhaustive receive that never waits for what is gone, so a change
   only a device that has since stopped syncing sent there reaches the new base — then joins a new generation, recording
   the replaced one for receiving afterwards with what that receive settled, uploads its full state as the base, records
-  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (`ks_pointer_rev`), and marks
-  the replaced generation `ks-<gen>-<new>-retired.json`. It does not record that generation in `ks_retire_lost`: its
-  own marker, dated by the repair, is the one it places. The sync ends there — no receive from the new generation, send,
+  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (the known pointer revision), and marks
+  the replaced generation `ks-<gen>-<new>-v4-retired.json`. It does not record that generation in `ks_retire_lost`: its
+  own marker, dated by the repair, is the one it places. A generation this device left after receiving from it and still
+  retires with its receipt (`ks_retire_lost_after_send`, "Never pointed at again"), which a pointer names again, gets no
+  such marker: the repair records it in `ks_retire_pending` with the third field `received`, which moves it to
+  `ks_retire_after_receive` once the write has won, as a move from transport format 3 does, and this device's receipt
+  naming the new generation retires it once every listed file of it has been received and a send has gone out — a
+  retirement marker would let its files go 30 days later whatever became of the send carrying what was received from it.
+  The sync ends there — no receive from the new generation, send,
   fold or deletion — and every other device, an earlier build's included, sees the new generation and rejoins it with
   a full send, so data only another device held comes back. A failure of that receive does not stop the repair:
   unusable data, a failed download, even a failed listing leave the generation all the same with what earlier receives
@@ -997,7 +1225,8 @@ promise that nothing is deleted.
     next attempt reads the winner's generation, which carries no marker, and joins it — so repairs never alternate.
     On Google Drive both writes can pass (the duplicate-pointer case above); everyone then reads the later pointer,
     whose `"replaced"` does not name the earlier one's generation, so a device in that generation receives from it and
-    marks it before joining, as with two resets.
+    marks it before joining, as with two resets. Should no device that was in it ever sync again, every other device
+    takes it up as an orphaned generation (below).
   - **Network.** The repair is a full send, so an automatic sync that may not make a bulk transfer stops before it
     ("Network Gate") and changes nothing in the cloud; and its receive stops, changing nothing, before a base download
     the network does not allow (the network can change between the two checks). A manual sync always repairs.
@@ -1006,15 +1235,133 @@ promise that nothing is deleted.
     clock" below).
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
     does not name the new generation) and the repair runs again.
+- **Orphaned generations.** Google Drive's revision check is not atomic, so two devices replacing the pointer at once
+  — a move from transport format 3, a self-repair, a reset — can both succeed ("Google Drive: an upload can overwrite
+  another device's upload unnoticed" in [known-issues.md](known-issues.md)). The overwritten write's generation is then
+  pointed at by nothing and has no marker, yet may hold changes no other device has: its writer's full state (a move
+  folds the writer's unsent changes into that base) and any delta a device that read the pointer while it named that
+  generation sent there. A device that was in it receives from it before leaving (the winning pointer's `"replaced"`
+  does not name it), but if none of them ever syncs again, only the other devices can carry it over. So every device
+  takes up such a generation (`DeltaSync.orphanedGenerations`): one its listing shows that
+  - has a transport file of the current format (a 32-digit hash) — an earlier build's generation (a 12-digit hash
+    alone) keeps that build's rules, and what earlier builds left unmarked stays for good;
+  - has no retirement marker of this build's form (`-v4`; an earlier build's marker alone shows nothing was received),
+    and is not covered by the receipt markers that count (below) — one of its listed files is named by none of them;
+  - is neither the generation the pointer names, one this device already receives from, the generation the pointer
+    names in `"replaced"` (a reset discards it; a pointer read without its download is downloaded for that field only
+    when such a generation is listed), nor one this device is retiring itself (`ks_retire_lost`, a reset's pending or
+    confirmed retirement, a move's or a self-repair's waiting in `ks_retire_after_receive` — it places their markers or receipts; one it
+    retires with a receipt is taken up like any other once that receipt is placed and has stopped counting). A pointer naming `"replaced":"<X>"` is itself proof that its
+    reset's write won — all the resetting device waits for before placing its marker — so a device that has read that
+    field (with the pointer, or downloaded for it) and lists files of `<X>` without the reset's marker
+    `ks-<X>-<P>-v4-retired.json` (`<P>` the pointer's generation) places it (`DeltaSync.markDiscardedGeneration`, best
+    effort, not while the listing shows two pointers). Every write that replaces a pointer — a reset, a self-repair, a
+    move from format 3 — first reads the pointer it replaces and places that marker, and fails before writing anything
+    if it cannot (`DeltaSync.keepDiscardBeforeReplacing`; the next attempt tries again); it then carries the pair,
+    with the pointer's whole `"discarded"` list, into its own pointer's `"discarded"` ("Cloud File Structure"). A
+    generation that list names is not taken up either, and a sync that knows the list places the marker of every pair in
+    it whose generation it lists files of without that marker, as for `"replaced"`. So the discard outlives a resetting
+    device whose own marker failed and that never syncs again, and every later write: once a later pointer no longer
+    names `<X>` in `"replaced"`, a device whose listing lags behind the marker the next write placed — or one whose
+    storage lost it — would otherwise take `<X>` for an orphaned generation, the data that reset discarded taken up
+    again; the list keeps naming it, for every pointer that follows, until this build's own trimming drops the entry —
+    only once a lookup by name confirms its marker, or the write has just placed it ("Cloud File Structure") — after
+    which the discard rests on that marker alone, as before the list existed: a device whose listing misses the marker
+    can take the generation up while its files still exist (until the stale-file deletion about 30 days after the
+    marker). Only a reset over an unusable pointer (one that does not parse, or is too large — what a reset repairs)
+    and an earlier build's reset replace the pointer without reading the fields, and drop the list with them, and that
+    can still happen then (both cases: see "Delta sync: a reset's discard can be undone when its pointer is replaced
+    unread" in [known-issues.md](known-issues.md));
+  - has a file older than the pointer this sync read, by the server's clock (`serverModifiedMillis`), with the pointer
+    listed at that revision alone and at least `KS_ORPHAN_SETTLE_MS` (one hour) old. Every pointer write is
+    revision-checked against the pointer its writer read before uploading the new generation's base, so a generation
+    still being created — a first device's, a reset's, a self-repair's, a move's, before its pointer write — has only
+    files newer than the pointer in place, or its write fails; and such a write lands within one request's time of its
+    check, far less than the hour. A generation about to become current is thus neither taken up nor marked. (Should
+    Drive's non-atomic check still make one current after a device marked it, the self-repair above replaces it after
+    receiving from it: a needless switch, nothing lost.)
+
+  Such a generation is recorded in `ks_trailing_receive` with nothing seen, in that sync, before its receive (step 3 of
+  "Sync Flow"), and from then on it is received from exactly as a generation this device left ("Receiving afterwards"
+  under "Never pointed at again"): every file once, each name recorded as seen with its merge — so nothing is
+  received twice —, merged with capture on, so what it holds goes out with this sync's send; bases wait for a network
+  that allows a bulk transfer; unusable files and files of a newer transport schema are handled as there. Once every
+  file the listing showed there has been received — recorded as seen, nothing awaiting an update, no other unseen file
+  recorded — and after this sync's send has gone out, the device places a **receipt marker**
+  `ks-<gen>-<into>-<hash>-v4-received.json` (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync),
+  whose body, `{"files":[…]}`, names every file of the generation the device has recorded as seen (`<hash>` is the
+  first 16 hex digits of the body's SHA-256, so two receipts with different bodies never share a name) — or, where one
+  body would be larger than a reader reads (`KS_RECEIPT_MARKER_MAX_BYTES`, 16 MiB), as many receipt markers as it takes
+  to keep each body within it, each naming a part of those files (`StaleCloudFiles.receiptParts`: sorted and cut in
+  that order, so the same files always give the same markers; the receipt counts as placed once all of them are) —, and
+  `<into>` is the generation the pointer names — the one that send went into (what this device merged earlier went
+  there with its own sends, or the full send of its join). Right before placing it, the device reads the pointer's
+  revision again and places nothing if it is no longer the one the sync worked with. The same applies to any generation
+  this device receives from whose listing shows no retirement marker of this build's form, such as one an earlier build
+  left ("Moving from transport format 3"), and to every generation this device left after receiving from it ("Never
+  pointed at again") or moved from ("Moving from transport format 3"), which it retires with a receipt in place of a
+  retirement marker — without waiting for a file older than the pointer, since it knows the generation is no longer
+  pointed at. A receipt marker **counts** only while `<into>` is the generation the pointer
+  names (`StaleCloudFiles.countedReceipts`). A reset discards the generation it replaces, and what was sent into it
+  with it, and once the pointer names another generation no marker reliably tells whether `<into>` was discarded that
+  way or left after a receive: a reset's marker can fail and its pointer be replaced before any device read it, and a
+  device rejoining with its pointer revision unknown places the fixed form on a generation it leaves without receiving
+  (above). So once the pointer names another generation — whatever replaced `<into>`, even right after the re-read —
+  the receipt stops counting, and every device takes the orphaned generation up again, receives it, and places a
+  receipt naming its own current generation; what the orphaned generation held reaches the new generation through
+  those sends, and through the full sends of the devices that had merged it before. Taking it up again needs its files
+  to still exist: deletion on the authority of a counted receipt is final once the deleting sync's re-read of the
+  pointer has passed (`StaleGenerationCollector.collect`), and a reset that lands during the deletions reaches the same
+  state as the serial order "delete all, then reset". The orphaned generation's rows then survive such a reset only
+  through the full sends of the devices that merged them — the device that forwarded them, the devices that received
+  them from the generation the receipt names, the orphaned generation's writer — and through the resetting device's base
+  if it had merged them; like any data held only in the generation a reset discards, they survive in no other way (see
+  "Delta sync: an orphan deleted on a receipt into a generation a reset then discards survives only on the devices that
+  merged it" in [known-issues.md](known-issues.md)).
+  A receipt accounts only for the files its body names: a listing that lags (Google Drive's, OneDrive's) can hide a
+  file from the device that placed it. So the generation is **covered** only once every transport file a listing shows
+  of it is named by a receipt that counts (`StaleCloudFiles.receiptCoverage`); a device whose listing shows a file no
+  such receipt names takes the generation up as above — receives it, and places a receipt of its own naming that file
+  too —, and so does the marking device should it list such a file later, while it still receives from the generation.
+  A receipt's body is read only for a generation no retirement marker of this build's form retires, once per receipt
+  (its name stands for one body) and kept in memory; a body whose hash is not the name's, that cannot be parsed, or
+  that is larger than `KS_RECEIPT_MARKER_MAX_BYTES` names nothing, and a generation one of whose receipts could not be read this time is neither covered nor taken up
+  until a later sync reads it. Only a retirement marker of this build's form, or a generation covered, lets a file of
+  the current format go ("What" below) — and a receipt that does not count lets no file go, an earlier format's
+  included —, so no file of an orphaned generation is deleted before a device has received it
+  and sent what it holds into a generation the devices still receive from; the receipt sets the usual 30 days going, and
+  the marking device goes on receiving from the generation until its files may go — placing a receipt naming the new
+  generation should the pointer change meanwhile — so a file listed only later is still carried over, whichever device
+  lists it. A device whose listing shows the generation covered before taking it up does not take it up: what the
+  generation held reaches it through the marking devices' sends. Any receipt marker, counted or not, sets off the
+  self-repair above should the pointer name the generation.
+
+  What it costs: every device downloads an orphaned generation's files once (at least its writer's full base), an
+  hour or more after the race; devices taking it up at the same time each send what changed for them, a duplicate the
+  merge's idempotence makes harmless; two devices that received the same files place the same receipt marker, a device
+  whose listing showed a file another's did not places one more, and every device reads each receipt's body (a few
+  bytes per file name) once per launch while the generation is not retired otherwise; a file a receipt does not name,
+  and every change of the pointer while the generation's files are still there (a reset, a self-repair, a first
+  device's creation), have every device that sees it take the orphaned generation up again, downloading its files once
+  more and placing a receipt naming the new generation; the files go 30 days after the receipts that name the
+  generation the pointer then names cover them, so a pointer that changes again within those 30 days postpones their
+  deletion as often. A generation that never
+  becomes orphaned costs nothing but a comparison on the listing — except a reset's replaced generation whose marker
+  was never placed, for which a sync downloads the pointer (a few bytes) to read its `"replaced"` until a device places
+  that marker. Should every device that syncs stop for good with an
+  orphaned generation's files unreceived, those files stay, unmarked, in the cloud storage.
 - **What.** Only names matching a strict pattern: a transport file of a generation with a marker, other than the one
-  this sync read from the pointer, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
+  this sync read from the pointer — a file of transport format 4 or later (a 32-digit hash) only when one of the
+  generation's markers is of this build's form (`-v4`; an earlier build's alone keeps it, see "Retirement marker"
+  above) or the receipt markers that count name every listed file of it ("Orphaned generations" above), an earlier build's file (a 12-digit hash) with a marker of any form —, and an archive named `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak`, `<id>` a
   lowercase UUID. Each archive gets a new id, so no two ever share a name — not two made in one second, nor an archive
   made by a device whose clock runs behind and one another device has already deleted while a lagging listing still
   shows it, which a sync deleting that name would otherwise remove in its place. The marker itself, the pointer, the
   `keryx.db.gz` stub, the current generation, a generation without a marker, an archive in the earlier form, a
   `keryx-archive-` name without an id, and anything else (a user's own file in Nextcloud's folder) are never touched.
   Nor is a generation this device still receives from ("Receiving afterwards" under "Never pointed at again"): its
-  record ends in a sync in which its files may go, so they go from the next sync on. Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
+  record ends in a sync in which its files may go — every file of the generation, so only once it has a marker of this
+  build's form —, so they go from the next sync on. Nothing at all is deleted while the listing shows `keryx-sync.json` with more than one revision: Google Drive can
   create a second pointer (see "What can be lost" in [known-issues.md](known-issues.md)), and the generation a marker
   names may be the one it names. The files stay until a later sync lists one pointer. So that a duplicate does not
   hold this up for good, a sync whose listing showed two pointers deletes, right before its deletions (and only when it
@@ -1025,7 +1372,7 @@ promise that nothing is deleted.
 - **The cloud storage's clock.** Age is the listing response's `Date` header minus the file's server-side
   modification time (`CloudFileEntry.serverAgeMillis`; no upload sets that time), so a device whose clock is wrong
   neither shortens nor lengthens the 30 days. A generation goes once its newest marker is 30 days old (one per reset that
-  replaced it, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
+  replaced it, a receipt marker included, and Google Drive may list a name twice) — and not while any of its markers is of unknown age, since that
   one could be the newest — **and** the pointer this sync read is 30 days old too; an archive goes once it is itself —
   every file listed under its name, since Google Drive can hold two files of one name and a delete by name removes
   both, so an archive sharing its name with a younger one, or one of unknown age, stays.
@@ -1034,7 +1381,7 @@ promise that nothing is deleted.
   a self-repair), so every generation it does not name stopped being current at the latest when it was
   last written: its age bounds a retirement from below even while the reset's own marker has not arrived, or never
   will, and an older marker of a generation made current again (see "Retirement marker" above) cannot date it. The
-  pointer counts only when the listing shows it with one revision, the one this sync read (`ks_pointer_rev`), and its
+  pointer counts only when the listing shows it with one revision, the one this sync read (the known pointer revision), and its
   age (every entry's, if Google Drive lists it twice) is known: Google Drive's and OneDrive's listings lag and can still
   show the pointer as it was before its last write, with that older write's age, and "When" below checks that the
   pointer is still at that revision right before deleting, so the age measured is the age of the pointer in place
@@ -1044,7 +1391,7 @@ promise that nothing is deleted.
   whose markers' or pointer's age cannot be read, and an archive whose own age cannot be read, are not deleted.
 - **When.** Step 6 of "Sync Flow": only in a sync that got past folding (a failed or deferred sync deletes nothing),
   and like folding only while `NetworkUsagePolicy.compactionAllowed`. The pointer's revision is read again first; if
-  it is no longer `ks_pointer_rev`, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
+  it is no longer the known pointer revision, nothing is deleted this time. At most `KS_STALE_DELETE_MAX_PER_SYNC` (50) files
   go in one sync, in name order; the next sync goes on from the first name after the one last tried (deleted or not,
   `ks_stale_delete_after`) and wraps around to the start, so a delete that keeps failing is retried only once the rest
   have had their turn and never holds back the files after it. That re-read does not cover a pointer rewritten during the deletions that
@@ -1070,7 +1417,8 @@ again" in [known-issues.md](known-issues.md).
   make the full send. The result is what the pre-delta "merge, then upload the whole database" produced.
 - **The first device** joins a new generation, uploads its full send as the first base, and only then creates the
   pointer (`create`) — so whenever a pointer is visible, its base exists. That base, `b-<dev>-1`, covers the device's
-  own delta `1` through its vector (`ks_vector = {dev: 1}`) without a delta file of that number ever existing, so every
+  own delta `1` through its vector (`ks_vector = {dev: 1}`, its chain entry its own, "Transport schema") without a
+  delta file of that number ever existing, so every
   base is still the fold of the deltas it covers. A device that loses a concurrent pointer creation marks the generation it
   created as retired, sees the other generation on its next sync and rejoins; the base it sent is never pointed at. One
   stopped after its base and before creating the pointer, which finds another device's pointer on its next sync, marks
@@ -1078,21 +1426,26 @@ again" in [known-issues.md](known-issues.md).
   replaces its generation by a new one ("Never pointed at again" there).
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check, the new pointer
-  naming the generation it replaces in `"replaced"` (`null` when the old pointer cannot be read; a pointer it creates
+  naming the generation it replaces in `"replaced"` (`null` when the old pointer is unusable; a pointer it creates
   where it found none names its own generation if a pointer is known to have named it, else `null` — "Cloud File
-  Structure"). It looks the pointer up as step 1 does, so a name lookup
-  that lags finds it through `ks_pointer_rev` and the reset replaces it in place. A revision mismatch (another device reset
+  Structure"). Before anything is written it reads the pointer it replaces and places the marker of the generation that
+  pointer names in `"replaced"`, failing if it cannot (a pointer that cannot be read for a reason other than being
+  unusable, or a marker that cannot be placed; "Orphaned generations" under "Stale Generations and Archives"), and its
+  own pointer carries that pair and the replaced pointer's `"discarded"` list on in its `"discarded"`. It looks
+  the pointer up as step 1 does, so a name lookup
+  that lags finds it through the known pointer revision and the reset replaces it in place. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked
-  retired (its own, when the old pointer cannot be read, once its write is known to have won), and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other
+  retired (its own, when the old pointer is unusable, once its write is known to have won), and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other
   device sees the new generation and rejoins, sending its own full state — so data only another device held comes
   back, as it did when other devices merged the re-created file before. A device in the replaced generation rejoins
   without receiving from it; one in any other generation receives from its own first (step 1). So does the resetting
   device itself, for a generation of its own the pointer it replaces does not name — it names another generation, or
   none is found while no pointer is known to have named its own: the reset receives from it before joining its new
   generation (every transfer is allowed; a failed receive fails the reset, unusable cloud data excepted, as in "The
-  receive" under "Never pointed at again"), records it as lost and marks it, and goes on receiving from it afterwards,
+  receive" under "Never pointed at again"), records it as lost — retiring it with a receipt marker after a later sync's
+  send —, and goes on receiving from it afterwards,
   so the new base carries what only that generation held. It receives from its own generation the same way, and goes
-  on receiving from it afterwards, when the pointer it replaces cannot be read: it cannot tell whether that pointer
+  on receiving from it afterwards, when the pointer it replaces is unusable: it cannot tell whether that pointer
   named its generation, and its own pointer, carrying `"replaced":null`, has every other device receive from theirs, so
   what a device that no longer syncs sent there reaches the new base whether or not another device of that generation
   still syncs. That generation is then marked only by the reset's own marker, once its write is known to have won, and is
@@ -1101,7 +1454,7 @@ again" in [known-issues.md](known-issues.md).
   that finds the pointer naming a retired generation replaces it by the same steps, without the pre-delta part, after
   receiving from it and naming no replaced generation (`"replaced":null`) ("Self-repair" under "Stale Generations and
   Archives"). A sync that finds no pointer while it has a generation of its
-  own instead marks that generation and creates a new one as the first device does ("Never pointed at again" there),
+  own instead records that generation as lost — retired by a receipt marker after a send — and creates a new one as the first device does ("Never pointed at again" there),
   and its sync then goes on — the pre-delta file's archive and stub included.
 - **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
@@ -1123,8 +1476,128 @@ again" in [known-issues.md](known-issues.md).
   `ks_generation` behind, and the first sync against the next provider's empty folder would
   take the "no pointer, own generation" branch ("Never pointed at again") for a generation that
   provider never held: it would list and receive from that generation (finding nothing), record it in `ks_retire_lost`
-  and place a retirement marker for it in the new provider's folder — a file about a generation the folder never
-  had — before creating a new generation, where it should simply start as the first device.
+  and go on receiving from it — records about a generation the folder never had —, create a new generation and, after
+  its send, place a receipt marker for it with an empty body, `ks-<old>-<new>-<hash>-v4-received.json`, in the new
+  provider's folder — a file about a generation the folder never had, which is never deleted —, where it should simply
+  start as the first device.
+
+### Moving from transport format 3
+
+Transport format 4 (chained vectors) changes what a base's vector means, so a format-3 base is never folded into a
+format-4 one, and the two formats never share a generation. An earlier build writes format-3 pointers and reads a
+format-4 pointer as newer than it knows (`SchemaVersionException`, "update the app"), before it lists, sends, folds or
+deletes anything, so it never writes into a format-4 generation. This build moves a format-3 generation the way a
+self-repair replaces a retired one ("Self-repair" under "Stale Generations and Archives",
+`DeltaSync.moveFromEarlierFormat`):
+
+1. It waits for an unrestricted network, as for any bulk transfer.
+2. A device not in the pointer's generation joins it first, leaving its own as for any pointer naming another
+   generation (a receive before leaving it, when step 1 of "Sync Flow" calls for one).
+3. It receives what the generation holds — format-3 deltas and bases are validated, migrated (version 3 → 4) and
+   merged as any file — sending, folding and deleting nothing there. Unlike a self-repair's, this receive does not go
+   on past a transient failure (a failed listing, download or merge): the generation is sound, not retired, so the
+   sync fails with it, changing nothing in the cloud, and the next sync starts the move again from the pointer. Only
+   unusable cloud data (`CloudDataIncompatibleException`) is left to the receive afterwards, as for every receive
+   before leaving ("The receive" under "Never pointed at again"), and a file of a newer transport schema fails the sync
+   and asks for an update.
+4. It replaces the generation: its full state is uploaded as the base of a new format-4 generation, and the pointer is
+   written over the one it read with a revision check, with `"replaced":null`, so every other device in the old
+   generation receives from it before leaving it, and goes on receiving from it afterwards ("Receiving afterwards"
+   under "Never pointed at again"): what an earlier build sent there just before the move still reaches the new
+   generation. The old generation is retired and, like any replaced one, kept for about 30 days from its marker — but
+   the moving device places no retirement marker for it, which would let any device delete its files 30 days later
+   whatever became of what was sent from it. It retires it with its **receipt marker**
+   `ks-<old>-<into>-<hash>-v4-received.json` instead ("Orphaned generations" under "Stale Generations and Archives"),
+   which counts only while the pointer names `<into>`: should a reset discard the generation the receipt names, with
+   what was sent into it, the receipt stops counting and lets no file go. It records the retirement first in
+   `ks_retire_pending` (marked as waiting for the receive), moves it once the write is known to have won — the write
+   succeeding, or the next sync's step 1 reading the pointer naming `<new>` — to `ks_retire_after_receive`, and places
+   the receipt in a later sync, after its send into `<into>`, the generation the pointer then names, once its record of
+   receiving from the old generation (`ks_trailing_receive`) shows every file that sync's listing shows of it seen, none
+   awaiting an update and no other unseen copy recorded, and the pointer is still at the revision that sync read (a
+   listing that shows no file of it gives a receipt naming only what was received, which covers nothing a later listing
+   shows). The pair leaves `ks_retire_after_receive` once every part of the
+   receipt is placed (or the receipts that count already name every listed file). Both records survive a restart. A
+   join of the old generation (the pointer naming it again) drops the waiting record without a receipt — the move that
+   leaves it again records its own —, and so does the end of receiving from it, which comes only once its files may go
+   (another marker already lets them); a disconnect drops it with every other `ks_` record, which only leaves the
+   generation unmarked. A format-3 generation is never taken up as an orphaned generation, so once its receipt stops
+   counting only a device still receiving from it — the moving device, which goes on doing so until its files may go —
+   places a receipt naming the generation the pointer then names; until one does, its files stay — unless another marker already lets them go (an earlier build's
+   retirement marker for it, which that build places by its own rules, say) (see "Delta sync: a
+   format-3 generation whose receipt stops counting is received only by the device that moved from it" in
+   [known-issues.md](known-issues.md)).
+5. Losing the pointer write (another device moved first) marks the generation just made as lost; the next attempt
+   joins the winner's. On Google Drive both writes can pass unnoticed: the overwritten move's generation then holds its
+   writer's unsent changes, folded into its base, and whatever another device that followed it sent there. Its writer
+   receives from it at its next sync (the winning pointer carries `"replaced":null`), and every other device takes it
+   up as an orphaned generation ("Orphaned generations" under "Stale Generations and Archives") an hour later, so its
+   changes reach every device even if neither of those devices syncs again.
+
+An earlier build reads the pointer only when it can find it. This build leaves no pointer revision where an earlier
+build looks for one (below), so an earlier build run again on a device that has moved to format 4 finds the pointer by
+name alone, and on Google Drive a name lookup can miss a pointer just written. It then takes the pointer as absent:
+it leaves the format-4 generation as "Never pointed at again" describes — but its receive before leaving lists none of
+that format's files (their 32-digit hashes are not names it knows), so it merges nothing —, marks the generation with
+its own form of marker (`ks-<gen>-retired.json`), creates a format-3 generation of its own from its full state, and
+creates a pointer for it (on Google Drive possibly a second one, beside the format-4 pointer). Its receive from the
+generation it left sees nothing to wait for, so it ends once the generation's files may go. Nothing is lost:
+
+- Where the format-4 pointer is the one read, its marker sets off the self-repair ("Stale Generations and Archives")
+  at the next sync of a device of this build, which receives from the generation before replacing it, and every other
+  device of this build in it receives from it before leaving it (`"replaced":null`). Where the earlier build's format-3
+  pointer is read, it is moved from as above, and every device of this build in the format-4 generation receives from
+  that generation before leaving it, since the earlier build's pointer carries `"created":true`. Either way each device
+  of this build that leaves it retires it with its receipt marker once it has received from it and a send has carried
+  that.
+- An earlier build's marker never lets a format-4 file go ("What" under "Stale Generations and Archives"), so until a
+  device of this build has received from the generation and marked it, no device deletes its files — not even a
+  device that never was in it, nor the earlier build itself, which cannot read their names.
+- The device, once updated, takes up receiving from the generation its earlier build left: this build's
+  `ks_pointer_record` names that generation while `ks_generation` names another — only an earlier build's join leaves
+  them so —, and a record of format 4 or later there puts the generation into `ks_trailing_receive` with nothing seen,
+  removing the record in the same transaction, at the start of its next sync or reset
+  (`DeltaSync.recoverGenerationAnEarlierBuildLeft`). Every file there is then received ("Receiving afterwards"), and
+  this device's own deletion leaves them alone meanwhile. The same transaction removes the generation from
+  `ks_retire_lost`, where the earlier build recorded it before its marker and only its next sync would forget it: left
+  there, this build's step 1 would place its own form of marker for the generation — which lets every device delete its
+  files — before this device has received from it, and would take the generation for a retired one to repair should
+  the pointer name it.
+
+What it costs: the earlier build's switch is followed by another (the self-repair or move above), each with a full send
+and receive; and the device taken up again downloads the left generation's files once more. A format-4 generation only
+an earlier build marked — no device of this build that was in it syncs again — is an orphaned generation to every
+device of this build ("Orphaned generations" under "Stale Generations and Archives"): one of them receives from it and
+places its receipt marker, and its files go 30 days later (see "Delta sync: an earlier build that misses a format-4
+pointer leaves its generation unreceived" in [known-issues.md](known-issues.md)).
+
+An interruption at any step leaves the next sync to start the move again from the pointer. A pointer creation an
+earlier build left pending (`ks_pointer_pending` without a format field) is settled with format 3, so its generation is
+moved from in turn. An earlier build that is updated reads the format-4 pointer and leaves its generation after
+receiving from it; its full send carries what only it held. An earlier build's manual reset writes a format-3 pointer
+again; devices of this build move once more, and nothing is lost. Nothing is ever sent into or deleted from a format-3
+generation by this build, apart from its retirement after the grace period.
+
+An earlier build never writes into a format-4 generation as long as it reads the pointer, which is why this build never
+leaves a format-4 pointer's revision where an earlier build would take it as read (`ks_pointer_rev`, step 1 of "Sync
+Flow"). Should format-3 files reach a format-4 generation all the same — written by an earlier build run on a device
+that kept such a revision from a build before this rule — they are received, never trusted for coverage:
+
+- A format-3 delta is validated, migrated and merged as any delta, and folded into the next format-4 base as an
+  uncovered delta.
+- A format-3 base (`ks_meta` format 3; its vector has no chain) is received by its name only
+  (`BaseCoverage.byNameOnly`): its rows are merged whole, and it counts as merged once its own name is in
+  `sync_applied`, but its vector vouches for nothing — no delta is taken as received through it, and no cursor moves
+  on it. Only the delta names in its `ks_covered` count, for that base's own rows. A coverage recorded in `ks_bases`
+  without its format is dropped in a format-4 generation and the base read again, so a format-3 base is never taken
+  for a format-4 one.
+- It is no fold's input, no party to dominance, and no reason or victim of garbage collection: no base can dominate
+  it (its heads have no chain), and folding it into a format-4 base is refused (`TransportFiles.fold`), so counting it
+  would stop every fold and collection in the generation. It stays until the generation is retired. The deltas it
+  names stay uncovered, so the next fold takes them in.
+
+A generation's format comes from `ks_pointer_record`: a generation no record names was joined by an earlier build,
+which joins only format-3 generations, and its format-3 bases keep their vectors (the move's receive above).
 
 ### Validating Cloud Files
 
@@ -1141,7 +1614,7 @@ temporary file.
 | 5 | Expected tables and columns for that version (`TransportSchema`; `MergeSchema` for a pre-delta database). A transport file's expected tables must have exactly the expected columns: a writer that adds a column bumps the transport version, so an extra column at the same version is a broken file, which a fold would otherwise drop without a word. A pre-delta database, a full local database with device-local columns of its own (`search_text`, say), is checked for missing columns only. Tables the expectation does not name are allowed | Missing (or, in a transport file, extra) → corrupt. No expectation registered for the version → undetermined, treated as transient (never answered with a reset) |
 | 6 | An older version is migrated up (`TransportSchema` migrations; `KeryxDatabase.Schema.migrate` for a pre-delta database) | An SQLite error while migrating → corrupt |
 | 7 | Types and value ranges, by a query generated from the expected schema: ids are non-empty text, stamps are integer or NULL, booleans are 0 or 1, NOT NULL columns hold no NULL | Any violating row → corrupt |
-| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a base's `ks_vector`/`ks_covered` types | Corrupt |
+| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a delta's coverage tables are empty; a base's covered names are deltas of its generation, its chains are well formed (or unknown in `ks_vector`), a `ks_vector` head with a known chain is at seq 1 or above, each `ks_seen` row agrees with its name and lies within its head, each `ks_checkpoint` row lies within its device's head, and a base of format 3 carries no chain, fork, `ks_seen` or `ks_checkpoint` row | Corrupt |
 | 9 | References are closed: every feed's folder, every article's feed, every `feed_tags` row's tag and feed is in the same file. In a transport file, a feed's folder may instead reach a folder row of the file through the file's folder edges (`folder_v2_edges`, either direction, transitively) — an alias of a folder identity, carried with its identity (see "Sending"). The identity edge tables (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`) are not checked for references: an edge means something without its rows | Corrupt |
 
 "Corrupt" is `CloudDataIncompatibleException`, handled as before: automatic syncing is suspended, and the
@@ -1661,7 +2134,7 @@ Two versions are in play:
   (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
   swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
   `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`.
-- **The transport schema** (`user_version` of each delta/base). A file older than this build is migrated up with
+- **The transport schema** (`user_version` of each delta/base, currently 4). A file older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
   it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes
@@ -2263,7 +2736,7 @@ device joins a **new generation**, uploads its local full state as that generati
 with a revision check (a mismatch — another device reset first — aborts and re-reads the pointer), the new pointer
 naming the previous generation in `"replaced"` ("Cloud File Structure"). The previous
 generation is marked retired, and its files stay in place, unread, as the archive, until a later sync deletes them, no sooner than 30 days after the reset — the age of the
-generation's newest retirement marker and of the pointer counts, not the files' own ("Stale Generations and Archives"); when the reset cannot tell the previous generation (an unreadable pointer), it marks its own
+generation's newest retirement marker and of the pointer counts, not the files' own ("Stale Generations and Archives"); when the reset cannot tell the previous generation (an unusable pointer), it marks its own
 generation instead, once its write is known to have won, and the pointer carries `"replaced":null`, so every device
 receives from its own generation before rejoining. Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.

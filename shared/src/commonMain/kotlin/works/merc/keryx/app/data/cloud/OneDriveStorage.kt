@@ -256,8 +256,9 @@ class OneDriveStorage(
                     ?: return@withToken Result.Err(CloudStorageException("Missing eTag in children entry"))
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("Missing size in children entry"))
-                val age = ageByServerClock(serverNow, obj["lastModifiedDateTime"]?.jsonPrimitive?.contentOrNull)
-                entries += CloudFileEntry(name, eTag, size, age)
+                val modified = obj["lastModifiedDateTime"]?.jsonPrimitive?.contentOrNull
+                val age = ageByServerClock(serverNow, modified)
+                entries += CloudFileEntry(name, eTag, size, age, parseServerTime(modified))
             }
             pageUrl = page["@odata.nextLink"]?.jsonPrimitive?.content
             if (pageUrl != null && !pageUrl.startsWith("$ONEDRIVE_GRAPH_BASE/")) {

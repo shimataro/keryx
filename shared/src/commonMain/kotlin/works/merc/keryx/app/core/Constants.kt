@@ -115,11 +115,39 @@ const val SYNC_MAX_RETRY = 3
 /** The pointer file naming the current generation (see "Cloud File Structure" in sync-architecture.md). */
 const val SYNC_POINTER_PATH = "/keryx-sync.json"
 
-/** The pointer `format` this build writes and reads; a newer one is a `SchemaVersionException`. */
-const val SYNC_POINTER_FORMAT = 3L
+/**
+ * The pointer `format` this build writes and reads; a newer one is a `SchemaVersionException`. Format 4 names a
+ * generation of transport version 4 (chained vectors, "Transport schema" in sync-architecture.md); this build also
+ * reads [SYNC_POINTER_FORMAT_EARLIER], a generation it only receives from and then replaces ("Moving from transport
+ * format 3").
+ */
+const val SYNC_POINTER_FORMAT = 4L
 
-/** Largest pointer file read (it holds two short fields); a larger one is malformed. */
+/**
+ * The pointer format of the generations an earlier build (transport version 3) writes in: read by this build, which
+ * receives from such a generation and replaces it by one of [SYNC_POINTER_FORMAT], never sending into it.
+ */
+const val SYNC_POINTER_FORMAT_EARLIER = 3L
+
+/**
+ * How many hex digits of the SHA-256 of its uncompressed content a transport file name this build writes carries
+ * (128 bits). A name of an earlier build's generation carries [TRANSPORT_HASH_HEX_DIGITS_EARLIER]; both parse.
+ */
+const val TRANSPORT_HASH_HEX_DIGITS = 32
+
+/** The hash length of a transport file name an earlier build (transport version 3) wrote. */
+const val TRANSPORT_HASH_HEX_DIGITS_EARLIER = 12
+
+/** Largest pointer file read (a few short fields and the `"discarded"` list); a larger one is malformed. */
 const val SYNC_POINTER_MAX_BYTES = 64L * 1024
+
+/**
+ * The size a pointer write keeps its `"discarded"` list under where it can: past it, the write drops the oldest entries
+ * whose marker a lookup by name confirms is present, never one found absent (`domain/SyncPointer.trimDiscarded`). Half
+ * of [SYNC_POINTER_MAX_BYTES], so unconfirmed entries have room to grow; should they reach that cap, the oldest are
+ * retired (their marker placed) and dropped instead, and no pointer past it is ever written.
+ */
+const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100
@@ -210,6 +238,17 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
+ * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
+ * pointed at by nothing and unmarked, a file of which is older than the pointer ("Orphaned generations" under "Stale
+ * Generations and Archives" in `docs/sync-architecture.md`). A generation still being created has its pointer write
+ * revision-checked right after its check, within one request's time; this wait, far longer than any request
+ * ([REQUEST_TIMEOUT_MS]), lets such a write land first, so a sync never receives from or marks a generation that is
+ * about to become current. Only delays when an orphan's changes reach the other devices: its files stay until a device
+ * that received them marks it.
+ */
+const val KS_ORPHAN_SETTLE_MS = 60 * 60 * 1000L
+
+/**
  * The most files of retired generations and archives one sync deletes; the rest go in later syncs, each taking up
  * where the last one left off ([SYNC_STATE_KS_STALE_DELETE_AFTER]), so a large backlog never holds the sync's mutex
  * for long and files whose delete keeps failing never starve the ones after them.
@@ -217,13 +256,46 @@ const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 const val KS_STALE_DELETE_MAX_PER_SYNC = 50
 
 /**
- * The name suffix of a generation's retirement marker, `ks-<gen>-retired.json` or — placed by a reset that
- * replaced `<gen>` by `<new>` — `ks-<gen>-<new>-retired.json`: an empty file placed once the generation is
+ * The name suffix of a generation's retirement marker, `ks-<gen>-v4-retired.json` or — placed by a reset that
+ * replaced `<gen>` by `<new>` — `ks-<gen>-<new>-v4-retired.json` (an earlier build's without the
+ * [KS_RETIRED_MARKER_CURRENT_TAG]): an empty file placed once the generation is
  * known never to be pointed at again (replaced by a reset, or a first device's generation that lost the race
  * to create the pointer). It does not match a transport file name, so older versions ignore it, and it is
  * never deleted. See `domain/StaleGenerationCollector`.
  */
 const val KS_RETIRED_MARKER_SUFFIX = "-retired.json"
+
+/**
+ * The tag before [KS_RETIRED_MARKER_SUFFIX] in the retirement markers this build places, `ks-<gen>-v4-retired.json` and
+ * `ks-<gen>-<new>-v4-retired.json`. A build of transport format 4 or later places a marker only where the cloud data may
+ * go — after receiving what the generation holds, for a generation it leaves without a reset, or for one a reset
+ * discards — so only this form lets a generation's files of that format go. An earlier build cannot read such files
+ * (their names carry [TRANSPORT_HASH_HEX_DIGITS]), yet may mark their generation having received nothing from it (it
+ * found no pointer, see "Stale Generations and Archives" in `docs/sync-architecture.md`); its form, which it still reads
+ * as the only one, may set off a self-repair but never lets those files go. An earlier build does not take this form
+ * for a marker, and leaves it alone.
+ */
+const val KS_RETIRED_MARKER_CURRENT_TAG = "-v4"
+
+/**
+ * The name suffix of a **receipt marker**, `ks-<gen>-<into>-<hash>-v4-received.json` (with
+ * [KS_RETIRED_MARKER_CURRENT_TAG] before it): placed by a device that received every listed file of `<gen>`, an
+ * orphaned generation, and sent what they hold into `<into>`, its current generation ("Orphaned generations" under "Stale
+ * Generations and Archives" in `docs/sync-architecture.md`). Its body names the files it received (`<hash>` is its
+ * hash) — or a part of them, the device placing one receipt per part so each body stays within
+ * [KS_RECEIPT_MARKER_MAX_BYTES] — and it accounts for those alone. It retires `<gen>` only while `<into>` is the generation the pointer names,
+ * and only once the receipt markers that count name every listed file of `<gen>` (`domain/StaleCloudFiles`). It does not end in
+ * [KS_RETIRED_MARKER_SUFFIX], so an earlier build ignores it; it is never deleted.
+ */
+const val KS_RECEIPT_MARKER_SUFFIX = "-received.json"
+
+/**
+ * The largest receipt marker body ([KS_RECEIPT_MARKER_SUFFIX]) a sync reads; a larger one is taken as naming no file,
+ * so it lets nothing go and keeps no generation from being taken up. A device splits the files it received over as
+ * many receipt markers as it takes to keep each body within it (`domain/StaleCloudFiles.receiptParts`), so a larger
+ * body is only a damaged or foreign one.
+ */
+const val KS_RECEIPT_MARKER_MAX_BYTES = 16L * 1024 * 1024
 const val FEED_TIMEOUT_RETRY_COUNT = 1
 const val SYNC_DEBOUNCE_MS = 5_000L
 
@@ -358,13 +430,28 @@ const val SYNC_STATE_KS_LAST_SEQ = "ks_last_seq"
 /** The file being sent but not yet committed: `<n>|<name>|<S or empty>|<1 if a full send else 0>`. */
 const val SYNC_STATE_KS_ATTEMPT = "ks_attempt"
 
-/** The pointer revision whose generation equals [SYNC_STATE_KS_GENERATION]. */
-const val SYNC_STATE_KS_POINTER_REV = "ks_pointer_rev"
+/**
+ * What this build knows of the pointer naming this device's generation: `<format>|<generation>|<rev>` — the transport
+ * format of [SYNC_STATE_KS_GENERATION] (the pointer's `format`), that generation, and the revision of the pointer naming
+ * it (empty while none is known). Only this build writes it; a record whose generation is not [SYNC_STATE_KS_GENERATION]
+ * was left behind by a join an earlier build made, and says nothing. Read through `DeltaSync`, never on its own: see
+ * [SYNC_STATE_KS_POINTER_REV_EARLIER].
+ */
+const val SYNC_STATE_KS_POINTER = "ks_pointer_record"
+
+/**
+ * The key an earlier build (transport format 3) records the pointer's revision under, and takes as known without
+ * downloading the pointer. This build writes it only for a format-3 pointer, mirroring [SYNC_STATE_KS_POINTER], and
+ * removes it otherwise: were a format-4 pointer's revision there, an earlier build run on this device again would take
+ * the pointer as read, never meet its newer format, and send into the format-4 generation. Found here without its
+ * mirror, it is an earlier build's record: its revision is used, its format unknown.
+ */
+const val SYNC_STATE_KS_POINTER_REV_EARLIER = "ks_pointer_rev"
 
 /**
  * The reservation (`CloudStorage.reserveCreate`) a create-only pointer write is made under, recorded before the write
  * and kept until its outcome is known: so a write that reached the cloud with its response lost is still found by it
- * when a name lookup misses the pointer. Unlike [SYNC_STATE_KS_POINTER_REV], it says nothing about the pointer having
+ * when a name lookup misses the pointer. Unlike [SYNC_STATE_KS_POINTER]'s revision, it says nothing about the pointer having
  * named this device's generation.
  */
 const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
@@ -376,22 +463,52 @@ const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
 const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**
+ * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
+ * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
+ * server-time rule step 2's clone detection judges a listed file by.
+ */
+const val SYNC_STATE_KS_OWN_LISTED = "ks_own_listed"
+
+/**
+ * The exact name (hash included) of every file this device has uploaded in its current generation, one per line: step
+ * 2's clone detection never takes a listed file of one of these names for a clone's, whatever `sync_applied` still
+ * holds. A join clears it, and its `ks_` prefix clears it on a disconnect; it grows by one name per send until then.
+ */
+const val SYNC_STATE_KS_OWN_WRITTEN = "ks_own_written"
+
+/**
  * A reset's retirement whose pointer write has not been seen to win yet, `"<old>|<new>"`: recorded before the
  * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
- * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). A move from transport
+ * format 3, and a self-repair of a generation awaiting this device's receipt marker, record `"<old>|<new>|received"`: once its write is known to have won it moves to
+ * [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, the old generation waiting for this device's receipt marker. Its `ks_` prefix
  * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
 
 /**
  * Retirements whose pointer write is known to have won and whose marker is not placed yet: comma-separated
- * `"<old>|<new>"` pairs, each removed once `ks-<old>-<new>-retired.json` is placed. Every sync retries each one, with
+ * `"<old>|<new>"` pairs, each removed once `ks-<old>-<new>-v4-retired.json` is placed. Every sync retries each one, with
  * no winner to check, so a later reset overwriting [SYNC_STATE_KS_RETIRE_PENDING] never loses one (see
  * `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves those
  * generations unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
+
+/**
+ * A move from transport format 3, or a self-repair of a generation awaiting this device's receipt marker (one it left after
+ * receiving from it, which a pointer names again), whose pointer write is known to have won, but whose old generation is retired by this
+ * device's receipt marker (`ks-<old>-<into>-<hash>-v4-received.json`) rather than a retirement marker: comma-separated
+ * `"<old>|<new>"` pairs. The receipt is placed — and the pair removed once every part of it is — after a sync's send into
+ * `<into>`, once this device's trailing-receive record ([SYNC_STATE_KS_TRAILING_RECEIVE]) shows every file the listing
+ * shows of `<old>` seen, none awaiting an update and no other unseen copy recorded; it counts only while the pointer
+ * names `<into>`. While the pair is kept, this device does not take `<old>` up as an orphaned generation. A join of
+ * `<old>`, and the end of receiving from it, drop the pair without a receipt (see `domain/StaleGenerationCollector`). [SYNC_STATE_KS_RETIRE_PENDING] carries a third field,
+ * `received`, for such a move or repair until its write is known to have won. Its `ks_` prefix clears it on a disconnect, which
+ * only leaves the generation unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_AFTER_RECEIVE = "ks_retire_after_receive"
 
 /**
  * Generations this device created and then lost the pointer write for — a first device's creation, or a
@@ -402,6 +519,21 @@ const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
  * clears it on a disconnect, which only leaves those generations unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
+
+/**
+ * The generations of [SYNC_STATE_KS_RETIRE_LOST] this device left after receiving from them, retired by this device's
+ * receipt marker (`ks-<gen>-<into>-<hash>-v4-received.json`) rather than a retirement marker: comma-separated ids.
+ * Recorded together with [SYNC_STATE_KS_RETIRE_LOST], before the join that leaves the generation; every sync's retry of
+ * the lost generations' markers skips them. The receipt is placed after a sync's send into `<into>`, the generation the
+ * pointer names, once every file the listing shows of the generation has been received; it counts only while the
+ * pointer names `<into>`, so a send into a generation a reset discarded never lets the generation go. Once every part of
+ * it is placed the generation is removed here and from [SYNC_STATE_KS_RETIRE_LOST] in one transaction; until then the
+ * pointer naming it is repaired and this device does not take it up as an orphaned generation. Kept while this device is
+ * in the generation again (a pointer naming it once more); removed without a receipt once this device no longer
+ * receives from it (see `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves
+ * those generations unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND = "ks_retire_lost_after_send"
 
 /**
  * The name of the stale cloud file a sync last tried to delete, successfully or not: the next sync's deletions start
@@ -417,9 +549,10 @@ const val SYNC_STATE_KS_STALE_DELETE_AFTER = "ks_stale_delete_after"
  * transport files this device has already seen (JSON, `domain/TrailingReceiveRecord`). Every later sync goes on
  * receiving what is listed there and not yet seen (the trailing receive, `domain/DeltaSync`), so a delta that reached
  * the generation after this device left it — or that the listing it left by did not show — still reaches the new
- * generation, and keeps that generation's files from its own deletion. Started by the join that leaves the generation,
- * ended once the generation's files may be deleted and nothing listed is left to receive, or when the device joins
- * that generation. Its `ks_` prefix clears it on a disconnect.
+ * generation, and keeps that generation's files from its own deletion. Started by the join that leaves the generation
+ * — or, for an orphaned generation (pointed at by nothing and unmarked, "Orphaned generations" under "Stale Generations
+ * and Archives"), by the sync whose listing shows it — ended once the generation's files may be deleted and nothing
+ * listed is left to receive, or when the device joins that generation. Its `ks_` prefix clears it on a disconnect.
  */
 const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
 

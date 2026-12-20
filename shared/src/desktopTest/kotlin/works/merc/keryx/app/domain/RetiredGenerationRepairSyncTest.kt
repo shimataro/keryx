@@ -20,9 +20,11 @@ import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_AFTER_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
-import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.insertFeed
@@ -42,9 +44,13 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         put(SYNC_POINTER_PATH, SyncPointer.encode(generation).encodeToByteArray())
     }
 
-    /** Whether [name] is the fixed-form marker a generation that lost the pointer write gets. */
+    /**
+     * Whether [name] is a marker that retires a generation this device lost the pointer write for: the fixed form, or —
+     * once this device has left it after receiving from it — its receipt marker.
+     */
     private fun isLostMarker(name: String): Boolean =
-        StaleCloudFiles.markerGeneration(name)?.let { name == StaleCloudFiles.markerName(it) } == true
+        StaleCloudFiles.markerGeneration(name)?.let { name == StaleCloudFiles.markerName(it) } == true ||
+            SyncFileNames.receiptMarker(name) != null
 
     /**
      * The reported case: b holds a change only it sent into g1, a resets to g2 without having received it, and b
@@ -172,7 +178,9 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(StaleCloudFiles.markerName(g1, winner) in markers)
         assertFalse(StaleCloudFiles.markerName(g1, lost) in markers, "a's replacement never happened")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
-        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "kept until a sync after a left the lost generation")
+        // a left its lost generation after receiving from it, so its receipt retires it and settles the record.
+        assertTrue(retiredByReceipt(cloud, lost), "a's lost generation is retired by its receipt: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once its receipt is placed")
 
         b.syncOk()
         a.syncOk()
@@ -235,7 +243,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g2, b.generation(), "b moved to a's generation")
         assertTrue(b.db.hasFeed("fzLast"), "b received z's last change from g3 before leaving it")
         assertTrue(b.db.hasFeed("fz"))
-        assertTrue(StaleCloudFiles.markerName(gb) in markersIn(cloud), "g3 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, gb), "g3 is retired by its receipt: ${cloud.names()}")
 
         a.syncOk()
         val c = device("c", cloud)
@@ -319,7 +327,8 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * A generation this device lost the pointer write for, whose marker could not be placed (so only
      * `ks_retire_lost` knows), is repaired when the pointer comes to name it — here rewritten in the fake cloud, as
-     * Google Drive's duplicate pointer could leave it.
+     * Google Drive's duplicate pointer could leave it. a left it after receiving from it, so the repair places no
+     * retirement marker for it: a's receipt naming the repair's generation retires it once that can be placed.
      */
     @Test
     fun aGenerationRecordedAsLostIsRepairedWithoutItsMarker() = runTest {
@@ -349,10 +358,11 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         val fresh = generationOf(cloud)
         assertTrue(fresh != lost && fresh != gb, "replaced: $fresh")
         assertEquals(fresh, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(lost, fresh)), markersIn(cloud))
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker for a generation retired by its receipt: ${markersIn(cloud)}")
 
         failLostMarker = false
         a.syncOk()
+        assertEquals(setOf(fresh), receiptTargetsOf(cloud, lost), "the receipt names the replacement: ${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         b.syncOk()
         a.syncOk()
@@ -362,10 +372,11 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * A generation recorded as lost whose marker failed is kept recorded while the pointer names it, even once its
-     * marker is placed and this device has left it: the marker placed by the same sync's step 1 is hidden from that
-     * sync's listing (Drive's and OneDrive's lag), so the record alone makes the sync repair the generation rather than
-     * rejoin it. It is forgotten by the next sync, whose pointer names the replacement.
+     * A generation recorded as lost whose markers failed, and that this device left after receiving from it, is kept
+     * recorded while the pointer names it, even once nothing fails any more: its step 1 places no marker for a generation
+     * retired by its receipt, and no receipt is placed while the pointer names the generation, so the record alone makes
+     * the sync repair the generation rather than rejoin it — placing no retirement marker for it. The next sync, whose
+     * pointer names the replacement, places the receipt naming it and forgets the record.
      */
     @Test
     fun aLostGenerationIsKeptRecordedWhileThePointerNamesItEvenOnceItsMarkerIsPlaced() = runTest {
@@ -390,23 +401,22 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertTrue(markersIn(cloud).isEmpty())
 
-        // The pointer comes to name the lost generation; this time the marker is placed, but the sync's own listing
-        // does not show it yet.
+        // The pointer comes to name the lost generation; nothing fails any more.
         now += 60_000
         cloud.pointTo(lost)
         failLostMarker = false
-        var hideNextWrite = true
-        cloud.listingDelay = { if (hideNextWrite) { hideNextWrite = false; 1L } else 0L }
         a.syncOk()
-        assertFalse(hideNextWrite, "the marker was written")
-        assertTrue(StaleCloudFiles.markerName(lost) in cloud.names(), "the lost generation's marker is placed")
+        assertFalse(StaleCloudFiles.markerName(lost) in cloud.names(), "no fixed marker for a generation retired by its receipt")
+        assertTrue(receiptTargetsOf(cloud, lost).isEmpty(), "no receipt while the pointer named it: ${cloud.names()}")
         val fresh = generationOf(cloud)
         assertTrue(fresh != lost && fresh != gb, "repaired rather than rejoined: $fresh")
         assertEquals(fresh, a.generation())
-        assertTrue(StaleCloudFiles.markerName(lost, fresh) in markersIn(cloud), "the repair's marker: ${markersIn(cloud)}")
+        assertFalse(StaleCloudFiles.markerName(lost, fresh) in markersIn(cloud), "no repair marker for it either: ${markersIn(cloud)}")
+        assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "still recorded")
 
         a.syncOk()
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the pointer names the replacement")
+        assertEquals(setOf(fresh), receiptTargetsOf(cloud, lost), "the receipt names the replacement: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the receipt is placed")
         b.syncOk()
         a.syncOk()
         assertEquals(fresh, generationOf(cloud))
@@ -547,10 +557,10 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * The name lookup misses the pointer twice in one sync of a (its revision lookup too): a takes the pointer as absent,
-     * receives from g1, marks it as lost and creates g2 — whose pointer creation conflicts with the pointer still there —
+     * receives from g1, records it as lost and creates g2 — whose pointer creation conflicts with the pointer still there —
      * then, absent once more, leaves g2 for g3 the same way; its last attempt reads the pointer, naming g1, joins it and
-     * repairs it, since g1 is now marked. c sends a change into g1 right after a's first receive from it (inside a's
-     * [SyncHookPoint.BEFORE_RETIRED_MARKER] for g1) and never syncs again. The repair receives from g1 first, so the
+     * repairs it, since g1 is recorded as lost. c sends a change into g1 right after a's first receive from it (inside
+     * a's [SyncHookPoint.BEFORE_LEAVING_JOIN] for g1) and never syncs again. The repair receives from g1 first, so the
      * change is in a and reaches a device joining later.
      */
     @Test
@@ -559,7 +569,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         var inside: (suspend () -> Unit)? = null
         var g1 = ""
         val a = device("a", cloud, hook = { point, name ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && name == StaleCloudFiles.markerName(g1)) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN && name == g1) inside?.let { inside = null; it() }
         })
         val c = device("c", cloud)
         a.db.insertFeed("fa", now = 1)
@@ -575,7 +585,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
             if (path == SYNC_POINTER_PATH && spurious > 0 && !cSyncing) {
                 spurious--
                 cloud.queueMetadata(Result.Ok(null))
-                if (a.state(SYNC_STATE_KS_POINTER_REV) != null) cloud.queueMetadataListed(Result.Ok(null))
+                if (a.pointerRev() != null) cloud.queueMetadataListed(Result.Ok(null))
             }
         }
         inside = {
@@ -595,6 +605,74 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(a.db.hasFeed("fcLate"), "the repair received c's change from g1")
 
         cloud.metadataHook = null
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(setOf("fa", "fc", "fcLate"), feedIds(d), "c's change reached a device joining later")
+    }
+
+    /**
+     * As [twoSpuriousPointerAbsencesInOneSyncLoseNoChange]: a left g1 after receiving from it, recording it to be retired by
+     * its receipt, and its last attempt repairs g1, which the pointer names again. The repair places no retirement marker
+     * for g1 — which would let g1's files go 30 days later whatever became of the send carrying what a received there — but
+     * records g1 to wait for a's receipt naming the repair's generation. a's next sync, its send gone out and every listed
+     * file of g1 received, places that receipt and forgets every record that kept g1 waiting.
+     */
+    @Test
+    fun aRepairOfAGenerationAwaitingThisDevicesReceiptRetiresItByThatReceipt() = runTest {
+        val cloud = FakeCloudStorage()
+        var inside: (suspend () -> Unit)? = null
+        var g1 = ""
+        val a = device("a", cloud, hook = { point, name ->
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN && name == g1) inside?.let { inside = null; it() }
+        })
+        val c = device("c", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        c.db.insertFeed("fc", now = 2)
+        c.syncOk()
+        a.syncOk()
+        g1 = generationOf(cloud)
+
+        var spurious = 2
+        var cSyncing = false
+        cloud.metadataHook = { path ->
+            if (path == SYNC_POINTER_PATH && spurious > 0 && !cSyncing) {
+                spurious--
+                cloud.queueMetadata(Result.Ok(null))
+                if (a.pointerRev() != null) cloud.queueMetadataListed(Result.Ok(null))
+            }
+        }
+        inside = {
+            cSyncing = true
+            c.db.insertFeed("fcLate", now = 3)
+            c.syncOk()
+            cSyncing = false
+        }
+
+        now += 60_000
+        a.syncOk()
+        cloud.metadataHook = null
+        assertNull(inside, "c sent its change inside a's leaving of g1")
+        assertEquals(0, spurious, "the pointer looked absent twice")
+        val fresh = generationOf(cloud)
+        assertNotEquals(g1, fresh, "g1 was repaired")
+        assertEquals(fresh, a.generation())
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g1 }, "no retirement marker for g1: ${markersIn(cloud)}")
+        val waiting = a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE).orEmpty()
+        assertTrue(g1 in waiting && fresh in waiting, "g1 waits for a's receipt naming $fresh: $waiting")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(
+            cloud.names().any { SyncFileNames.receiptMarker(it)?.let { r -> r.generation == g1 && r.into == fresh } == true },
+            "a's receipt retires g1: ${cloud.names()}",
+        )
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g1 }, "still no retirement marker for g1")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE), "settled by the receipt")
+        assertFalse(g1 in a.state(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND).orEmpty(), "settled by the receipt")
+        assertFalse(g1 in a.state(SYNC_STATE_KS_RETIRE_LOST).orEmpty(), "settled by the receipt")
+
         val d = device("d", cloud)
         d.syncOk()
         assertEquals(setOf("fa", "fc", "fcLate"), feedIds(d), "c's change reached a device joining later")

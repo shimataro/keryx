@@ -246,23 +246,47 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 
 `key`(PK), `value`. Known keys: `last_synced_at` (Unix millis), `ks_device_id` (this device's sync identity in the
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
-being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_rev`, `ks_pointer_pending` (`<reservation>|<1 or 0>|<replaced>`: the reservation a
-create-only pointer write was made under, whether that pointer carried `"created":true`, and what it carried as
-`"replaced"` — `-` for no such field, `null`, or a generation id —, kept until the write's
+being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_record` (`<format>|<generation>|<revision>`: the transport format of
+`ks_generation`, that generation — a record naming another was left by an earlier build's join and is ignored, except
+that one naming a generation of format 4 or later puts that generation into `ks_trailing_receive` and is then removed
+("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)) — and the revision of the pointer
+naming it, empty while unknown), `ks_pointer_rev` (the key an earlier build keeps the
+pointer's revision under and takes as read: written only for a format-3 pointer, mirroring `ks_pointer_record`, and
+removed otherwise, so an earlier build run again after a move to format 4 downloads the pointer and stops at its
+format; found without its mirror, an earlier build wrote it — see step 1 of "Sync Flow" in
+[sync-architecture.md](sync-architecture.md)), `ks_pointer_pending` (`<reservation>|<1 or 0>|<replaced>|<format>`: the reservation a
+create-only pointer write was made under, whether that pointer carried `"created":true`, what it carried as
+`"replaced"` — `-` for no such field, `null`, or a generation id —, and its format, absent in a record an earlier build
+made (format 3), kept until the write's
 outcome is known, so a creation whose response was lost is still found, or else settled by sending the same pointer
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_at`
 (when this device last completed a receive), `ks_bases` (JSON: what this device knows of its generation's bases),
+`ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
+time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
+`ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
+line: step 2's clone detection never counts a listed file of one of these names; cleared by a join — see step 2 of
+"Sync Flow" and step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
-`ks_retire_lost`), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
-have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
+`ks_retire_lost`; a move from transport format 3, and a self-repair of a generation awaiting this device's receipt, add a
+third field, `received`, as it is retired by a receipt marker placed after its receive instead), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
+have won and whose retirement marker is still to be placed), `ks_retire_after_receive` (comma-separated `<old>|<new>`
+pairs: a move from transport format 3, or a self-repair of a generation awaiting this device's receipt, whose pointer write
+is known to have won, `<old>` retired by this device's receipt
+marker rather than a retirement marker, placed after a send once this device's `ks_trailing_receive` shows every listed
+file of `<old>` seen, none awaiting an update and no other unseen copy recorded; removed once that receipt is placed, and
+dropped without one by a join of `<old>` or once receiving from it ends — see "Moving from transport
+format 3" and "Self-repair" in [sync-architecture.md](sync-architecture.md)), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
 or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
 generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true`, or a `"replaced"` naming
 another generation or none, named another generation, or because a reset replaced a pointer naming another generation or found
 none while no pointer was known to have named it (such a generation may have been named by a pointer, and this device need not have created it — see
 "Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
-this device has left the generation and the pointer a sync read does not name it), `ks_stale_delete_after` (the name of the stale cloud file a sync
+this device has left the generation and the pointer a sync read does not name it), `ks_retire_lost_after_send` (comma-separated
+generations of `ks_retire_lost` this device left after receiving from them, retired by this device's receipt marker,
+placed after a send, rather than a retirement marker; such a generation leaves both keys once the receipt is placed —
+see "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left
 after receiving from it, with the names of its files already merged, covered, found gone, or found unusable there (a file shown unusable on its own),
 and the names of its files of a newer transport schema awaiting an update, each with the transport schema version it was

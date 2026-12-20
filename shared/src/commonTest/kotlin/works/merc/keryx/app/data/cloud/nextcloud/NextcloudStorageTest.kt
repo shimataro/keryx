@@ -565,7 +565,10 @@ class NextcloudStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertEquals(
-            listOf(CloudFileEntry("ks-a", "\"e1\"", 1, 3_600_000L), CloudFileEntry("ks-b", "\"e2\"", 1, 1_800_000L)),
+            listOf(
+                CloudFileEntry("ks-a", "\"e1\"", 1, 3_600_000L, 1_796_634_000_000L),
+                CloudFileEntry("ks-b", "\"e2\"", 1, 1_800_000L, 1_796_635_800_000L),
+            ),
             r.value,
         )
         val sent = (history.single().body as io.ktor.http.content.TextContent).text
@@ -580,6 +583,7 @@ class NextcloudStorageTest {
         val r = s.list("")
         assertIs<Result.Ok<List<CloudFileEntry>>>(r)
         assertNull(r.value.single().serverAgeMillis)
+        assertEquals(1_796_634_000_000L, r.value.single().serverModifiedMillis, "the modification time does not need a Date header")
         verify()
     }
 
@@ -593,6 +597,7 @@ class NextcloudStorageTest {
         val dated = propfindListing(body, "", folderHref, responseDate = "Mon, 07 Dec 2026 10:00:00 GMT")
         assertIs<Result.Ok<List<CloudFileEntry>>>(dated)
         assertEquals(listOf(3_600_000L, null, null), dated.value.map { it.serverAgeMillis })
+        assertEquals(listOf(1_796_634_000_000L, null, null), dated.value.map { it.serverModifiedMillis }, "no or an unreadable getlastmodified")
 
         val undated = propfindListing(body, "", folderHref)
         assertIs<Result.Ok<List<CloudFileEntry>>>(undated)

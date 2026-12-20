@@ -71,14 +71,15 @@ fun cloudBackupForm(name: String): CloudBackupForm? = when {
 }
 
 /**
- * Whether [name] (a listing's basename) is one Keryx writes to the sync folder: exactly a transport file or a
- * retirement marker of either form ([SyncFileNames]), the pointer, the pre-delta stub, or an archive of either
+ * Whether [name] (a listing's basename) is one Keryx writes to the sync folder: exactly a transport file, a
+ * retirement marker of either form or a receipt marker ([SyncFileNames]), the pointer, the pre-delta stub, or an archive of either
  * form ([cloudBackupForm]). A name that merely starts with `ks-` or `keryx` (a user's own `ks-notes.txt` or
  * `keryx-notes.txt`) is not.
  */
 fun isKeryxSyncFileName(name: String): Boolean =
     SyncFileNames.TRANSPORT.matches(name) ||
         SyncFileNames.markerGeneration(name) != null ||
+        SyncFileNames.receiptMarker(name) != null ||
         name == SYNC_POINTER_PATH.removePrefix("/") ||
         name == CLOUD_DB_GZ_PATH.removePrefix("/") ||
         cloudBackupForm(name) != null

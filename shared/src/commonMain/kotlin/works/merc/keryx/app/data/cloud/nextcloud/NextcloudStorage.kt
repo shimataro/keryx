@@ -336,7 +336,8 @@ internal fun propfindEtag(body: String): String? =
  *   matching or non-matching file lacking one is ignored, as is a non-matching one whatever it holds.
  *
  * - A matching file's [CloudFileEntry.serverAgeMillis] is [responseDate] minus its
- *   `getlastmodified` ([ageByServerClock]); `null` when either is missing or unreadable.
+ *   `getlastmodified` ([ageByServerClock]); `null` when either is missing or unreadable. Its
+ *   [CloudFileEntry.serverModifiedMillis] is that `getlastmodified` itself, `null` when missing or unreadable.
  *
  * @param folderPath The listed folder's URL path (`/remote.php/dav/files/{userId}/Keryx`, under any
  *   path the server is installed at), percent-encoded or not.
@@ -383,7 +384,7 @@ internal fun propfindListing(
         }
             ?: if (isKeryxSyncFileName(name)) return Result.Err(CloudStorageException("Missing size in listing")) else continue
         val modified = properties.firstOrNull { it.hasLocalName("getlastmodified") }?.text()
-        entries += CloudFileEntry(name, etag, size, ageByServerClock(serverNow, modified))
+        entries += CloudFileEntry(name, etag, size, ageByServerClock(serverNow, modified), parseServerTime(modified))
     }
     return Result.Ok(entries)
 }

@@ -504,8 +504,9 @@ class GoogleDriveStorage(
                 val file = parseDriveFile(obj).valueOrElse { return@withToken it }
                 val size = obj["size"]?.jsonPrimitive?.longOrNull
                     ?: return@withToken Result.Err(CloudStorageException("File metadata missing size"))
-                val age = ageByServerClock(serverNow, obj["modifiedTime"]?.jsonPrimitive?.contentOrNull)
-                entries += CloudFileEntry(name, file.rev, size, age)
+                val modified = obj["modifiedTime"]?.jsonPrimitive?.contentOrNull
+                val age = ageByServerClock(serverNow, modified)
+                entries += CloudFileEntry(name, file.rev, size, age, parseServerTime(modified))
             }
             pageToken = page["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }
             if (pageToken != null && !seenTokens.add(pageToken)) {

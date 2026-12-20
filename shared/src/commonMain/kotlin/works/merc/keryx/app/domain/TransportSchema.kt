@@ -1,6 +1,8 @@
 package works.merc.keryx.app.domain
 
 import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS_EARLIER
 import works.merc.keryx.app.domain.ColumnKind.BOOLEAN
 import works.merc.keryx.app.domain.ColumnKind.COUNT
 import works.merc.keryx.app.domain.ColumnKind.ID
@@ -15,14 +17,16 @@ import works.merc.keryx.app.domain.ColumnKind.TEXT
  * A transport file holds the six synced tables with their synced columns only (no `feeds` fetch
  * state, no `articles.search_text`), with primary keys and NOT NULL but **no UNIQUE or foreign-key
  * constraints** — a base folds rows from several devices, and two devices can legitimately hold
- * different ids for the same tag name — plus three metadata tables: `ks_meta`, `ks_vector` and
- * `ks_covered`. A tag's or folder's `v2_id` travels with it as well: the id it carried before the
+ * different ids for the same tag name — plus the metadata tables: `ks_meta`, `ks_vector` and
+ * `ks_covered`, and from version 4 `ks_seen` and `ks_checkpoint`. A tag's or folder's `v2_id` travels with it as well: the id it carried before the
  * v2→v3 migration re-keyed it, which gives every receiver the identity edge linking rows renamed
  * differently on two devices before they upgraded (`V2IdentitySql`). Version 2 also adds the identity edge tables
  * `folder_v2_edges` / `tag_v2_edges` ([V2_EDGE_TABLES]): the sender's `ks_v2_edge`, carried by full
  * sends and bases (and, for an edge a pre-delta merge added while capture was on, by an ordinary
  * delta) and folded by union. Version 3 adds `feed_edges` ([FEED_EDGES]): the sender's `ks_feed_edge`,
- * the feed ids that ever shared a URL. `KeryxDatabase.Schema.migrate` is never run on a
+ * the feed ids that ever shared a URL. Version 4 chains the vector ([KS_VECTOR]'s `chain`, see [TransportChain]):
+ * a base's vector vouches for the copies it folded by name, not for every file of a `(device, seq)`, which adds
+ * `ks_covered.fork`, `ks_seen` and `ks_checkpoint`. `KeryxDatabase.Schema.migrate` is never run on a
  * transport file.
  *
  * Pure data; the DDL is generated from the same [TableSpec]s the validation reads, so the two
@@ -31,7 +35,7 @@ import works.merc.keryx.app.domain.ColumnKind.TEXT
 object TransportSchema {
 
     /** The transport format this build writes (`PRAGMA user_version` of a transport file). */
-    const val VERSION: Long = 3L
+    const val VERSION: Long = 4L
 
     private val FOLDERS_V1 = TableSpec(
         "folders",
@@ -147,17 +151,55 @@ object TransportSchema {
     private val KS_META = TableSpec("ks_meta", listOf(req("key", ID), req("value", TEXT)), primaryKey = listOf("key"))
 
     /**
-     * `ks_vector(device, seq)` (filled in bases only): per device, the highest `seq` such that every
+     * `ks_vector(device, seq)` (versions 1–3, filled in bases only): per device, the highest `seq` such that every
      * delta `1..seq` of that device is covered.
      */
-    private val KS_VECTOR = TableSpec("ks_vector", listOf(req("device", ID), req("seq", COUNT)), primaryKey = listOf("device"))
+    private val KS_VECTOR_V1 = TableSpec("ks_vector", listOf(req("device", ID), req("seq", COUNT)), primaryKey = listOf("device"))
 
     /**
-     * `ks_covered(name, created_at)` (filled in bases only): the delta file names this base folded
+     * `ks_vector(device, seq, chain)` (version 4, filled in bases only): per device, the head of the chain of copies
+     * the base folded — one copy per `seq` from 1 to `seq`, each identified by its file name — and `chain`, the hash
+     * that names that exact sequence ([TransportChain]). Empty in a file migrated from version 3 (no chain known: it
+     * never matches another, so such a base is never taken to share a lineage).
+     */
+    private val KS_VECTOR = KS_VECTOR_V1.plus(req("chain", TEXT, default = "''"))
+
+    /**
+     * `ks_covered(name, created_at)` (versions 1–3, filled in bases only): the delta file names this base folded
      * that its vector does not imply, each with the delta's creation time (its `ks_meta.created_at`;
      * NULL when unknown) — what garbage collection and vector extension measure a delta's age by.
      */
-    private val KS_COVERED = TableSpec("ks_covered", listOf(req("name", ID), opt("created_at", STAMP)), primaryKey = listOf("name"))
+    private val KS_COVERED_V1 = TableSpec("ks_covered", listOf(req("name", ID), opt("created_at", STAMP)), primaryKey = listOf("name"))
+
+    /**
+     * `ks_covered(name, created_at, fork)` (version 4): [KS_COVERED_V1] plus `fork` — 1 for a copy this base folded at a
+     * `seq` its vector reaches that is not on its chain (a cloned database's duplicate, or the other side of two
+     * lineages a fold met); such a name is never dropped, so a copy the chain does not name is never taken as implied.
+     */
+    private val KS_COVERED = KS_COVERED_V1.plus(req("fork", BOOLEAN, default = "0"))
+
+    /**
+     * `ks_seen(device, seq, name, chain)` (version 4, bases only): the copies on the vector's chains a fold's listing
+     * showed, each with the chain's value right after it — what lets a listed delta be implied by name, and what tells
+     * a fold that another base's head lies on this base's chain. Rows of names no longer listed are dropped by the next
+     * fold, so it stays as large as the listing at most.
+     */
+    private val KS_SEEN = TableSpec(
+        "ks_seen",
+        listOf(req("device", ID), req("seq", COUNT), req("name", ID), req("chain", TEXT)),
+        primaryKey = listOf("name", "chain"),
+    )
+
+    /**
+     * `ks_checkpoint(device, seq, chain)` (version 4, bases only): heads of other bases this base folded (and the
+     * losing head of two lineages a fold met), kept while a base with that head is listed — what lets this base
+     * replace them.
+     */
+    private val KS_CHECKPOINT = TableSpec(
+        "ks_checkpoint",
+        listOf(req("device", ID), req("seq", COUNT), req("chain", TEXT)),
+        primaryKey = listOf("device", "seq", "chain"),
+    )
 
     /**
      * The six synced tables of the current transport version, in FK-safe order. They are exactly
@@ -173,8 +215,11 @@ object TransportSchema {
     val SYNCED_TABLES_V1: List<TableSpec> =
         listOf(FOLDERS_V1, FEEDS_V1, TAGS_V1, ARTICLES_V1, FEED_TAGS_V1, GLOBAL_SETTINGS_V1)
 
-    /** The metadata tables, present (possibly empty) in every transport file. */
-    val META_TABLES: List<TableSpec> = listOf(KS_META, KS_VECTOR, KS_COVERED)
+    /** The metadata tables of versions 1–3. */
+    val META_TABLES_V1: List<TableSpec> = listOf(KS_META, KS_VECTOR_V1, KS_COVERED_V1)
+
+    /** The metadata tables of the current version, present (possibly empty) in every transport file. */
+    val META_TABLES: List<TableSpec> = listOf(KS_META, KS_VECTOR, KS_COVERED, KS_SEEN, KS_CHECKPOINT)
 
     /**
      * The tag / folder identity edge tables (`folder_v2_edges`, `tag_v2_edges`), present (possibly
@@ -195,9 +240,10 @@ object TransportSchema {
      * destructive reset).
      */
     val EXPECTED_TABLES: Map<Long, List<TableSpec>> = mapOf(
-        1L to SYNCED_TABLES_V1 + META_TABLES,
-        2L to SYNCED_TABLES + V2_EDGE_TABLES + META_TABLES,
-        3L to SYNCED_TABLES + EDGE_TABLES + META_TABLES,
+        1L to SYNCED_TABLES_V1 + META_TABLES_V1,
+        2L to SYNCED_TABLES + V2_EDGE_TABLES + META_TABLES_V1,
+        3L to SYNCED_TABLES + EDGE_TABLES + META_TABLES_V1,
+        4L to SYNCED_TABLES + EDGE_TABLES + META_TABLES,
     )
 
     /** The `CREATE TABLE` statements of a fresh transport file of [VERSION]. */
@@ -213,7 +259,10 @@ object TransportSchema {
     /**
      * Transport migrations, in order. The 1→2 step adds the optional `v2_id` column to folders and
      * tags and creates the (empty) tag / folder identity edge tables; the 2→3 step creates the (empty)
-     * feed identity edge table. Older transport files without them can still be validated and merged.
+     * feed identity edge table; the 3→4 step adds an empty `ks_vector.chain` and a zero `ks_covered.fork` and creates
+     * the (empty) `ks_seen` and `ks_checkpoint` — a version-3 base so migrated knows no chain, and is received from but
+     * never folded into a current base ([works.merc.keryx.app.platform.TransportFiles.fold]). Older transport files
+     * without them can still be validated and merged.
      */
     val MIGRATIONS: List<Migration> = listOf(
         Migration(
@@ -224,6 +273,15 @@ object TransportSchema {
             ) + V2_EDGE_TABLES.map(::createTable),
         ),
         Migration(2, 3, listOf(createTable(FEED_EDGES))),
+        Migration(
+            3, 4,
+            listOf(
+                "ALTER TABLE ks_vector ADD COLUMN ${columnDefinition(KS_VECTOR.columns.single { it.name == "chain" })}",
+                "ALTER TABLE ks_covered ADD COLUMN ${columnDefinition(KS_COVERED.columns.single { it.name == "fork" })}",
+                createTable(KS_SEEN),
+                createTable(KS_CHECKPOINT),
+            ),
+        ),
     )
 
     /**
@@ -266,10 +324,12 @@ object TransportSchema {
         val ALL: List<String> = listOf(FORMAT, GENERATION, DEVICE, CREATED_AT, KIND, NUMBER)
     }
 
+    private fun columnDefinition(column: ColumnSpec): String =
+        "\"${column.name}\" ${column.kind.declaredType}" + (if (column.notNull) " NOT NULL" else "") +
+            (column.default?.let { " DEFAULT $it" } ?: "")
+
     private fun createTable(table: TableSpec): String {
-        val columns = table.columns.joinToString(",\n    ") { column ->
-            "\"${column.name}\" ${column.kind.declaredType}" + if (column.notNull) " NOT NULL" else ""
-        }
+        val columns = table.columns.joinToString(",\n    ", transform = ::columnDefinition)
         val primaryKey = table.primaryKey.joinToString(", ") { "\"$it\"" }
         return "CREATE TABLE \"${table.name}\" (\n    $columns,\n    PRIMARY KEY ($primaryKey)\n)"
     }
@@ -298,14 +358,16 @@ enum class TransportFileKind(
 internal fun cloudPathOf(name: String): String = "/$name"
 
 /**
- * A transport file's name, `ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash12>.db.gz` (delta) or
- * `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash12>.db.gz` (base).
+ * A transport file's name, `ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz` (delta) or
+ * `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>.db.gz` (base).
  *
  * `<gen>` and `<dev>` are lowercase UUIDs (8-4-4-4-12 hex digits), the number is a positive decimal
  * without leading zeros (at most 18 digits, so it always fits a Long), `<createdAt>` is the file's
  * `ks_meta.created_at` (Unix millis, a non-negative decimal without leading zeros, at most 18
- * digits) — so a file's age is known from its name alone ([BaseCoverage.covers]) — and `<hash12>` is
- * 12 lowercase hex digits. Construction enforces the same rules [parse] does, so a built name always
+ * digits) — so a file's age is known from its name alone ([BaseCoverage.covers]) — and `<hash>` is the
+ * first [TRANSPORT_HASH_HEX_DIGITS] (32) lowercase hex digits of the SHA-256 of the uncompressed file, or
+ * [TRANSPORT_HASH_HEX_DIGITS_EARLIER] (12) in an earlier build's generation — what this build writes is always 32, so
+ * two different files of one device, number and millisecond cannot share a name. Construction enforces the same rules [parse] does, so a built name always
  * parses back, and only names that passed them are ever embedded in SQL.
  */
 data class TransportFileName(
@@ -315,23 +377,23 @@ data class TransportFileName(
     val number: Long,
     /** The file's creation time (its `ks_meta.created_at`), Unix millis. */
     val createdAt: Long,
-    val hash12: String,
+    val hash: String,
 ) {
     init {
         require(isSyncId(generation)) { "Not a generation id" }
         require(isSyncId(device)) { "Not a device id" }
         require(number in 1..MAX_NUMBER) { "File number out of range" }
         require(createdAt in 0..MAX_NUMBER) { "Creation time out of range" }
-        require(HASH12.matches(hash12)) { "Not a 12-digit lowercase hex hash" }
+        require(HASH.matches(hash)) { "Not a 32- or 12-digit lowercase hex hash" }
     }
 
     /** The file name. */
-    val fileName: String get() = "ks-$generation-${kind.token}-$device-$number-$createdAt-$hash12.db.gz"
+    val fileName: String get() = "ks-$generation-${kind.token}-$device-$number-$createdAt-$hash.db.gz"
 
     override fun toString(): String = fileName
 
     companion object {
-        private val HASH12 = Regex("^[0-9a-f]{12}$")
+        private val HASH = Regex("^(?:[0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS}|[0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS_EARLIER})$")
 
         /** The largest number or creation time a name may carry (18 decimal digits). */
         private const val MAX_NUMBER = 999_999_999_999_999_999L
@@ -348,14 +410,14 @@ data class TransportFileName(
         /** Parses [name], or returns `null` for anything that is not exactly a transport file name. */
         fun parse(name: String): TransportFileName? {
             val match = SyncFileNames.TRANSPORT.matchEntire(name) ?: return null
-            val (generation, token, device, number, createdAt, hash12) = match.destructured
+            val (generation, token, device, number, createdAt, hash) = match.destructured
             return TransportFileName(
                 generation = generation,
                 kind = TransportFileKind.fromToken(token) ?: return null,
                 device = device,
                 number = number.toLongOrNull() ?: return null,
                 createdAt = createdAt.toLongOrNull() ?: return null,
-                hash12 = hash12,
+                hash = hash,
             )
         }
     }
@@ -376,8 +438,15 @@ data class TransportMeta(
         require(createdAt >= 0) { "Negative creation time" }
     }
 
-    /** The name of the file carrying this meta whose uncompressed content hashes to [hash12]. */
-    fun fileName(hash12: String): TransportFileName = TransportFileName(generation, kind, device, number, createdAt, hash12)
+    /**
+     * The name of the file carrying this meta whose uncompressed content's SHA-256 is [sha256] (hex): its first
+     * [TRANSPORT_HASH_HEX_DIGITS] digits, lowercased.
+     */
+    fun fileName(sha256: String): TransportFileName =
+        TransportFileName(generation, kind, device, number, createdAt, sha256.lowercase().take(TRANSPORT_HASH_HEX_DIGITS))
+
+    /** The name without its hash, `ks-<gen>-<d|b>-<dev>-<number>-<createdAt>` — what a base's own chain entry carries. */
+    val namePrefix: String get() = "ks-$generation-${kind.token}-$device-$number-$createdAt"
 
     /** The `ks_meta` rows, key to value. */
     val rows: Map<String, String>
