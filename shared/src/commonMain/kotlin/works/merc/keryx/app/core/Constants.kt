@@ -465,7 +465,9 @@ const val SYNC_STATE_KS_OWN_LISTED = "ks_own_listed"
  * A reset's retirement whose pointer write has not been seen to win yet, `"<old>|<new>"`: recorded before the
  * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
- * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). Its `ks_` prefix
+ * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). A move from transport
+ * format 3 records `"<old>|<new>|received"`: once its write is known to have won it moves to
+ * [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, its marker waiting for the receive too. Its `ks_` prefix
  * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
@@ -478,6 +480,18 @@ const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
  * generations unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
+
+/**
+ * A move from transport format 3 whose pointer write is known to have won, but whose old generation's marker waits
+ * until this device has received every file of it: comma-separated `"<old>|<new>"` pairs. A pair's marker
+ * `ks-<old>-<new>-v4-retired.json` is placed — and the pair removed — once this device's trailing-receive record
+ * ([SYNC_STATE_KS_TRAILING_RECEIVE]) shows every file the listing shows of `<old>` seen, none awaiting an update and no
+ * other unseen copy recorded, after that sync's send. A join of `<old>`, and the end of receiving from it, drop the pair
+ * without a marker (see `domain/StaleGenerationCollector`). [SYNC_STATE_KS_RETIRE_PENDING] carries a third field,
+ * `received`, for such a move until its write is known to have won. Its `ks_` prefix clears it on a disconnect, which
+ * only leaves the generation unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_AFTER_RECEIVE = "ks_retire_after_receive"
 
 /**
  * Generations this device created and then lost the pointer write for — a first device's creation, or a

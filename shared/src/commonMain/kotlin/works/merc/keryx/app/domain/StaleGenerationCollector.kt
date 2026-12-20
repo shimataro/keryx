@@ -10,6 +10,7 @@ import works.merc.keryx.app.core.KS_RETIRED_MARKER_CURRENT_TAG
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_AFTER_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
@@ -205,15 +206,27 @@ internal class StaleGenerationCollector(
     // ---- A reset's retirement ----
 
     /**
-     * Records, before a reset replaces the pointer naming [old] by one naming [new], that [old] is to be marked
-     * ([SYNC_STATE_KS_RETIRE_PENDING]). A record left by this device's previous reset whose new generation is [old]
-     * is moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] first rather than overwritten: the pointer names [old] now, so that
-     * reset's write won even though its outcome was never seen (its response lost, or the process ended).
+     * A retirement recorded before its pointer write ([SYNC_STATE_KS_RETIRE_PENDING]): [old] to be marked as replaced
+     * by [new] once the write is known to have won — at once ([SYNC_STATE_KS_RETIRE_CONFIRMED]), or, with
+     * [afterReceive] (a move from transport format 3, which may have received only part of [old]), only once this
+     * device has received every file of [old] ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]).
      */
-    fun recordRetirePending(old: String, new: String) {
+    private class PendingRetirement(val old: String, val new: String, val afterReceive: Boolean) {
+        val pair: Pair<String, String> get() = old to new
+    }
+
+    /**
+     * Records, before a reset replaces the pointer naming [old] by one naming [new], that [old] is to be marked
+     * ([SYNC_STATE_KS_RETIRE_PENDING]) — once the write is known to have won, or with [afterReceive] (a move from
+     * transport format 3) only once its files have been received too ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]). A record
+     * left by this device's previous reset whose new generation is [old] is confirmed first rather than overwritten
+     * ([confirm]): the pointer names [old] now, so that reset's write won even though its outcome was never seen (its
+     * response lost, or the process ended).
+     */
+    fun recordRetirePending(old: String, new: String, afterReceive: Boolean = false) {
         db.transaction {
-            pendingPair()?.let { previous -> if (previous.second == old) writeRetireConfirmed(retireConfirmed() + previous) }
-            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_PENDING, encodePair(old to new))
+            pendingRetirement()?.let { previous -> if (previous.new == old) confirmInTransaction(previous) }
+            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_PENDING, encodePending(PendingRetirement(old, new, afterReceive)))
         }
     }
 
@@ -226,11 +239,14 @@ internal class StaleGenerationCollector(
      * Once the reset's pointer write has won: moves the retirement of [old], replaced by [new], from
      * [SYNC_STATE_KS_RETIRE_PENDING] to [SYNC_STATE_KS_RETIRE_CONFIRMED] in one transaction, then marks it and
      * removes it from there if that worked. A failure keeps it confirmed, for every later sync's
-     * [recoverRetireConfirmed] — a later reset's record no longer overwrites it.
+     * [recoverRetireConfirmed] — a later reset's record no longer overwrites it. A retirement recorded to wait for the
+     * receive ([recordRetirePending]'s `afterReceive`) moves to [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, and is
+     * not marked here ([markReceivedRetirement]).
      */
     suspend fun completeRetirePending(cloud: CloudStorage, old: String, new: String) {
-        confirm(old to new)
-        markConfirmed(cloud, old to new)
+        val afterReceive = pendingRetirement()?.takeIf { it.pair == old to new }?.afterReceive == true
+        confirm(PendingRetirement(old, new, afterReceive))
+        if (!afterReceive) markConfirmed(cloud, old to new)
     }
 
     /**
@@ -241,12 +257,12 @@ internal class StaleGenerationCollector(
      */
     fun recoverRetirePending(pointerGeneration: String?) {
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_PENDING).executeAsOneOrNull() ?: return
-        val pair = decodePair(raw)
-        if (pair == null || pointerGeneration != pair.second) {
+        val pending = decodePending(raw)
+        if (pending == null || pointerGeneration != pending.new) {
             clearRetirePending()
             return
         }
-        confirm(pair)
+        confirm(pending)
     }
 
     /**
@@ -261,10 +277,19 @@ internal class StaleGenerationCollector(
         for (pair in confirmed) markConfirmed(cloud, pair)
     }
 
-    private fun confirm(pair: Pair<String, String>) {
+    private fun confirm(pending: PendingRetirement) {
         db.transaction {
-            writeRetireConfirmed(retireConfirmed() + pair)
+            confirmInTransaction(pending)
             clearRetirePending()
+        }
+    }
+
+    /** Records [pending] as won: confirmed, or — waiting for its receive — in [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]. */
+    private fun confirmInTransaction(pending: PendingRetirement) {
+        if (pending.afterReceive) {
+            writePairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE, retireAfterReceive() + pending.pair)
+        } else {
+            writeRetireConfirmed(retireConfirmed() + pending.pair)
         }
     }
 
@@ -272,24 +297,74 @@ internal class StaleGenerationCollector(
         if (markRetiredBestEffort(cloud, pair.first, replacedBy = pair.second)) writeRetireConfirmed(retireConfirmed() - pair)
     }
 
-    private fun pendingPair(): Pair<String, String>? =
-        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_PENDING).executeAsOneOrNull()?.let(::decodePair)
+    private fun pendingRetirement(): PendingRetirement? =
+        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_PENDING).executeAsOneOrNull()?.let(::decodePending)
 
-    private fun retireConfirmed(): Set<Pair<String, String>> =
-        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_CONFIRMED).executeAsOneOrNull()
+    // ---- A move's retirement, once its generation is received ----
+
+    /**
+     * The retirements of a move from transport format 3 whose pointer write is known to have won, but whose marker
+     * waits until this device has received every file of the generation moved from
+     * ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]): `<old>` to `<new>` pairs. An entry that is not a pair of generation ids is
+     * dropped when the record is next written.
+     */
+    fun retireAfterReceive(): Set<Pair<String, String>> = readPairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE)
+
+    /**
+     * Places the marker of [pair] — a move's retirement of `<old>` by `<new>` — now that this device has received every
+     * file of `<old>` ([DeltaSync] decides that), and removes it from [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] once placed.
+     * Best effort: a failure keeps the entry, for a later sync to try again.
+     */
+    suspend fun markReceivedRetirement(cloud: CloudStorage, pair: Pair<String, String>) {
+        if (markRetiredBestEffort(cloud, pair.first, replacedBy = pair.second)) {
+            writePairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE, retireAfterReceive() - pair)
+        }
+    }
+
+    /**
+     * Drops every move's retirement waiting for its receive whose old generation [isGone] says can no longer be told
+     * received — this device joined it again, or no longer receives from it —, marking nothing: its files then stay
+     * unless another marker lets them go. Used by [DeltaSync]'s join, in its transaction, and after the trailing receive.
+     */
+    fun dropRetireAfterReceive(isGone: (old: String) -> Boolean) {
+        val pairs = retireAfterReceive()
+        val kept = pairs.filterNotTo(linkedSetOf()) { isGone(it.first) }
+        if (kept.size != pairs.size) writePairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE, kept)
+    }
+
+    private fun retireConfirmed(): Set<Pair<String, String>> = readPairs(SYNC_STATE_KS_RETIRE_CONFIRMED)
+
+    private fun writeRetireConfirmed(pairs: Set<Pair<String, String>>) = writePairs(SYNC_STATE_KS_RETIRE_CONFIRMED, pairs)
+
+    private fun readPairs(key: String): Set<Pair<String, String>> =
+        db.sync_stateQueries.get(key).executeAsOneOrNull()
             ?.split(LIST_SEPARATOR)
             ?.mapNotNullTo(linkedSetOf(), ::decodePair)
             .orEmpty()
 
-    private fun writeRetireConfirmed(pairs: Set<Pair<String, String>>) {
+    private fun writePairs(key: String, pairs: Set<Pair<String, String>>) {
         if (pairs.isEmpty()) {
-            db.sync_stateQueries.delete(SYNC_STATE_KS_RETIRE_CONFIRMED)
+            db.sync_stateQueries.delete(key)
         } else {
-            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_CONFIRMED, pairs.joinToString(LIST_SEPARATOR, transform = ::encodePair))
+            db.sync_stateQueries.upsert(key, pairs.joinToString(LIST_SEPARATOR, transform = ::encodePair))
         }
     }
 
     private fun encodePair(pair: Pair<String, String>): String = "${pair.first}$PENDING_SEPARATOR${pair.second}"
+
+    /**
+     * [SYNC_STATE_KS_RETIRE_PENDING]'s value: `<old>|<new>`, with a third field [AFTER_RECEIVE_TAG] for a retirement that
+     * waits for its receive. An earlier build reads only a two-field record and drops any other, which only leaves the
+     * generation unmarked.
+     */
+    private fun encodePending(pending: PendingRetirement): String =
+        encodePair(pending.pair) + if (pending.afterReceive) "$PENDING_SEPARATOR$AFTER_RECEIVE_TAG" else ""
+
+    private fun decodePending(raw: String): PendingRetirement? {
+        val afterReceive = raw.endsWith("$PENDING_SEPARATOR$AFTER_RECEIVE_TAG")
+        val pair = decodePair(if (afterReceive) raw.removeSuffix("$PENDING_SEPARATOR$AFTER_RECEIVE_TAG") else raw) ?: return null
+        return PendingRetirement(pair.first, pair.second, afterReceive)
+    }
 
     private fun decodePair(raw: String): Pair<String, String>? {
         val parts = raw.split(PENDING_SEPARATOR)
@@ -365,12 +440,14 @@ internal class StaleGenerationCollector(
 
     /**
      * The generations this device itself is retiring: those recorded in [SYNC_STATE_KS_RETIRE_LOST], and the old
-     * generation of a reset's (or a self-repair's) retirement still pending or confirmed and unmarked. This device places
+     * generation of a reset's (or a self-repair's, or a move's) retirement still pending, confirmed and unmarked, or
+     * waiting for its receive. This device places
      * their markers itself — a reset discards its replaced generation, and one a self-repair replaced it receives from
      * already — so none of them is an orphaned generation for it to take up ([DeltaSync]).
      */
     fun generationsBeingRetired(): Set<String> =
-        retireLost() + retireConfirmed().map { it.first } + listOfNotNull(pendingPair()?.first)
+        retireLost() + retireConfirmed().map { it.first } + retireAfterReceive().map { it.first } +
+            listOfNotNull(pendingRetirement()?.old)
 
     private fun retireLost(): Set<String> =
         db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull()
@@ -429,5 +506,6 @@ internal class StaleGenerationCollector(
         const val TAG = "Sync"
         const val PENDING_SEPARATOR = "|"
         const val LIST_SEPARATOR = ","
+        const val AFTER_RECEIVE_TAG = "received"
     }
 }

@@ -1831,7 +1831,8 @@ Updating that device.
 
 **Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
 unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
-the generation, or first shows in its listing, only then, from a device that never syncs again; (2) it is of a newer
+the generation, or first shows in its listing, only then, from a device that never syncs again — or every device
+receiving from it stops syncing before its listing shows the file; (2) it is of a newer
 transport schema than every device still receiving from the generation can merge, and those devices are updated only
 after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
 name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
@@ -1847,7 +1848,10 @@ That receive ends in a sync in which the generation's files may be deleted, and 
 deletion removes them. A delta that only reaches that generation afterwards (a device offline the whole time, which
 sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first
 shows only then — is deleted unmerged with the rest, or left in the generation's files without any device receiving
-it.
+it. The same holds for a file that reached the generation in time but that no listing of a device still receiving from
+it has shown when every such device stops syncing: a device that moved from transport format 3 places its marker only
+once its receive has every file its listing shows, so a file a lagging listing hides then is left to the devices that
+still sync, and when none of them lists it before they stop, it is deleted unmerged once the marker is 30 days old.
 
 A file that reaches the generation in time can be lost the same way when it is of a newer transport schema
 ("Receiving afterwards"): a device whose build cannot merge it leaves it unseen until the app is updated, and its

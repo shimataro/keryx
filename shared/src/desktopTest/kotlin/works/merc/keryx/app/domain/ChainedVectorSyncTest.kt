@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
@@ -19,9 +20,12 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_AFTER_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.platform.TransportFiles
@@ -544,6 +548,227 @@ class ChainedVectorSyncTest {
         fresh.syncOk()
         assertTrue(listOf("a1", "a2", "from-reset").all { fresh.db.hasFeed(it) })
     }
+
+    /** The retirement markers of [generation] in [cloud], of any form. */
+    private fun retiredMarkersOf(cloud: FakeCloudStorage, generation: String): Set<String> =
+        cloud.names().filterTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it) == generation && "received" !in it }
+
+    /** The name of the file [plant] adds to [cloud]. */
+    private fun plantedName(cloud: FakeCloudStorage, plant: () -> Unit): String {
+        val before = cloud.names()
+        plant()
+        return (cloud.names() - before).single()
+    }
+
+    /**
+     * A [CloudStorage] that loses the response of the next revision-checked pointer write it lets through ([loseNext]):
+     * the pointer is written, and the writer sees a transient failure.
+     */
+    private class PointerResponseLosing(private val inner: FakeCloudStorage) : CloudStorage by inner {
+        var loseNext = false
+
+        override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> {
+            val written = inner.upload(path, sourcePath, expectedRev)
+            if (loseNext && expectedRev != null && path.substringAfterLast('/') == SYNC_POINTER_PATH.substringAfterLast('/')) {
+                loseNext = false
+                if (written is Result.Ok) return Result.Err(CloudStorageException("connection reset"))
+            }
+            return written
+        }
+    }
+
+    /**
+     * A move from format 3 whose receive fails transiently (a download of the format-3 generation's delta fails) fails
+     * the sync, writing nothing — the pointer still names the format-3 generation, which gets no marker — and the next
+     * sync starts the move again and receives the delta. A self-repair would have gone on, and its marker would have let
+     * any device delete the unreceived delta 30 days later.
+     */
+    @Test
+    fun aMoveWhoseReceiveFailsTransientlyFailsTheSyncAndMarksNothing() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val old = downgradeToFormatThree(cloud, listOf(a))
+        val delta = plantedName(cloud) { plantEarlierDelta(cloud, old, ids(), 1, "old1") }
+        val before = cloud.names()
+        var failing = true
+        cloud.downloadHook = { name -> if (failing && name == delta) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500"))) }
+
+        now += 1_000
+        assertIs<Result.Err>(a.repo.sync(), "a transient failure of the move's receive fails the sync")
+        assertEquals(SYNC_POINTER_FORMAT_EARLIER, pointerFormat(cloud), "the pointer still names the format-3 generation")
+        assertEquals(old, generationOf(cloud))
+        assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "the format-3 generation is not marked: ${cloud.names()}")
+        assertEquals(before, cloud.names(), "nothing was written")
+
+        failing = false
+        cloud.downloadHook = null
+        now += 1_000
+        a.syncOk()
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "the next sync moved")
+        assertTrue(a.db.hasFeed("old1"), "and received the delta first")
+    }
+
+    /**
+     * Unusable data in the format-3 generation does not stop the move, as for every receive before leaving: the corrupt
+     * file is left to the trailing receive. Only the marker waits, here until that receive has seen the file (recorded as
+     * unusable, merged not at all).
+     */
+    @Test
+    fun aMoveGoesOnPastUnusableDataInTheGenerationItLeaves() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val old = downgradeToFormatThree(cloud, listOf(a))
+        val delta = plantedName(cloud) { plantEarlierDelta(cloud, old, ids(), 1, "old1") }
+        val good = cloud.bytesOf(delta)!!
+        cloud.put(delta, good.copyOf(good.size - 8))
+
+        now += 1_000
+        a.syncOk()
+        assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "the move went on past the unusable file")
+        assertNotEquals(old, generationOf(cloud))
+    }
+
+    /**
+     * A move whose receive did not see a delta of the format-3 generation (the listing lagged) wins its pointer write
+     * without marking that generation: its marker would let any device delete the delta 30 days later. The marker waits
+     * — across a restart — while the trailing receive has not received the delta (its download failing transiently), and
+     * is placed by the sync after the one that receives it.
+     */
+    @Test
+    fun aMoveMarksTheGenerationItLeftOnlyOnceEveryFileOfItIsReceived() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val old = downgradeToFormatThree(cloud, listOf(a))
+        plantEarlierDelta(cloud, old, ids(), 1, "old1")
+        val late = plantedName(cloud) { plantEarlierDelta(cloud, old, ids(), 1, "old2") }
+        cloud.listingHides = { it == late }
+
+        now += 1_000
+        a.syncOk()
+        val moved = generationOf(cloud)
+        assertNotEquals(old, moved)
+        assertTrue(a.db.hasFeed("old1"))
+        assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "not marked before every file is received: ${cloud.names()}")
+        assertEquals("$old|$moved", a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE))
+
+        a.restart()
+        cloud.listingHides = { false }
+        var failing = true
+        cloud.downloadHook = { name -> if (failing && name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500"))) }
+        now += 1_000
+        a.syncOk()
+        assertFalse(a.db.hasFeed("old2"), "the trailing receive's download failed")
+        assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "still not marked: ${cloud.names()}")
+
+        failing = false
+        cloud.downloadHook = null
+        now += 1_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("old2"), "the trailing receive got the late delta")
+        assertEquals(setOf(StaleCloudFiles.markerName(old, moved)), retiredMarkersOf(cloud, old), "marked once every file is received")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE))
+        assertTrue(receiptsIn(cloud, old).isEmpty(), "the move's marker, not a receipt: ${cloud.names()}")
+
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("old1") && b.db.hasFeed("old2"), "the late delta reached the new generation")
+    }
+
+    /**
+     * A move whose pointer write landed with its response lost: the next sync reads the pointer naming its generation and
+     * takes the write as won, but the marker still waits until every file of the generation moved from is received.
+     */
+    @Test
+    fun aMoveWhosePointerResponseWasLostStillWaitsForTheReceiveBeforeMarking() = slowTest {
+        val fake = FakeCloudStorage()
+        fake.serverClock = { now }
+        val cloud = PointerResponseLosing(fake)
+        val a = device("a", cloud)
+        a.syncOk()
+        val old = downgradeToFormatThree(fake, listOf(a))
+        val late = plantedName(fake) { plantEarlierDelta(fake, old, ids(), 1, "old1") }
+        fake.listingHides = { it == late }
+        cloud.loseNext = true
+
+        now += 1_000
+        assertIs<Result.Err>(a.repo.sync(), "the pointer write's response was lost")
+        val moved = generationOf(fake)
+        assertNotEquals(old, moved, "the write landed")
+        assertTrue(retiredMarkersOf(fake, old).isEmpty())
+
+        a.restart()
+        fake.listingHides = { false }
+        var failing = true
+        fake.downloadHook = { name -> if (failing && name == late) fake.queueDownload(Result.Err(CloudStorageException("HTTP 500"))) }
+        now += 1_000
+        a.syncOk()
+        assertEquals(moved, a.state(SYNC_STATE_KS_GENERATION))
+        assertEquals("$old|$moved", a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE), "the write is known to have won; the marker waits")
+        assertTrue(retiredMarkersOf(fake, old).isEmpty(), "not marked while the late delta is unreceived: ${fake.names()}")
+
+        failing = false
+        fake.downloadHook = null
+        now += 1_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("old1"))
+        assertEquals(setOf(StaleCloudFiles.markerName(old, moved)), retiredMarkersOf(fake, old))
+    }
+
+    /**
+     * A move's retirement waiting for its receive ends with a join of the generation moved from (a format-3 pointer
+     * naming it again, as an earlier build's hand could leave it): that join drops it without a marker, and the move
+     * that leaves the generation again records its own.
+     */
+    @Test
+    fun aJoinOfTheGenerationMovedFromDropsItsWaitingRetirement() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val old = downgradeToFormatThree(cloud, listOf(a))
+        val late = plantedName(cloud) { plantEarlierDelta(cloud, old, ids(), 1, "old1") }
+        cloud.listingHides = { it == late }
+        now += 1_000
+        a.syncOk()
+        val moved = generationOf(cloud)
+        assertEquals("$old|$moved", a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE))
+
+        cloud.put(SYNC_POINTER_PATH, """{"format":3,"generation":"$old"}""".encodeToByteArray())
+        now += 1_000
+        a.syncOk()
+        val movedAgain = generationOf(cloud)
+        assertNotEquals(moved, movedAgain)
+        assertEquals("$old|$movedAgain", a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE), "only the latest move's retirement waits")
+        assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "${cloud.names()}")
+    }
+
+    /** A move's retirement waiting for its receive is part of the connection: a disconnect drops it, marking nothing. */
+    @Test
+    fun aDisconnectDropsAMovesRetirementWaitingForItsReceive() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        a.syncOk()
+        val old = downgradeToFormatThree(cloud, listOf(a))
+        val late = plantedName(cloud) { plantEarlierDelta(cloud, old, ids(), 1, "old1") }
+        cloud.listingHides = { it == late }
+        now += 1_000
+        a.syncOk()
+        assertTrue(a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE) != null)
+        a.repo.clearSyncFailureState()
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE))
+        assertTrue(retiredMarkersOf(cloud, old).isEmpty())
+    }
+
+    /** The receipt markers of [generation] in [cloud]. */
+    private fun receiptsIn(cloud: FakeCloudStorage, generation: String): Set<String> =
+        cloud.names().filterTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.generation == generation }
 
     // ---- An earlier build run again, and what it sends ----
 

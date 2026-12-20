@@ -266,8 +266,13 @@ time a listing showed it with, or `null` once one showed it without a time — s
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
-`ks_retire_lost`), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
-have won and whose retirement marker is still to be placed), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
+`ks_retire_lost`; a move from transport format 3 adds a third field, `received`, as its marker waits for its receive
+too), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
+have won and whose retirement marker is still to be placed), `ks_retire_after_receive` (comma-separated `<old>|<new>`
+pairs: a move from transport format 3 whose pointer write is known to have won, its retirement marker placed only once
+this device's `ks_trailing_receive` shows every listed file of `<old>` seen, none awaiting an update and no other unseen
+copy recorded; dropped without a marker by a join of `<old>` or once receiving from it ends — see "Moving from transport
+format 3" in [sync-architecture.md](sync-architecture.md)), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
 or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
 generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true`, or a `"replaced"` naming
 another generation or none, named another generation, or because a reset replaced a pointer naming another generation or found

@@ -401,7 +401,10 @@ without a time — see step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
-marker is still to be placed — same section), `ks_retire_lost` (comma-separated
+marker is still to be placed — same section), `ks_retire_after_receive` (comma-separated `<old>|<new>` pairs: a move
+from transport format 3 whose pointer write is known to have won, its marker waiting until this device has received
+every file of `<old>`; `ks_retire_pending` carries a third field, `received`, for such a move until then — "Moving from
+transport format 3"), `ks_retire_lost` (comma-separated
 generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — same section) — it lost the pointer write, or left the generation before any
 pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own generation it left because no pointer
 named it any more, or because a pointer that did not replace it by a reset — a created one, or one whose `"replaced"` names another generation or none — named another one (step 1's "Never pointed at again"), or that a reset left for the same reason — its pointer naming another generation, or none found while no pointer was known to have named it — kept until its marker is placed, this device has left the generation and the pointer a sync read does not name
@@ -1382,12 +1385,29 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
 2. A device not in the pointer's generation joins it first, leaving its own as for any pointer naming another
    generation (a receive before leaving it, when step 1 of "Sync Flow" calls for one).
 3. It receives what the generation holds — format-3 deltas and bases are validated, migrated (version 3 → 4) and
-   merged as any file — sending, folding and deleting nothing there.
+   merged as any file — sending, folding and deleting nothing there. Unlike a self-repair's, this receive does not go
+   on past a transient failure (a failed listing, download or merge): the generation is sound, not retired, so the
+   sync fails with it, changing nothing in the cloud, and the next sync starts the move again from the pointer. Only
+   unusable cloud data (`CloudDataIncompatibleException`) is left to the receive afterwards, as for every receive
+   before leaving ("The receive" under "Never pointed at again"), and a file of a newer transport schema fails the sync
+   and asks for an update.
 4. It replaces the generation: its full state is uploaded as the base of a new format-4 generation, and the pointer is
    written over the one it read with a revision check, with `"replaced":null`, so every other device in the old
    generation receives from it before leaving it, and goes on receiving from it afterwards ("Receiving afterwards"
    under "Never pointed at again"): what an earlier build sent there just before the move still reaches the new
-   generation. The old generation is retired and, like any replaced one, kept for about 30 days.
+   generation. The old generation is retired and, like any replaced one, kept for about 30 days from its marker — but
+   the moving device does not place its marker `ks-<old>-<new>-v4-retired.json` when its write wins, since that marker
+   lets any device delete the generation's files 30 days later. It records the retirement first in
+   `ks_retire_pending` (marked as waiting for the receive), moves it once the write is known to have won — the write
+   succeeding, or the next sync's step 1 reading the pointer naming `<new>` — to `ks_retire_after_receive`, and places
+   the marker in a later sync, after its send, once its record of receiving from the old generation
+   (`ks_trailing_receive`) shows every file that sync's listing shows of it seen, none awaiting an update and no other
+   unseen copy recorded — the condition a receipt marker waits for ("Orphaned generations" under "Stale Generations
+   and Archives"); a listing that shows no file of it places nothing. Both records survive a restart. A join of the old
+   generation (the pointer naming it again) drops the waiting record without a marker — the move that leaves it again
+   records its own —, and so does the end of receiving from it, which comes only once its files may go (another marker
+   already lets them); a disconnect drops it with every other `ks_` record, which only leaves the generation unmarked.
+   No receipt marker is placed for a generation whose move's marker waits: the marker is placed on the same condition.
 5. Losing the pointer write (another device moved first) marks the generation just made as lost; the next attempt
    joins the winner's. On Google Drive both writes can pass unnoticed: the overwritten move's generation then holds its
    writer's unsent changes, folded into its base, and whatever another device that followed it sent there. Its writer
