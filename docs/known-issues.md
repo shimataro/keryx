@@ -710,16 +710,19 @@ documentation of conditional requests for `If-Match` and how a missing item is a
 **Triage**: `Fixable with a redesign`
 
 **Status**: not fixed — nothing is lost: what a confirmed reset discarded can come back on every device. Only when the
-resetting device's marker failed, it never syncs again, no device read its pointer, and that pointer was then replaced
-by a write that could not read it: a reset over a pointer it reads as unusable, or an earlier build's reset.
+resetting device's marker failed, it never syncs again, no other device placed that marker either (one reading the
+pointer places it best effort, and not always), and that pointer was then replaced by a write that could not read it: a
+reset over a pointer it reads as unusable, or an earlier build's reset.
 
 ### Symptom
 
 A reset of generation `<X>` to `<P>` places the marker `ks-<X>-<P>-v4-retired.json` after its pointer write, best
 effort; should that fail and the resetting device never sync again, the discard is kept in the cloud only by `<P>`'s
-pointer, whose `"replaced"` names `<X>`. Every device that reads that field places the marker, and every write of this
-build that replaces that pointer — a reset, a self-repair, a move from format 3 — reads it first and places the marker,
-failing before it writes anything if it cannot ("Orphaned generations" under "Stale Generations and Archives" in
+pointer, whose `"replaced"` names `<X>`. A device whose sync knows that field places the marker too, best effort — not
+while its listing shows two pointers (Google Drive's duplicate) or no file of `<X>`, and a failure is only logged, for
+its next sync to try again — so a device can read the field and still place none. Every write of this build that
+replaces that pointer — a reset, a self-repair, a move from format 3 — reads it first and places the marker, failing
+before it writes anything if it cannot ("Orphaned generations" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)). Two writes replace the pointer without that step:
 
 - a reset over a pointer it reads as **unusable** — it does not parse, or is too large (a pointer that cannot be
