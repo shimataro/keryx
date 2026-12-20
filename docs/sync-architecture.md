@@ -957,11 +957,15 @@ promise that nothing is deleted.
   sync again, or should a reset discard the generation the send went into — the device read the pointer, then a reset
   replaced that generation, then its send went there —, a change only the left generation held, sent by a device that
   has since stopped syncing, would go with them. A receipt counts only while the pointer names `<into>`, so in the
-  second case it stops counting, and every device takes the generation up again and receives from it. Once every part
+  second case it stops counting, and every device takes the generation up again and receives from it — for a generation
+  of transport format 4. A format-3 one (a device joins it before moving from it, "Moving from transport format 3" step
+  2, and leaves it this way should the move not complete) is never taken up as an orphaned generation, so only this
+  device, which goes on receiving from it, does (see "Delta sync: a format-3 generation whose receipt stops counting is
+  received only by the device that moved from it" in [known-issues.md](known-issues.md)). Once every part
   of the receipt is placed the generation leaves `ks_retire_lost_after_send` and `ks_retire_lost` together, in one
   transaction; the receipt, counted or not, then has a pointer naming the generation repaired, as the lost record did.
   Until then every sync's step 1 leaves the generation unmarked, and this device does not take it up as an orphaned
-  generation (another device may, which only receives from it once more and places a receipt of its own after its
+  generation (another device may, for a format-4 generation, which only receives from it once more and places a receipt of its own after its
   send); a restart neither loses the wait nor shortens it, and a generation this device is in again (a pointer naming
   it once more, which the `ks_retire_lost` record has the sync repair) stays waiting until it has left it again. One
   this device no longer receives from — its receive ended, which happens only once another marker lets its files go —

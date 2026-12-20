@@ -939,7 +939,9 @@ other devices until the device that moved from it syncs again (`Fixable with a r
 
 A device moving from a transport-format-3 generation retires it with its receipt marker, which counts only while the
 pointer names the generation the receipt names ("Moving from transport format 3" in
-[sync-architecture.md](sync-architecture.md)). Should a reset discard that generation — say the move's send went there
+[sync-architecture.md](sync-architecture.md)); so does a device that was in a format-3 generation and leaves it after
+receiving from it ("Never pointed at again" there — after a move that did not complete, say), which is then in the same
+position. Should a reset discard that generation — say the move's send went there
 after another device's reset had replaced it —, the receipt stops counting and lets none of the format-3 files go, but
 no other device takes a format-3 generation up as an orphaned one ("Orphaned generations" under "Stale Generations and
 Archives"): only the moving device, which goes on receiving from it until its files may go and joins the reset's
