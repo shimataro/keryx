@@ -74,8 +74,11 @@ See CLAUDE.md constraints #1–#2.
 - Can any row, value, body or link disappear from a device without its field group's own rule (last-write-wins, an
   article body's `content` precedence), an explicit `RowFold` rule or a logical deletion superseding it (a dropped, folded or re-keyed row whose
   children are not moved first)? Losing a concurrent write to such a rule is not a loss. (`docs/sync-architecture.md` "Design Philosophy")
-- Do all devices end with the same data and display? Check that the result does not depend on the order files arrive in
-  or on folding, that every new synced column belongs to a field group, and that no device-local value (fetch state,
+- Does the change keep eventual consistency (`docs/sync-architecture.md` "Design Philosophy")? **Convergence**: the result
+  must not depend on the order files arrive in, on a file being received more than once, or on folding (merge and fold
+  stay idempotent, commutative and associative). **Delivery**: can a change end up in no delta or base, or never reach
+  a device that keeps syncing? **Progress**: can a sync be left permanently unable to move on? For convergence, also
+  check that every new synced column belongs to a field group, and that no device-local value (fetch state,
   search index, `local_settings.json`) reaches a synced value or the display derived from synced data (names, the sort
   order of feeds, folders and tags, numbering). Per-device status — the feed list's fetch-problem indicator, search
   results — and view preferences kept in `local_settings.json` (the article list's sort direction and mode, e.g.
@@ -89,7 +92,7 @@ See CLAUDE.md constraints #1–#2.
 - Does the change trade a possible loss of data for something else — cloud storage, transfers or requests, speed,
   how soon devices converge or old files are deleted, simpler code — or keep data by leaving a sync unable ever to move
   on (convergence may be delayed, never given up)? Flag it: when a choice cannot have everything, no data lost comes
-  first, then every device ending with the same data, then the rest. A superseding rule, a logical deletion or a
+  first, then every device ending with the same data (eventual consistency), then the rest. A superseding rule, a logical deletion or a
   confirmed reset is not a loss. (`docs/sync-architecture.md` "Design Philosophy", "When guarantees and costs pull
   apart, no data lost comes first")
 

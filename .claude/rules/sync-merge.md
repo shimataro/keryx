@@ -74,9 +74,13 @@ it covers is a destructive-action decision, not a refactor.
   unless its field group's own rule (last-write-wins, an article body's `content` precedence), an explicit `RowFold`
   rule (the earliest `created_at`, the latest `cached_at` / `updated_at`, the greatest `v2_id`) or a logical deletion
   supersedes it; losing a concurrent write to such a rule is not a loss.
-- **Every device ends identical.** After the same files are merged — including the deltas that carry the identity
-  edges merges discovered — and no device holds a local change it has not yet sent, all devices hold and show the same synced data (names and numbering included); device-local data never
-  leaks into it.
+- **Eventual consistency.** Three requirements, kept together: **convergence** — devices that merged the same set
+  of changes (identity-edge deltas included) hold and show the same synced data (names and numbering included),
+  whatever the arrival order, duplicates or folding (strong eventual consistency: merge and fold stay idempotent,
+  commutative and associative, `SyncAlgebraTest`); **delivery** — every change stays in some delta or base and reaches
+  every device that keeps syncing; **progress** — no sync is left permanently unable to move on. Device-local data
+  never leaks into synced data. Causal consistency is not claimed. A change that breaks one needs the user's approval
+  and a `docs/known-issues.md` entry.
 - **Only what every cloud storage offers.** A guarantee rests only on the baseline every provider has (create,
   overwrite, read, delete by path; listing; a per-file revision; server-side modification time), assuming listings and
   name lookups can lag and one path can hold two files. Atomic compare-and-set, exclusive create, locks, cross-file
@@ -88,7 +92,7 @@ it covers is a destructive-action decision, not a refactor.
   then storage, transfers, speed, how soon things converge or go, and simplicity. A superseding rule, a logical
   deletion or a confirmed reset is not a loss. When in doubt, take the choice that cannot lose anything.
 
-See "Design Philosophy" and "Conditions every merge rule must meet" in `docs/sync-architecture.md`.
+See "Design Philosophy" ("Eventual consistency") and "Conditions every merge rule must meet" in `docs/sync-architecture.md`.
 
 ## Read the full design before changing any of this
 

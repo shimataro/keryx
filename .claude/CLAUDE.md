@@ -268,7 +268,10 @@ The package root is `works.merc.keryx.app` (reverse-DNS of `keryx.merc.works`).
    Android UI API there); `:composeApp` holds the Compose UI.
 5. **Follow the design docs.** Do not change the sync algorithm, merge SQL
    semantics, error taxonomy, or feature scope on your own judgment. If
-   something in the docs seems wrong, ask before deviating. `docs/sync-architecture.md`
+   something in the docs seems wrong, ask before deviating. Sync guarantees **eventual
+   consistency** — convergence (strong eventual consistency), delivery and progress, defined in
+   `docs/sync-architecture.md` "Design Philosophy"; a change that breaks any of them needs the
+   user's approval and a `docs/known-issues.md` entry. `docs/sync-architecture.md`
    is not imported into the session — **Read it before touching sync, merge SQL,
    `DatabaseMerger`, `DeltaSync`, `DeltaExporter`, `TransportFiles`, or any `data/cloud/`
    storage class.**

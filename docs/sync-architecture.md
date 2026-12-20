@@ -50,9 +50,29 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
   deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. Identity merges (feeds, articles, tags, folders) move
   children onto the surviving id instead of dropping them.
-- **Every device ends with the same data and the same display.** Once the same files have been merged — including
-  the deltas that carry the identity edges merges discovered (see the feeds bullet above) — and no device holds a local
-  change it has not yet sent, every device holds the same synced rows, and everything a user sees that derives from them — names, the sort order of feeds, folders and tags,
+- **Eventual consistency.** Sync guarantees eventual consistency, defined as three requirements that every change
+  to sync must keep together. A change that cannot keep one of them needs the user's approval and an entry in
+  [known-issues.md](known-issues.md) saying what a real fix would need.
+  1. **Convergence.** Two devices that have merged the same set of changes hold the same state, whatever order the
+     files arrived in, however often one was received, and whether they were merged one by one or as a fold. This is
+     *strong eventual consistency*: it needs no coordination between devices, only merge and fold statements that are
+     idempotent, commutative and associative ("Conditions every merge rule must meet" under "Merge"; checked by
+     `SyncAlgebraTest`). What "the same state" covers is set out below.
+  2. **Delivery.** Every change is at every moment in some delta or base in the cloud ("No change is ever
+     unreachable" below) and reaches, in the end, every device that keeps syncing.
+  3. **Progress.** No sync is left permanently unable to move on: convergence may be delayed, never given up ("When
+     guarantees and costs pull apart", (2)).
+
+  Together they mean: as long as every device keeps syncing, the cloud storage offers the baseline ("Only what every cloud
+  storage offers"), and no device holds a local change it has not yet sent, every device ends with the same data and
+  the same display. Causal consistency is not claimed — changes to different items can arrive in any order (an
+  article's read state before its body, say); the ordering sync does guarantee for overwrites of one field is set out
+  in "Clock differences between devices". Known defects that break delivery are recorded in [known-issues.md](known-issues.md), among them changes sent into a
+  left generation that no device carries over
+  ([known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)).
+
+  The same state: once the same files have been merged — including
+  the deltas that carry the identity edges merges discovered (see the feeds bullet above) — every device holds the same synced rows, and everything a user sees that derives from them — names, the sort order of feeds, folders and tags,
   folder assignment, the numbering of same-named rows — is identical. No row exists on only some devices and no name
   differs between devices. Device-local data (fetch state, the search index, `local_settings.json`) never feeds a synced
   value or what is displayed from synced data; the feed list's fetch-problem indicator, search results and view
@@ -102,7 +122,7 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   with a lookup by name first ("Sending", step 3; a retirement marker in "Stale Generations and Archives"), or, like a
   fold's base, deletes nothing on its account before such a lookup ("Bases and Garbage Collection").
 - **When guarantees and costs pull apart, no data lost comes first.** Where a design choice cannot have everything,
-  it is decided in this order: (1) no data is lost; (2) every device ends with the same data — later, if need be, but
+  it is decided in this order: (1) no data is lost; (2) every device ends with the same data (eventual consistency) — later, if need be, but
   certainly once whatever held it up is gone; (3) everything else — cloud storage used, transfers and requests, speed,
   how soon devices converge or old files go, and the simplicity of the code. The second gives way to the first only in
   time, never for good: keeping data by leaving a sync unable ever to move on solves nothing. Not a loss in this
@@ -1800,8 +1820,8 @@ and the ambiguous `SQLITE_ERROR` case of the classification below is checked aga
 > [!IMPORTANT]
 > SQLDelight's JVM `JdbcSqliteDriver` opens a new connection per statement for file DBs. Therefore, executing `ATTACH` through the driver makes it invisible to subsequent merge statements (`no such table: cloud.*`). The merge is done on a **single dedicated connection** in `platform/DatabaseMerger`: attach → version check → merge (transaction) → detach.
 
-**Conditions every merge rule must meet**, so that the guarantees in "Design Philosophy" (no data lost, the same data and
-display on every device) hold for any statement added or changed:
+**Conditions every merge rule must meet**, so that the guarantees in "Design Philosophy" (no data lost, and the convergence of
+eventual consistency) hold for any statement added or changed:
 
 - Every synced column belongs to exactly one field group with one stamp (or an explicit OR rule); a column in no group
   changes only through an explicit fold rule (`RowFold`: the earliest `created_at`, an article's latest `cached_at` /
@@ -1810,6 +1830,7 @@ display on every device) hold for any statement added or changed:
   canonical id; that is not a fold rule, so every other column that has no fold rule — a `UNIQUE` one such as
   `feeds.url`, or a reference that is a value such as a feed's folder assignment — still needs its field group.
 - The tie rule is a total order on values (`SyncLww`), so arrival order never decides the result.
+- Merge and fold statements stay idempotent, commutative and associative (checked by `SyncAlgebraTest`).
 - A statement that drops, folds or re-keys rows moves their children (articles, `feed_tags`, fetch state, raw folder
   assignment) first.
 - Folding (`ReduceSql`) and garbage collection obey the same rules, so a fold equals the files it replaces.

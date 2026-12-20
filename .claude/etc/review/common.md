@@ -69,7 +69,7 @@ between two lines) is never a reason to drop it.
 
 | Severity | Meaning |
 | --- | --- |
-| `High` | Data loss or corruption, sync failing to converge, secret disclosure, crash, or a violation of a "Critical constraint" in `.claude/CLAUDE.md` |
+| `High` | Data loss or corruption, a break of eventual consistency in sync (convergence, delivery or progress), secret disclosure, crash, or a violation of a "Critical constraint" in `.claude/CLAUDE.md` |
 | `Medium` | A defect under specific conditions, a performance regression, a missing test, or a convention violation (i18n, English source, license attribution) |
 | `Low` | Readability, minor redundancy, wording |
 
