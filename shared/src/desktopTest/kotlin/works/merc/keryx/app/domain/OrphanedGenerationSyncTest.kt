@@ -878,7 +878,8 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
             val before = cloud.bytesOf(SYNC_POINTER_PATH)!!.copyOf()
 
             now += 60_000
-            assertIs<Result.Err>(a.repo.resetCloudData(), "$failure: the reset fails")
+            val err = assertIs<Result.Err>(a.repo.resetCloudData(), "$failure: the reset fails")
+            assertIs<CloudStorageException>(err.exception, "$failure: a transient failure, not unusable data: ${err.exception}")
             assertTrue(before.contentEquals(cloud.bytesOf(SYNC_POINTER_PATH)!!), "$failure: the pointer is not written")
             assertEquals(list, (SyncPointer.parse(before.decodeToString()) as Result.Ok).value.discarded)
             assertFalse(oldest in cloud.names(), "$failure: no marker of the oldest entry")
@@ -914,7 +915,8 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.queueUpload(Result.Err(CloudStorageException("HTTP 503")))
 
         now += 60_000
-        assertIs<Result.Err>(a.repo.resetCloudData(), "the pointer write fails")
+        val err = assertIs<Result.Err>(a.repo.resetCloudData(), "the pointer write fails")
+        assertIs<CloudStorageException>(err.exception, "a transient failure, not unusable data: ${err.exception}")
         assertEquals(p, generationOf(cloud), "the live pointer still names P")
         assertTrue(cloud.names().none { StaleCloudFiles.markerGeneration(it) == p }, "no marker of P: ${markersIn(cloud)}")
         assertTrue(StaleCloudFiles.markerName(list[1].generation, list[1].replacedBy) in cloud.names(), "the next entry was retired instead")
