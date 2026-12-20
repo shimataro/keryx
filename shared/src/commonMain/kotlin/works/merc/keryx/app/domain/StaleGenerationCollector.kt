@@ -49,6 +49,11 @@ internal class StaleGenerationCollector(
     /** This device's current generation (`ks_generation`), or `null` for none. */
     private val ownGeneration: () -> String?,
     private val testHook: () -> (suspend (SyncHookPoint, String) -> Unit)?,
+    /**
+     * The largest receipt marker body written ([markReceivedBestEffort]) and read ([receiptBodies]): always
+     * [KS_RECEIPT_MARKER_MAX_BYTES] but in tests, which lower it to exercise the split without writing megabytes.
+     */
+    private val receiptMaxBodyBytes: Long = KS_RECEIPT_MARKER_MAX_BYTES,
 ) {
     /**
      * Places [generation]'s retirement marker — the reset's form naming [replacedBy] when given, else the fixed
@@ -69,29 +74,35 @@ internal class StaleGenerationCollector(
     }
 
     /**
-     * Places the receipt marker of [generation], an orphaned generation this device received in full and sent what it
-     * holds into [into] ([StaleCloudFiles.receiptMarkerName]), its body naming [files], the way [markRetired] places a
-     * retirement marker, and logs a failure instead of returning it, as [markRetiredBestEffort] does: the next sync tries
-     * again. The body is known from then on without a download ([receiptBodies]).
+     * Places the receipt markers of [generation], an orphaned generation this device received in full and sent what it
+     * holds into [into] ([StaleCloudFiles.receiptMarkerName]), their bodies together naming [files]: one marker per part
+     * of [StaleCloudFiles.receiptParts], so every body stays within [receiptMaxBodyBytes] and every device reads what
+     * this one placed. Each is placed the way [markRetired] places a retirement marker, and a failure is logged instead
+     * of returned, as [markRetiredBestEffort] does. `true` only once every part is placed; the parts placed stay
+     * (receipts are never deleted), and the next sync — the generation not covered yet — places the rest, finding the
+     * placed ones "already there", since the same [files] give the same parts. A placed part's body is known from then
+     * on without a download ([receiptBodies]).
      */
     suspend fun markReceivedBestEffort(cloud: CloudStorage, generation: String, into: String, files: Set<String>): Boolean {
-        val name = StaleCloudFiles.receiptMarkerName(generation, into, files)
-        val placed = try {
-            placeMarker(cloud, name, generation, StaleCloudFiles.receiptBody(files))
-        } catch (e: IOException) {
-            Log.warn(TAG, "Stale files: writing generation $generation's receipt marker locally failed: ${e.message}")
-            return false
-        }
-        return when (placed) {
-            is Result.Ok -> {
-                receiptBodyCache[name] = files
-                true
+        var allPlaced = true
+        for (part in StaleCloudFiles.receiptParts(files, receiptMaxBodyBytes)) {
+            val name = StaleCloudFiles.receiptMarkerName(generation, into, part)
+            val placed = try {
+                placeMarker(cloud, name, generation, StaleCloudFiles.receiptBody(part))
+            } catch (e: IOException) {
+                Log.warn(TAG, "Stale files: writing generation $generation's receipt marker $name locally failed: ${e.message}")
+                allPlaced = false
+                continue
             }
-            is Result.Err -> {
-                Log.warn(TAG, "Stale files: placing generation $generation's receipt marker failed: ${placed.exception.message}")
-                false
+            when (placed) {
+                is Result.Ok -> receiptBodyCache[name] = part
+                is Result.Err -> {
+                    Log.warn(TAG, "Stale files: placing generation $generation's receipt marker $name failed: ${placed.exception.message}")
+                    allPlaced = false
+                }
             }
         }
+        return allPlaced
     }
 
     /**
@@ -104,7 +115,8 @@ internal class StaleGenerationCollector(
     /**
      * The files each receipt marker in [names] accounts for ([StaleCloudFiles.receiptFiles]): read from the cloud once
      * and remembered by name. A body that cannot be trusted — its hash not the name's, unparsable, larger than
-     * [KS_RECEIPT_MARKER_MAX_BYTES] — accounts for nothing (an empty set, remembered too); one whose download failed is
+     * [receiptMaxBodyBytes] ([KS_RECEIPT_MARKER_MAX_BYTES]; this build's writer splits a receipt to stay within it, so
+     * only a damaged or foreign body is larger) — accounts for nothing (an empty set, remembered too); one whose download failed is
      * `null` (logged, tried again by the next sync). Entries for names not in [names] are forgotten.
      */
     suspend fun receiptBodies(cloud: CloudStorage, names: Set<String>): Map<String, Set<String>?> {
@@ -121,7 +133,7 @@ internal class StaleGenerationCollector(
                     }
                     is Result.Ok -> {
                         val size = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
-                        val files = if (size > KS_RECEIPT_MARKER_MAX_BYTES) null else StaleCloudFiles.receiptFiles(name, FileIO.readText(path).orEmpty())
+                        val files = if (size > receiptMaxBodyBytes) null else StaleCloudFiles.receiptFiles(name, FileIO.readText(path).orEmpty())
                         if (files == null) Log.warn(TAG, "Stale files: receipt marker $name cannot be trusted; it accounts for no file")
                         receiptBodyCache[name] = files.orEmpty()
                         bodies[name] = files.orEmpty()

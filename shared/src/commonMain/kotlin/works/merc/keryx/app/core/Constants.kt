@@ -274,7 +274,8 @@ const val KS_RETIRED_MARKER_CURRENT_TAG = "-v4"
  * [KS_RETIRED_MARKER_CURRENT_TAG] before it): placed by a device that received every listed file of `<gen>`, an
  * orphaned generation, and sent what they hold into `<into>`, its current generation ("Orphaned generations" under "Stale
  * Generations and Archives" in `docs/sync-architecture.md`). Its body names the files it received (`<hash>` is its
- * hash), and it accounts for those alone. It retires `<gen>` only while `<into>` is the generation the pointer names,
+ * hash) — or a part of them, the device placing one receipt per part so each body stays within
+ * [KS_RECEIPT_MARKER_MAX_BYTES] — and it accounts for those alone. It retires `<gen>` only while `<into>` is the generation the pointer names,
  * and only once the receipt markers that count name every listed file of `<gen>` (`domain/StaleCloudFiles`). It does not end in
  * [KS_RETIRED_MARKER_SUFFIX], so an earlier build ignores it; it is never deleted.
  */
@@ -282,7 +283,9 @@ const val KS_RECEIPT_MARKER_SUFFIX = "-received.json"
 
 /**
  * The largest receipt marker body ([KS_RECEIPT_MARKER_SUFFIX]) a sync reads; a larger one is taken as naming no file,
- * so it lets nothing go and keeps no generation from being taken up.
+ * so it lets nothing go and keeps no generation from being taken up. A device splits the files it received over as
+ * many receipt markers as it takes to keep each body within it (`domain/StaleCloudFiles.receiptParts`), so a larger
+ * body is only a damaged or foreign one.
  */
 const val KS_RECEIPT_MARKER_MAX_BYTES = 16L * 1024 * 1024
 const val FEED_TIMEOUT_RETRY_COUNT = 1

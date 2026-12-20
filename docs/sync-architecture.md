@@ -1175,7 +1175,10 @@ promise that nothing is deleted.
   recorded — and after this sync's send has gone out, the device places a **receipt marker**
   `ks-<gen>-<into>-<hash>-v4-received.json` (`DeltaSync.markReceivedGenerations`, best effort, tried again by every sync),
   whose body, `{"files":[…]}`, names every file of the generation the device has recorded as seen (`<hash>` is the
-  first 16 hex digits of the body's SHA-256, so two receipts with different bodies never share a name), and
+  first 16 hex digits of the body's SHA-256, so two receipts with different bodies never share a name) — or, where one
+  body would be larger than a reader reads (`KS_RECEIPT_MARKER_MAX_BYTES`, 16 MiB), as many receipt markers as it takes
+  to keep each body within it, each naming a part of those files (`StaleCloudFiles.receiptParts`: sorted and cut in
+  that order, so the same files always give the same markers; the receipt counts as placed once all of them are) —, and
   `<into>` is the generation the pointer names — the one that send went into (what this device merged earlier went
   there with its own sends, or the full send of its join). Right before placing it, the device reads the pointer's
   revision again and places nothing if it is no longer the one the sync worked with. The same applies to any generation
@@ -1195,8 +1198,8 @@ promise that nothing is deleted.
   such receipt names takes the generation up as above — receives it, and places a receipt of its own naming that file
   too —, and so does the marking device should it list such a file later, while it still receives from the generation.
   A receipt's body is read only for a generation no retirement marker of this build's form retires, once per receipt
-  (its name stands for one body) and kept in memory; a body whose hash is not the name's, or that cannot be parsed,
-  names nothing, and a generation one of whose receipts could not be read this time is neither covered nor taken up
+  (its name stands for one body) and kept in memory; a body whose hash is not the name's, that cannot be parsed, or
+  that is larger than `KS_RECEIPT_MARKER_MAX_BYTES` names nothing, and a generation one of whose receipts could not be read this time is neither covered nor taken up
   until a later sync reads it. Only a retirement marker of this build's form, or a generation covered, lets a file of
   the current format go ("What" below), so no file of an orphaned generation is deleted before a device has received it
   and sent what it holds into a generation the devices still receive from; the receipt sets the usual 30 days going, and

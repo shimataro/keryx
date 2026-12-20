@@ -536,4 +536,62 @@ class StaleCloudFilesTest {
         val unknownAge = listed + receipt(old, other, setOf("z"), age = null)
         assertTrue(StaleCloudFiles.deletable(unknownAge, current, pointerRev, covered = setOf(old)).isEmpty(), "a receipt of unknown age could be the newest")
     }
+
+    // ---- receiptParts ----
+
+    /** The UTF-8 size of [part]'s receipt body. */
+    private fun bodyBytes(part: Set<String>): Long = StaleCloudFiles.receiptBody(part).encodeToByteArray().size.toLong()
+
+    @Test
+    fun receiptPartsKeepEveryBodyWithinTheLimitAndTogetherNameEveryFile() {
+        val files = (1L..40L).map { transport4(old, TransportFileKind.DELTA, it, number = it) }.toSet()
+        val limit = bodyBytes(files) / 4
+        val parts = StaleCloudFiles.receiptParts(files, limit)
+        assertTrue(parts.size > 1, "split: ${parts.size}")
+        parts.forEach { assertTrue(bodyBytes(it) <= limit, "a body of ${bodyBytes(it)} over $limit") }
+        parts.forEach { assertTrue(it.isNotEmpty(), "no empty part") }
+        assertEquals(files, parts.flatMapTo(mutableSetOf()) { it }, "together every file")
+        assertEquals(files.size, parts.sumOf { it.size }, "each file once")
+        val shuffled = files.toList().reversed() + files.first()
+        assertEquals(parts, StaleCloudFiles.receiptParts(shuffled, limit), "the same set in any order, the same parts")
+        val names = parts.map { StaleCloudFiles.receiptMarkerName(old, current, it) }
+        assertEquals(parts.size, names.toSet().size, "each part its own marker")
+    }
+
+    @Test
+    fun receiptPartsCutExactlyAtTheLimit() {
+        val files = setOf("a", "b", "c")
+        assertEquals(listOf(files), StaleCloudFiles.receiptParts(files, bodyBytes(files)), "a body exactly at the limit is one part")
+        assertEquals(listOf(setOf("a", "b"), setOf("c")), StaleCloudFiles.receiptParts(files, bodyBytes(files) - 1))
+        assertEquals(listOf(setOf("a"), setOf("b"), setOf("c")), StaleCloudFiles.receiptParts(files, bodyBytes(setOf("a"))))
+        assertFailsWith<IllegalArgumentException>("a name no body can hold") {
+            StaleCloudFiles.receiptParts(files, bodyBytes(setOf("a")) - 1)
+        }
+    }
+
+    @Test
+    fun aReceiptThatFitsIsOnePartTheSetItself() {
+        val files = setOf(transport4(old, TransportFileKind.BASE, 1), transport4(old, TransportFileKind.DELTA, 2))
+        assertEquals(listOf(files), StaleCloudFiles.receiptParts(files))
+        assertEquals(listOf(emptySet()), StaleCloudFiles.receiptParts(emptySet()), "nothing received, one empty part")
+    }
+
+    @Test
+    fun theReceiptsOfEveryPartTogetherCoverTheGenerationAndOneMissingDoesNot() {
+        val files = (1L..20L).map { transport4(old, TransportFileKind.DELTA, it, number = it) }.toSet()
+        val parts = StaleCloudFiles.receiptParts(files, bodyBytes(files) / 3)
+        assertTrue(parts.size > 1)
+        val listed = entries(*files.toTypedArray())
+        fun coverage(placed: List<Set<String>>): StaleCloudFiles.ReceiptCoverage {
+            val receipts = placed.map { receipt(old, current, it) }
+            val all = listed + receipts
+            val bodies = receipts.zip(placed).associate { (entry, part) ->
+                entry.name to StaleCloudFiles.receiptFiles(entry.name, StaleCloudFiles.receiptBody(part))
+            }
+            return StaleCloudFiles.receiptCoverage(all, StaleCloudFiles.countedReceipts(all, current), bodies)
+        }
+        assertTrue(old in coverage(parts).covered, "every part placed")
+        val missing = coverage(parts.drop(1))
+        assertTrue(old !in missing.covered && old !in missing.unknown, "one part missing: a listed file no receipt names")
+    }
 }

@@ -1,6 +1,7 @@
 package works.merc.keryx.app.domain
 
 import works.merc.keryx.app.core.CloudBackupForm
+import works.merc.keryx.app.core.KS_RECEIPT_MARKER_MAX_BYTES
 import works.merc.keryx.app.core.KS_RECEIPT_MARKER_SUFFIX
 import works.merc.keryx.app.core.KS_RETIRED_MARKER_CURRENT_TAG
 import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
@@ -38,7 +39,8 @@ import kotlinx.serialization.json.putJsonArray
  *   A **receipt marker** (`ks-<gen>-<into>-<hash>-v4-received.json`, [receiptMarkerName]) — placed for an orphaned
  *   generation by a device that received it and sent what it holds into `<into>` — counts as one of this build's markers
  *   only while it is counted ([countedReceipts]): `<into>` is the generation the pointer names. It accounts only for
- *   the files its body names, so the generation goes only once the counted receipts name every file listed of it
+ *   the files its body names — the device places as many as it takes to keep each body within the read limit
+ *   ([receiptParts]) — so the generation goes only once the counted receipts together name every file listed of it
  *   ([receiptCoverage]). Once the pointer names another generation, a receipt naming the earlier one no longer shows
  *   that anything reached a generation the devices receive from (a reset may have discarded it); the orphaned
  *   generation is then neither deleted nor taken for received, and every device takes it up again;
@@ -99,7 +101,8 @@ object StaleCloudFiles {
      * The listed name of the receipt marker `ks-<gen>-<into>-<hash>-v4-received.json` a device places for [generation],
      * an orphaned generation it received in full, once what it held went out with a send into [into], the generation the
      * pointer named ("Orphaned generations" in `docs/sync-architecture.md`); its body ([receiptBody]) names [files], the
-     * files of [generation] it accounts for, and `<hash>` is that body's hash, so two receipts with different bodies
+     * files of [generation] it accounts for — one part ([receiptParts]) of those the device received, so the body stays
+     * within what a reader reads — and `<hash>` is that body's hash, so two receipts with different bodies
      * never share a name — a `create` that finds the name taken finds the same body. Naming [into] lets every device tell
      * whether that send still counts ([countedReceipts]).
      */
@@ -109,9 +112,45 @@ object StaleCloudFiles {
         return "$MARKER_PREFIX$generation-$into-${receiptHash(receiptBody(files))}$KS_RETIRED_MARKER_CURRENT_TAG$KS_RECEIPT_MARKER_SUFFIX"
     }
 
-    /** A receipt marker's body: `{"files":[…]}`, [files] sorted and without duplicates, so equal sets give equal bodies. */
+    /**
+     * A receipt marker's body: `{"files":[…]}`, [files] sorted and without duplicates, so equal sets give equal bodies.
+     * The device writes one body per part of [receiptParts], so each stays within what a reader reads.
+     */
     fun receiptBody(files: Collection<String>): String =
         buildJsonObject { putJsonArray("files") { files.distinct().sorted().forEach { add(JsonPrimitive(it)) } } }.toString()
+
+    /**
+     * [files] split into the parts a device places one receipt marker for each ([receiptMarkerName]), so that every
+     * part's [receiptBody] encodes (UTF-8) to at most [maxBodyBytes] — the largest body a reader takes
+     * ([KS_RECEIPT_MARKER_MAX_BYTES]); a larger one would be read by every other device as naming no file, while its
+     * writer took it for placed. The files, deduplicated and sorted, are cut greedily in that order, so the same set
+     * always gives the same parts — a retry places the same names, finding the parts already placed "already there" —
+     * and a set whose body fits is one part, the set itself. An empty set is one empty part. A single name whose own
+     * body is over [maxBodyBytes] cannot be a transport file's; it is refused rather than written unreadable.
+     */
+    fun receiptParts(files: Collection<String>, maxBodyBytes: Long = KS_RECEIPT_MARKER_MAX_BYTES): List<Set<String>> {
+        val sorted = files.distinct().sorted()
+        val emptyBodyBytes = receiptBody(emptyList()).encodeToByteArray().size.toLong()
+        val parts = mutableListOf<Set<String>>()
+        var part = mutableListOf<String>()
+        var partBytes = emptyBodyBytes
+        for (name in sorted) {
+            val nameBytes = JsonPrimitive(name).toString().encodeToByteArray().size.toLong()
+            require(emptyBodyBytes + nameBytes <= maxBodyBytes) { "A receipt marker body cannot hold this file name" }
+            // A name after the first in a part is preceded by a `,`.
+            val added = if (part.isEmpty()) nameBytes else nameBytes + 1
+            if (partBytes + added > maxBodyBytes) {
+                parts += part.toSet()
+                part = mutableListOf()
+                partBytes = emptyBodyBytes + nameBytes
+            } else {
+                partBytes += added
+            }
+            part += name
+        }
+        parts += part.toSet()
+        return parts
+    }
 
     private fun receiptHash(body: String): String =
         Sha256.digest(body.encodeToByteArray()).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
