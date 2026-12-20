@@ -514,7 +514,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     leaving (forced at `BEFORE_LEAVING_JOIN`), whose download in the trailing receive fails and which is then deleted, is
     looked up by the next sync although the generation's files may not go yet, since they wait for that device's receipt:
     found gone, it is recorded as seen and the receipt retires the generation, the record ending only once the grace
-    period has passed. A trailing receive that meets an unusable delta (not gzip, its device id sorting
+    period has passed. So is a file of an orphaned generation taken up whose download failed and which was then deleted
+    (`OrphanedGenerationSyncTest`): no marker lets its files go and only this device would place a receipt, yet the next
+    sync finds it gone, records it as seen and places the receipt, the record staying. A trailing receive that meets an unusable delta (not gzip, its device id sorting
     last) after two valid ones merges the valid ones and records all three as seen, with no reset offered, the valid
     changes reaching a device joining later; meeting it first, it records that one alone and leaves the valid delta
     after it to the next sync. When merging the files fetched before the unusable one fails as unusable too (forced by

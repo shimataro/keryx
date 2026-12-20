@@ -1108,9 +1108,11 @@ promise that nothing is deleted.
     not at all, as a file gone meanwhile is. A file still found keeps the record — and the generation's files — until a
     listing shows it again and it is received, and a lookup that fails, or a file awaiting an update recorded without a
     revision, keeps it too, for the next sync to look again; while such a file stays, each sync in which the files may be
-    deleted makes up to one lookup per recorded revision, plus one by name, for it. A generation still awaiting this
-    device's own receipt ("Never pointed at again", "Moving from transport format 3") is looked up so in every sync, its
-    files' age aside: they may go only once that receipt is placed, which waits for those files to be settled, so a file
+    deleted makes up to one lookup per recorded revision, plus one by name, for it. A generation this device would place
+    a receipt for — one still awaiting this device's own receipt ("Never pointed at again", "Moving from transport format
+    3"), or any other whose listing shows no retirement marker of this build's form, a file older than the pointer and a
+    file no receipt that counts names, such as an orphaned generation taken up ("Orphaned generations" under "Stale
+    Generations and Archives") — is looked up so in every sync, its files' age aside: they may go only once that receipt is placed, which waits for those files to be settled, so a file
     found gone is recorded as seen then too, while the record stays until the files may go. Joining that generation also ends it, and a
     disconnect clears it. A delta that reaches the left generation, or first shows in its listing, after that is not
     carried over — see "Delta sync: a delta reaching a left generation after its grace period is not carried over" in

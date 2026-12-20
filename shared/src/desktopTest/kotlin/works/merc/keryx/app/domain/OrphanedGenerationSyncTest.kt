@@ -565,6 +565,42 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setOf("fx", "fy", "fz", "fzLast"), feedIds(d))
     }
 
+    /**
+     * x takes the orphaned generation up, but the first download of its trailing receive fails transiently while the file
+     * is still there, so x records it as unseen and places no receipt. The file is then deleted, and nothing lets the
+     * orphan's files go — no marker, and only x would place a receipt. x's next sync still looks the file up although the
+     * files may not go, finds it gone and records it as seen, so its receipt is placed; the record stays until the files
+     * may go. Without the lookup each would wait for the other, and the orphan would stay for good.
+     */
+    @Test
+    fun aGoneFileOfAnOrphanTakenUpIsLookedUpBeforeItsFilesMayGo() = slowTest {
+        val cloud = FakeCloudStorage()
+        val s = overwrittenReset(cloud, mutableMapOf())
+        val orphanFiles = transportsOf(cloud, s.orphan)
+        var failed: String? = null
+        cloud.downloadHook = { name ->
+            if (failed == null && name in orphanFiles) {
+                failed = name
+                cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+            }
+        }
+        now += KS_ORPHAN_SETTLE_MS
+        s.x.syncOk()
+        cloud.downloadHook = null
+        val gone = checkNotNull(failed) { "x downloaded a file of the orphaned generation" }
+        val record = TrailingReceiveRecord.decodeRecord(s.x.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+        assertTrue(record.known[s.orphan].orEmpty().containsKey(gone), "recorded as unseen: $record")
+        assertTrue(receiptsOf(cloud, s.orphan).isEmpty(), "no receipt while a file is unseen: ${cloud.names()}")
+
+        cloud.files.remove(gone)
+        now += 60_000
+        s.x.syncOk()
+        val after = TrailingReceiveRecord.decodeRecord(s.x.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+        assertTrue(gone in after.seen[s.orphan].orEmpty(), "found gone and recorded as seen: $after")
+        assertTrue(hasReceipt(cloud, s.orphan, s.g2), "x's receipt is placed: ${cloud.names()}")
+        assertTrue(s.orphan in after.seen, "the record stays while the orphan's files may not go")
+    }
+
     /** What [resetWithFailedMarker] leaves: the generation the reset discarded (holding `fe` alone) and the reset's. */
     private class FailedMarkerReset(val g1: String, val g2: String)
 

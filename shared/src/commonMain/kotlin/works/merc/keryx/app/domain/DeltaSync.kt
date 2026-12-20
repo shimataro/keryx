@@ -1448,14 +1448,18 @@ internal class DeltaSync(
      * recorded — keeps the record, and with it the generation's files; the next sync looks again, and a listing that shows
      * the file again has it received. A lookup that finds it records what it learned of its copies ([recordLookup]).
      *
-     * While the files may not go, the record stays anyway, so no lookup is made — except for a generation awaiting this
-     * device's own receipt ([StaleGenerationCollector.awaitingReceipt]: one it left after receiving from it, or moved
-     * from). Its files may go only once a receipt is placed, and that waits for every file awaiting an update or unseen to
-     * be settled, so the same lookups are made then, a file found gone is recorded as seen (unmerged), and the record is
-     * kept: otherwise each would wait for the other, and the generation would stay for good.
+     * While the files may not go, the record stays anyway, so no lookup is made — except for a generation this device
+     * would place a receipt for ([markReceivedGenerations]): one awaiting this device's own receipt
+     * ([StaleGenerationCollector.awaitingReceipt]: one it left after receiving from it, or moved from), or any other the
+     * listing shows markable and not covered ([TrailingFiles.markable], [TrailingFiles.covered]) — an orphaned generation
+     * taken up, say. Its files may go only once a receipt is placed, and that waits for every file awaiting an update or
+     * unseen to be settled, so the same lookups are made then, a file found gone is recorded as seen (unmerged), and the
+     * record is kept: otherwise each would wait for the other, and the generation would stay for good.
      */
     private suspend fun endTrailingIfDone(cloud: CloudStorage, generation: String, files: TrailingFiles) {
-        if (!files.mayGo && generation !in stale.awaitingReceipt()) return
+        // The same condition [markReceivedGenerations] places a receipt on (markable implies a listed file).
+        val receiptPending = generation in stale.awaitingReceipt() || (files.markable && !files.covered)
+        if (!files.mayGo && !receiptPending) return
         for ((fileName, file) in trailingRecordFull().pending[generation].orEmpty().entries.sortedBy { it.key }) {
             val lookup = pendingFileGone(cloud, generation, fileName, file)
             if (lookup != CopyLookup.Gone) {
