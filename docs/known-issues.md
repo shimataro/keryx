@@ -513,8 +513,8 @@ the content, so two files with one name are the same file.
   pointer while it named that generation sent there. Nothing is lost: no file of it is deleted until a device of this
   build has received it, and it reaches every device even when neither its writer nor the device that sent there ever
   syncs again. The winning pointer names in `"replaced"` only the generation its writer replaced (a move's and a
-  self-repair's name none), so every device in the overwritten generation receives from it before leaving and marks it
-  ("Cloud File Structure" in [sync-architecture.md](sync-architecture.md)); and every other device takes it up as an
+  self-repair's name none), so every device in the overwritten generation receives from it before leaving and retires it with its receipt
+  marker after its send ("Cloud File Structure" in [sync-architecture.md](sync-architecture.md)); and every other device takes it up as an
   orphaned generation — unmarked, pointed at by nothing, a file of it older than the pointer — receives every file of
   it once and sends what it holds, and only then marks it, which starts the usual 30 days ("Orphaned generations" under
   "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). What remains is cost: every device
@@ -895,6 +895,36 @@ downloading its files once, and the first to have received them all places its r
 ### What a real fix would need
 
 Every device on a build of transport format 4 or later; an earlier build cannot be changed.
+
+## Delta sync: a format-3 generation whose receipt stops counting is received only by the device that moved from it
+
+**Triage**: `Fixable with a redesign`, `Expires over time`
+
+**Status**: not fixed — nothing is deleted; what is at stake is carrying the generation's changes over should the
+moving device never sync again. It ends once no earlier build writes format-3 generations any more.
+
+### Symptom
+
+A device moving from a transport-format-3 generation retires it with its receipt marker, which counts only while the
+pointer names the generation the receipt names ("Moving from transport format 3" in
+[sync-architecture.md](sync-architecture.md)). Should a reset discard that generation — say the move's send went there
+after another device's reset had replaced it —, the receipt stops counting and lets none of the format-3 files go, but
+no other device takes a format-3 generation up as an orphaned one ("Orphaned generations" under "Stale Generations and
+Archives"): only the moving device, which goes on receiving from it until its files may go and joins the reset's
+generation with a full send, carries what it received from there and places a receipt naming the new generation. If
+that device never syncs again, the format-3 generation's files stay in the cloud storage, unreceived by any other
+device, with a change only they hold (sent there by an earlier build that has since stopped syncing too).
+
+### Ruled out
+
+- **A retirement marker for the generation moved from** — it lets every device delete the files 30 days later
+  whatever became of the send, so the change would go with them.
+
+### What a real fix would need
+
+Taking up a format-3 generation that a receipt of this build names, but that no counted receipt covers, as an
+orphaned generation on every device — a change to the orphan rules ("an earlier build's generation keeps that build's
+rules").
 
 ## Delta sync: a delta a base only names stays in the cloud storage
 
@@ -1772,7 +1802,8 @@ launch showed the spinner and each of the three pulls made after navigating did 
 **Triage**: `Expires over time`
 
 **Status**: mostly closed — with the pointer gone, a sync of this build never points at a generation that already has
-files but leaves it for a new one, marked once a send has carried what it received from it ("Never pointed at again" under "Stale Generations and Archives" in
+files but leaves it for a new one, retired by its receipt marker once a send has carried what it received from it
+("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
 that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
 build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may
@@ -1858,8 +1889,10 @@ deleted since, or none, while its lookup by name lags.
 A device that leaves its generation ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)) goes on receiving from it in later syncs ("Receiving afterwards"), so a
 delta its leaving listing did not show, or one uploaded later, still reaches the current generation through its outbox.
-Its marker, which starts the 30 days, is placed only once a send has carried what the receive before leaving merged, so
-nothing received from the generation is left in that device's database alone when the generation's files may go.
+It retires the generation with a receipt marker, which starts the 30 days, placed only once a send has carried what the
+receive before leaving merged, and counted only while the pointer names the generation that send went into: nothing
+received from the generation is left in that device's database alone, or only in a generation a reset discarded, when
+the generation's files may go.
 That receive ends in a sync in which the generation's files may be deleted, and from then on any device's stale-file
 deletion removes them. A delta that only reaches that generation afterwards (a device offline the whole time, which
 sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first

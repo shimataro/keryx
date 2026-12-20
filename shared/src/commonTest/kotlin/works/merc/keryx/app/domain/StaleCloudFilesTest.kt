@@ -537,6 +537,24 @@ class StaleCloudFilesTest {
         assertTrue(StaleCloudFiles.deletable(unknownAge, current, pointerRev, covered = setOf(old)).isEmpty(), "a receipt of unknown age could be the newest")
     }
 
+    /**
+     * A receipt that does not count — naming a generation the pointer no longer names, which a reset may have discarded
+     * with what was sent into it — lets no file go, an earlier format's included: a move from transport format 3
+     * retires the generation it left with a receipt, not a marker. A counted receipt covering every file, or a
+     * retirement marker of any form, lets those files go as before.
+     */
+    @Test
+    fun aReceiptThatDoesNotCountLetsNoEarlierFormatFileGo() {
+        val files = entries(transport(old, TransportFileKind.BASE, 1), transport(old, TransportFileKind.DELTA, 2))
+        val names = files.map { it.name }.sorted()
+        val uncounted = files + receipt(old, other, files.mapTo(mutableSetOf()) { it.name }) + pointer()
+        assertTrue(StaleCloudFiles.deletable(uncounted, current, pointerRev).isEmpty(), "only a receipt that does not count")
+        assertFalse(StaleCloudFiles.generationMayGo(uncounted, old, current, pointerRev))
+        val counted = files + receipt(old, current, files.mapTo(mutableSetOf()) { it.name }) + pointer()
+        assertEquals(names, StaleCloudFiles.deletable(counted, current, pointerRev, covered = setOf(old)), "a counted receipt covering them")
+        assertEquals(names, StaleCloudFiles.deletable(uncounted + earlierMarker(old), current, pointerRev), "an earlier build's marker")
+    }
+
     // ---- receiptParts ----
 
     /** The UTF-8 size of [part]'s receipt body. */

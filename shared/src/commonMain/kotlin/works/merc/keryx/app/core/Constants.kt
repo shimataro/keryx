@@ -482,7 +482,7 @@ const val SYNC_STATE_KS_OWN_WRITTEN = "ks_own_written"
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
  * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). A move from transport
  * format 3 records `"<old>|<new>|received"`: once its write is known to have won it moves to
- * [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, its marker waiting for the receive too. Its `ks_` prefix
+ * [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, the old generation waiting for this device's receipt marker. Its `ks_` prefix
  * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
@@ -497,12 +497,13 @@ const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
 const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
 
 /**
- * A move from transport format 3 whose pointer write is known to have won, but whose old generation's marker waits
- * until this device has received every file of it: comma-separated `"<old>|<new>"` pairs. A pair's marker
- * `ks-<old>-<new>-v4-retired.json` is placed — and the pair removed — once this device's trailing-receive record
- * ([SYNC_STATE_KS_TRAILING_RECEIVE]) shows every file the listing shows of `<old>` seen, none awaiting an update and no
- * other unseen copy recorded, after that sync's send. A join of `<old>`, and the end of receiving from it, drop the pair
- * without a marker (see `domain/StaleGenerationCollector`). [SYNC_STATE_KS_RETIRE_PENDING] carries a third field,
+ * A move from transport format 3 whose pointer write is known to have won, but whose old generation is retired by this
+ * device's receipt marker (`ks-<old>-<into>-<hash>-v4-received.json`) rather than a retirement marker: comma-separated
+ * `"<old>|<new>"` pairs. The receipt is placed — and the pair removed once every part of it is — after a sync's send into
+ * `<into>`, once this device's trailing-receive record ([SYNC_STATE_KS_TRAILING_RECEIVE]) shows every file the listing
+ * shows of `<old>` seen, none awaiting an update and no other unseen copy recorded; it counts only while the pointer
+ * names `<into>`. While the pair is kept, this device does not take `<old>` up as an orphaned generation. A join of
+ * `<old>`, and the end of receiving from it, drop the pair without a receipt (see `domain/StaleGenerationCollector`). [SYNC_STATE_KS_RETIRE_PENDING] carries a third field,
  * `received`, for such a move until its write is known to have won. Its `ks_` prefix clears it on a disconnect, which
  * only leaves the generation unmarked — never deletes anything.
  */
@@ -519,13 +520,16 @@ const val SYNC_STATE_KS_RETIRE_AFTER_RECEIVE = "ks_retire_after_receive"
 const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
 
 /**
- * The generations of [SYNC_STATE_KS_RETIRE_LOST] this device left after receiving from them, whose marker waits until a
- * send into another generation has carried what that receive merged: comma-separated ids. Recorded together with
- * [SYNC_STATE_KS_RETIRE_LOST], before the join that leaves the generation; every sync's retry of the lost generations'
- * markers skips them, and the first sync whose send completes in a generation other than the one recorded removes it
- * here and places its marker (`ks-<gen>-v4-retired.json`), a failure being retried as for any lost generation. Kept
- * while this device is in the generation again (a pointer naming it once more), so no marker is placed before a send
- * elsewhere (see `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves
+ * The generations of [SYNC_STATE_KS_RETIRE_LOST] this device left after receiving from them, retired by this device's
+ * receipt marker (`ks-<gen>-<into>-<hash>-v4-received.json`) rather than a retirement marker: comma-separated ids.
+ * Recorded together with [SYNC_STATE_KS_RETIRE_LOST], before the join that leaves the generation; every sync's retry of
+ * the lost generations' markers skips them. The receipt is placed after a sync's send into `<into>`, the generation the
+ * pointer names, once every file the listing shows of the generation has been received; it counts only while the
+ * pointer names `<into>`, so a send into a generation a reset discarded never lets the generation go. Once every part of
+ * it is placed the generation is removed here and from [SYNC_STATE_KS_RETIRE_LOST] in one transaction; until then the
+ * pointer naming it is repaired and this device does not take it up as an orphaned generation. Kept while this device is
+ * in the generation again (a pointer naming it once more); removed without a receipt once this device no longer
+ * receives from it (see `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves
  * those generations unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND = "ks_retire_lost_after_send"

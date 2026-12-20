@@ -94,7 +94,7 @@ internal class ReplacedPointerSyncTest : StaleCloudFilesSyncTestBase() {
         y.syncOk()
         assertEquals(g2, y.generation(), "y rejoined x's generation")
         assertTrue(y.db.hasFeed("fzLast"), "y received z's last change from g3 before leaving it")
-        assertTrue(StaleCloudFiles.markerName(gy) in markersIn(cloud), "g3 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, gy), "g3 is retired by its receipt: ${cloud.names()}")
 
         x.syncOk()
         val c = device("c", cloud)
@@ -144,7 +144,7 @@ internal class ReplacedPointerSyncTest : StaleCloudFilesSyncTestBase() {
         y.syncOk()
         assertEquals(g2, y.generation(), "y moved to x's generation")
         assertTrue(y.db.hasFeed("fzLast"), "y received z's last change from g3 before leaving it")
-        assertTrue(StaleCloudFiles.markerName(gy) in markersIn(cloud), "g3 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, gy), "g3 is retired by its receipt: ${cloud.names()}")
 
         x.syncOk()
         val c = device("c", cloud)
@@ -239,7 +239,7 @@ internal class ReplacedPointerSyncTest : StaleCloudFilesSyncTestBase() {
         x.syncOk()
         assertEquals(g2, x.generation())
         assertTrue(x.db.hasFeed("fdLast"), "x received d's last change from g1 before leaving it")
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}")
 
         val c = device("c", cloud)
         c.syncOk()
@@ -321,7 +321,7 @@ internal class ReplacedPointerSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g2, x.generation())
         assertTrue(x.db.hasFeed("fdLast"), "d's last change was merged past the gap")
         assertFalse(x.db.hasFeed("fdMissing"), "the deleted delta's change is not there to merge")
-        assertTrue(StaleCloudFiles.markerName(g0) in markersIn(cloud), "g0 is marked again: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g0), "g0 gets a receipt again: ${cloud.names()}")
         assertTrue(StaleCloudFiles.markerName(g0, g1) in markersIn(cloud), "the first reset's marker stays")
 
         y.syncOk()

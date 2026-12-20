@@ -14,6 +14,7 @@ import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.insertFeed
@@ -136,4 +137,24 @@ internal abstract class StaleCloudFilesSyncTestBase {
     protected fun markersIn(cloud: FakeCloudStorage) = cloud.names().filter { it.endsWith(markerSuffix) }.toSet()
 
     protected fun SyncDevice.generation() = checkNotNull(state(SYNC_STATE_KS_GENERATION))
+
+    /** The generations the receipt markers of [generation] in [cloud] name as the one what it held was sent into. */
+    protected fun receiptTargetsOf(cloud: FakeCloudStorage, generation: String): Set<String> =
+        cloud.names().mapNotNullTo(mutableSetOf()) { name ->
+            SyncFileNames.receiptMarker(name)?.takeIf { it.generation == generation }?.into
+        }
+
+    /**
+     * Whether [generation] is retired by a receipt marker that counts: one naming the generation the pointer in [cloud]
+     * names, as a device places for a generation it left after receiving from it.
+     */
+    protected fun retiredByReceipt(cloud: FakeCloudStorage, generation: String): Boolean =
+        generationOf(cloud) in receiptTargetsOf(cloud, generation)
+
+    /** Whether a receipt marker of [generation] in [cloud], read through its body, names the file [file]. */
+    protected fun receiptsNaming(cloud: FakeCloudStorage, generation: String, file: String): Boolean =
+        cloud.names().any { name ->
+            SyncFileNames.receiptMarker(name)?.generation == generation &&
+                file in StaleCloudFiles.receiptFiles(name, cloud.files.getValue(name).bytes.decodeToString()).orEmpty()
+        }
 }

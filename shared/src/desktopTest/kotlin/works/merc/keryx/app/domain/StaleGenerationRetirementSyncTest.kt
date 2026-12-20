@@ -25,6 +25,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SyncConflictException
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.insertFeed
@@ -79,7 +80,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
      * fake cloud, as an earlier build or a hand edit could) and then replaced by a later reset stays for 30 days
      * from that later reset — its own marker dates it, not the first reset's. The reset comes before a syncs: a
      * sync would itself replace the retired generation (see [RetiredGenerationRepairSyncTest]). The pointer names g1,
-     * not a's g2, so the reset also leaves g2 the way a sync would — received from and marked as lost.
+     * not a's g2, so the reset also leaves g2 the way a sync would — received from, recorded as lost, and retired by
+     * a's receipt after its next sync's send.
      */
     @Test
     fun aGenerationRetiredAgainByALaterResetStaysThirtyDaysFromThatReset() = runTest {
@@ -102,15 +104,14 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g3 = generationOf(cloud)
         val secondReset = now
-        assertEquals(
-            setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g1, g3), StaleCloudFiles.markerName(g2)),
-            markersIn(cloud),
-        )
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2), StaleCloudFiles.markerName(g1, g3)), markersIn(cloud))
+        assertTrue(receiptTargetsOf(cloud, g2).isEmpty(), "g2's receipt waits for a sync's send: ${cloud.names()}")
         val g1Files = transportsOf(cloud, g1)
         assertTrue(g1Files.isNotEmpty())
 
         now = firstReset + KS_STALE_GENERATION_GRACE_MS
         a.syncOk()
+        assertTrue(retiredByReceipt(cloud, g2), "g2 is retired by a's receipt: ${cloud.names()}")
         now = secondReset + KS_STALE_GENERATION_GRACE_MS - 1
         a.syncOk()
         assertTrue(cloud.names().containsAll(g1Files), "kept 30 days from the later reset: ${cloud.names()}")
@@ -433,7 +434,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
      * A retired generation is never pointed at again: a and b share g1, b resets to g2 (and then adds a change only g2
      * holds), a does not sync meanwhile, and the pointer is removed from outside the app — with g1's marker too when
      * [removeMarker]. a's next sync finds no pointer while its own generation g1, which it has sent into, is retired;
-     * it leaves g1 for a new generation g3 rather than pointing at it, marking g1 as lost. Returns a, b, g1,
+     * it leaves g1 for a new generation g3 rather than pointing at it, retiring g1 with its receipt. Returns a, b, g1,
      * g2 and g3.
      */
     private suspend fun TestScope.pointerGoneWithOwnRetiredGeneration(removeMarker: Boolean): PointerGone {
@@ -463,7 +464,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertTrue(g3 != g1 && g3 != g2, "a new generation, never g1 again: $g3")
         assertEquals(g3, a.generation())
         assertTrue(transportsOf(cloud, g3).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }, "a's full send is its base")
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${cloud.names()}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}: ${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertTrue(a.db.hasFeed("fa") && a.db.hasFeed("fb"))
         return PointerGone(a, b, g1, g2, g3)
@@ -492,7 +493,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     @Test
     fun withoutThePointerAndTheMarkerTheDeviceStillNeverPointsAtItsRetiredGenerationAgain() = runTest {
         val (a, b, g1, _, g3) = pointerGoneWithOwnRetiredGeneration(removeMarker = true)
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(a.cloud as FakeCloudStorage), "g1 is marked anew")
+        val cloud = a.cloud as FakeCloudStorage
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired anew, by a's receipt: ${cloud.names()}")
 
         now += 60_000
         b.syncOk()
@@ -707,7 +710,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertEquals(lost, a.state(SYNC_STATE_KS_RETIRE_LOST), "not taken as marked")
 
         a.syncOk()
-        assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud))
+        // a left the lost generation after receiving from it, so its receipt retires it rather than the fixed marker.
+        assertTrue(markersIn(cloud).isEmpty(), "${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, lost), "${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
     }
 
@@ -903,9 +908,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     /**
      * a and x share g1, and the pointer is then rewritten to name gPrime, a generation neither of them is in (no fields,
      * as an earlier build's reset writes it). x sends a change into g1 and never syncs again; a resets. The reset
-     * replaces gPrime, not g1, so a first receives x's change from g1, records g1 as lost and marks it, and goes on
-     * receiving from g1 afterwards: x's change is in the reset's base and reaches a device joining later. Thirty days
-     * on, a's receiving from g1 ends.
+     * replaces gPrime, not g1, so a first receives x's change from g1, records g1 as lost, and goes on receiving from g1
+     * afterwards; a's next sync retires g1 with its receipt naming the reset's generation. x's change is in the reset's
+     * base and reaches a device joining later. Thirty days on, a's receiving from g1 ends.
      */
     @Test
     fun aResetOverAPointerNamingAnotherGenerationReceivesFromItsOwnFirst() = runTest {
@@ -928,9 +933,13 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val fresh = generationOf(cloud)
         assertTrue(fresh != g1 && fresh != gPrime, "a new generation: $fresh")
         assertTrue(a.db.hasFeed("fxOnly"), "x's change was received from g1 before leaving it")
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g1 }, "g1 gets no retirement marker: ${markersIn(cloud)}")
+        assertEquals(g1, a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 is recorded as lost")
         val trailing = TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
         assertTrue(g1 in trailing, "a goes on receiving from g1: $trailing")
+        a.syncOk()
+        assertTrue(retiredByReceipt(cloud, g1), "a's next sync retires g1 with its receipt: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
 
         val c = device("c", cloud)
         c.syncOk()
@@ -1096,9 +1105,13 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
 
-    /** Whether [name] is the fixed-form marker a generation that lost the pointer write gets. */
+    /**
+     * Whether [name] is a marker that retires a generation this device lost the pointer write for: the fixed form, or —
+     * once this device has left it after receiving from it — its receipt marker.
+     */
     private fun isLostMarker(name: String): Boolean =
-        StaleCloudFiles.markerGeneration(name)?.let { name == StaleCloudFiles.markerName(it) } == true
+        StaleCloudFiles.markerGeneration(name)?.let { name == StaleCloudFiles.markerName(it) } == true ||
+            SyncFileNames.receiptMarker(name) != null
 
     /**
      * A first device loses the pointer's creation to b (forced from a's [SyncHookPoint.AFTER_SEND_UPLOAD]) and
@@ -1137,8 +1150,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         failLostMarker = false
         a.syncOk()
-        assertEquals(setOf(StaleCloudFiles.markerName(lost)), markersIn(cloud))
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the marker is placed")
+        assertTrue(markersIn(cloud).isEmpty(), "${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, lost), "a left it after receiving from it: its receipt retires it: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the receipt is placed")
         b.syncOk()
         a.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))
@@ -1201,11 +1215,14 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         val fresh = a.generation()
         a.syncOk()
-        assertEquals(fresh, a.state(SYNC_STATE_KS_RETIRE_LOST), "the lost one forgotten once a has left it; the fresh one left as lost")
         assertEquals(gb, a.generation(), "a joined b's generation")
-        assertTrue(StaleCloudFiles.markerName(fresh) in markersIn(cloud), "${markersIn(cloud)}")
+        // a left both after receiving from them, so their receipts retire them and settle the record.
+        assertTrue(retiredByReceipt(cloud, lost), "${cloud.names()}")
+        assertTrue(retiredByReceipt(cloud, fresh), "${cloud.names()}")
+        assertFalse(StaleCloudFiles.markerName(fresh) in markersIn(cloud), "no retirement marker for the fresh one: ${markersIn(cloud)}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "both forgotten once their receipts are placed")
         a.syncOk()
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once a has left it")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         b.syncOk()
         a.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))
@@ -1215,16 +1232,18 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     /**
      * A first device stops after its base is committed and before it creates the pointer (a crash forced from
      * [SyncHookPoint.AFTER_SEND_COMMIT]); b then creates the pointer for its own generation. a's next sync leaves the
-     * generation it sent into, which no pointer ever named, so it marks it before joining b's.
+     * generation it sent into, which no pointer ever named, after receiving from it, and retires it with its receipt
+     * once its send into b's generation has gone out.
      */
     @Test
     fun aFirstDeviceInterruptedBeforeItsPointerMarksItsGenerationWhenItJoinsAnother() = runTest {
         val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.AFTER_SEND_COMMIT)
         val cloud = a.cloud as FakeCloudStorage
         assertTrue(transportsOf(cloud, own).isNotEmpty(), "a's base is in the cloud")
-        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(cloud))
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, own), "retired by a's receipt naming b's generation: ${cloud.names()}")
         assertEquals(gb, a.generation(), "a joined b's generation")
-        assertEquals(own, a.state(SYNC_STATE_KS_RETIRE_LOST), "kept until a sync after a left it")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the receipt is placed")
         a.syncOk()
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertEquals(setOf("fa", "fb"), feedIds(a))
@@ -1234,15 +1253,17 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     @Test
     fun aFirstDeviceInterruptedMidBaseMarksItsGenerationWhenItJoinsAnother() = runTest {
         val (a, own, gb) = firstDeviceInterruptedThenAnotherCreatesThePointer(SyncHookPoint.AFTER_SEND_UPLOAD)
-        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(a.cloud as FakeCloudStorage))
+        val cloud = a.cloud as FakeCloudStorage
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, own), "${cloud.names()}")
         assertEquals(gb, a.generation())
     }
 
     /**
      * A first device that joined its generation and sent nothing into it (the crash came before its base's send was
      * recorded: `ks_attempt` is removed to model that, and seq is 0). b's pointer was created where none was in place,
-     * so a leaves its own generation as lost all the same — received from (nothing is there) and marked: a marker of
-     * a generation with no files, which is harmless.
+     * so a leaves its own generation as lost all the same — received from (nothing is there) and retired by a receipt
+     * naming no file, for a generation with no files, which is harmless.
      */
     @Test
     fun aGenerationNothingWasSentIntoIsMarkedWhenLeftForACreatedPointer() = runTest {
@@ -1251,14 +1272,16 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         })
         val cloud = a.cloud as FakeCloudStorage
         assertTrue(transportsOf(cloud, own).isEmpty())
-        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(cloud), "${cloud.names()}")
+        assertTrue(markersIn(cloud).isEmpty(), "${cloud.names()}")
+        assertTrue(retiredByReceipt(cloud, own), "${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         assertEquals(gb, a.generation())
     }
 
     /**
      * The same, but b resets before a syncs again, so the pointer a finds is a reset's, whose `"replaced"` names b's
      * generation, not a's: no reset retired a's, so a leaves it as for a created pointer — received from (nothing is
-     * there) and marked as lost, beside the reset's marker.
+     * there) and retired by its receipt, beside the reset's marker.
      */
     @Test
     fun aGenerationNothingWasSentIntoIsMarkedWhenLeftForAResetsPointerThatReplacedAnother() = runTest {
@@ -1272,8 +1295,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         )
         val cloud = a.cloud as FakeCloudStorage
         assertTrue(transportsOf(cloud, own).isEmpty())
-        assertTrue(StaleCloudFiles.markerName(own) in markersIn(cloud), "${cloud.names()}")
-        assertEquals(2, markersIn(cloud).size, "the reset's marker and a's: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, own), "${cloud.names()}")
+        assertEquals(1, markersIn(cloud).size, "the reset's marker alone: ${markersIn(cloud)}")
         assertEquals(gReset, a.generation())
     }
 
@@ -1367,7 +1390,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
         failLostMarker = false
         a.syncOk()
-        assertEquals(setOf(StaleCloudFiles.markerName(g1, gb), StaleCloudFiles.markerName(lost!!)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, gb)), markersIn(cloud))
+        assertTrue(retiredByReceipt(cloud, lost!!), "a left it after receiving from it: its receipt retires it: ${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
     }
 
@@ -1494,7 +1518,8 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
     /**
      * a, a first device, stops after its base and before creating the pointer, so no pointer ever named g1; it then
-     * resets. The reset marks g1 as lost before leaving it, as a sync leaving it would, so its files can go.
+     * resets. The reset records g1 as lost before leaving it, as a sync leaving it would, and a's next sync retires it
+     * with its receipt, so its files can go.
      */
     @Test
     fun aResetMarksItsOwnNeverPointedAtGeneration() = runTest {
@@ -1512,6 +1537,9 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2)
         assertEquals(g2, a.generation())
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+        assertEquals(g1, a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 is recorded as lost")
+        a.syncOk()
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by a's receipt: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
     }
 }

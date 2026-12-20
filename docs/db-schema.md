@@ -269,12 +269,13 @@ line: step 2's clone detection never counts a listed file of one of these names;
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
-`ks_retire_lost`; a move from transport format 3 adds a third field, `received`, as its marker waits for its receive
-too), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
+`ks_retire_lost`; a move from transport format 3 adds a third field, `received`, as it is retired by a receipt marker
+placed after its receive instead), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_after_receive` (comma-separated `<old>|<new>`
-pairs: a move from transport format 3 whose pointer write is known to have won, its retirement marker placed only once
-this device's `ks_trailing_receive` shows every listed file of `<old>` seen, none awaiting an update and no other unseen
-copy recorded; dropped without a marker by a join of `<old>` or once receiving from it ends — see "Moving from transport
+pairs: a move from transport format 3 whose pointer write is known to have won, `<old>` retired by this device's receipt
+marker rather than a retirement marker, placed after a send once this device's `ks_trailing_receive` shows every listed
+file of `<old>` seen, none awaiting an update and no other unseen copy recorded; removed once that receipt is placed, and
+dropped without one by a join of `<old>` or once receiving from it ends — see "Moving from transport
 format 3" in [sync-architecture.md](sync-architecture.md)), `ks_retire_lost` (comma-separated generations this device created that no pointer is known to have named (a pointer write whose response was lost may have named one before another device's reset replaced it — see "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — it lost the pointer write,
 or left the generation before any pointer named it (`retireOwnGenerationIfNeverPointedAt`) — and this device's own
 generation it left after receiving from it, because no pointer was in place or a pointer carrying `"created":true`, or a `"replaced"` naming
@@ -282,8 +283,9 @@ another generation or none, named another generation, or because a reset replace
 none while no pointer was known to have named it (such a generation may have been named by a pointer, and this device need not have created it — see
 "Never pointed at again" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) — kept until the retirement marker is placed,
 this device has left the generation and the pointer a sync read does not name it), `ks_retire_lost_after_send` (comma-separated
-generations of `ks_retire_lost` this device left after receiving from them, whose marker waits until a send into another
-generation has carried what that receive merged — see "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_stale_delete_after` (the name of the stale cloud file a sync
+generations of `ks_retire_lost` this device left after receiving from them, retired by this device's receipt marker,
+placed after a send, rather than a retirement marker; such a generation leaves both keys once the receipt is placed —
+see "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_stale_delete_after` (the name of the stale cloud file a sync
 last tried to delete, deleted or not, so the next sync's deletions go on after it), `ks_trailing_receive` (JSON: each generation this device left
 after receiving from it, with the names of its files already merged, covered, found gone, or found unusable there (a file shown unusable on its own),
 and the names of its files of a newer transport schema awaiting an update, each with the transport schema version it was

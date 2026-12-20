@@ -510,12 +510,12 @@ internal class DeltaSync(
      *
      * With no pointer in the cloud, this build never points at a generation that already has files: a device that
      * has a generation of its own receives what the other devices sent into it ([receiveBeforeLeaving]), then
-     * records it as lost before leaving it ([StaleGenerationCollector.recordLostGenerationAfterSend] — its marker is
-     * placed only once a send has carried what that receive merged), then creates a new one as a first device does —
+     * records it as lost before leaving it ([StaleGenerationCollector.recordLostGenerationAfterSend] — it is
+     * retired by its receipt marker, placed only once a send has carried what that receive merged), then creates a new one as a first device does —
      * its pointer carrying `"created":true` ([SyncPointer]) — and goes on with the sync there. So every pointer this build writes names a generation created for it, and a generation retired by
      * another device's reset is never made current again here, even once its pointer and marker are both gone. The
      * record comes before the join, so an attempt ended anywhere after it (a failed full send, a lost pointer
-     * creation) still leaves the generation to be marked by a later sync.
+     * creation) still leaves the generation to be retired by a later sync.
      *
      * A pointer naming another generation that was created that way, not written by a reset or self-repair, retired
      * this device's own generation without a reset: another device found no pointer and replaced the generation it
@@ -570,7 +570,7 @@ internal class DeltaSync(
                     // other devices sent into it is received first, so that base carries it — even when this device
                     // has sent nothing there itself (its full send deferred, say), since the others may have. The
                     // generation is recorded as lost before the join, so however the replacement below ends, a later
-                    // sync places its marker — only once a send has carried what the receive merged
+                    // sync places its receipt — only once a send has carried what the receive merged
                     // ([StaleGenerationCollector.recordLostGenerationAfterSend]).
                     if (!bulkTransferAllowed()) return deferred("replacing this device's generation")
                     Log.warn(TAG, "Sync: no pointer names this device's generation $own; replacing it")
@@ -613,8 +613,8 @@ internal class DeltaSync(
                         // the generation it was in, or a reset's write replaced a generation other than this one
                         // (or one it could not tell). Leave this one as a device with no pointer leaves its own
                         // ("Never pointed at again"): what the other devices sent into it is received first, so the
-                        // full send below carries it, and it is recorded as lost before the join — marked once that
-                        // send has gone out ([StaleGenerationCollector.recordLostGenerationAfterSend]).
+                        // full send below carries it, and it is recorded as lost before the join — retired by its receipt once
+                        // that send has gone out ([StaleGenerationCollector.recordLostGenerationAfterSend]).
                         Log.warn(TAG, "Sync: the pointer names another generation and did not replace $own by a reset; leaving it after receiving from it")
                         val left = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
                             ?: return deferred("downloading a base")
@@ -728,9 +728,6 @@ internal class DeltaSync(
             if (sent != null) listing.deltaNames += sent
             // Only now that what the trailing receive merged has gone out with the send.
             markReceivedGenerations(cloud, generation, listing)
-            markMovedGenerations(cloud, listing)
-            // A generation this device left after receiving from it: what that receive merged has gone out with a send.
-            stale.markLostGenerationsAfterSend(cloud, sentInto = generation)
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -1449,17 +1446,27 @@ internal class DeltaSync(
      * ([lookUpCopies] over its recorded revisions). A known file found gone is recorded as seen, unmerged, as a listed
      * file gone meanwhile is. A file not found gone — still found, a lookup that failed, or (pending) no revision
      * recorded — keeps the record, and with it the generation's files; the next sync looks again, and a listing that shows
-     * the file again has it received. A lookup that finds it records what it learned of its copies ([recordLookup]). No
-     * lookup is made while the files may not go, since the record stays anyway.
+     * the file again has it received. A lookup that finds it records what it learned of its copies ([recordLookup]).
+     *
+     * While the files may not go, the record stays anyway, so no lookup is made — except for a generation awaiting this
+     * device's own receipt ([StaleGenerationCollector.awaitingReceipt]: one it left after receiving from it, or moved
+     * from). Its files may go only once a receipt is placed, and that waits for every file awaiting an update or unseen to
+     * be settled, so the same lookups are made then, a file found gone is recorded as seen (unmerged), and the record is
+     * kept: otherwise each would wait for the other, and the generation would stay for good.
      */
     private suspend fun endTrailingIfDone(cloud: CloudStorage, generation: String, files: TrailingFiles) {
-        if (!files.mayGo) return
+        if (!files.mayGo && generation !in stale.awaitingReceipt()) return
         for ((fileName, file) in trailingRecordFull().pending[generation].orEmpty().entries.sortedBy { it.key }) {
             val lookup = pendingFileGone(cloud, generation, fileName, file)
             if (lookup != CopyLookup.Gone) {
                 if (lookup is CopyLookup.Present) recordLookup(generation, fileName, lookup)
                 Log.info(TAG, "Sync: left generation $generation may still hold $fileName, awaiting an update; receiving from it goes on")
                 return
+            }
+            if (!files.mayGo) {
+                // Settled for the receipt; the record itself stays until the files may go.
+                Log.info(TAG, "Sync: $fileName of left generation $generation, awaiting an update, no longer exists")
+                db.transaction { saveTrailingRecord(trailingRecordWith(generation, listOf(fileName))) }
             }
         }
         for ((fileName, revs) in trailingRecordFull().known[generation].orEmpty().entries.sortedBy { it.key }) {
@@ -1472,6 +1479,7 @@ internal class DeltaSync(
             Log.info(TAG, "Sync: $fileName of left generation $generation, listed before, no longer exists")
             db.transaction { saveTrailingRecord(trailingRecordWith(generation, listOf(fileName))) }
         }
+        if (!files.mayGo) return
         db.transaction {
             val record = trailingRecord().toMutableMap()
             if (record.remove(generation) != null) saveTrailingRecord(record)
@@ -1607,8 +1615,10 @@ internal class DeltaSync(
      * A move from transport format 3 ([moveFromEarlierFormat]) passes `tolerateFailure = false` and
      * `markAfterReceive = true`: [generation] is a sound generation, not a retired one, so a transient failure of its
      * receive fails the sync — the next one starts the move again — rather than leaving it to the trailing receive (unusable
-     * data still does not stop it, [receiveBeforeLeaving]); and its marker, which lets every device delete its files 30
-     * days later, waits until this device has received every file of it ([markMovedGenerations]).
+     * data still does not stop it, [receiveBeforeLeaving]); and it gets no retirement marker, which would let every device
+     * delete its files 30 days later whatever became of what was sent from it: this device's receipt marker retires it
+     * once it has received every file of it ([markReceivedGenerations]), counted only while the pointer names the
+     * generation the receipt names.
      *
      * Returns the attempt's result, or `null` when another device replaced the pointer first (the next attempt
      * reads its generation and joins it as usual).
@@ -1649,9 +1659,6 @@ internal class DeltaSync(
         ).valueOrElse { return it }
         return when (replaced) {
             Replaced.Won -> {
-                // The replacement's base carried this device's full state, what every receive before leaving merged
-                // included: a generation left after receiving from it can be marked now.
-                stale.markLostGenerationsAfterSend(cloud, sentInto = checkNotNull(ownGeneration()))
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
@@ -1699,9 +1706,10 @@ internal class DeltaSync(
      * Unlike a self-repair, a transient failure of that receive fails the sync, and the next sync starts the move again
      * from the pointer; unusable data does not (it is left to the trailing receive, as for every receive before leaving).
      * Nor is the old generation marked once the write wins: its retirement is recorded to wait
-     * ([StaleGenerationCollector.recordRetirePending]'s `afterReceive`), and its marker is placed only once this device's
-     * trailing receive has every file of it ([markMovedGenerations]) — the marker lets any device delete its files 30
-     * days later.
+     * ([StaleGenerationCollector.recordRetirePending]'s `afterReceive`) for this device's receipt marker, placed once its
+     * trailing receive has every file of it and a send has gone out ([markReceivedGenerations]). The receipt counts only
+     * while the pointer names the generation it names, so a reset discarding that generation, with what was sent into it,
+     * never lets the old one's files go.
      *
      * An earlier build reads the new pointer's format as newer than it understands and stops before doing anything;
      * once updated, it leaves the old generation after receiving from it, and its full send carries what only it held.
@@ -1890,8 +1898,8 @@ internal class DeltaSync(
         }
         // This device's own generation is not the one the reset replaces when the pointer names another generation, or
         // when none is found and no pointer is known to have named it: no reset retires it, so it is left the way a sync
-        // leaves it for such a pointer — received from (every transfer is allowed here), recorded as lost (marked after a
-        // send) — and the join records it for receiving afterwards. When the pointer names it, or once named it, the reset
+        // leaves it for such a pointer — received from (every transfer is allowed here), recorded as lost (retired by its
+        // receipt after a send) — and the join records it for receiving afterwards. When the pointer names it, or once named it, the reset
         // discards it. When the pointer is unusable (or changed since it was found), the reset cannot tell whether it named this device's generation,
         // and its own pointer says as much (`"replaced":null`), so every other device receives from its own generation
         // before leaving it: this device does the same, received from and recorded for receiving afterwards, but not
@@ -1935,9 +1943,6 @@ internal class DeltaSync(
         }
         return when (written.valueOrElse { return it }) {
             Replaced.Won -> {
-                // The new generation's base carried this device's full state, what the receive before leaving merged
-                // included: a generation left after receiving from it can be marked now.
-                stale.markLostGenerationsAfterSend(cloud, sentInto = checkNotNull(ownGeneration()))
                 legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)
@@ -1974,7 +1979,8 @@ internal class DeltaSync(
      *
      * [retire], the generation to be marked retired when there is one, is recorded first (`ks_retire_pending`) and —
      * with [confirmOnWin] — marked once the write wins ([StaleGenerationCollector]), or with [retireAfterReceive] (a move)
-     * once this device has also received every file of it ([markMovedGenerations]); without [confirmOnWin] the record stays
+     * retired by this device's receipt marker once it has also received every file of it ([markReceivedGenerations]);
+     * without [confirmOnWin] the record stays
      * pending for the next sync's step 1, which confirms it only if the pointer it reads names the new generation. Losing
      * the write forgets that record and marks the new generation as lost ([StaleGenerationCollector.markLostGeneration]).
      * Any other failure is returned as is; a recorded retirement is then settled by the next sync's step 1. A conflict is
@@ -2670,7 +2676,7 @@ internal class DeltaSync(
             seen.remove(generation)
             saveTrailingRecord(record.copy(seen = seen, known = known, pending = pending))
             // A move's retirement of [generation] waits for a receive that has ended with the join: the generation is
-            // current again, and leaving it later marks it anew.
+            // current again, and leaving it later retires it anew.
             stale.dropRetireAfterReceive { it == generation }
             // Only a receive before leaving this device's own generation, or a join moving the copies above, writes the
             // departure copies, so they name the generation it is in. A rejoin of that generation (a clone detected)
@@ -3079,15 +3085,42 @@ internal class DeltaSync(
      * placing any marker, and nothing is placed unless it is still the one this sync worked with, so a marker is not
      * placed after a replacement already known; one placed just before a replacement is covered by the rule above.
      *
+     * A generation this device left after receiving from it — its own, left for another one the pointer named
+     * ([StaleGenerationCollector.recordLostGenerationAfterSend]), or one it moved from transport format 3
+     * ([StaleGenerationCollector.retireAfterReceive]) — is retired the same way rather than by a retirement marker, which
+     * would let its files go whatever became of the send that carried what was received from it: its receipt is placed on
+     * the same condition, without waiting for [TrailingFiles.markable] (this device knows the generation is no longer
+     * pointed at) and even while the listing shows no file of it (the receipt then names only what this device
+     * received, so a file a lagging listing hid is covered by no receipt and has the generation taken up), and once every
+     * part of it is placed — or the receipts that count already name every listed file — the records that kept it
+     * waiting are forgotten ([StaleGenerationCollector.settleReceipted]). Until then they keep
+     * it out of the generations this device takes up as orphaned, and a pointer naming it repaired. One this device no
+     * longer receives from — its receive ended, which happens only once another marker lets its files go — is forgotten
+     * without a receipt; one this device is in again, as [generation], waits.
+     *
      * This device goes on receiving from the generation until its files may go ([endTrailingIfDone]), so a file the
      * listing did not show yet is still received. Best effort: a failure is logged and the next sync tries again.
      */
     private suspend fun markReceivedGenerations(cloud: CloudStorage, generation: String, listing: Listing) {
+        // A generation this device left after receiving from it, or moved from, that it no longer receives from: its
+        // receive ended, which happens only once its files may go — another marker already lets them —, so nothing waits.
+        val receiving = trailingRecordFull().seen.keys
+        stale.dropRetireAfterReceive { it !in receiving }
+        stale.dropLostAwaitingReceipt { it !in receiving && it != generation }
+        // This device's own retirements of the generations it left after receiving from them.
+        val own = stale.awaitingReceipt()
         var pointerChecked = false
-        // A generation this device moved from retires with its own marker once received ([markMovedGenerations]).
-        val moved = stale.retireAfterReceive().mapTo(mutableSetOf()) { it.first }
         for ((left, files) in listing.trailing.entries.sortedBy { it.key }) {
-            if (!files.markable || files.covered || files.names.isEmpty() || left in moved) continue
+            val retiring = left in own
+            // A receipt names only what this device received, so one placed while a listing shows none of the
+            // generation's files — a lagging listing hiding them — covers nothing a later listing shows.
+            if (!retiring && (!files.markable || files.names.isEmpty())) continue
+            if (files.covered) {
+                // The receipts that count already name every listed file, and this sync's send has carried what this
+                // device received: its own retirement needs no receipt of its own.
+                if (retiring) stale.settleReceipted(left)
+                continue
+            }
             val record = trailingRecordFull()
             val seen = record.seen[left] ?: continue
             val complete = files.names.all { it in seen } &&
@@ -3103,34 +3136,8 @@ internal class DeltaSync(
                 pointerChecked = true
             }
             Log.info(TAG, "Sync: every listed file of generation $left is received and sent into $generation; placing its receipt marker")
-            stale.markReceivedBestEffort(cloud, left, into = generation, files = seen)
-        }
-    }
-
-    /**
-     * After this sync's send: places the marker of every move from transport format 3 whose retirement waits for its
-     * receive ([StaleGenerationCollector.retireAfterReceive], `<old>` replaced by `<new>`), once this device's
-     * trailing-receive record shows every file [listing] shows of `<old>` seen, none awaiting an update and no other
-     * unseen copy recorded — the condition [markReceivedGenerations] places a receipt on. What the trailing receive merged
-     * from it has then gone out with a send. A listing that shows no file of `<old>` places nothing (a lagging one may
-     * hide them all). A pair whose `<old>` this device no longer receives from — its receive ended, which happens only once
-     * every file is seen and its files may go, so another marker already lets them — is dropped without a marker. Best
-     * effort: a failure keeps the pair for the next sync.
-     */
-    private suspend fun markMovedGenerations(cloud: CloudStorage, listing: Listing) {
-        val waiting = stale.retireAfterReceive()
-        if (waiting.isEmpty()) return
-        val record = trailingRecordFull()
-        stale.dropRetireAfterReceive { it !in record.seen }
-        for (pair in waiting) {
-            val (old, new) = pair
-            val seen = record.seen[old] ?: continue
-            val files = listing.trailing[old] ?: continue
-            val complete = files.names.isNotEmpty() && files.names.all { it in seen } &&
-                record.pending[old].isNullOrEmpty() && record.known[old].isNullOrEmpty()
-            if (!complete) continue
-            Log.info(TAG, "Sync: every listed file of generation $old, moved from to $new, is received; marking it retired")
-            stale.markReceivedRetirement(cloud, pair)
+            val placed = stale.markReceivedBestEffort(cloud, left, into = generation, files = seen)
+            if (placed && retiring) stale.settleReceipted(left)
         }
     }
 

@@ -219,9 +219,9 @@ internal class StaleGenerationCollector(
 
     /**
      * A retirement recorded before its pointer write ([SYNC_STATE_KS_RETIRE_PENDING]): [old] to be marked as replaced
-     * by [new] once the write is known to have won — at once ([SYNC_STATE_KS_RETIRE_CONFIRMED]), or, with
-     * [afterReceive] (a move from transport format 3, which may have received only part of [old]), only once this
-     * device has received every file of [old] ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]).
+     * by [new] once the write is known to have won ([SYNC_STATE_KS_RETIRE_CONFIRMED]), or, with [afterReceive] (a move
+     * from transport format 3, which may have received only part of [old]), to wait instead for this device's receipt
+     * marker of [old] once it has received every file of it ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]).
      */
     private class PendingRetirement(val old: String, val new: String, val afterReceive: Boolean) {
         val pair: Pair<String, String> get() = old to new
@@ -253,7 +253,7 @@ internal class StaleGenerationCollector(
      * removes it from there if that worked. A failure keeps it confirmed, for every later sync's
      * [recoverRetireConfirmed] — a later reset's record no longer overwrites it. A retirement recorded to wait for the
      * receive ([recordRetirePending]'s `afterReceive`) moves to [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, and is
-     * not marked here ([markReceivedRetirement]).
+     * not marked here: it waits for this device's receipt marker ([awaitingReceipt]).
      */
     suspend fun completeRetirePending(cloud: CloudStorage, old: String, new: String) {
         val afterReceive = pendingRetirement()?.takeIf { it.pair == old to new }?.afterReceive == true
@@ -312,36 +312,61 @@ internal class StaleGenerationCollector(
     private fun pendingRetirement(): PendingRetirement? =
         db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_PENDING).executeAsOneOrNull()?.let(::decodePending)
 
-    // ---- A move's retirement, once its generation is received ----
+    // ---- A generation left after receiving from it, retired by this device's receipt ----
 
     /**
-     * The retirements of a move from transport format 3 whose pointer write is known to have won, but whose marker
-     * waits until this device has received every file of the generation moved from
-     * ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]): `<old>` to `<new>` pairs. An entry that is not a pair of generation ids is
-     * dropped when the record is next written.
+     * The retirements of a move from transport format 3 whose pointer write is known to have won, waiting for this
+     * device's receipt marker of the generation moved from ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]): `<old>` to `<new>`
+     * pairs. An entry that is not a pair of generation ids is dropped when the record is next written.
      */
     fun retireAfterReceive(): Set<Pair<String, String>> = readPairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE)
 
     /**
-     * Places the marker of [pair] — a move's retirement of `<old>` by `<new>` — now that this device has received every
-     * file of `<old>` ([DeltaSync] decides that), and removes it from [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] once placed.
-     * Best effort: a failure keeps the entry, for a later sync to try again.
+     * The generations this device left after receiving from them and retires with a receipt marker of its own
+     * ([DeltaSync]'s `markReceivedGenerations`) rather than a retirement marker: a move's old generation
+     * ([retireAfterReceive]) and a generation recorded by [recordLostGenerationAfterSend]. A receipt names the generation
+     * what it held was sent into and counts only while the pointer names that one ([StaleCloudFiles.countedReceipts]),
+     * so a send into a generation a reset discarded never lets the generation left go.
      */
-    suspend fun markReceivedRetirement(cloud: CloudStorage, pair: Pair<String, String>) {
-        if (markRetiredBestEffort(cloud, pair.first, replacedBy = pair.second)) {
-            writePairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE, retireAfterReceive() - pair)
+    fun awaitingReceipt(): Set<String> = retireAfterReceive().mapTo(linkedSetOf()) { it.first } + retireLostAfterSend()
+
+    /**
+     * Once every part of this device's receipt marker of [generation] is placed: forgets every record that kept it
+     * waiting for one — its move's retirement ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]), and its entry in
+     * [SYNC_STATE_KS_RETIRE_LOST] with [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND] — in one transaction. The receipt itself now
+     * keeps a pointer naming [generation] repaired ([StaleCloudFiles.isRetiredIn]), as the lost record did.
+     */
+    fun settleReceipted(generation: String) {
+        db.transaction {
+            writePairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE, retireAfterReceive().filterNotTo(linkedSetOf()) { it.first == generation })
+            writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() - generation)
+            writeRetireLost(retireLost() - generation)
         }
     }
 
     /**
-     * Drops every move's retirement waiting for its receive whose old generation [isGone] says can no longer be told
-     * received — this device joined it again, or no longer receives from it —, marking nothing: its files then stay
+     * Drops every move's retirement waiting for its receipt whose old generation [isGone] says can no longer be told
+     * received — this device joined it again, or no longer receives from it —, placing nothing: its files then stay
      * unless another marker lets them go. Used by [DeltaSync]'s join, in its transaction, and after the trailing receive.
      */
     fun dropRetireAfterReceive(isGone: (old: String) -> Boolean) {
         val pairs = retireAfterReceive()
         val kept = pairs.filterNotTo(linkedSetOf()) { isGone(it.first) }
         if (kept.size != pairs.size) writePairs(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE, kept)
+    }
+
+    /**
+     * Forgets every generation [recordLostGenerationAfterSend] recorded that this device no longer receives from ([isGone]
+     * — its receive ended, which happens only once its files may go, so another marker already lets them), from both
+     * [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND] and [SYNC_STATE_KS_RETIRE_LOST], placing nothing.
+     */
+    fun dropLostAwaitingReceipt(isGone: (generation: String) -> Boolean) {
+        val gone = retireLostAfterSend().filterTo(linkedSetOf(), isGone)
+        if (gone.isEmpty()) return
+        db.transaction {
+            writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() - gone)
+            writeRetireLost(retireLost() - gone)
+        }
     }
 
     private fun retireConfirmed(): Set<Pair<String, String>> = readPairs(SYNC_STATE_KS_RETIRE_CONFIRMED)
@@ -393,7 +418,7 @@ internal class StaleGenerationCollector(
      * unset — a pointer write whose response was lost may have named it before another device's reset replaced it).
      * A generation this device leaves after receiving from it — because no pointer names it any more, or because a
      * pointer created where none was in place (`"created":true`, [SyncPointer]), or one whose `"replaced"` names another
-     * generation or none, names another generation — is recorded the same way but marked only after a send
+     * generation or none, names another generation — is recorded the same way but retired by a receipt marker instead
      * ([recordLostGenerationAfterSend]). Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
      * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always
@@ -409,33 +434,18 @@ internal class StaleGenerationCollector(
     /**
      * Records [generation], this device's own that it is leaving after receiving from it ([DeltaSync]'s receive before
      * leaving), as lost ([SYNC_STATE_KS_RETIRE_LOST]) — so [isRecordedLost] and the repair of a pointer still naming it
-     * work as for [markLostGeneration] — but places no marker yet: what that receive merged is only in this device's
-     * database until a send carries it, and the marker would start the grace period after which any device deletes the
-     * generation's files. It also goes into [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND], in the same transaction, which
-     * [recoverRetireLost] leaves alone; [markLostGenerationsAfterSend] places the marker once a send into another
-     * generation has completed. Called before the join that leaves the generation.
+     * work as for [markLostGeneration] — but places no retirement marker: what that receive merged is only in this
+     * device's database until a send carries it, and a retirement marker would let the generation's files go 30 days
+     * later whatever became of that send — a reset may discard the generation it went into. It also goes into
+     * [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND], in the same transaction, which [recoverRetireLost] leaves alone: the
+     * generation is retired by this device's receipt marker instead ([awaitingReceipt], [settleReceipted]), which counts
+     * only while the pointer names the generation it was sent into. Called before the join that leaves the generation.
      */
     fun recordLostGenerationAfterSend(generation: String) {
         db.transaction {
             writeRetireLost(retireLost() + generation)
             writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() + generation)
         }
-    }
-
-    /**
-     * After a sync's send has completed in [sentInto], the current generation: every generation
-     * [recordLostGenerationAfterSend] recorded other than [sentInto] has had what its receive before leaving merged
-     * carried by a send — the full send that follows every join, or a later one — so it leaves
-     * [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND] and its marker is tried. It stays in [SYNC_STATE_KS_RETIRE_LOST], so a marker
-     * that fails is retried by every later sync's [recoverRetireLost], as for any lost generation; the record is removed
-     * before the marker is tried, and a stop between the two only leaves that retry to place it. One that is [sentInto]
-     * — this device is in it again, a pointer naming it once more — stays recorded and unmarked.
-     */
-    suspend fun markLostGenerationsAfterSend(cloud: CloudStorage, sentInto: String) {
-        val waiting = retireLostAfterSend() - sentInto
-        if (waiting.isEmpty()) return
-        writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() - waiting)
-        for (generation in waiting) markRetiredBestEffort(cloud, generation)
     }
 
     /**
@@ -455,7 +465,7 @@ internal class StaleGenerationCollector(
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull() ?: return
         val pending = retireLost()
         if (pending.joinToString(LIST_SEPARATOR) != raw) writeRetireLost(pending)
-        // A generation left after receiving from it waits for a send ([markLostGenerationsAfterSend]).
+        // A generation left after receiving from it is retired by this device's receipt marker ([awaitingReceipt]).
         val waitingForSend = retireLostAfterSend()
         for (generation in pending - waitingForSend) {
             val placed = markRetiredBestEffort(cloud, generation)
@@ -488,9 +498,11 @@ internal class StaleGenerationCollector(
     /**
      * The generations this device itself is retiring: those recorded in [SYNC_STATE_KS_RETIRE_LOST], and the old
      * generation of a reset's (or a self-repair's, or a move's) retirement still pending, confirmed and unmarked, or
-     * waiting for its receive. This device places
-     * their markers itself — a reset discards its replaced generation, and one a self-repair replaced it receives from
-     * already — so none of them is an orphaned generation for it to take up ([DeltaSync]).
+     * waiting for its receipt. This device places
+     * their markers itself — a reset discards its replaced generation, one a self-repair replaced it receives from
+     * already, and one it left after receiving from it gets its receipt ([awaitingReceipt]) — so none of them is an
+     * orphaned generation for it to take up ([DeltaSync]). Once that receipt is placed the generation is no longer here,
+     * and should the receipt stop counting (the pointer names another generation), this device takes it up as well.
      */
     fun generationsBeingRetired(): Set<String> =
         retireLost() + retireConfirmed().map { it.first } + retireAfterReceive().map { it.first } +
@@ -501,7 +513,7 @@ internal class StaleGenerationCollector(
     private fun writeRetireLost(generations: Set<String>) = writeIds(SYNC_STATE_KS_RETIRE_LOST, generations)
 
     /**
-     * The lost generations whose marker waits for a send ([SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND]). Only those still in
+     * The lost generations retired by this device's receipt marker ([SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND]). Only those still in
      * [SYNC_STATE_KS_RETIRE_LOST] count; an entry that is not a generation id is dropped.
      */
     private fun retireLostAfterSend(): Set<String> = readIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND).intersect(retireLost())

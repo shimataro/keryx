@@ -15,6 +15,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.data.cloud.GoogleDriveStorage
 import works.merc.keryx.app.insertFeed
@@ -44,6 +45,12 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
 
     private fun markersIn(drive: DriveEmulator): Set<String> =
         drive.files.values.map { it.name }.filter { it.endsWith(markerSuffix) }.toSet()
+
+    /** The generations the receipt markers of [generation] on [drive] name as the one what it held was sent into. */
+    private fun receiptTargetsOf(drive: DriveEmulator, generation: String): Set<String> =
+        drive.files.values.mapNotNullTo(mutableSetOf()) { file ->
+            SyncFileNames.receiptMarker(file.name)?.takeIf { it.generation == generation }?.into
+        }
 
     /**
      * a creates g1's pointer; Drive creates it but the response is lost, so a records only the reserved id. b joins g1
@@ -194,7 +201,8 @@ internal class GoogleDrivePointerCreationSyncTest : StaleCloudFilesSyncTestBase(
         val g2 = generationOf(drive)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(drive))
+        assertTrue(markersIn(drive).isEmpty(), "no retirement marker: ${markersIn(drive)}")
+        assertEquals(setOf(g2), receiptTargetsOf(drive, g1), "g1, left after receiving from it, is retired by a's receipt")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
 
         // The sync's lookups of the reserved id and its creates, in order: the lookup by the reservation, the creation

@@ -18,6 +18,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_LEGACY_STUB_REV
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.core.cloudBackupPath
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.insertFeed
@@ -360,9 +361,10 @@ class LegacyMigrationTest {
             assertTrue(b.db.hasFeed("lf1") && b.db.hasFeed("fa"), "$point: a second device sees everything")
             // A first device stopped after sending into its generation and before creating the pointer replaces that
             // generation in its next sync (it never points at a generation that already has files): the one it left
-            // carries a marker, so it goes after the grace period.
+            // carries a marker or a receipt naming the current generation, so it goes after the grace period.
             val current = generationOf(cloud)
-            val marked = cloud.names().mapNotNull(StaleCloudFiles::markerGeneration).toSet()
+            val marked = cloud.names().mapNotNull(StaleCloudFiles::markerGeneration).toSet() +
+                cloud.names().mapNotNull { SyncFileNames.receiptMarker(it)?.takeIf { r -> r.into == current }?.generation }
             val left = cloud.transportNames().map { it.generation }.toSet() - current
             assertTrue(marked.containsAll(left), "$point: every generation besides the current one is retired: $left, $marked")
         }
@@ -395,7 +397,8 @@ class LegacyMigrationTest {
 
         val fresh = generationOf(cloud)
         assertTrue(fresh != own, "a new generation")
-        assertTrue(StaleCloudFiles.markerName(own) in cloud.names(), "the interrupted one is marked: ${cloud.names()}")
+        val receiptTargets = cloud.names().mapNotNullTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.takeIf { r -> r.generation == own }?.into }
+        assertEquals(setOf(fresh), receiptTargets, "the interrupted one is retired by a receipt naming the new one: ${cloud.names()}")
         assertTrue(a.db.hasFeed("lf1") && a.db.hasFeed("fa"))
         assertMigrated(cloud, original, a)
         val b = device("b", cloud)

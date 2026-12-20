@@ -437,21 +437,26 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     gone still received from past the gap and replaced; a receive from it that fails (a queued download error) failing
     the sync with nothing written to the cloud, the device still in its generation and nothing recorded, the next sync
     receiving and replacing; an unusable delta planted in it (not gzip) instead stopping the receive and the generation
-    left all the same — marked, replaced, no cloud-data reset offered and automatic syncs not suspended — with what
+    left all the same — retired by its receipt, replaced, no cloud-data reset offered and automatic syncs not suspended — with what
     earlier syncs merged from it kept and what the stopped receive fetched (another device's later change) merged
     instead by the trailing receive of the same sync, which fetched it before the unusable file,
     that device leaving for the created pointer the same way and bringing its change along, and a valid delta whose name
     sorts after the unusable one — never recorded as seen, since the stopped receive did not settle it — received by
     the leaving device's next trailing receive and reaching every device; the replacement's full send failing (`queueCreate`
-    from `BEFORE_SEND_UPLOAD`): no marker is placed, since it waits for a send, the left generation stays in
-    `ks_retire_lost`, and the next sync creates a new generation and places the marker after its send. A device leaving
-    its generation for a created pointer after receiving another device's change from it, stopped right before its full
-    send's upload (`BEFORE_SEND_UPLOAD`): no marker of the left generation, of any form, exists; after a restart the next
-    sync's step 1 places none before its send either, and the marker is placed once the send has carried the change. A first device
-    stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
-    marking the interrupted one, which a second device joins; two devices replacing at once (one's whole sync forced
-    inside the other's `BEFORE_POINTER_CREATE`) settling on one winner, both marking the generation they left under the
-    one name, the loser's own new generation marked as lost and no pending record left; an automatic sync on a metered network stopping before the replacement with the cloud and the
+    from `BEFORE_SEND_UPLOAD`): no marker or receipt is placed, since the receipt waits for a send, the left generation
+    stays in `ks_retire_lost`, and the next sync creates a new generation and places the receipt after its send. A device
+    leaving its generation for a created pointer after receiving another device's change from it, stopped right before its
+    full send's upload (`BEFORE_SEND_UPLOAD`): no marker or receipt of the left generation, of any form, exists; after a
+    restart the next sync's step 1 places none before its send either, and the receipt naming the current generation is
+    placed once the send has carried the change, the lost record going with it. The same device, with another device's
+    reset forced inside its `BEFORE_SEND_UPLOAD` so its send goes into the generation the reset discards: the left
+    generation gets no retirement marker and no receipt that counts, may not go once the grace period has passed, and a
+    device joining the reset's generation takes it up as an orphaned generation and receives the change from it. A first
+    device stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
+    retiring the interrupted one with its receipt, which a second device joins; two devices replacing at once (one's whole
+    sync forced inside the other's `BEFORE_POINTER_CREATE`) settling on one winner, the generation they left retired by a
+    receipt, the loser's own new generation marked as lost (and retired by its receipt once left) and no pending record
+    left; an automatic sync on a metered network stopping before the replacement with the cloud and the
     device's generation untouched, replacing once unrestricted; and a pointer the name lookup misses once (a queued
     `metadata` answer, Google Drive's lag) read through its known revision (`metadataListed`) — no replacement, the sync
     receiving as usual — or, rewritten meanwhile by another device's reset, read and joined; and that check failing
@@ -505,7 +510,11 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     change arriving in one sync. The receive before leaving is exhaustive (`TrailingReceiveSyncTest`): a device that received recently, leaving its
     generation while a delta that only a base it never looked at covers (named in the base's `ks_covered`) is gone but
     still listed (`ghostListings`), fetches that base before leaving, records it as seen, and the change reaches a
-    device joining the new generation. A trailing receive that meets an unusable delta (not gzip, its device id sorting
+    device joining the new generation. A delta that lands in the generation a device is leaving after its receive before
+    leaving (forced at `BEFORE_LEAVING_JOIN`), whose download in the trailing receive fails and which is then deleted, is
+    looked up by the next sync although the generation's files may not go yet, since they wait for that device's receipt:
+    found gone, it is recorded as seen and the receipt retires the generation, the record ending only once the grace
+    period has passed. A trailing receive that meets an unusable delta (not gzip, its device id sorting
     last) after two valid ones merges the valid ones and records all three as seen, with no reset offered, the valid
     changes reaching a device joining later; meeting it first, it records that one alone and leaves the valid delta
     after it to the next sync. When merging the files fetched before the unusable one fails as unusable too (forced by

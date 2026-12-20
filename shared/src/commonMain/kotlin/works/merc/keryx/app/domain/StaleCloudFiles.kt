@@ -299,7 +299,9 @@ object StaleCloudFiles {
      * — keep their transport files whatever their age: this device does not delete a file it has yet to receive. A file
      * of transport format 4 or later goes only from a generation with a marker of this build's form, or one in [covered]
      * — the counted receipt markers name every listed file of it ([receiptCoverage]) — ([generationMayGo]); an earlier
-     * build's file goes from one with a marker of any form, as it always has.
+     * build's file goes from one with a retirement marker of any form, as it always has, or one in [covered]. A receipt
+     * marker that does not count (naming a generation the pointer no longer names, which a reset may have discarded with
+     * what was sent into it) lets no file go, of any format.
      */
     fun deletable(
         entries: List<CloudFileEntry>,
@@ -312,11 +314,14 @@ object StaleCloudFiles {
     ): List<String> {
         if (hasDuplicatePointer(entries)) return emptyList()
         val retired = retiredGenerations(entries, currentGeneration, pointerRev, covered).filterKeys { it !in keep }
+        // A receipt marker that does not count is no retirement, whatever the format of the files it names.
+        val retiredByMarker = entries.mapNotNullTo(mutableSetOf()) { markerGeneration(it.name) }
         fun goes(entry: CloudFileEntry): Boolean {
             val transport = TransportFileName.parse(entry.name)
             return if (transport != null) {
                 val markedByThisBuild = retired[transport.generation] ?: return false
-                markedByThisBuild || transport.hash.length == TRANSPORT_HASH_HEX_DIGITS_EARLIER
+                markedByThisBuild ||
+                    (transport.hash.length == TRANSPORT_HASH_HEX_DIGITS_EARLIER && transport.generation in retiredByMarker)
             } else {
                 cloudBackupForm(entry.name) == CloudBackupForm.CURRENT && isOld(entry.serverAgeMillis)
             }

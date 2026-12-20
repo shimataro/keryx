@@ -26,6 +26,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.insertFeed
 
 /**
@@ -75,7 +77,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by a receipt: ${cloud.names()}")
         assertTrue(transportsOf(cloud, g2).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE })
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
@@ -153,7 +156,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g2, a.generation())
         assertTrue(a.db.hasFeed("fbLast"), "b's last change was merged past the gap")
         assertFalse(a.db.hasFeed("fbMissing"), "the deleted delta's change is not there to merge")
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud))
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}")
     }
 
     /**
@@ -217,7 +220,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertTrue(g2 != g1 && g2 != attempted, "a new generation: $g2")
         assertEquals(g2, a.generation())
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}")
 
         b.syncOk()
         assertEquals(g2, b.generation(), "b rejoined the new generation")
@@ -254,7 +257,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val fresh = generationOf(cloud)
         assertNotEquals(own, fresh, "a new generation, not the interrupted one")
         assertEquals(fresh, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(own)), markersIn(cloud), "the interrupted one is marked")
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, own), "the interrupted one is retired by its receipt: ${cloud.names()}")
         assertTrue(transportsOf(cloud, fresh).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE })
 
         val b = device("b", cloud)
@@ -304,14 +308,16 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(winning, a.generation(), "a joined the winner's generation")
         assertEquals(winning, b.generation())
         val markers = markersIn(cloud)
-        assertEquals(setOf(StaleCloudFiles.markerName(g1), StaleCloudFiles.markerName(lostGeneration)), markers)
+        assertEquals(setOf(StaleCloudFiles.markerName(lostGeneration)), markers, "only the lost write's marker")
+        assertTrue(retiredByReceipt(cloud, g1), "g1, left after receiving from it, is retired by a receipt: ${cloud.names()}")
+        assertTrue(retiredByReceipt(cloud, lostGeneration), "and so is the generation a left after losing: ${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
-        // g1's marker was placed after this sync's send, so only the next sync's step 1 forgets it.
-        assertEquals(setOf(g1, lostGeneration), checkNotNull(a.state(SYNC_STATE_KS_RETIRE_LOST)).split(",").toSet())
+        // Both were left after receiving from them, so both leave the record once their receipts are placed.
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once the receipts are placed")
 
         b.syncOk()
         a.syncOk()
-        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST), "forgotten once a has left the lost generation")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
         b.syncOk()
         assertEquals(winning, generationOf(cloud), "no ping-pong")
         assertEquals(setOf("fa", "fb"), feedIds(a))
@@ -345,7 +351,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh, "replaced once the network allows it")
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud))
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}")
         assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 
@@ -472,7 +478,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(g2, p.generation())
         assertTrue(pointerCreated(cloud), "the replacement's pointer says it was created")
         assertTrue(p.db.hasFeed("fdLast"), "p received d's last change from g1 before leaving it")
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud), "g1 is marked as lost")
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}")
 
         a.syncOk()
         assertEquals(g2, a.generation(), "a rejoined the new generation")
@@ -546,7 +553,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         b.syncOk()
         assertEquals(g3, b.generation(), "b rejoined g3")
         assertTrue(b.db.hasFeed("fdLast"), "b received d's last change from g2 before leaving it")
-        assertTrue(StaleCloudFiles.markerName(g2) in markersIn(cloud), "g2 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g2), "g2 is retired by its receipt: ${cloud.names()}")
 
         a.syncOk()
         val c = device("c", cloud)
@@ -628,7 +635,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         b.syncOk()
         assertEquals(gR, b.generation(), "b rejoined the reset's generation")
         assertTrue(b.db.hasFeed("fxOnly"), "b received x's change from gC before leaving it")
-        assertTrue(StaleCloudFiles.markerName(gC) in markersIn(cloud), "gC is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, gC), "gC is retired by its receipt: ${cloud.names()}")
 
         a.syncOk()
         val e = device("e", cloud)
@@ -698,7 +705,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         r.b.syncOk()
         assertEquals(r.g3, r.b.generation())
         assertTrue(r.b.db.hasFeed("fdLast"))
-        assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud))
+        assertTrue(retiredByReceipt(cloud, r.g2), "r.g2 is retired by its receipt: ${cloud.names()}")
     }
 
     /**
@@ -764,7 +771,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         now += 60_000
         r.b.syncOk()
         assertEquals(r.g3, r.b.generation())
-        assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud))
+        assertTrue(retiredByReceipt(cloud, r.g2), "r.g2 is retired by its receipt: ${cloud.names()}")
         r.a.syncOk()
         val expected = setOf("fa", "fb", "fd", "fdLast")
         assertEquals(expected, feedIds(r.a))
@@ -774,9 +781,9 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     /**
      * b receives d's change from g2 before leaving it for g3, joins g3, and stops right before its full send's upload
      * ([SyncHookPoint.BEFORE_SEND_UPLOAD]): d's change is then only in b's database. g2 is recorded as lost, but no
-     * marker of g2 is placed — the marker starts the grace period after which any device deletes g2's files, d's change
-     * among them. Neither does the next sync's step 1, after a restart; it places g2's marker only once its send has
-     * carried the change into g3.
+     * marker of g2 is placed — no retirement marker at all, and no receipt before a send has carried the change. Neither
+     * does the next sync's step 1, after a restart; g2 gets b's receipt naming g3 only once its send has carried the
+     * change into g3, and the lost record goes with it.
      */
     @Test
     fun aLeftGenerationIsMarkedOnlyOnceASendHasCarriedWhatWasReceivedFromIt() = runTest {
@@ -789,8 +796,10 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
             }
         })
         val g2 = r.g2
-        // Every retirement marker of g2, of any form.
-        fun markersOfG2() = cloud.names().filter { StaleCloudFiles.markerGeneration(it) == g2 }
+        // Every retirement or receipt marker of g2, of any form.
+        fun markersOfG2() = cloud.names().filter {
+            StaleCloudFiles.markerGeneration(it) == g2 || SyncFileNames.receiptMarker(it)?.generation == g2
+        }
         stop = true
 
         now += 60_000
@@ -809,10 +818,56 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         now += 60_000
         r.b.syncOk()
         assertEquals(true, unmarkedAtSend, "the next sync sent, its step 1 having placed no marker of g2 before")
-        assertTrue(StaleCloudFiles.markerName(g2) in markersIn(cloud), "g2 is marked after the send: ${markersIn(cloud)}")
+        assertEquals(setOf(r.g3), receiptTargetsOf(cloud, g2), "g2 gets b's receipt naming g3 after the send: ${cloud.names()}")
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == g2 }, "and no retirement marker: ${markersIn(cloud)}")
+        assertNull(r.b.state(SYNC_STATE_KS_RETIRE_LOST), "the lost record goes once the receipt is placed")
         val c = device("c", cloud)
         c.syncOk()
         assertTrue(c.db.hasFeed("fdLast"), "the send carried d's change into g3: ${feedIds(c)}")
+    }
+
+    /**
+     * b reads the pointer naming g3, receives d's change from g2 before leaving it, joins g3 — and before its full send's
+     * upload ([SyncHookPoint.BEFORE_SEND_UPLOAD]) a resets the cloud data, replacing g3 with g4 and discarding g3. b's send
+     * still goes into g3, so d's change reaches only a discarded generation. g2 is then never retired by b: no
+     * retirement marker of it, and no receipt that counts, so its files may not go once the grace period has passed, and
+     * a device joining g4 takes g2 up as an orphaned generation and receives d's change from it.
+     */
+    @Test
+    fun aLeftGenerationWhoseSendWentIntoAGenerationAResetDiscardedIsTakenUpAgain() = runTest {
+        val cloud = FakeCloudStorage()
+        var resetBy: SyncDevice? = null
+        val r = resetMissedThenPointerCreated(cloud, bHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) {
+                resetBy?.let { a ->
+                    resetBy = null
+                    assertIs<Result.Ok<Unit>>(a.repo.resetCloudData(), "a resets while b's send is under way")
+                }
+            }
+        })
+        resetBy = r.a
+
+        now += 60_000
+        r.b.syncOk()
+        assertNull(resetBy, "the reset ran inside b's sync")
+        assertEquals(r.g3, r.b.generation(), "b sent into g3")
+        assertTrue(r.b.db.hasFeed("fdLast"), "b received d's change from g2 before leaving it")
+        val g4 = generationOf(cloud)
+        assertTrue(g4 != r.g3 && g4 != r.g2, "the reset replaced g3")
+        assertFalse(r.a.db.hasFeed("fdLast"), "the reset's generation does not hold d's change")
+        assertTrue(cloud.names().none { StaleCloudFiles.markerGeneration(it) == r.g2 }, "g2 has no retirement marker: ${cloud.names()}")
+        assertFalse(g4 in receiptTargetsOf(cloud, r.g2), "no receipt of g2 names the reset's generation: ${cloud.names()}")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        val entries = assertIs<Result.Ok<List<CloudFileEntry>>>(cloud.list("")).value
+        val pointerRev = entries.single { it.name == pointerName }.rev
+        assertFalse(StaleCloudFiles.generationMayGo(entries, r.g2, g4, pointerRev), "g2's files may not go")
+
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(g4, c.generation())
+        assertTrue(c.db.hasFeed("fdLast"), "c took g2 up and received d's change from it: ${feedIds(c)}")
+        assertTrue(transportsOf(cloud, r.g2).isNotEmpty(), "g2's files are still there")
     }
 
     // ---- A left generation whose cloud data is unusable ----
@@ -837,14 +892,15 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     /**
      * g1 holds an unusable delta when a leaves it with no pointer in place. The receive before leaving stops on it, and
-     * a leaves g1 all the same — recorded as lost and marked, then replaced by a new generation — with no reset offered
+     * a leaves g1 all the same — recorded as lost, then replaced by a new generation — with no reset offered
      * and automatic syncs not suspended: a reset would replace the sound generation the pointer names, never the one
      * left. What a merged from g1 in earlier syncs (b's "fb") reaches the new generation; b's later change, which the
      * stopped receive would have merged together with the unusable file, is merged by a's trailing receive in the same
      * sync, which merges what it fetched before the unusable file and stops there. b, leaving g1 for a's created
      * pointer, stops on the same file and leaves too, so every device converges. A valid delta whose name sorts after
      * the unusable one was never settled by the stopped receive, so it is not recorded as seen: a's trailing receive
-     * takes it up in the next sync, and it reaches every device.
+     * takes it up in the next sync, and it reaches every device; only once every file of g1 has been received does a's
+     * receipt retire g1.
      */
     @Test
     fun anUnusableFileInTheLeftGenerationStopsTheReceiveAndTheGenerationIsLeftAllTheSame() = runTest {
@@ -862,7 +918,9 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
         assertTrue(pointerCreated(cloud))
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud), "g1 is marked as lost")
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(receiptTargetsOf(cloud, g1).isEmpty(), "no receipt while a file of g1 is unreceived: ${cloud.names()}")
+        assertEquals(g1, a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 is recorded as lost")
         assertEquals(setOf("fa", "fb", "fbLast"), feedIds(a), "what earlier syncs merged from g1 is kept, and the trailing receive merged b's later change")
         assertFalse(a.db.hasFeed("fAfter"), "not reached yet: the trailing receive stopped on the unusable file")
         assertFalse(offeredAReset(a))
@@ -871,6 +929,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         a.syncOk()
         assertTrue(a.db.hasFeed("fAfter"), "the delta after the unusable file is received by a later trailing receive")
         assertTrue(after in TrailingReceiveRecord.decode(a.state(SYNC_STATE_KS_TRAILING_RECEIVE)).getValue(g1))
+        assertTrue(retiredByReceipt(cloud, g1), "every file of g1 received: its receipt retires it: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
 
         now += 60_000
         b.syncOk()
@@ -884,10 +944,10 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
 
     /**
      * Leaving g2 for the created pointer's g3, b's receive from g2 stops on an unusable delta: b leaves g2 all the same
-     * — recorded as lost, marked, and g3 joined — with no reset offered. d's changes ("fd", "fdLast"), which the stopped
+     * — recorded as lost and g3 joined — with no reset offered. d's changes ("fd", "fdLast"), which the stopped
      * receive would have merged together with that file, are merged by b's trailing receive in the same sync, fetched
      * before the unusable file, and reach g3 with b's send. A valid delta whose name sorts after the unusable one is not
-     * recorded as seen, and b's trailing receive takes it up in the next sync.
+     * recorded as seen, and b's trailing receive takes it up in the next sync, after which b's receipt retires g2.
      */
     @Test
     fun anUnusableFileStopsTheReceiveBeforeLeavingForACreatedPointerAndTheGenerationIsLeftAllTheSame() = runTest {
@@ -899,7 +959,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         now += 60_000
         r.b.syncOk()
         assertEquals(r.g3, r.b.generation(), "b rejoined g3")
-        assertTrue(StaleCloudFiles.markerName(r.g2) in markersIn(cloud), "g2 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(receiptTargetsOf(cloud, r.g2).isEmpty(), "no receipt while a file of g2 is unreceived: ${cloud.names()}")
         assertTrue(r.b.db.hasFeed("fdLast"), "merged by the trailing receive, fetched before the unusable file")
         assertFalse(r.b.db.hasFeed("fAfter"), "not reached yet: the trailing receive stopped on the unusable file")
         assertFalse(offeredAReset(r.b))
@@ -907,6 +967,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         now += 60_000
         r.b.syncOk()
         assertTrue(r.b.db.hasFeed("fAfter"), "the delta after the unusable file is received by a later trailing receive")
+        assertTrue(retiredByReceipt(cloud, r.g2), "every file of g2 received: its receipt retires it: ${cloud.names()}")
 
         r.a.syncOk()
         val expected = setOf("fa", "fb", "fd", "fdLast", "fAfter")
@@ -1075,7 +1136,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val g2 = generationOf(cloud)
         assertNotEquals(g1, g2, "replaced by a new generation")
         assertEquals(g2, a.generation())
-        assertEquals(setOf(StaleCloudFiles.markerName(g1)), markersIn(cloud))
+        assertTrue(markersIn(cloud).isEmpty(), "no retirement marker: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by a receipt: ${cloud.names()}")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
         assertEquals(cloud.files.getValue(pointerName).rev, a.pointerRev())
     }
@@ -1231,7 +1293,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(gb, generationOf(cloud), "b's pointer stays")
         assertEquals(gb, a.generation(), "a joined b's generation")
         assertNull(a.state(SYNC_STATE_KS_POINTER_PENDING))
-        assertTrue(StaleCloudFiles.markerName(g1) in markersIn(cloud), "g1 is marked as lost: ${markersIn(cloud)}")
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired by its receipt: ${cloud.names()}")
         assertEquals(emptyList(), cloud.landDelayedCreates(), "the first request finds its reservation in use")
         b.syncOk()
         assertEquals(setOf("fa", "fb"), feedIds(a))

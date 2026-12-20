@@ -19,9 +19,11 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
+import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.data.cloud.GoogleDriveStorage
 import works.merc.keryx.app.insertFeed
@@ -159,6 +161,54 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val c = device("c", cloud)
         c.syncOk()
         assertTrue(c.db.hasFeed("fbLate"), "it reached the new generation: ${feedIds(c)}")
+    }
+
+    /**
+     * b's delta lands in g1 between a's receive before leaving and the join, as above, but its download in the same sync
+     * fails, so a records it as unseen and places no receipt for g1, which it left. The delta is then deleted, and g1's
+     * files may not go, since nothing retires g1 yet: a's next sync still looks it up, finds it gone and records it as
+     * seen, so its receipt retires g1 — the lookup does not wait for g1's files to be allowed to go, which would wait for
+     * that receipt in turn. The record stays until g1's files may go.
+     */
+    @Test
+    fun anUnseenFileOfAGenerationLeftAwaitingItsReceiptIsLookedUpBeforeItsFilesMayGo() = runTest {
+        val cloud = FakeCloudStorage()
+        lateinit var b: SyncDevice
+        var g1 = ""
+        var planted: String? = null
+        val (a, bDevice, gen) = twoDevicesInOneGeneration(cloud, aHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN && planted == null) {
+                val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+                planted = late
+                cloud.downloadHook = { name -> if (name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+            }
+        })
+        b = bDevice
+        g1 = gen
+        cloud.files.remove(pointerName)
+
+        now += 60_000
+        a.syncOk()
+        val late = checkNotNull(planted)
+        val g2 = generationOf(cloud)
+        assertNotEquals(g1, g2, "replaced by a new generation")
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertNotNull(knownOf(a, g1, late), "recorded as unseen: ${trailingFull(a)}")
+        assertTrue(receiptTargetsOf(cloud, g1).isEmpty(), "no receipt while a file of g1 is unseen: ${cloud.names()}")
+        assertEquals(g1, a.state(SYNC_STATE_KS_RETIRE_LOST))
+
+        cloud.downloadHook = null
+        cloud.files.remove(late)
+        now += 60_000
+        a.syncOk()
+        assertTrue(late in trailing(a).getValue(g1), "found gone and recorded as seen: ${trailingFull(a)}")
+        assertEquals(setOf(g2), receiptTargetsOf(cloud, g1), "a's receipt retires g1: ${cloud.names()}")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_LOST))
+        assertTrue(g1 in trailing(a), "the record stays while g1's files may not go")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncOk()
+        assertNull(trailing(a)[g1], "the record ends once g1's files may go")
     }
 
     /**
@@ -776,6 +826,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fLate"), "copy B is merged once listed")
+        assertTrue(g1 in trailing(a), "g1's files may not go before a's receipt retires it: ${trailingFull(a)}")
+        assertTrue(drive.files.values.any { SyncFileNames.receiptMarker(it.name)?.generation == g1 }, "every file seen: a's receipt retires g1")
+
+        now += 60_000
+        a.syncOk()
         assertNull(trailing(a)[g1], "every file seen and g1's files may go: the record ends: ${trailingFull(a)}")
     }
 
@@ -1001,7 +1056,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         assertNotEquals(g1, a.state(SYNC_STATE_KS_GENERATION), "a left g1")
         assertFalse(late in trailing(a).getValue(g1), "${trailingFull(a)}")
-        assertEquals(setOf("idcopyA001:1", "idcopyB002:1"), knownOf(a, g1, late), "A, listed, and B, which the failed attempt reached: ${trailingFull(a)}")
+        // g1 awaits a's receipt, so the same sync already looks the unseen delta up: A, deleted, is found absent and
+        // dropped, while B — which only the join can have recorded, since lookups by name miss it — is found.
+        assertEquals(setOf("idcopyB002:1"), knownOf(a, g1, late), "B, which the failed attempt reached, recorded by the join: ${trailingFull(a)}")
         assertNull(a.state(SYNC_STATE_KS_DEPARTURE_COPIES), "the join clears the record")
 
         val g1Files = g1FilesOf(drive, g1)
@@ -3488,8 +3545,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * g1 is past its grace period while a still receives from it, and the download of an unseen delta fails: a's own
-     * deletion leaves g1's files alone in that sync. The next sync receives the delta and ends the record; the one
-     * after deletes g1's files.
+     * deletion leaves g1's files alone in that sync. The next sync receives the delta and places a receipt naming it —
+     * the one a's leaving placed does not — which dates g1's retirement anew, so the record stays until that receipt is
+     * past the grace period too; the sync that ends it keeps g1's files, and the one after deletes them.
      */
     @Test
     fun aLeftGenerationIsNotDeletedByThisDeviceWhileItStillReceivesFromIt() = runTest {
@@ -3511,6 +3569,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fbLate"))
+        assertTrue(receiptsNaming(cloud, g1, late), "a's receipt names the late delta: ${cloud.names()}")
+        assertTrue(g1 in trailing(a), "the receipt naming the late delta is new: g1's files may not go yet")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncOk()
         assertNull(trailing(a)[g1], "the record ends once g1's files may go and nothing listed is unseen")
         assertTrue(transportsOf(cloud, g1).isNotEmpty(), "the sync that ended it still kept g1's files")
 
@@ -3576,7 +3639,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * On a metered network ("changes only"), with an unseen base and an unseen delta of the left generation listed
      * together — past the generation's grace period — the delta is merged and recorded while the base is neither
-     * downloaded nor recorded, and the record stays. An unrestricted sync then merges the base and ends the record.
+     * downloaded nor recorded, and the record stays. An unrestricted sync then merges the base and places a receipt
+     * naming it, which dates g1's retirement anew; the record ends once that receipt is past the grace period.
      */
     @Test
     fun aMeteredNetworkReceivesTheDeltasListedWithAnUnseenBase() = runTest {
@@ -3605,6 +3669,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         assertTrue(a.db.hasFeed("fbBase"), "the base is merged on an unrestricted network")
+        assertTrue(receiptsNaming(cloud, g1, base), "a's receipt names the base: ${cloud.names()}")
+        assertTrue(g1 in trailing(a), "the receipt naming the base is new: g1's files may not go yet")
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         assertNull(trailing(a)[g1], "the record ends once every listed file is seen and the files may go")
     }
 

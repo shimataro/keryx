@@ -613,7 +613,7 @@ class ChainedVectorSyncTest {
 
     /**
      * Unusable data in the format-3 generation does not stop the move, as for every receive before leaving: the corrupt
-     * file is left to the trailing receive. Only the marker waits, here until that receive has seen the file (recorded as
+     * file is left to the trailing receive. Only the receipt waits, here until that receive has seen the file (recorded as
      * unusable, merged not at all).
      */
     @Test
@@ -635,9 +635,9 @@ class ChainedVectorSyncTest {
 
     /**
      * A move whose receive did not see a delta of the format-3 generation (the listing lagged) wins its pointer write
-     * without marking that generation: its marker would let any device delete the delta 30 days later. The marker waits
-     * — across a restart — while the trailing receive has not received the delta (its download failing transiently), and
-     * is placed by the sync after the one that receives it.
+     * without marking that generation: a retirement marker would let any device delete the delta 30 days later. Its
+     * receipt waits — across a restart — while the trailing receive has not received the delta (its download failing
+     * transiently), and is placed by the sync that receives it, after its send.
      */
     @Test
     fun aMoveMarksTheGenerationItLeftOnlyOnceEveryFileOfItIsReceived() = slowTest {
@@ -666,15 +666,16 @@ class ChainedVectorSyncTest {
         a.syncOk()
         assertFalse(a.db.hasFeed("old2"), "the trailing receive's download failed")
         assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "still not marked: ${cloud.names()}")
+        assertTrue(receiptsIn(cloud, old).isEmpty(), "and no receipt: ${cloud.names()}")
 
         failing = false
         cloud.downloadHook = null
         now += 1_000
         a.syncOk()
         assertTrue(a.db.hasFeed("old2"), "the trailing receive got the late delta")
-        assertEquals(setOf(StaleCloudFiles.markerName(old, moved)), retiredMarkersOf(cloud, old), "marked once every file is received")
+        assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "no retirement marker: ${cloud.names()}")
+        assertEquals(setOf(moved), receiptTargetsOf(cloud, old), "retired by its receipt once every file is received")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE))
-        assertTrue(receiptsIn(cloud, old).isEmpty(), "the move's marker, not a receipt: ${cloud.names()}")
 
         val b = device("b", cloud)
         b.syncOk()
@@ -683,7 +684,7 @@ class ChainedVectorSyncTest {
 
     /**
      * A move whose pointer write landed with its response lost: the next sync reads the pointer naming its generation and
-     * takes the write as won, but the marker still waits until every file of the generation moved from is received.
+     * takes the write as won, but the receipt still waits until every file of the generation moved from is received.
      */
     @Test
     fun aMoveWhosePointerResponseWasLostStillWaitsForTheReceiveBeforeMarking() = slowTest {
@@ -711,15 +712,18 @@ class ChainedVectorSyncTest {
         now += 1_000
         a.syncOk()
         assertEquals(moved, a.state(SYNC_STATE_KS_GENERATION))
-        assertEquals("$old|$moved", a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE), "the write is known to have won; the marker waits")
+        assertEquals("$old|$moved", a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE), "the write is known to have won; the receipt waits")
         assertTrue(retiredMarkersOf(fake, old).isEmpty(), "not marked while the late delta is unreceived: ${fake.names()}")
+        assertTrue(receiptsIn(fake, old).isEmpty(), "no receipt while the late delta is unreceived: ${fake.names()}")
 
         failing = false
         fake.downloadHook = null
         now += 1_000
         a.syncOk()
         assertTrue(a.db.hasFeed("old1"))
-        assertEquals(setOf(StaleCloudFiles.markerName(old, moved)), retiredMarkersOf(fake, old))
+        assertTrue(retiredMarkersOf(fake, old).isEmpty(), "retired by its receipt, never a retirement marker: ${fake.names()}")
+        assertEquals(setOf(moved), receiptTargetsOf(fake, old), "the receipt names the generation moved to")
+        assertNull(a.state(SYNC_STATE_KS_RETIRE_AFTER_RECEIVE))
     }
 
     /**
@@ -771,6 +775,10 @@ class ChainedVectorSyncTest {
     /** The receipt markers of [generation] in [cloud]. */
     private fun receiptsIn(cloud: FakeCloudStorage, generation: String): Set<String> =
         cloud.names().filterTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.generation == generation }
+
+    /** The generations the receipt markers of [generation] in [cloud] name as the one what it held was sent into. */
+    private fun receiptTargetsOf(cloud: FakeCloudStorage, generation: String): Set<String> =
+        receiptsIn(cloud, generation).mapNotNullTo(mutableSetOf()) { SyncFileNames.receiptMarker(it)?.into }
 
     // ---- An earlier build run again, and what it sends ----
 
