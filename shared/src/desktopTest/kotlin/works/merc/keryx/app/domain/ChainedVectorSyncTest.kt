@@ -596,7 +596,8 @@ class ChainedVectorSyncTest {
         cloud.downloadHook = { name -> if (failing && name == delta) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500"))) }
 
         now += 1_000
-        assertIs<Result.Err>(a.repo.sync(), "a transient failure of the move's receive fails the sync")
+        val failed = assertIs<Result.Err>(a.repo.sync(), "a transient failure of the move's receive fails the sync")
+        assertIs<CloudStorageException>(failed.exception, "a transient failure, not unusable data: ${failed.exception}")
         assertEquals(SYNC_POINTER_FORMAT_EARLIER, pointerFormat(cloud), "the pointer still names the format-3 generation")
         assertEquals(old, generationOf(cloud))
         assertTrue(retiredMarkersOf(cloud, old).isEmpty(), "the format-3 generation is not marked: ${cloud.names()}")
@@ -697,7 +698,8 @@ class ChainedVectorSyncTest {
         cloud.loseNext = true
 
         now += 1_000
-        assertIs<Result.Err>(a.repo.sync(), "the pointer write's response was lost")
+        val failed = assertIs<Result.Err>(a.repo.sync(), "the pointer write's response was lost")
+        assertIs<CloudStorageException>(failed.exception, "a transient failure, not unusable data: ${failed.exception}")
         val moved = generationOf(fake)
         assertNotEquals(old, moved, "the write landed")
         assertTrue(retiredMarkersOf(fake, old).isEmpty())
