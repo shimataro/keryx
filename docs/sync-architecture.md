@@ -1434,8 +1434,10 @@ again" in [known-issues.md](known-issues.md).
   `ks_generation` behind, and the first sync against the next provider's empty folder would
   take the "no pointer, own generation" branch ("Never pointed at again") for a generation that
   provider never held: it would list and receive from that generation (finding nothing), record it in `ks_retire_lost`
-  and go on receiving from it — records about a generation the folder never had —, and create a new generation, where it
-  should simply start as the first device.
+  and go on receiving from it — records about a generation the folder never had —, create a new generation and, after
+  its send, place a receipt marker for it with an empty body, `ks-<old>-<new>-<hash>-v4-received.json`, in the new
+  provider's folder — a file about a generation the folder never had, which is never deleted —, where it should simply
+  start as the first device.
 
 ### Moving from transport format 3
 
