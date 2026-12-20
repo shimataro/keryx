@@ -2846,7 +2846,8 @@ internal class DeltaSync(
      * (naming `P`) names in `"replaced"`, the one an earlier reset discarded, as a sync reading it does
      * ([markDiscardedGeneration]) — without a listing, so a marker already there only makes the `create` an "already
      * there". The write that follows drops that field, the only record of the discard in the cloud should that reset's
-     * own marker have failed and no device have read the pointer since; so the marker must be in place first, and a
+     * own marker have failed and no other device have placed it since (one reading the pointer places it only best effort, and
+     * not while the listing shows two pointers or none of that generation's files); so the marker must be in place first, and a
      * failure to place it is returned, for the caller to fail before writing anything — the next attempt tries again.
      * Nothing is placed for a pointer naming no such generation.
      */
