@@ -14,6 +14,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -880,6 +881,136 @@ class ServerClockSyncTest {
     }
 
     /**
+     * The delta of [anOwnDeltaNeverListedWithAServerTimeFallsBackToTheDeviceTimeRules], once it has left `sync_applied`,
+     * listed again — with its server time, which the base covering it by device time alone does not reach, or with
+     * none: it is still the file this device wrote (`ks_own_written`, the exact name), not a clone's, and the device
+     * keeps its identity rather than rejoining.
+     */
+    @Test
+    fun anOwnDeltaThatLeftSyncAppliedIsNotTakenForACloneWhenListedAgain() = slowTest {
+        for (withTime in listOf(true, false)) {
+            ownDeltaListedAgainAfterLeavingSyncApplied(withTime)
+        }
+    }
+
+    private suspend fun TestScope.ownDeltaListedAgainAfterLeavingSyncApplied(withTime: Boolean) {
+        val lag = MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        device("a", cloud).syncOk()
+        var hideOwn = false
+        var dropTime = false
+        lateinit var ownName: String
+        val slow = device("slow", object : CloudStorage by cloud {
+            override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = cloud.list(prefix)) {
+                is Result.Ok -> Result.Ok(
+                    r.value.filterNot { hideOwn && it.name == ownName }
+                        .map { if (dropTime && it.name == ownName) it.copy(serverAgeMillis = null, serverModifiedMillis = null) else it },
+                )
+                is Result.Err -> r
+            }
+        }, clock = Clock { now - lag }, compactionAllowed = { false })
+        now += 1_000
+        slow.syncOk()
+        now += 1_000
+        val sentAt = now
+        slow.db.insertFeed("fs", now = now - lag)
+        slow.syncOk()
+        val own = deltasOf(cloud, slow.deviceId()).single()
+        val sent = SentBehind(slow, own, sentAt)
+        ownName = own.fileName
+        val self = slow.deviceId()
+        hideOwn = true
+
+        now = sent.sentAt + KS_DELTA_GRACE_MS
+        val old = coverageOf(cloud, plantOldRuleBase(cloud, ids(), createdAt = sent.sentAt + KS_DELTA_GRACE_MS - 1_000))
+        assertFalse(old.covers(own, ServerSeen.Listed(sent.sentAt)))
+        assertFalse(old.covers(own, ServerSeen.Listed(null)))
+        slow.syncOk()
+        now = sent.sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+        slow.syncOk()
+        assertFalse(own.fileName in slow.applied(), "withTime=$withTime: left sync_applied by the device-time rules")
+
+        hideOwn = false
+        dropTime = !withTime
+        now += 1_000
+        slow.syncOk()
+        assertEquals(self, slow.deviceId(), "withTime=$withTime: its own file listed again is not a clone's: no rejoin")
+        assertTrue(cloud.names().contains(own.fileName))
+    }
+
+    /**
+     * A known listed base naming as a fork a delta this device wrote, whose name has left `sync_applied` (old, and covered
+     * by a base at its listed server time) and is listed again, then found gone by the receive's downloads together with
+     * that base (both collected in between), so it is still out of `sync_applied` when the fork check runs: that copy is
+     * this device's own, so the fork does not make it rejoin.
+     */
+    @Test
+    fun aForkNamingAnOwnDeltaThatLeftSyncAppliedDoesNotMakeTheDeviceRejoin() = slowTest {
+        val lag = MILLIS_PER_DAY
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val folder = device("folder", cloud)
+        folder.syncOk()
+        var hidden = emptySet<String>()
+        val sent = sendBehind(lag, cloud) { it in hidden }
+        val slow = sent.slow
+        val own = sent.own
+        val self = slow.deviceId()
+        now += 1_000
+        slow.syncOk()
+
+        now = sent.sentAt + KS_DELTA_GRACE_MS + 1_000
+        folder.churn("f", 1)
+        hidden = setOf(own.fileName)
+        now = sent.sentAt + KS_DELTA_GRACE_MS + KS_RECEIVE_STALE_MARGIN_MS
+        slow.syncOk()
+        assertFalse(own.fileName in slow.applied(), "covered at its recorded server time and old: dropped")
+
+        // A listed base, known to the device, naming the own delta as a fork.
+        val fork = plantBaseWithFork(cloud, ids(), createdAt = now, fork = own.fileName)
+        val forkCoverage = coverageOf(cloud, fork)
+        assertTrue(own.fileName in forkCoverage.forks, "$forkCoverage")
+        val bases = SyncBaseCache.decode(slow.state(SYNC_STATE_KS_BASES)).values + forkCoverage
+        slow.db.sync_stateQueries.upsert(SYNC_STATE_KS_BASES, SyncBaseCache.encode(bases))
+
+        hidden = emptySet()
+        assertTrue(own.fileName in cloud.names(), "the own delta is still there")
+        // Listed again, then — with the base naming it — collected by another device before the receive downloads them:
+        // both found gone, the delta stays out of `sync_applied` when the fork check runs, the base still known.
+        cloud.downloadHook = { name ->
+            if (name == own.fileName || name == fork.fileName) {
+                cloud.files.remove(own.fileName)
+                cloud.files.remove(fork.fileName)
+            }
+        }
+        now += 1_000
+        slow.syncOk()
+        cloud.downloadHook = null
+        assertEquals(self, slow.deviceId(), "its own copy named as a fork is not a clone's: no rejoin")
+    }
+
+    /** [plantOldRuleBase], with [fork] named in it as a fork. */
+    private fun plantBaseWithFork(cloud: FakeCloudStorage, device: String, createdAt: Long, fork: String): TransportFileName {
+        val planted = plantOldRuleBase(cloud, device, createdAt)
+        val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(planted.fileName)))
+        try {
+            java.sql.DriverManager.getConnection("jdbc:sqlite:${plain.absolutePath}").use { c ->
+                c.createStatement().use { st ->
+                    st.executeUpdate("INSERT OR REPLACE INTO ks_covered (name, created_at, fork) VALUES ('$fork', NULL, 1)")
+                }
+            }
+            cloud.files.remove(planted.fileName)
+            val name = TransportMeta(planted.generation, TransportFileKind.BASE, planted.device, planted.number, planted.createdAt)
+                .fileName(SyncFiles.sha256Hex(plain).take(12))
+            cloud.put(name.fileName, SyncFiles.gzip(plain))
+            return name
+        } finally {
+            plain.delete()
+        }
+    }
+
+    /**
      * The record holds the latest server time any listing showed a delta with: a second copy listed later raises it,
      * and a later listing showing only the earlier copy does not lower it.
      */
@@ -1035,9 +1166,9 @@ class ServerClockSyncTest {
         assertTrue(delta.fileName in own.applied())
     }
 
-    /** Joining another generation clears the record together with `sync_applied`. */
+    /** Joining another generation clears the records of own names (listed times, names written) together with `sync_applied`. */
     @Test
-    fun joiningAGenerationClearsTheRecord() = slowTest {
+    fun joiningAGenerationClearsTheRecords() = slowTest {
         val cloud = FakeCloudStorage()
         cloud.serverClock = { now }
         val a = device("a", cloud)
@@ -1048,6 +1179,8 @@ class ServerClockSyncTest {
         now += 1_000
         a.syncOk()
         assertTrue(a.ownListed().isNotEmpty(), "recorded before the join")
+        val writtenBefore = a.ownWritten()
+        assertTrue(deltasOf(cloud, a.deviceId()).all { it.fileName in writtenBefore }, "every own delta is recorded as written")
 
         val newGeneration = ids()
         now += 1_000
@@ -1058,7 +1191,13 @@ class ServerClockSyncTest {
 
         assertEquals(newGeneration, a.state(SYNC_STATE_KS_GENERATION))
         assertEquals(null, a.state(SYNC_STATE_KS_OWN_LISTED), "cleared by the join")
+        assertTrue(a.ownWritten().none { it in writtenBefore }, "the names written in the old generation are cleared by the join")
+        assertTrue(a.ownWritten().all { TransportFileName.parse(it)?.generation == newGeneration }, "${a.ownWritten()}")
     }
+
+    /** [SYNC_STATE_KS_OWN_WRITTEN], decoded. */
+    private fun SyncDevice.ownWritten(): Set<String> =
+        state(SYNC_STATE_KS_OWN_WRITTEN)?.split('\n')?.filterTo(mutableSetOf()) { it.isNotEmpty() } ?: emptySet()
 
     /**
      * An earlier version's device, its clock two days ahead, folds everything into a base dated by its clock and

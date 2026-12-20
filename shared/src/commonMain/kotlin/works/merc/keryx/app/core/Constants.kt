@@ -462,6 +462,13 @@ const val SYNC_STATE_KS_BASES = "ks_bases"
 const val SYNC_STATE_KS_OWN_LISTED = "ks_own_listed"
 
 /**
+ * The exact name (hash included) of every file this device has uploaded in its current generation, one per line: step
+ * 2's clone detection never takes a listed file of one of these names for a clone's, whatever `sync_applied` still
+ * holds. A join clears it, and its `ks_` prefix clears it on a disconnect; it grows by one name per send until then.
+ */
+const val SYNC_STATE_KS_OWN_WRITTEN = "ks_own_written"
+
+/**
  * A reset's retirement whose pointer write has not been seen to win yet, `"<old>|<new>"`: recorded before the
  * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.

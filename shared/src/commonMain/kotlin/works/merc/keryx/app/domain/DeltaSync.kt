@@ -39,6 +39,7 @@ import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
@@ -2611,6 +2612,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_RECEIVED_AT)
             deleteState(SYNC_STATE_KS_BASES)
             deleteState(SYNC_STATE_KS_OWN_LISTED)
+            deleteState(SYNC_STATE_KS_OWN_WRITTEN)
             db.sync_bookkeepingQueries.clearCursors()
             db.sync_bookkeepingQueries.clearApplied()
             db.sync_bookkeepingQueries.clearOutbox()
@@ -3064,16 +3066,20 @@ internal class DeltaSync(
      * device's own that a lagging listing hid is not mistaken for such a duplicate once it is listed again:
      * [dropUnlisted] keeps an own delta's name in `sync_applied` until it is old by this device's own clock, long after
      * any ordinary listing lag, and a known base covers it by the same server-time rule, at the latest server time a
-     * listing showed it with ([SYNC_STATE_KS_OWN_LISTED]) — which a copy listed again later does not exceed.
+     * listing showed it with ([SYNC_STATE_KS_OWN_LISTED]) — which a copy listed again later does not exceed. And a file
+     * of a name this device wrote itself in this generation ([SYNC_STATE_KS_OWN_WRITTEN], the hash included) is never
+     * counted, whatever `sync_applied` holds: a name that has left it (old by this device's clock, and covered by a known
+     * base when last listed) and is listed again — with no server time, or one no base covers — is the same file.
      */
     private fun cloneDetectedInListing(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
         val last = lastSeq()
         val attemptName = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name
         val applied = appliedNames()
+        val written = ownWritten()
         val known = loadBases().values
         return listing.deltas.keys.any { name ->
-            name.device == self && if (name.number <= last) {
+            name.device == self && name.fileName !in written && if (name.number <= last) {
                 name.fileName !in applied && known.none { it.covers(name, listing.seen(name)) }
             } else {
                 name != attemptName
@@ -3085,18 +3091,21 @@ internal class DeltaSync(
      * A listed base this device knows of that covers a delta of its own above `ks_last_seq`, or that names as a fork a
      * listed delta of its own identity this device did not write (not in `sync_applied`, not its pending send): a fold
      * met two copies of one of its `(device, seq)`. Correctness does not rest on this — a fork is named for good, so no
-     * copy is taken as implied — but rejoining stops the copy and this device writing more of them.
+     * copy is taken as implied — but rejoining stops the copy and this device writing more of them. A fork of a name this
+     * device wrote itself ([SYNC_STATE_KS_OWN_WRITTEN]) is its own copy, not the clone's, whatever `sync_applied` holds.
      */
     private fun cloneDetectedInBases(listing: Listing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
         val last = lastSeq()
         val applied = appliedNames()
+        val written = ownWritten()
         val attemptName = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name
         return loadBases().values.filter { b -> listing.bases.keys.any { it.fileName == b.name } }.any { base ->
             (base.vector[self] ?: 0L) > last ||
                 base.covered.keys.mapNotNull(TransportFileName::parse).any { it.device == self && it.number > last } ||
                 base.forks.mapNotNull(TransportFileName::parse).any {
-                    it.device == self && it in listing.deltas && it.fileName !in applied && it != attemptName
+                    it.device == self && it in listing.deltas && it.fileName !in applied && it.fileName !in written &&
+                        it != attemptName
                 }
         }
     }
@@ -4030,6 +4039,7 @@ internal class DeltaSync(
             attempt.highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
             setState(SYNC_STATE_KS_LAST_SEQ, attempt.number.toString())
             db.sync_bookkeepingQueries.insertApplied(name)
+            addOwnWritten(name)
             db.sync_bookkeepingQueries.upsertCursor(attempt.name.device, attempt.number)
             if (attempt.full) db.sync_bookkeepingQueries.clearFullPending()
             deleteState(SYNC_STATE_KS_ATTEMPT)
@@ -4496,6 +4506,17 @@ internal class DeltaSync(
     }
 
     private fun saveBases(bases: Collection<BaseCoverage>) = setState(SYNC_STATE_KS_BASES, SyncBaseCache.encode(bases.distinctBy { it.name }))
+
+    /** The names this device uploaded in its current generation ([SYNC_STATE_KS_OWN_WRITTEN]). */
+    private fun ownWritten(): Set<String> =
+        state(SYNC_STATE_KS_OWN_WRITTEN)?.split('\n')?.filterTo(mutableSetOf()) { it.isNotEmpty() } ?: emptySet()
+
+    /** Adds [name] to [SYNC_STATE_KS_OWN_WRITTEN]; called in the transaction committing its send. */
+    private fun addOwnWritten(name: String) {
+        val written = ownWritten()
+        if (name in written) return
+        setState(SYNC_STATE_KS_OWN_WRITTEN, (written + name).joinToString("\n"))
+    }
 
     private fun loadOwnListed(): Map<String, Long?> = OwnListedRecord.decode(state(SYNC_STATE_KS_OWN_LISTED))
 

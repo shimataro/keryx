@@ -397,7 +397,8 @@ clock), `ks_bases` (what this device knows of its generation's bases — each on
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
-without a time — see step 6 of "Receiving"),
+without a time — see step 6 of "Receiving"), `ks_own_written` (the exact name of every file this device uploaded in
+its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
@@ -511,10 +512,13 @@ Everything below runs under `SyncRepository`'s `mutex`.
    behind writes under an old `seq`, new by the server's clock and covered by no base, is detected. A delta of its own
    that a lagging listing hid is not mistaken for one once listed again: its name stays in `sync_applied` until it is
    old and a known base covers it by this same rule, at the latest server time a listing showed it with — which a copy
-   listed again does not exceed (step 6 under "Receiving"). After receiving,
+   listed again does not exceed (step 6 under "Receiving"). And a file whose exact name — the hash included — this
+   device uploaded itself in its current generation (`ks_own_written`) is never counted, whatever `sync_applied`
+   holds: it is the very file this device wrote. After receiving,
    a known base covering a delta of this device's identity above `ks_last_seq` means the same — a copy restored from a
-   backup older than the grace period sees the original's newer deltas only through the bases — and the device rejoins
-   before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
+   backup older than the grace period sees the original's newer deltas only through the bases — as does a known listed
+   base naming as a fork a listed delta of this device's identity that is not in `sync_applied`, not the `ks_attempt`
+   name and not in `ks_own_written`; and the device rejoins before sending. Nothing is lost meanwhile — the hash in the name keeps the two copies' files apart, and receivers
    apply both.
    If the listing shows a retirement marker of the generation the pointer names, or that generation is one this device
    created and recorded as lost (`ks_retire_lost`), the sync receives what that generation's files hold, replaces it as
@@ -663,9 +667,13 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    before any listing shows it) is judged by the device-time rules alone, or it would stay in `sync_applied` for good.
    What remains: should this device's clock jump forward by the grace period or more, or a listing lag last that
    long — which is also the only way a name never listed can be listed again — a name dropped this
-   way can be listed again and taken for a clone's: an unneeded rejoin (one full send), with no data lost. Keeping the
-   names costs only about eight days' worth of this device's own names in `sync_applied` — longer for a name recorded
-   with an unknown time, which stays until the generation changes (or the connection is cleared).
+   way can be listed again, with a server time no known base covers or with none. It is still not taken for a clone's:
+   every name this device uploads is also kept, exact (the hash included), in `ks_own_written` — added in the
+   transaction that commits the send, cleared by a join and on a disconnect — and step 2 never counts a listed file of
+   such a name, nor a base naming one as a fork. That record grows by one name per send until the generation changes
+   (about a hundred bytes each), which is accepted. Keeping the names costs only about eight days' worth of this
+   device's own names in `sync_applied` — longer for a name recorded with an unknown time, which stays until the
+   generation changes (or the connection is cleared).
 
 ### Sending
 
