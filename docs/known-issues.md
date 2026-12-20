@@ -730,8 +730,12 @@ before it writes anything if it cannot ("Orphaned generations" under "Stale Gene
   goes on, and the field is gone with the pointer's content;
 - a reset by an **earlier build** (one without the `"replaced"` field), which writes a format-3 pointer over it.
 
-`<X>` then stays unmarked while no pointer names it any more, and an hour later every device takes it up as an orphaned
-generation: the changes only `<X>` held, which the reset discarded, are merged and sent again. (A write that Google
+`<X>` then stays unmarked while no pointer names it any more, and a device can take it up as an orphaned generation:
+once its listing shows the replacing pointer at a single revision and at least an hour (`KS_ORPHAN_SETTLE_MS`) old by
+the server's clock, and a file of `<X>` older than that pointer — both with server times the provider reports — and its
+sync knows the new pointer's `"replaced"` field ("Orphaned generations" in [sync-architecture.md](sync-architecture.md)
+has the full conditions). The changes only `<X>` held, which the reset discarded, are then merged and sent again. Where
+the provider's listing gives no such times, `<X>` is never taken up and the discard holds. (A write that Google
 Drive's non-atomic revision check lets land over a pointer its writer never read is a separate case, in which both
 writes took effect: see "Google Drive: an upload can overwrite another device's upload unnoticed".)
 
