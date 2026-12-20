@@ -110,7 +110,7 @@ but they always match in the end (eventual consistency; see "Design Philosophy" 
 every device; they are recorded in [known-issues.md](known-issues.md). Among them: a change sent into sync data the
 other devices have already moved on from, when it reaches that old data only once that data may be deleted and the
 device that sent it never syncs again, or when every device still receiving from it is an older version that cannot
-take it in — see
+take it in and the old data is deleted before those devices update — see
 [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over).
 
 Details are in [sync-architecture.md](sync-architecture.md).
