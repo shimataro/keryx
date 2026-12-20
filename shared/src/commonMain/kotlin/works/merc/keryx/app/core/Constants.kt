@@ -481,7 +481,7 @@ const val SYNC_STATE_KS_OWN_WRITTEN = "ks_own_written"
  * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
  * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). A move from transport
- * format 3 records `"<old>|<new>|received"`: once its write is known to have won it moves to
+ * format 3, and a self-repair of a generation awaiting this device's receipt marker, record `"<old>|<new>|received"`: once its write is known to have won it moves to
  * [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, the old generation waiting for this device's receipt marker. Its `ks_` prefix
  * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
  */
@@ -497,14 +497,15 @@ const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
 const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
 
 /**
- * A move from transport format 3 whose pointer write is known to have won, but whose old generation is retired by this
+ * A move from transport format 3, or a self-repair of a generation awaiting this device's receipt marker (one it left after
+ * receiving from it, which a pointer names again), whose pointer write is known to have won, but whose old generation is retired by this
  * device's receipt marker (`ks-<old>-<into>-<hash>-v4-received.json`) rather than a retirement marker: comma-separated
  * `"<old>|<new>"` pairs. The receipt is placed — and the pair removed once every part of it is — after a sync's send into
  * `<into>`, once this device's trailing-receive record ([SYNC_STATE_KS_TRAILING_RECEIVE]) shows every file the listing
  * shows of `<old>` seen, none awaiting an update and no other unseen copy recorded; it counts only while the pointer
  * names `<into>`. While the pair is kept, this device does not take `<old>` up as an orphaned generation. A join of
  * `<old>`, and the end of receiving from it, drop the pair without a receipt (see `domain/StaleGenerationCollector`). [SYNC_STATE_KS_RETIRE_PENDING] carries a third field,
- * `received`, for such a move until its write is known to have won. Its `ks_` prefix clears it on a disconnect, which
+ * `received`, for such a move or repair until its write is known to have won. Its `ks_` prefix clears it on a disconnect, which
  * only leaves the generation unmarked — never deletes anything.
  */
 const val SYNC_STATE_KS_RETIRE_AFTER_RECEIVE = "ks_retire_after_receive"

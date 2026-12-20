@@ -399,7 +399,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     own marker placed with no pending record left, and the generation recorded for receiving afterwards; a sound
     generation recorded as lost only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
     lookups, another device's change forced inside the first leaving's `BEFORE_LEAVING_JOIN`), its change kept by the
-    repair's receive; a repair over unusable data, or whose receive's download fails, replacing the generation all the
+    repair's receive, and the repair placing no retirement marker for that generation, which it left after receiving
+    from it: it waits in `ks_retire_after_receive` and the next sync's receipt naming the repair's generation retires it,
+    settling every record that kept it waiting; a repair over unusable data, or whose receive's download fails, replacing the generation all the
     same with no reset offered, what it did not receive arriving through receiving afterwards; a repair over a delta of
     a newer transport schema failing the sync with `SchemaVersionException` instead, nothing written and the device
     still in the generation; a receive stopped before

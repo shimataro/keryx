@@ -641,7 +641,11 @@ internal class DeltaSync(
 
         val read = ReadPointer(cloud, pointer)
         val listing = list(cloud, generation, read).valueOrElse { return it }
-        if (listing.currentRetired) return repairRetiredGeneration(cloud, generation, bulkTransferAllowed)
+        if (listing.currentRetired) {
+            // A generation this device left after receiving from it is retired by its receipt, not a retirement marker.
+            val markAfterReceive = generation in stale.awaitingReceipt()
+            return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, markAfterReceive = markAfterReceive)
+        }
         recordOrphans(listing.orphans)
         // Only a listed file may be reused: anything else is gone from the cloud, of another
         // generation (but one this device still receives from), or a download that never completed.
@@ -1623,6 +1627,14 @@ internal class DeltaSync(
      * delete its files 30 days later whatever became of what was sent from it: this device's receipt marker retires it
      * once it has received every file of it ([markReceivedGenerations]), counted only while the pointer names the
      * generation the receipt names.
+     *
+     * A generation awaiting this device's own receipt ([StaleGenerationCollector.awaitingReceipt]) — one it left after
+     * receiving from it ([StaleGenerationCollector.recordLostGenerationAfterSend]) that a pointer names again: Google
+     * Drive's duplicate pointer, an earlier build re-creating a pointer, or a pointer that looked absent twice in one
+     * sync — is repaired with `markAfterReceive = true` too, for the same reason: what this device received from it is
+     * only in its database until a send carries it, and a retirement marker would let its files go 30 days later whatever
+     * became of that send (a transient receive failure left to the trailing receive, a reset discarding the generation the
+     * send went into). It stays retired by this device's receipt, as it was before the pointer named it again.
      *
      * Returns the attempt's result, or `null` when another device replaced the pointer first (the next attempt
      * reads its generation and joins it as usual).
