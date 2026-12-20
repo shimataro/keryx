@@ -1198,10 +1198,14 @@ promise that nothing is deleted.
     device whose own marker failed and that never syncs again, and every later write: once a later pointer no longer
     names `<X>` in `"replaced"`, a device whose listing lags behind the marker the next write placed — or one whose
     storage lost it — would otherwise take `<X>` for an orphaned generation, the data that reset discarded taken up
-    again; the list keeps naming it, for every pointer that follows. Only a reset over an unusable pointer (one that does
-    not parse, or is too large — what a reset repairs) and an earlier build's reset replace it without reading the
-    fields, and drop the list with them (see "Delta sync: a reset's discard can be undone when its pointer is replaced
-    unread" in [known-issues.md](known-issues.md)), and that can still happen then;
+    again; the list keeps naming it, for every pointer that follows, until this build's own trimming drops the entry —
+    only once a lookup by name confirms its marker, or the write has just placed it ("Cloud File Structure") — after
+    which the discard rests on that marker alone, as before the list existed: a device whose listing misses the marker
+    can take the generation up while its files still exist (until the stale-file deletion about 30 days after the
+    marker). Only a reset over an unusable pointer (one that does not parse, or is too large — what a reset repairs)
+    and an earlier build's reset replace the pointer without reading the fields, and drop the list with them, and that
+    can still happen then (both cases: see "Delta sync: a reset's discard can be undone when its pointer is replaced
+    unread" in [known-issues.md](known-issues.md));
   - has a file older than the pointer this sync read, by the server's clock (`serverModifiedMillis`), with the pointer
     listed at that revision alone and at least `KS_ORPHAN_SETTLE_MS` (one hour) old. Every pointer write is
     revision-checked against the pointer its writer read before uploading the new generation's base, so a generation

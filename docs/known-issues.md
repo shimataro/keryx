@@ -718,7 +718,9 @@ sync) have not yet succeeded, and no other device placed it either (one reading 
 not always), and that pointer was then replaced by a write that could not read it: a
 reset over a pointer it reads as unusable, or an earlier build's reset. Such a write also drops the pointer's
 `"discarded"` list, so an earlier discard it carried can come back the same way while a device's listing does not show
-that discard's marker.
+that discard's marker. The same holds for an entry this build trims from the list once its marker is confirmed or
+placed: while a device's listing misses that marker, the generation can come back as long as its files still exist
+(see the trimming paragraph below).
 
 ### Symptom
 
