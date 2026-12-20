@@ -274,9 +274,8 @@ const val KS_RETIRED_MARKER_CURRENT_TAG = "-v4"
  * [KS_RETIRED_MARKER_CURRENT_TAG] before it): placed by a device that received every listed file of `<gen>`, an
  * orphaned generation, and sent what they hold into `<into>`, its current generation ("Orphaned generations" under "Stale
  * Generations and Archives" in `docs/sync-architecture.md`). Its body names the files it received (`<hash>` is its
- * hash), and it accounts for those alone. It retires `<gen>` only while `<into>` is the generation the pointer names, or
- * was itself left by a device that received from it — not one a reset or a self-repair replaced — and only once the
- * receipt markers that count name every listed file of `<gen>` (`domain/StaleCloudFiles`). It does not end in
+ * hash), and it accounts for those alone. It retires `<gen>` only while `<into>` is the generation the pointer names,
+ * and only once the receipt markers that count name every listed file of `<gen>` (`domain/StaleCloudFiles`). It does not end in
  * [KS_RETIRED_MARKER_SUFFIX], so an earlier build ignores it; it is never deleted.
  */
 const val KS_RECEIPT_MARKER_SUFFIX = "-received.json"

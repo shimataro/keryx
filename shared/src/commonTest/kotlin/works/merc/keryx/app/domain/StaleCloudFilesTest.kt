@@ -495,21 +495,12 @@ class StaleCloudFilesTest {
     }
 
     @Test
-    fun aReceiptCountsWhileTheGenerationItNamesIsThePointersOrWasLeftAfterAReceive() {
-        val notKnown = StaleCloudFiles.PointerReplaced.NOT_KNOWN
-        val none = StaleCloudFiles.PointerReplaced.of(null)
-        fun counted(entries: List<CloudFileEntry>, replaced: StaleCloudFiles.PointerReplaced) =
-            StaleCloudFiles.countedReceipts(entries, current, replaced).keys
-        assertEquals(setOf(old), counted(listOf(receipt(old, current)), notKnown), "naming the pointer's generation")
-        assertEquals(emptySet(), counted(listOf(receipt(old, other)), none), "naming a generation with no marker")
-        val left = listOf(receipt(old, other), marker(other))
-        assertEquals(setOf(old), counted(left, none), "naming one a device left after receiving from it")
-        assertEquals(emptySet(), counted(left, notKnown), "only once the pointer's replaced is known")
-        assertEquals(emptySet(), counted(left, StaleCloudFiles.PointerReplaced.of(other)), "not the generation a reset discarded")
-        assertEquals(emptySet(), counted(left + resetMarker(other, current), none), "not one a reset replaced")
-        assertTrue(StaleCloudFiles.countingNeedsReplaced(left, current))
-        assertFalse(StaleCloudFiles.countingNeedsReplaced(listOf(receipt(old, current), marker(current)), current))
-        assertFalse(StaleCloudFiles.countingNeedsReplaced(left + resetMarker(other, current), current))
+    fun aReceiptCountsOnlyWhileTheGenerationItNamesIsThePointers() {
+        fun counted(entries: List<CloudFileEntry>) = StaleCloudFiles.countedReceipts(entries, current).keys
+        assertEquals(setOf(old), counted(listOf(receipt(old, current))), "naming the pointer's generation")
+        assertEquals(emptySet(), counted(listOf(receipt(old, other))), "naming a generation with no marker")
+        assertEquals(emptySet(), counted(listOf(receipt(old, other), marker(other))), "nor one with a fixed-form marker")
+        assertEquals(emptySet(), counted(listOf(receipt(old, other), resetMarker(other, current))), "nor one a reset replaced")
     }
 
     @Test
@@ -521,7 +512,7 @@ class StaleCloudFilesTest {
         val listed = entries(base, delta)
         fun coverage(receipts: List<CloudFileEntry>, bodies: Map<String, Set<String>?>) = StaleCloudFiles.receiptCoverage(
             listed + receipts,
-            StaleCloudFiles.countedReceipts(listed + receipts, current, StaleCloudFiles.PointerReplaced.NOT_KNOWN),
+            StaleCloudFiles.countedReceipts(listed + receipts, current),
             bodies,
         )
         val one = coverage(listOf(partial), mapOf(partial.name to setOf(base)))

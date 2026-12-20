@@ -458,6 +458,64 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * x takes the orphaned generation up, receives it and sends it into g2, and places its receipt naming g2; x never
+     * syncs again. w then resets g2 (which does not hold `fz`) to g4, discarding what x sent there, and its marker for g2
+     * fails — w never syncs again either. g2 then gets a marker of this build's fixed form, as a device rejoining with its
+     * pointer revision unknown places on a generation it leaves without receiving (its pointer write's response lost;
+     * "Retirement marker" in `docs/sync-architecture.md`), and v resets g4 to g5 without being able to read the pointer
+     * it replaces, so nothing names g2 as discarded any more. The receipt naming g2 is not the pointer's generation, so it
+     * does not count: long past the grace period, a device joining g5 takes the orphaned generation up and gets `fz`,
+     * and nothing of the orphaned generation goes before that.
+     */
+    @Test
+    fun aReceiptNamingAGenerationNoLongerThePointersDoesNotCount() = slowTest {
+        val cloud = FakeCloudStorage()
+        val s = overwrittenReset(cloud, mutableMapOf())
+        now += KS_ORPHAN_SETTLE_MS
+        s.x.syncOk()
+        assertTrue(s.x.db.hasFeed("fz"))
+        assertTrue(hasReceipt(cloud, s.orphan, s.g2), "x's receipt names g2: ${cloud.names()}")
+        val orphanFiles = transportsOf(cloud, s.orphan)
+        // x never syncs again.
+
+        cloud.createHook = { path, _ ->
+            val name = path.substringAfterLast('/')
+            if (StaleCloudFiles.markerGeneration(name) == s.g2 && SyncFileNames.isReplacedFormMarker(name)) {
+                cloud.queueCreateOf(name, Result.Err(CloudStorageException("HTTP 500")))
+            }
+        }
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(s.w.repo.resetCloudData())
+        val g4 = generationOf(cloud)
+        assertNotEquals(s.g2, g4)
+        assertFalse(s.w.db.hasFeed("fz"), "w reset without fz")
+        // w never syncs again.
+        cloud.put(StaleCloudFiles.markerName(s.g2), ByteArray(0))
+
+        now += 60_000
+        val v = device("v", cloud)
+        cloud.downloadHook = { name ->
+            if (name == SYNC_POINTER_PATH.substringAfterLast('/')) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500")))
+        }
+        assertIs<Result.Ok<Unit>>(v.repo.resetCloudData())
+        cloud.downloadHook = null
+        val g5 = generationOf(cloud)
+        assertNotEquals(g4, g5)
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == s.g2 && SyncFileNames.isReplacedFormMarker(it) },
+            "nothing marks g2 as discarded: ${markersIn(cloud)}")
+        cloud.createHook = null
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        d.syncOk()
+        assertEquals(orphanFiles, transportsOf(cloud, s.orphan), "nothing of the orphaned generation went")
+        assertEquals(g5, d.generation())
+        assertTrue(d.db.hasFeed("fz"), "d took the orphaned generation up")
+        assertTrue(hasReceipt(cloud, s.orphan, g5), "and marked it naming g5: ${cloud.names()}")
+    }
+
+    /**
      * x takes the orphaned generation up while its listing does not show z's last delta there (`fzLast`), nor the base z
      * folded it into, yet: x receives the rest, sends it into g2 and places a receipt naming only what it received; x
      * never syncs again. w's listing shows them, which no receipt names, so — long past the grace period — w takes the

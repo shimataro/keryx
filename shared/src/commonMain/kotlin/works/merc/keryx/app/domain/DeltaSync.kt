@@ -2622,18 +2622,16 @@ internal class DeltaSync(
         }
         val pointerRev = knownPointerRev()
         val recorded = trailingRecord().keys - generation
-        // What the pointer's `"replaced"` names decides whether a receipt marker naming a generation other than the
-        // pointer's counts; it is downloaded only when that matters. Without [read] (a receive before leaving, which
-        // deletes nothing and ends no trailing receive), such a receipt counts for nothing.
+        // A receipt marker counts only while it names the pointer's generation. Without [read] (a receive before
+        // leaving, which deletes nothing and ends no trailing receive), no receipt counts.
         val currentFormMarked = entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }
             .mapNotNullTo(mutableSetOf()) { StaleCloudFiles.markerGeneration(it.name) }
         val coverage = if (read == null) {
             StaleCloudFiles.ReceiptCoverage.NONE
         } else {
-            val replaced = read.replaced(download = StaleCloudFiles.countingNeedsReplaced(entries, generation))
             // A counted receipt marker's body is read only for a generation no retirement marker of this build's form
             // already retires (whose files go by that marker alone), other than the current one.
-            val counted = StaleCloudFiles.countedReceipts(entries, generation, replaced)
+            val counted = StaleCloudFiles.countedReceipts(entries, generation)
                 .filterKeys { it != generation && it !in currentFormMarked }
             StaleCloudFiles.receiptCoverage(entries, counted, stale.receiptBodies(cloud, counted.values.flatten().toSet()))
         }
@@ -2885,10 +2883,10 @@ internal class DeltaSync(
      * gone out with a send into [generation] — this one, or the full send of this device's join of [generation], since what
      * was merged stays in this device's state — so the marker never comes before the changes reached [generation].
      *
-     * The marker names [generation], and counts only while [generation] is the pointer's or was left by a device that
-     * received from it ([StaleCloudFiles.countedReceipts]): should a reset replace [generation] — discarding what was sent into it —
-     * the marker stops counting, and every device takes the generation up again, this one included (it places a marker
-     * naming the new generation once its send there has gone out). The pointer's revision is read again right before
+     * The marker names [generation], and counts only while the pointer names [generation]
+     * ([StaleCloudFiles.countedReceipts]): once the pointer names another generation — a reset may have discarded what was
+     * sent into [generation] — the marker stops counting, and every device takes the generation up again, this one
+     * included (it places a marker naming the new generation once its send there has gone out). The pointer's revision is read again right before
      * placing any marker, and nothing is placed unless it is still the one this sync worked with, so a marker is not
      * placed after a replacement already known; one placed just before a replacement is covered by the rule above.
      *

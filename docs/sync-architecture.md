@@ -838,7 +838,7 @@ promise that nothing is deleted.
   format 4 or later go ("What" below): this build places a marker only once what the generation holds has reached
   the current generation (received before leaving it) or
   is discarded by a reset — an orphaned generation received in full gets a receipt marker instead, which counts only
-  while the generation its changes were sent into does ("Orphaned generations" below) —, while an earlier build, which cannot
+  while the pointer names the generation its changes were sent into ("Orphaned generations" below) —, while an earlier build, which cannot
   read that format's file names, marks a format-4 generation having received nothing from it whenever its name lookup
   misses the pointer ("Moving from transport format 3"). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
@@ -1181,12 +1181,14 @@ promise that nothing is deleted.
   revision again and places nothing if it is no longer the one the sync worked with. The same applies to any generation
   this device receives from whose listing shows no retirement marker of this build's form, such as one an earlier build
   left ("Moving from transport format 3"). A receipt marker **counts** only while `<into>` is the generation the pointer
-  names, or one a device left after receiving from it: it has this build's fixed-form marker (`ks-<into>-v4-retired.json`),
-  none of the replaced form (`ks-<into>-<new>-v4-retired.json`), and is not the pointer's `"replaced"` (downloaded for
-  that field only when such a receipt is listed) (`StaleCloudFiles.countedReceipts`). A reset discards the generation it
-  replaces, and what was sent into it with it; so should one replace `<into>` — even right after the re-read — the
-  receipt stops counting, and every device takes the orphaned generation up again, receives it, and places a receipt
-  naming its own current generation (a self-repair's marker cannot be told from a reset's, so it is taken as one).
+  names (`StaleCloudFiles.countedReceipts`). A reset discards the generation it replaces, and what was sent into it
+  with it, and once the pointer names another generation no marker reliably tells whether `<into>` was discarded that
+  way or left after a receive: a reset's marker can fail and its pointer be replaced before any device read it, and a
+  device rejoining with its pointer revision unknown places the fixed form on a generation it leaves without receiving
+  (above). So once the pointer names another generation — whatever replaced `<into>`, even right after the re-read —
+  the receipt stops counting, and every device takes the orphaned generation up again, receives it, and places a
+  receipt naming its own current generation; what the orphaned generation held reaches the new generation through
+  those sends, and through the full sends of the devices that had merged it before.
   A receipt accounts only for the files its body names: a listing that lags (Google Drive's, OneDrive's) can hide a
   file from the device that placed it. So the generation is **covered** only once every transport file a listing shows
   of it is named by a receipt that counts (`StaleCloudFiles.receiptCoverage`); a device whose listing shows a file no
@@ -1209,8 +1211,11 @@ promise that nothing is deleted.
   merge's idempotence makes harmless; two devices that received the same files place the same receipt marker, a device
   whose listing showed a file another's did not places one more, and every device reads each receipt's body (a few
   bytes per file name) once per launch while the generation is not retired otherwise; a file a receipt does not name,
-  and a reset or self-repair replacing the generation a receipt names, have every device that sees it take the orphaned
-  generation up again, downloading its files once more. A generation that never
+  and every change of the pointer while the generation's files are still there (a reset, a self-repair, a first
+  device's creation), have every device that sees it take the orphaned generation up again, downloading its files once
+  more and placing a receipt naming the new generation; the files go 30 days after the receipts that name the
+  generation the pointer then names cover them, so a pointer that changes again within those 30 days postpones their
+  deletion as often. A generation that never
   becomes orphaned costs nothing but a comparison on the listing — except a reset's replaced generation whose marker
   was never placed, for which a sync downloads the pointer (a few bytes) to read its `"replaced"` until a device places
   that marker. Should every device that syncs stop for good with an

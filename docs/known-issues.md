@@ -707,13 +707,10 @@ documentation of conditional requests for `If-Match` and how a missing item is a
 
 ## Delta sync: a reset's discard can be undone when nobody read its pointer
 
-**Triage**: `Must fix before release`, `Fixable with a redesign`
+**Triage**: `Fixable with a redesign`
 
-**Status**: not fixed. Only when the resetting device's marker failed, it never syncs again, and no device read its
-pointer before that pointer was replaced. Then what a confirmed reset discarded can come back on every device (nothing
-lost; `Fixable with a redesign`). In one compound case an orphaned generation's changes can be lost (`Must fix before
-release`, see the last paragraph of "Symptom"): closing it means counting a receipt marker only while it names the
-pointer's generation, at the cost of more re-downloads — a design decision pending.
+**Status**: not fixed — nothing is lost: what a confirmed reset discarded can come back on every device. Only when the
+resetting device's marker failed, it never syncs again, and no device read its pointer before that pointer was replaced.
 
 ### Symptom
 
@@ -726,15 +723,6 @@ reset that cannot read it (its download fails, or it does not parse; the reset g
 is what a reset is for), or another write overwriting it unnoticed through Google Drive's non-atomic revision check —
 `<X>` stays unmarked while no pointer names it any more, and an hour later every device takes it up as an orphaned
 generation: the changes only `<X>` held, which the reset discarded, are merged and sent again.
-
-The same missing marker weakens the receipt rule: a receipt marker naming `<X>` as the generation an orphaned
-generation's changes were sent into counts while `<X>` has this build's fixed-form marker and neither the reset's
-marker nor the pointer's `"replaced"` names it. A fixed-form marker is normally placed by a device leaving `<X>` after
-receiving from it, but a device that rejoins without knowing the pointer's revision (its pointer write's response lost)
-places one on its own generation without receiving ("Retirement marker" in [sync-architecture.md](sync-architecture.md)).
-If both happen to `<X>`, the receipt counts although the reset discarded what was sent into `<X>`, and should the
-device that sent it never sync again, the orphaned generation's files go 30 days later with those changes held
-nowhere else.
 
 ### Diagnosis
 
