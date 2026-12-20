@@ -1772,7 +1772,7 @@ launch showed the spinner and each of the three pulls made after navigating did 
 **Triage**: `Expires over time`
 
 **Status**: mostly closed — with the pointer gone, a sync of this build never points at a generation that already has
-files but leaves it, marked, for a new one ("Never pointed at again" under "Stale Generations and Archives" in
+files but leaves it for a new one, marked once a send has carried what it received from it ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
 that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
 build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may
@@ -1858,6 +1858,8 @@ deleted since, or none, while its lookup by name lags.
 A device that leaves its generation ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)) goes on receiving from it in later syncs ("Receiving afterwards"), so a
 delta its leaving listing did not show, or one uploaded later, still reaches the current generation through its outbox.
+Its marker, which starts the 30 days, is placed only once a send has carried what the receive before leaving merged, so
+nothing received from the generation is left in that device's database alone when the generation's files may go.
 That receive ends in a sync in which the generation's files may be deleted, and from then on any device's stale-file
 deletion removes them. A delta that only reaches that generation afterwards (a device offline the whole time, which
 sends its last delta into the generation it still believes current and then stops syncing) — or that a listing first

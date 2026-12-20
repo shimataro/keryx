@@ -397,8 +397,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     generation whose base only the listing lag hides; the repair receiving from the retired generation first — a change
     of a device that never syncs again reaching the new generation, the pointer carrying `"replaced":null`, the repair's
     own marker placed with no pending record left, and the generation recorded for receiving afterwards; a sound
-    generation marked only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
-    lookups, another device's change forced inside the first leaving's `BEFORE_RETIRED_MARKER`), its change kept by the
+    generation recorded as lost only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
+    lookups, another device's change forced inside the first leaving's `BEFORE_LEAVING_JOIN`), its change kept by the
     repair's receive; a repair over unusable data, or whose receive's download fails, replacing the generation all the
     same with no reset offered, what it did not receive arriving through receiving afterwards; a repair over a delta of
     a newer transport schema failing the sync with `SchemaVersionException` instead, nothing written and the device
@@ -442,9 +442,12 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     instead by the trailing receive of the same sync, which fetched it before the unusable file,
     that device leaving for the created pointer the same way and bringing its change along, and a valid delta whose name
     sorts after the unusable one — never recorded as seen, since the stopped receive did not settle it — received by
-    the leaving device's next trailing receive and reaching every device; the marker write tried before the join failing, and then the replacement's full send failing too (`queueCreate`
-    from `BEFORE_SEND_UPLOAD`). The left generation then stays in `ks_retire_lost`, and the next sync places its marker and
-    creates a new generation. A first device
+    the leaving device's next trailing receive and reaching every device; the replacement's full send failing (`queueCreate`
+    from `BEFORE_SEND_UPLOAD`): no marker is placed, since it waits for a send, the left generation stays in
+    `ks_retire_lost`, and the next sync creates a new generation and places the marker after its send. A device leaving
+    its generation for a created pointer after receiving another device's change from it, stopped right before its full
+    send's upload (`BEFORE_SEND_UPLOAD`): no marker of the left generation, of any form, exists; after a restart the next
+    sync's step 1 places none before its send either, and the marker is placed once the send has carried the change. A first device
     stopped after its base upload (`AFTER_SEND_UPLOAD`) or commit (`AFTER_SEND_COMMIT`) making a new generation and
     marking the interrupted one, which a second device joins; two devices replacing at once (one's whole sync forced
     inside the other's `BEFORE_POINTER_CREATE`) settling on one winner, both marking the generation they left under the
@@ -468,7 +471,7 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     before the unusable file, and a valid delta sorting after the unusable one received by
     its next sync; an
     automatic sync on a metered network stopping before the receive with the cloud and the device untouched; and a stop
-    after the left generation is recorded and before the join (a crash from `BEFORE_RETIRED_MARKER`) taken up by the
+    after the left generation is recorded and before the join (a crash from `BEFORE_LEAVING_JOIN`) taken up by the
     next sync, which receives again and rejoins. A pointer creation whose outcome is unknown (`ks_pointer_pending`,
     with `FakeCloudStorage.reservesCreates` reserving as Google Drive does): a first device's creation that lands with
     its response lost (`queueCreateLostResponse`), joined by a second device that sends into it, then missed once by

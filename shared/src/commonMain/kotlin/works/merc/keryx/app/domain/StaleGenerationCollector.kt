@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_AFTER_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_CONFIRMED
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
+import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SyncConflictException
@@ -389,11 +390,11 @@ internal class StaleGenerationCollector(
     /**
      * Marks [generation], which this device created and then lost the pointer write for (a first device's
      * creation, or a reset's replacement), or is leaving with no pointer known to have named it (`ks_pointer_rev`
-     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it),
-     * or is leaving because no pointer names it any more (with no pointer in the cloud, this device's own generation
-     * is never pointed at again, whether or not a pointer once named it — [DeltaSync]'s step 1), or because a pointer
-     * created where none was in place (`"created":true`, [SyncPointer]), or one whose `"replaced"` names another
-     * generation or none, names another generation, so no reset retired this one (the same step). Recorded in
+     * unset — a pointer write whose response was lost may have named it before another device's reset replaced it).
+     * A generation this device leaves after receiving from it — because no pointer names it any more, or because a
+     * pointer created where none was in place (`"created":true`, [SyncPointer]), or one whose `"replaced"` names another
+     * generation or none, names another generation — is recorded the same way but marked only after a send
+     * ([recordLostGenerationAfterSend]). Recorded in
      * [SYNC_STATE_KS_RETIRE_LOST] before the marker is tried; only [recoverRetireLost] forgets it, once the marker is
      * placed, this device has left the generation **and** the pointer does not name it. Here the generation is always
      * the one this device has just been in, so it is never forgotten here: a failed marker is retried by the next
@@ -403,6 +404,38 @@ internal class StaleGenerationCollector(
     suspend fun markLostGeneration(cloud: CloudStorage, generation: String) {
         writeRetireLost(retireLost() + generation)
         markRetiredBestEffort(cloud, generation)
+    }
+
+    /**
+     * Records [generation], this device's own that it is leaving after receiving from it ([DeltaSync]'s receive before
+     * leaving), as lost ([SYNC_STATE_KS_RETIRE_LOST]) — so [isRecordedLost] and the repair of a pointer still naming it
+     * work as for [markLostGeneration] — but places no marker yet: what that receive merged is only in this device's
+     * database until a send carries it, and the marker would start the grace period after which any device deletes the
+     * generation's files. It also goes into [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND], in the same transaction, which
+     * [recoverRetireLost] leaves alone; [markLostGenerationsAfterSend] places the marker once a send into another
+     * generation has completed. Called before the join that leaves the generation.
+     */
+    fun recordLostGenerationAfterSend(generation: String) {
+        db.transaction {
+            writeRetireLost(retireLost() + generation)
+            writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() + generation)
+        }
+    }
+
+    /**
+     * After a sync's send has completed in [sentInto], the current generation: every generation
+     * [recordLostGenerationAfterSend] recorded other than [sentInto] has had what its receive before leaving merged
+     * carried by a send — the full send that follows every join, or a later one — so it leaves
+     * [SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND] and its marker is tried. It stays in [SYNC_STATE_KS_RETIRE_LOST], so a marker
+     * that fails is retried by every later sync's [recoverRetireLost], as for any lost generation; the record is removed
+     * before the marker is tried, and a stop between the two only leaves that retry to place it. One that is [sentInto]
+     * — this device is in it again, a pointer naming it once more — stays recorded and unmarked.
+     */
+    suspend fun markLostGenerationsAfterSend(cloud: CloudStorage, sentInto: String) {
+        val waiting = retireLostAfterSend() - sentInto
+        if (waiting.isEmpty()) return
+        writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() - waiting)
+        for (generation in waiting) markRetiredBestEffort(cloud, generation)
     }
 
     /**
@@ -422,7 +455,9 @@ internal class StaleGenerationCollector(
         val raw = db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull() ?: return
         val pending = retireLost()
         if (pending.joinToString(LIST_SEPARATOR) != raw) writeRetireLost(pending)
-        for (generation in pending) {
+        // A generation left after receiving from it waits for a send ([markLostGenerationsAfterSend]).
+        val waitingForSend = retireLostAfterSend()
+        for (generation in pending - waitingForSend) {
             val placed = markRetiredBestEffort(cloud, generation)
             if (placed && generation != ownGeneration() && generation != pointerGeneration) {
                 writeRetireLost(retireLost() - generation)
@@ -441,6 +476,7 @@ internal class StaleGenerationCollector(
      */
     fun forgetLost(generation: String) {
         writeRetireLost(retireLost() - generation)
+        writeIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND, retireLostAfterSend() - generation)
     }
 
     /**
@@ -460,17 +496,27 @@ internal class StaleGenerationCollector(
         retireLost() + retireConfirmed().map { it.first } + retireAfterReceive().map { it.first } +
             listOfNotNull(pendingRetirement()?.old)
 
-    private fun retireLost(): Set<String> =
-        db.sync_stateQueries.get(SYNC_STATE_KS_RETIRE_LOST).executeAsOneOrNull()
+    private fun retireLost(): Set<String> = readIds(SYNC_STATE_KS_RETIRE_LOST)
+
+    private fun writeRetireLost(generations: Set<String>) = writeIds(SYNC_STATE_KS_RETIRE_LOST, generations)
+
+    /**
+     * The lost generations whose marker waits for a send ([SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND]). Only those still in
+     * [SYNC_STATE_KS_RETIRE_LOST] count; an entry that is not a generation id is dropped.
+     */
+    private fun retireLostAfterSend(): Set<String> = readIds(SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND).intersect(retireLost())
+
+    private fun readIds(key: String): Set<String> =
+        db.sync_stateQueries.get(key).executeAsOneOrNull()
             ?.split(LIST_SEPARATOR)
             ?.filterTo(linkedSetOf(), TransportFileName::isSyncId)
             .orEmpty()
 
-    private fun writeRetireLost(generations: Set<String>) {
+    private fun writeIds(key: String, generations: Set<String>) {
         if (generations.isEmpty()) {
-            db.sync_stateQueries.delete(SYNC_STATE_KS_RETIRE_LOST)
+            db.sync_stateQueries.delete(key)
         } else {
-            db.sync_stateQueries.upsert(SYNC_STATE_KS_RETIRE_LOST, generations.joinToString(LIST_SEPARATOR))
+            db.sync_stateQueries.upsert(key, generations.joinToString(LIST_SEPARATOR))
         }
     }
 

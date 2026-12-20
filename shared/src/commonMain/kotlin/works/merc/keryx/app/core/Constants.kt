@@ -519,6 +519,18 @@ const val SYNC_STATE_KS_RETIRE_AFTER_RECEIVE = "ks_retire_after_receive"
 const val SYNC_STATE_KS_RETIRE_LOST = "ks_retire_lost"
 
 /**
+ * The generations of [SYNC_STATE_KS_RETIRE_LOST] this device left after receiving from them, whose marker waits until a
+ * send into another generation has carried what that receive merged: comma-separated ids. Recorded together with
+ * [SYNC_STATE_KS_RETIRE_LOST], before the join that leaves the generation; every sync's retry of the lost generations'
+ * markers skips them, and the first sync whose send completes in a generation other than the one recorded removes it
+ * here and places its marker (`ks-<gen>-v4-retired.json`), a failure being retried as for any lost generation. Kept
+ * while this device is in the generation again (a pointer naming it once more), so no marker is placed before a send
+ * elsewhere (see `domain/StaleGenerationCollector`). Its `ks_` prefix clears it on a disconnect, which only leaves
+ * those generations unmarked — never deletes anything.
+ */
+const val SYNC_STATE_KS_RETIRE_LOST_AFTER_SEND = "ks_retire_lost_after_send"
+
+/**
  * The name of the stale cloud file a sync last tried to delete, successfully or not: the next sync's deletions start
  * at the first name that sorts after it and wrap around to the start, so with more files to delete than
  * [KS_STALE_DELETE_MAX_PER_SYNC] the ones at the start of the order — deletes that keep failing, say — never keep

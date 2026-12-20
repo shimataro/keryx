@@ -160,6 +160,12 @@ internal enum class SyncHookPoint {
 
     /** A send's file is exported; recording it (or, when it has no rows, committing it at once) is next. */
     BEFORE_SEND_RECORD,
+
+    /**
+     * This device received from the named generation, its own, before leaving it (a sync or a reset), and recorded it as
+     * lost where it does so; the join that leaves it is next.
+     */
+    BEFORE_LEAVING_JOIN,
 }
 
 /**
@@ -504,9 +510,9 @@ internal class DeltaSync(
      *
      * With no pointer in the cloud, this build never points at a generation that already has files: a device that
      * has a generation of its own receives what the other devices sent into it ([receiveBeforeLeaving]), then
-     * records it as lost and marks it ([StaleGenerationCollector.markLostGeneration]) before leaving it, then creates
-     * a new one as a first device does — its pointer carrying `"created":true` ([SyncPointer]) — and goes on with the
-     * sync there. So every pointer this build writes names a generation created for it, and a generation retired by
+     * records it as lost before leaving it ([StaleGenerationCollector.recordLostGenerationAfterSend] — its marker is
+     * placed only once a send has carried what that receive merged), then creates a new one as a first device does —
+     * its pointer carrying `"created":true` ([SyncPointer]) — and goes on with the sync there. So every pointer this build writes names a generation created for it, and a generation retired by
      * another device's reset is never made current again here, even once its pointer and marker are both gone. The
      * record comes before the join, so an attempt ended anywhere after it (a failed full send, a lost pointer
      * creation) still leaves the generation to be marked by a later sync.
@@ -514,10 +520,10 @@ internal class DeltaSync(
      * A pointer naming another generation that was created that way, not written by a reset or self-repair, retired
      * this device's own generation without a reset: another device found no pointer and replaced the generation it
      * was in, which need not be this one (a device that missed a reset while offline). So this device leaves its own
-     * the same way — received from, recorded as lost and marked — before joining the pointer's, and a change only a
-     * device that has since stopped syncing sent into it still reaches the new generation. A reset's pointer names the
-     * generation it replaced in `"replaced"` ([SyncPointer]): only a device whose own generation is that one leaves it
-     * without a receive, as a reset discards the cloud data. Any other — the write created a pointer removed meanwhile,
+     * the same way — received from, recorded as lost (marked once a send has carried what it received) — before
+     * joining the pointer's, and a change only a device that has since stopped syncing sent into it still reaches the
+     * new generation. A reset's pointer names the generation it replaced in `"replaced"` ([SyncPointer]): only a device
+     * whose own generation is that one leaves it without a receive, as a reset discards the cloud data. Any other — the write created a pointer removed meanwhile,
      * or overwrote another device's write unnoticed (Google Drive), or could not tell what it replaced (`null`, which a
      * self-repair always writes) — leaves its own as for a created pointer ([Pointer.Present.leavesAfterReceiving]).
      * An earlier build's reset pointer carries no `"replaced"`, and is read as replacing this device's generation.
@@ -563,14 +569,16 @@ internal class DeltaSync(
                     // leaves it for a new generation whose base is its full state ("Never pointed at again"). What the
                     // other devices sent into it is received first, so that base carries it — even when this device
                     // has sent nothing there itself (its full send deferred, say), since the others may have. The
-                    // generation is recorded as lost and marked before the join, so however the replacement below
-                    // ends, a later sync places its marker.
+                    // generation is recorded as lost before the join, so however the replacement below ends, a later
+                    // sync places its marker — only once a send has carried what the receive merged
+                    // ([StaleGenerationCollector.recordLostGenerationAfterSend]).
                     if (!bulkTransferAllowed()) return deferred("replacing this device's generation")
                     Log.warn(TAG, "Sync: no pointer names this device's generation $own; replacing it")
                     val left = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
                         ?: return deferred("downloading a base")
                     leaving = own to left
-                    stale.markLostGeneration(cloud, own)
+                    stale.recordLostGenerationAfterSend(own)
+                    testHook?.invoke(SyncHookPoint.BEFORE_LEAVING_JOIN, own)
                 }
                 // Joining a new generation as its first device means a full send as its base.
                 if (!bulkTransferAllowed()) return deferred("creating a generation")
@@ -605,12 +613,14 @@ internal class DeltaSync(
                         // the generation it was in, or a reset's write replaced a generation other than this one
                         // (or one it could not tell). Leave this one as a device with no pointer leaves its own
                         // ("Never pointed at again"): what the other devices sent into it is received first, so the
-                        // full send below carries it, and it is recorded as lost and marked before the join.
+                        // full send below carries it, and it is recorded as lost before the join — marked once that
+                        // send has gone out ([StaleGenerationCollector.recordLostGenerationAfterSend]).
                         Log.warn(TAG, "Sync: the pointer names another generation and did not replace $own by a reset; leaving it after receiving from it")
                         val left = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
                             ?: return deferred("downloading a base")
                         leaving = own to left
-                        stale.markLostGeneration(cloud, own)
+                        stale.recordLostGenerationAfterSend(own)
+                        testHook?.invoke(SyncHookPoint.BEFORE_LEAVING_JOIN, own)
                     } else {
                         retireOwnGenerationIfNeverPointedAt(cloud)
                     }
@@ -719,6 +729,8 @@ internal class DeltaSync(
             // Only now that what the trailing receive merged has gone out with the send.
             markReceivedGenerations(cloud, generation, listing)
             markMovedGenerations(cloud, listing)
+            // A generation this device left after receiving from it: what that receive merged has gone out with a send.
+            stale.markLostGenerationsAfterSend(cloud, sentInto = generation)
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -1637,6 +1649,9 @@ internal class DeltaSync(
         ).valueOrElse { return it }
         return when (replaced) {
             Replaced.Won -> {
+                // The replacement's base carried this device's full state, what every receive before leaving merged
+                // included: a generation left after receiving from it can be marked now.
+                stale.markLostGenerationsAfterSend(cloud, sentInto = checkNotNull(ownGeneration()))
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
@@ -1705,7 +1720,8 @@ internal class DeltaSync(
                 val left = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
                     ?: return deferred("downloading a base")
                 leaving = own to left
-                stale.markLostGeneration(cloud, own)
+                stale.recordLostGenerationAfterSend(own)
+                testHook?.invoke(SyncHookPoint.BEFORE_LEAVING_JOIN, own)
             } else {
                 retireOwnGenerationIfNeverPointedAt(cloud)
             }
@@ -1812,9 +1828,10 @@ internal class DeltaSync(
      * while no pointer is known to have named this device's): devices in that generation may hold changes no other
      * device has, and they do not see this reset replace it. So this device leaves it as a sync leaves its own for such
      * a pointer ([syncAttempt]): it first receives what the other devices sent into it ([receiveBeforeLeaving], every
-     * transfer allowed; a failure fails the reset, unusable cloud data excepted), then records it as lost and marks it
-     * ([StaleGenerationCollector.markLostGeneration]), and the join records it for the trailing receive with what that
-     * receive settled ([receiveTrailing]), so the new generation's base carries it.
+     * transfer allowed; a failure fails the reset, unusable cloud data excepted), then records it as lost
+     * ([StaleGenerationCollector.recordLostGenerationAfterSend]: marked once a send has carried what that receive merged
+     * — the reset's own base, once its pointer write wins, or a later sync's send), and the join records it for the
+     * trailing receive with what that receive settled ([receiveTrailing]), so the new generation's base carries it.
      *
      * Before anything is written, the generation the pointer being replaced names in `"replaced"` — an earlier reset's
      * discard — has its marker placed ([keepDiscardBeforeReplacing]), since this reset's pointer drops that record; a
@@ -1873,8 +1890,8 @@ internal class DeltaSync(
         }
         // This device's own generation is not the one the reset replaces when the pointer names another generation, or
         // when none is found and no pointer is known to have named it: no reset retires it, so it is left the way a sync
-        // leaves it for such a pointer — received from (every transfer is allowed here), recorded as lost and marked —
-        // and the join records it for receiving afterwards. When the pointer names it, or once named it, the reset
+        // leaves it for such a pointer — received from (every transfer is allowed here), recorded as lost (marked after a
+        // send) — and the join records it for receiving afterwards. When the pointer names it, or once named it, the reset
         // discards it. When the pointer is unusable (or changed since it was found), the reset cannot tell whether it named this device's generation,
         // and its own pointer says as much (`"replaced":null`), so every other device receives from its own generation
         // before leaving it: this device does the same, received from and recorded for receiving afterwards, but not
@@ -1892,8 +1909,11 @@ internal class DeltaSync(
             val left = checkNotNull(receiveBeforeLeaving(cloud, bulkTransferAllowed = { true }).valueOrElse { return it }) {
                 "A receive that may make every transfer deferred one"
             }
-            if (!replacedUnknown) stale.markLostGeneration(cloud, own)
+            // Marked once a send has carried what that receive merged — the base below, once its pointer write wins, or a
+            // later sync's send — as when a sync leaves it.
+            if (!replacedUnknown) stale.recordLostGenerationAfterSend(own)
             leaving = own to left
+            testHook?.invoke(SyncHookPoint.BEFORE_LEAVING_JOIN, own)
         }
         val written = if (expectedRev != null) {
             val named = replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
@@ -1915,6 +1935,9 @@ internal class DeltaSync(
         }
         return when (written.valueOrElse { return it }) {
             Replaced.Won -> {
+                // The new generation's base carried this device's full state, what the receive before leaving merged
+                // included: a generation left after receiving from it can be marked now.
+                stale.markLostGenerationsAfterSend(cloud, sentInto = checkNotNull(ownGeneration()))
                 legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)

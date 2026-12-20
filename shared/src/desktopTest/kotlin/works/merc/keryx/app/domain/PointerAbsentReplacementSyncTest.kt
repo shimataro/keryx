@@ -185,9 +185,10 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     }
 
     /**
-     * The replacement's full send fails after a has left g1 for a new generation — and so does g1's marker, tried
-     * before the join. g1 stays recorded as lost, so a's next sync places its marker (from step 1), then leaves the
-     * generation its failed attempt created for another one, whose pointer it creates; b rejoins and both converge.
+     * The replacement's full send fails after a has left g1 for a new generation. g1's marker waits for a send to carry
+     * what a received from it, so none is placed, and g1 stays recorded as lost; a's next sync leaves the generation its
+     * failed attempt created for another one, whose pointer it creates, and places g1's marker once its send has gone
+     * out; b rejoins and both converge.
      */
     @Test
     fun aReplacementWhoseFullSendFailsStillGetsTheLeftGenerationMarked() = runTest {
@@ -200,15 +201,13 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
             }
         })
         cloud.files.remove(pointerName)
-        // The first create of a's next sync is g1's marker; the second, the full send's upload, fails from the hook.
-        cloud.queueCreate(Result.Err(CloudStorageException("simulated marker failure")))
         failUpload = true
 
         now += 60_000
         val failed = assertIs<Result.Err>(a.repo.sync(), "the full send failed")
-        assertIs<CloudStorageException>(failed.exception, "the injected marker and upload failures, storage failures")
+        assertIs<CloudStorageException>(failed.exception, "the injected upload failure, a storage failure")
         assertFalse(pointerName in cloud.names(), "no pointer was created")
-        assertTrue(markersIn(cloud).isEmpty(), "the marker failed too: ${markersIn(cloud)}")
+        assertTrue(markersIn(cloud).isEmpty(), "g1's marker waits for a send: ${markersIn(cloud)}")
         val attempted = a.generation()
         assertNotEquals(g1, attempted, "a had joined a new generation")
         assertEquals(g1, a.state(SYNC_STATE_KS_RETIRE_LOST), "g1 stays recorded, so a later sync marks it")
@@ -307,7 +306,8 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val markers = markersIn(cloud)
         assertEquals(setOf(StaleCloudFiles.markerName(g1), StaleCloudFiles.markerName(lostGeneration)), markers)
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
-        assertEquals(lostGeneration, a.state(SYNC_STATE_KS_RETIRE_LOST))
+        // g1's marker was placed after this sync's send, so only the next sync's step 1 forgets it.
+        assertEquals(setOf(g1, lostGeneration), checkNotNull(a.state(SYNC_STATE_KS_RETIRE_LOST)).split(",").toSet())
 
         b.syncOk()
         a.syncOk()
@@ -737,25 +737,25 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
     }
 
     /**
-     * b stops once g2 is recorded as lost and before the join (the process ends as its marker is about to be placed).
-     * b is still in g2 with g2 recorded; its next sync receives from g2 again — the same merge, so harmless — places
-     * the marker and rejoins g3.
+     * b stops once g2 is recorded as lost and before the join ([SyncHookPoint.BEFORE_LEAVING_JOIN]). b is still in g2
+     * with g2 recorded; its next sync receives from g2 again — the same merge, so harmless —, rejoins g3 and places the
+     * marker after its send.
      */
     @Test
     fun aStopAfterRecordingTheLeftGenerationAndBeforeTheJoinIsTakenUpByTheNextSync() = runTest {
         val cloud = FakeCloudStorage()
         var crashOn: String? = null
         val r = resetMissedThenPointerCreated(cloud, bHook = { point, name ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && name == crashOn) {
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN && name == crashOn) {
                 crashOn = null
                 throw SimulatedCrash()
             }
         })
-        crashOn = StaleCloudFiles.markerName(r.g2)
+        crashOn = r.g2
 
         now += 60_000
         assertFailsWith<SimulatedCrash> { r.b.repo.sync() }
-        assertNull(crashOn, "b stopped at g2's marker")
+        assertNull(crashOn, "b stopped before leaving g2")
         assertEquals(r.g2, r.b.generation(), "b has not joined g3")
         assertEquals(r.g2, r.b.state(SYNC_STATE_KS_RETIRE_LOST), "g2 is recorded as lost")
         assertFalse(StaleCloudFiles.markerName(r.g2) in markersIn(cloud))
@@ -769,6 +769,50 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         val expected = setOf("fa", "fb", "fd", "fdLast")
         assertEquals(expected, feedIds(r.a))
         assertEquals(expected, feedIds(r.b))
+    }
+
+    /**
+     * b receives d's change from g2 before leaving it for g3, joins g3, and stops right before its full send's upload
+     * ([SyncHookPoint.BEFORE_SEND_UPLOAD]): d's change is then only in b's database. g2 is recorded as lost, but no
+     * marker of g2 is placed — the marker starts the grace period after which any device deletes g2's files, d's change
+     * among them. Neither does the next sync's step 1, after a restart; it places g2's marker only once its send has
+     * carried the change into g3.
+     */
+    @Test
+    fun aLeftGenerationIsMarkedOnlyOnceASendHasCarriedWhatWasReceivedFromIt() = runTest {
+        val cloud = FakeCloudStorage()
+        var stop = false
+        val r = resetMissedThenPointerCreated(cloud, bHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_UPLOAD && stop) {
+                stop = false
+                throw SimulatedCrash()
+            }
+        })
+        val g2 = r.g2
+        // Every retirement marker of g2, of any form.
+        fun markersOfG2() = cloud.names().filter { StaleCloudFiles.markerGeneration(it) == g2 }
+        stop = true
+
+        now += 60_000
+        assertFailsWith<SimulatedCrash> { r.b.repo.sync() }
+        assertFalse(stop, "b stopped before its send's upload")
+        assertEquals(r.g3, r.b.generation(), "b joined g3")
+        assertTrue(r.b.db.hasFeed("fdLast"), "b received d's change from g2 before leaving it")
+        assertEquals(g2, r.b.state(SYNC_STATE_KS_RETIRE_LOST), "g2 is recorded as lost")
+        assertTrue(markersOfG2().isEmpty(), "no marker of g2 before the send: ${markersIn(cloud)}")
+        r.b.restart()
+
+        var unmarkedAtSend: Boolean? = null
+        r.b.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_UPLOAD && unmarkedAtSend == null) unmarkedAtSend = markersOfG2().isEmpty()
+        }
+        now += 60_000
+        r.b.syncOk()
+        assertEquals(true, unmarkedAtSend, "the next sync sent, its step 1 having placed no marker of g2 before")
+        assertTrue(StaleCloudFiles.markerName(g2) in markersIn(cloud), "g2 is marked after the send: ${markersIn(cloud)}")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fdLast"), "the send carried d's change into g3: ${feedIds(c)}")
     }
 
     // ---- A left generation whose cloud data is unusable ----

@@ -130,7 +130,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * b's delta lands in g1 after a's receive before leaving listed g1 (forced at [SyncHookPoint.BEFORE_RETIRED_MARKER],
+     * b's delta lands in g1 after a's receive before leaving listed g1 (forced at [SyncHookPoint.BEFORE_LEAVING_JOIN],
      * between that receive and the join), and b never syncs again. The same sync of a, listing g1 again after the join,
      * receives it, and c gets it from a's new generation.
      */
@@ -141,7 +141,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         var g1 = ""
         var planted: String? = null
         val (a, bDevice, gen) = twoDevicesInOneGeneration(cloud, aHook = { point, _ ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && planted == null) {
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN && planted == null) {
                 planted = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
             }
         })
@@ -688,7 +688,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
         a.repo.testHook = { point, _ ->
             // Between the receive before leaving and the join: every later listing omits the valid delta.
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) drive.hideFromListings(late, 1_000)
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN) drive.hideFromListings(late, 1_000)
         }
         now += 60_000
         a.syncOk()
@@ -750,7 +750,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         }
         a.repo.testHook = { point, _ ->
             // Between the receive before leaving and the join: every later listing and name lookup omits the file.
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER) drive.hideFromListings(late, 1_000)
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN) drive.hideFromListings(late, 1_000)
         }
         now += 60_000
         a.syncOk()

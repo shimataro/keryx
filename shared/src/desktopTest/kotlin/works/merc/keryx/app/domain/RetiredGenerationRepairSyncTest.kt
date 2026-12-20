@@ -546,10 +546,10 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * The name lookup misses the pointer twice in one sync of a (its revision lookup too): a takes the pointer as absent,
-     * receives from g1, marks it as lost and creates g2 — whose pointer creation conflicts with the pointer still there —
+     * receives from g1, records it as lost and creates g2 — whose pointer creation conflicts with the pointer still there —
      * then, absent once more, leaves g2 for g3 the same way; its last attempt reads the pointer, naming g1, joins it and
-     * repairs it, since g1 is now marked. c sends a change into g1 right after a's first receive from it (inside a's
-     * [SyncHookPoint.BEFORE_RETIRED_MARKER] for g1) and never syncs again. The repair receives from g1 first, so the
+     * repairs it, since g1 is recorded as lost. c sends a change into g1 right after a's first receive from it (inside
+     * a's [SyncHookPoint.BEFORE_LEAVING_JOIN] for g1) and never syncs again. The repair receives from g1 first, so the
      * change is in a and reaches a device joining later.
      */
     @Test
@@ -558,7 +558,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         var inside: (suspend () -> Unit)? = null
         var g1 = ""
         val a = device("a", cloud, hook = { point, name ->
-            if (point == SyncHookPoint.BEFORE_RETIRED_MARKER && name == StaleCloudFiles.markerName(g1)) inside?.let { inside = null; it() }
+            if (point == SyncHookPoint.BEFORE_LEAVING_JOIN && name == g1) inside?.let { inside = null; it() }
         })
         val c = device("c", cloud)
         a.db.insertFeed("fa", now = 1)
