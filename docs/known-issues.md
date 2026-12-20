@@ -525,7 +525,9 @@ the content, so two files with one name are the same file.
   once resolve the same way. A reset that loses this race to a move from transport format 3 ends with what it would have had after
   losing cleanly: the move received the format-3 generation before replacing it, so the move's generation, now current,
   holds what the reset's discard of that generation drops — as a reset refused by the move's write would have left it —
-  and the reset's own generation is handled as any overwritten one above.
+  and the reset's own generation is handled as any overwritten one above. A move interrupted after uploading its base
+  and before its pointer write leaves a generation no pointer ever named, which other devices take up as an orphaned
+  generation after a later reset, with the same result as a reset that lost to a move.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
