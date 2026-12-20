@@ -744,6 +744,14 @@ The same holds for every pair that list carried: a generation an earlier reset d
 next write placed before carrying the pair on, is left with only that marker once the list is dropped — and a device
 whose listing lags behind the marker, or whose storage lost it, can then take it up as below.
 
+The list is also trimmed by this build itself, once the pointer would exceed `SYNC_POINTER_DISCARDED_TRIM_BYTES`: the
+oldest entries go first, and only those whose marker a lookup by name found ("Cloud File Structure" in
+[sync-architecture.md](sync-architecture.md)). A trimmed entry's generation is then in the same place: while its files
+still exist — until the stale-file deletion about 30 days after its marker — a device whose listing misses that marker
+(lagging behind, or the storage having lost it) can take it up as below. The discarded rows then return; nothing is
+lost, and every device converges on them. An entry not confirmed so is never trimmed; a list of them alone can grow
+until the pointer reads as unusable, which is the first case above.
+
 `<X>` then stays unmarked while no pointer names it any more, and a device can take it up as an orphaned generation:
 once its listing shows the replacing pointer at a single revision and at least an hour (`KS_ORPHAN_SETTLE_MS`) old by
 the server's clock, and a file of `<X>` older than that pointer — both with server times the provider reports — and its

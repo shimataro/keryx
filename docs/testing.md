@@ -588,7 +588,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   boolean `true` and as false when missing, unknown fields ignored; `"replaced"` round-tripping as a generation id or
   `null`, left out when absent, and read as unknown for `null`, a number or a malformed id; `"discarded"` round-tripping
   in order with each pair once, left out when empty, malformed entries skipped, and `discardsToCarry` adding the
-  `"replaced"` pair), the recorded send's encoding, and
+  `"replaced"` pair; `trimDiscarded` dropping only confirmed entries, oldest first, and only past its limit), the
+  recorded send's encoding, and
   `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
   creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.
 - deferred reading-state syncs (`SyncRepositoryTest.kt`): `scheduleDeferredSync` waits the long window while `scheduleSync` uses the short one and returns to it after expiring, a structural change shortening a pending deferred window into one sync, `flushPendingSync` syncing only when changes are pending and waiting out a sync in flight, and waiting (up to its bound) for local writes still queued (`PendingLocalWrites`, counted by `SettingsRepositoryTest` / `SerialWriteQueueTest` through success, failure and a dropped write, and `HomeViewModelTest` for read/star writes), `flushOnLeavingForeground` skipping the app's own launch mark (`ExternalAppLaunchTest`), and the unsynced-changes flag surviving an error result, an exception and a cancellation and being re-armed by a change made mid-sync; `SyncSchedulerTest` for the default `scheduleDeferredSync` delegation; `ArticleRepositoryTest` for read/star writes that change nothing stamping and scheduling nothing; `RefreshCycleRunnerTest` for the startup cycle's post-refresh `scheduleSync`

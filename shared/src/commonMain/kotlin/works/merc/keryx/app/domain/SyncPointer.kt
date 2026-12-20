@@ -49,7 +49,9 @@ import works.merc.keryx.app.core.SchemaVersionException
  * `[{"generation":"<X>","replacedBy":"<P>"}, …]`: each a generation `<X>` a reset discarded when it replaced it by `<P>`
  * — the pair the reset's marker `ks-<X>-<P>-v4-retired.json` names. Every pointer write of this build that reads the
  * pointer it replaces (a reset, a self-repair, a move from format 3) writes that pointer's list again, plus its
- * `"replaced"` pair when it names a generation ([Parsed.discardsToCarry]); the list is never pruned. A `"replaced"` is
+ * `"replaced"` pair when it names a generation ([Parsed.discardsToCarry]). The list is trimmed only once the pointer
+ * would exceed [works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES], and then only of entries whose marker is
+ * confirmed present, oldest first ([trimDiscarded]); an unconfirmed entry is never dropped. A `"replaced"` is
  * dropped by the next write over the pointer, so without the list a generation two resets back would no longer be told
  * apart from an orphaned one (`docs/sync-architecture.md`, "Orphaned generations"). A creation never carries it (it read
  * no pointer). It was added without a format change too, and an earlier build ignores it; an earlier build's reset, or a
@@ -97,6 +99,26 @@ object SyncPointer {
     fun discardsToCarry(generation: String, replaced: Replaced, discarded: List<Discard>): List<Discard> {
         val named = (replaced as? Replaced.Generation)?.generation?.takeIf { it != generation }
         return (discarded + listOfNotNull(named?.let { Discard(it, generation) })).distinct()
+    }
+
+    /**
+     * [discarded] (oldest first) trimmed for a pointer write: while [encodedSize] of what is kept exceeds [limitBytes],
+     * the oldest entry not yet looked at is dropped if [confirmed] says its marker is present, and kept otherwise. An
+     * entry [confirmed] does not vouch for is never dropped, so with none confirmed the list is kept whole, past
+     * [limitBytes] if need be. Nothing is looked up while the list fits.
+     */
+    suspend fun trimDiscarded(
+        discarded: List<Discard>,
+        limitBytes: Long,
+        encodedSize: (List<Discard>) -> Int,
+        confirmed: suspend (Discard) -> Boolean,
+    ): List<Discard> {
+        val kept = discarded.distinct().toMutableList()
+        var next = 0
+        while (next < kept.size && encodedSize(kept) > limitBytes) {
+            if (confirmed(kept[next])) kept.removeAt(next) else next++
+        }
+        return kept
     }
 
     /**

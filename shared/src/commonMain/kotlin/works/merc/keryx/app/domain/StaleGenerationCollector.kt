@@ -175,6 +175,16 @@ internal class StaleGenerationCollector(
         }
     }
 
+    /**
+     * Whether a lookup by name ([CloudStorage.metadata]) finds marker [name] — the confirmation [markerConfirmed] takes
+     * after a conflict. A failed lookup is not a confirmation.
+     */
+    suspend fun markerPresent(cloud: CloudStorage, name: String): Boolean =
+        when (val meta = cloud.metadata(cloudPathOf(name))) {
+            is Result.Err -> false
+            is Result.Ok -> meta.value != null
+        }
+
     /** After a conflict creating marker [name]: `Ok` if `metadata` finds it, else [conflict] or the lookup's failure. */
     private suspend fun markerConfirmed(cloud: CloudStorage, name: String, conflict: Result.Err): Result<Unit> =
         when (val meta = cloud.metadata(cloudPathOf(name))) {

@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
@@ -424,6 +425,36 @@ class TransportCoverageTest {
         )
         assertEquals(listOf(SyncPointer.Discard(x, y)), SyncPointer.discardsToCarry(gen, SyncPointer.Replaced.Unknown, listOf(SyncPointer.Discard(x, y))))
         assertEquals(emptyList(), SyncPointer.discardsToCarry(gen, SyncPointer.Replaced.Generation(gen), emptyList()))
+    }
+
+    /**
+     * [SyncPointer.trimDiscarded]: while what is kept is too large, the oldest entries [confirmed] vouches for go, and an
+     * unconfirmed one stays wherever it is; with none confirmed the list is kept whole, and while it fits nothing is
+     * looked up.
+     */
+    @Test
+    fun theDiscardedListIsTrimmedOnlyOfConfirmedEntriesOldestFirst() = runTest {
+        val ids = List(10) { "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${it.toString().padStart(2, '0')}" }
+        val list = ids.map { SyncPointer.Discard(it, gen) }
+        val size: (List<SyncPointer.Discard>) -> Int = { it.size }
+        val asked = mutableListOf<Int>()
+        suspend fun trim(limit: Long, confirmed: (Int) -> Boolean) = SyncPointer.trimDiscarded(list, limit, size) {
+            val i = list.indexOf(it)
+            asked += i
+            confirmed(i)
+        }
+
+        assertEquals(list, trim(10) { true }, "fits: kept whole")
+        assertEquals(emptyList(), asked, "nothing looked up while it fits")
+
+        val trimmed = trim(6) { it != 1 && it != 4 }
+        assertEquals(listOf(1, 4, 6, 7, 8, 9).map(list::get), trimmed, "0, 2, 3, 5 go; 1 and 4 stay")
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), asked, "oldest first, stopping once it fits")
+
+        asked.clear()
+        assertEquals(list, trim(3) { false }, "none confirmed: kept whole, past the limit")
+        assertEquals((0..9).toList(), asked)
+        assertEquals((3..9).map(list::get), trim(3) { it < 3 }, "only the confirmed go, even if the rest stays past the limit")
     }
 
     @Test

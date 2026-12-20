@@ -138,8 +138,15 @@ const val TRANSPORT_HASH_HEX_DIGITS = 32
 /** The hash length of a transport file name an earlier build (transport version 3) wrote. */
 const val TRANSPORT_HASH_HEX_DIGITS_EARLIER = 12
 
-/** Largest pointer file read (it holds two short fields); a larger one is malformed. */
+/** Largest pointer file read (a few short fields and the `"discarded"` list); a larger one is malformed. */
 const val SYNC_POINTER_MAX_BYTES = 64L * 1024
+
+/**
+ * The size a pointer write keeps its `"discarded"` list under where it can: past it, the write drops the oldest entries
+ * whose marker a lookup by name confirms is present, never an unconfirmed one (`domain/SyncPointer.trimDiscarded`). Half
+ * of [SYNC_POINTER_MAX_BYTES], so unconfirmed entries still have room to grow before a pointer reads as malformed.
+ */
+const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100

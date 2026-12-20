@@ -33,6 +33,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_MAX_RETRY
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT_EARLIER
+import works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_MAX_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
@@ -2283,7 +2284,17 @@ internal class DeltaSync(
         replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
         discarded: List<SyncPointer.Discard> = emptyList(),
     ): Result<String> {
-        val written = withPointerFile(generation, created, replaced, discarded = discarded) { path ->
+        // Past the threshold, the oldest discards whose marker is confirmed present go; an unconfirmed one never does.
+        val kept = SyncPointer.trimDiscarded(
+            discarded,
+            SYNC_POINTER_DISCARDED_TRIM_BYTES,
+            encodedSize = { SyncPointer.encode(generation, created, replaced, discarded = it).encodeToByteArray().size },
+            confirmed = { stale.markerPresent(cloud, StaleCloudFiles.markerName(it.generation, it.replacedBy)) },
+        )
+        if (kept.size < discarded.distinct().size) {
+            Log.info(TAG, "Sync: the pointer drops ${discarded.distinct().size - kept.size} discards whose markers are confirmed present")
+        }
+        val written = withPointerFile(generation, created, replaced, discarded = kept) { path ->
             if (createOnly) createPointerFile(cloud, path, created, replaced) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)
         }
         return when (written) {

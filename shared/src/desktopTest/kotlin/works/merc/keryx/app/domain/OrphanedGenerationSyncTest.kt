@@ -14,7 +14,9 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
+import works.merc.keryx.app.core.SYNC_POINTER_MAX_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
@@ -724,6 +726,65 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(marker in cloud.names(), "d placed the first reset's marker again from the pointer's list: ${markersIn(cloud)}")
         assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
         assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
+    }
+
+    /**
+     * A pointer whose `"discarded"` list would pass [SYNC_POINTER_DISCARDED_TRIM_BYTES]: the next reset drops the oldest
+     * entries whose marker a lookup by name finds, and only those, until the pointer fits — an entry whose marker is not
+     * there survives, wherever it is in the list — and the pointer stays well under [SYNC_POINTER_MAX_BYTES].
+     */
+    @Test
+    fun aResetTrimsOnlyConfirmedDiscardsOldestFirstOncePastTheThreshold() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val list = List(400) { SyncPointer.Discard(ids(), ids()) }
+        val unconfirmed = setOf(3, 120)
+        list.forEachIndexed { i, d ->
+            if (i !in unconfirmed && i < 300) cloud.put(StaleCloudFiles.markerName(d.generation, d.replacedBy), ByteArray(0))
+        }
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g, replaced = SyncPointer.Replaced.Unknown, discarded = list).encodeToByteArray())
+        assertTrue(cloud.bytesOf(SYNC_POINTER_PATH)!!.size > SYNC_POINTER_DISCARDED_TRIM_BYTES, "past the threshold")
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val bytes = cloud.bytesOf(SYNC_POINTER_PATH)!!
+        val pointer = (SyncPointer.parse(bytes.decodeToString()) as Result.Ok).value
+        assertNotEquals(g, pointer.generation)
+        assertTrue(bytes.size <= SYNC_POINTER_DISCARDED_TRIM_BYTES, "trimmed to the threshold: ${bytes.size}")
+        assertTrue(bytes.size < SYNC_POINTER_MAX_BYTES)
+        val kept = pointer.discarded
+        assertTrue(unconfirmed.all { list[it] in kept }, "every unconfirmed entry survives")
+        val dropped = list.filterNot { it in kept }
+        assertTrue(dropped.isNotEmpty())
+        assertTrue(dropped.all { list.indexOf(it) !in unconfirmed && list.indexOf(it) < 300 }, "only confirmed entries are dropped")
+        val confirmedInOrder = list.filterIndexed { i, _ -> i !in unconfirmed && i < 300 }
+        assertEquals(confirmedInOrder.take(dropped.size), dropped, "the oldest confirmed entries go first")
+        assertEquals(list.filter { it in kept }, kept, "the rest keep their order")
+        assertTrue(list.takeLast(100).all { it in kept }, "nothing unconfirmed (no marker) is dropped")
+    }
+
+    /** With no entry's marker confirmed, nothing is dropped: the list is kept whole, past the threshold. */
+    @Test
+    fun aResetKeepsEveryUnconfirmedDiscardEvenPastTheThreshold() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val list = List(400) { SyncPointer.Discard(ids(), ids()) }
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(g, replaced = SyncPointer.Replaced.Unknown, discarded = list).encodeToByteArray())
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val bytes = cloud.bytesOf(SYNC_POINTER_PATH)!!
+        val pointer = (SyncPointer.parse(bytes.decodeToString()) as Result.Ok).value
+        assertEquals(list, pointer.discarded, "kept whole")
+        assertTrue(bytes.size > SYNC_POINTER_DISCARDED_TRIM_BYTES)
+        assertTrue(bytes.size < SYNC_POINTER_MAX_BYTES)
+        val b = device("b", cloud)
+        b.syncOk()
+        assertEquals(pointer.generation, b.generation(), "the pointer still reads")
     }
 
     /** The generations [cloud] holds transport files of. */
