@@ -11,6 +11,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
@@ -576,10 +577,11 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
     /**
-     * a's reset g1 → g2 wins but its marker write fails, and a resets again (g2 → g3) before any sync — its attempt at
-     * g1's marker from the pointer it replaces ([DeltaSync]'s `markDiscardedBeforeReset`) failing too. The second
-     * reset's record does not overwrite the first's retirement, which was confirmed by then: the next sync places
-     * both markers.
+     * a's reset g1 → g2 wins but its marker write fails, and a resets again (g2 → g3) before any sync. While g1's marker
+     * still cannot be placed, the second reset, which places it before replacing the pointer that names g1 as replaced
+     * ([DeltaSync]'s `keepDiscardBeforeReplacing`), fails having written nothing; once it can, the reset places it and
+     * goes on. Its record does not overwrite the first's retirement, which was confirmed by then: the next sync finishes
+     * it, finding the marker already there.
      */
     @Test
     fun aConfirmedRetirementSurvivesALaterResetBeforeAnySync() = runTest {
@@ -601,10 +603,14 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertEquals("$first|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
 
         now += 60_000
-        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertIs<Result.Err>(a.repo.resetCloudData())
+        assertEquals(g2, generationOf(cloud), "the pointer still names g2")
+        assertTrue(markersIn(cloud).isEmpty())
+        assertEquals("$first|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED))
         failMarker = false
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g3 = generationOf(cloud)
-        assertEquals(setOf(StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
+        assertEquals(setOf(StaleCloudFiles.markerName(first, g2), StaleCloudFiles.markerName(g2, g3)), markersIn(cloud))
         assertEquals("$first|$g2", a.state(SYNC_STATE_KS_RETIRE_CONFIRMED), "still there for the next sync")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
 
@@ -810,7 +816,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
 
     /**
      * d, a first device, created the pointer for G with the response lost, so no revision of it is known (and d has sent
-     * its base); b joins G. d then resets while the pointer's download fails, so the generation it names is unknown, and
+     * its base); b joins G. d then resets while the pointer reads as unusable, so the generation it names is unknown, and
      * the reset's base upload fails without a conflict. The reset fails having marked nothing: G, still the pointer's
      * generation, carries no marker and is not recorded as lost, so b's next sync goes on in G rather than repairing it,
      * and d rejoins G.
@@ -837,7 +843,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         assertEquals(g, b.generation())
 
         now += 60_000
-        cloud.queueDownload(Result.Err(CloudStorageException("simulated pointer download failure")))
+        cloud.queueDownload(Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: simulated")))
         failBaseUpload = true
         assertIs<Result.Err>(d.repo.resetCloudData())
         assertFalse(failBaseUpload, "the reset's base upload failed")
@@ -859,7 +865,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
     }
 
     /**
-     * The same d, whose pointer creation for G lost its response, resets while the pointer's download fails, and the
+     * The same d, whose pointer creation for G lost its response, resets while the pointer reads as unusable, and the
      * reset wins. Its own generation G, which it leaves, is marked by the reset's own marker once the write has won —
      * not as a lost generation before the write. b, leaving G for a pointer naming no replaced generation, receives
      * from it first and keeps its change.
@@ -877,7 +883,7 @@ internal class StaleGenerationRetirementSyncTest : StaleCloudFilesSyncTestBase()
         b.syncOk()
 
         now += 60_000
-        cloud.queueDownload(Result.Err(CloudStorageException("simulated pointer download failure")))
+        cloud.queueDownload(Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: simulated")))
         assertIs<Result.Ok<Unit>>(d.repo.resetCloudData())
         val fresh = generationOf(cloud)
         assertNotEquals(g, fresh)

@@ -705,43 +705,53 @@ Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nex
 Microsoft documenting the behavior. To re-check, look in Graph's `driveitem-put-content` reference and its
 documentation of conditional requests for `If-Match` and how a missing item is answered.
 
-## Delta sync: a reset's discard can be undone when nobody read its pointer
+## Delta sync: a reset's discard can be undone when its pointer is replaced unread
 
 **Triage**: `Fixable with a redesign`
 
 **Status**: not fixed — nothing is lost: what a confirmed reset discarded can come back on every device. Only when the
-resetting device's marker failed, it never syncs again, and no device read its pointer before that pointer was replaced.
+resetting device's marker failed, it never syncs again, no device read its pointer, and that pointer was then replaced
+by a write that could not read it: a reset over a pointer it reads as unusable, or an earlier build's reset.
 
 ### Symptom
 
 A reset of generation `<X>` to `<P>` places the marker `ks-<X>-<P>-v4-retired.json` after its pointer write, best
 effort; should that fail and the resetting device never sync again, the discard is kept in the cloud only by `<P>`'s
-pointer, whose `"replaced"` names `<X>`. Every device that reads that field, and every reset before it replaces that
-pointer, places the marker ("Orphaned generations" under "Stale Generations and Archives" in
-[sync-architecture.md](sync-architecture.md)). Should the pointer be replaced before any device read it — a second
-reset that cannot read it (its download fails, or it does not parse; the reset goes on, since repairing a broken pointer
-is what a reset is for), or another write overwriting it unnoticed through Google Drive's non-atomic revision check —
-`<X>` stays unmarked while no pointer names it any more, and an hour later every device takes it up as an orphaned
-generation: the changes only `<X>` held, which the reset discarded, are merged and sent again.
+pointer, whose `"replaced"` names `<X>`. Every device that reads that field places the marker, and every write of this
+build that replaces that pointer — a reset, a self-repair, a move from format 3 — reads it first and places the marker,
+failing before it writes anything if it cannot ("Orphaned generations" under "Stale Generations and Archives" in
+[sync-architecture.md](sync-architecture.md)). Two writes replace the pointer without that step:
+
+- a reset over a pointer it reads as **unusable** — it does not parse, or is too large (a pointer that cannot be
+  downloaded, or is of a newer format, fails the reset instead). Repairing such a pointer is what a reset is for, so it
+  goes on, and the field is gone with the pointer's content;
+- a reset by an **earlier build** (one without the `"replaced"` field), which writes a format-3 pointer over it.
+
+`<X>` then stays unmarked while no pointer names it any more, and an hour later every device takes it up as an orphaned
+generation: the changes only `<X>` held, which the reset discarded, are merged and sent again. (A write that Google
+Drive's non-atomic revision check lets land over a pointer its writer never read is a separate case, in which both
+writes took effect: see "Google Drive: an upload can overwrite another device's upload unnoticed".)
 
 ### Diagnosis
 
-The discard is recorded only in the pointer and in the resetting device's local record (`ks_retire_confirmed`), and
-the next pointer write names only the generation it replaces itself. An unmarked generation the pointer does not name
-cannot be told from one a Google Drive race orphaned, which must be taken up.
+The discard is recorded only in the pointer and in the resetting device's local record (`ks_retire_confirmed`) until
+some device places the marker. A pointer whose content cannot be read takes that record with it, and an unmarked
+generation the pointer does not name cannot be told from one a Google Drive race orphaned, which must be taken up.
 
 ### Ruled out
 
-- **Holding a reset back until it can read the pointer it replaces** — a reset is the repair for an unreadable pointer;
-  it could then never run.
+- **Holding a reset back until it can read the pointer it replaces** — a reset is the repair for an unusable pointer;
+  it could then never run. (A pointer that is merely unreachable does hold the reset back: it fails and is tried again.)
+- **Placing the reset's own marker before its pointer write** — a write that then fails leaves the pointer naming a
+  marked generation, which every device's next sync takes for a retired generation and repairs.
 - **Treating every unmarked generation older than the last reset as discarded** — an orphaned generation (the Drive race)
   holds changes no other device has; dropping it would lose them.
 
 ### What a real fix would need
 
-A record of each reset's discard that outlives the pointer and is not written before the reset is known to have won —
-for example the pointer carrying forward the earlier discards whose marker it cannot see (a pointer-format change every
-build must read), together with a way to recover that list when the pointer being replaced cannot be read.
+A record of each reset's discard kept apart from the pointer's content and not counted before the reset is known to have
+won — for example a marker the reset places before its write whose effect waits until a pointer naming the reset's
+generation has been seen, readable by every build. The earlier-build case goes away once no earlier build syncs.
 
 ## Delta sync: a fork a listing gap creates stays in the cloud storage
 

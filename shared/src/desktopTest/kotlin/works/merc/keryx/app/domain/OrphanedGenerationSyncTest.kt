@@ -9,6 +9,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -462,9 +463,10 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
      * syncs again. w then resets g2 (which does not hold `fz`) to g4, discarding what x sent there, and its marker for g2
      * fails — w never syncs again either. g2 then gets a marker of this build's fixed form, as a device rejoining with its
      * pointer revision unknown places on a generation it leaves without receiving (its pointer write's response lost;
-     * "Retirement marker" in `docs/sync-architecture.md`), and v resets g4 to g5 without being able to read the pointer
-     * it replaces, so nothing names g2 as discarded any more. The receipt naming g2 is not the pointer's generation, so it
-     * does not count: long past the grace period, a device joining g5 takes the orphaned generation up and gets `fz`,
+     * "Retirement marker" in `docs/sync-architecture.md`), and v resets g4 to g5 over a pointer it reads as unusable —
+     * where this build's reset replaces a pointer without keeping its discard ("Delta sync: a reset's discard can be
+     * undone when its pointer is replaced unread" in `docs/known-issues.md`) —, so nothing names g2 as discarded any
+     * more. The receipt naming g2 is not the pointer's generation, so it does not count: long past the grace period, a device joining g5 takes the orphaned generation up and gets `fz`,
      * and nothing of the orphaned generation goes before that.
      */
     @Test
@@ -495,7 +497,9 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         val v = device("v", cloud)
         cloud.downloadHook = { name ->
-            if (name == SYNC_POINTER_PATH.substringAfterLast('/')) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500")))
+            if (name == SYNC_POINTER_PATH.substringAfterLast('/')) {
+                cloud.queueDownload(Result.Err(CloudDataIncompatibleException("Cloud sync pointer is unusable: simulated")))
+            }
         }
         assertIs<Result.Ok<Unit>>(v.repo.resetCloudData())
         cloud.downloadHook = null
@@ -607,11 +611,13 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(r.g2, c.generation())
         assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "c placed the reset's marker for g1: ${markersIn(cloud)}")
 
-        // c's reset, which would place the marker too, fails to: only c's sync placed it.
+        // c's reset, which places the marker too before writing, fails to: the reset fails having written nothing.
         failing = true
         now += 60_000
-        assertIs<Result.Ok<Unit>>(c.repo.resetCloudData())
+        assertIs<Result.Err>(c.repo.resetCloudData())
+        assertEquals(r.g2, generationOf(cloud), "the pointer still names g2")
         failing = false
+        assertIs<Result.Ok<Unit>>(c.repo.resetCloudData())
         val g3 = generationOf(cloud)
         assertNotEquals(r.g2, g3)
 
@@ -647,5 +653,113 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g3, d.generation())
         assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
         assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(r.g1), "nor received from")
+    }
+
+    /** The generations [cloud] holds transport files of. */
+    private fun transportGenerations(cloud: FakeCloudStorage): Set<String> = cloud.transportNames().mapTo(mutableSetOf()) { it.generation }
+
+    /**
+     * Past the settling hour, a device joining [current] does not take [discarded] up: the reset that discarded it stands.
+     */
+    private suspend fun TestScope.assertDiscardStands(cloud: FakeCloudStorage, discarded: String, current: String) {
+        now += KS_ORPHAN_SETTLE_MS + 60_000
+        val d = device("d", cloud)
+        d.syncOk()
+        assertEquals(current, d.generation())
+        assertFalse(d.db.hasFeed("fe"), "the generation the first reset discarded is not taken up")
+        assertFalse(d.state(SYNC_STATE_KS_TRAILING_RECEIVE).orEmpty().contains(discarded), "nor received from")
+    }
+
+    /**
+     * After a reset of g1 to g2 whose marker failed (its device never syncs again), b resets g2 while g1's marker still
+     * cannot be placed. The pointer it replaces is the only record of the first reset's discard, so b's reset fails before
+     * writing anything — no new generation, the pointer still naming g2 — rather than dropping it; once the marker can be
+     * placed, b's reset places it and goes on, and the first reset's discard stands.
+     */
+    @Test
+    fun aResetWhoseMarkerForTheDiscardOfThePointerItReplacesFailsWritesNothing() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        now += 60_000
+        val b = device("b", cloud)
+        val before = transportGenerations(cloud)
+        assertIs<Result.Err>(b.repo.resetCloudData())
+        assertEquals(r.g2, generationOf(cloud), "the pointer still names g2")
+        assertEquals(before, transportGenerations(cloud), "no new generation was uploaded")
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == r.g1 }, "${markersIn(cloud)}")
+
+        failing = false
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertNotEquals(r.g2, g3)
+        assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "b's reset placed the marker for g1: ${markersIn(cloud)}")
+        assertDiscardStands(cloud, r.g1, g3)
+    }
+
+    /**
+     * After a reset of g1 to g2 whose marker failed (its device never syncs again), b resets g2 while the pointer's
+     * download fails (a transient failure, not an unusable pointer). b cannot tell whether that pointer records a discard,
+     * so its reset fails before writing anything rather than replacing it unread; the next attempt reads it, places g1's
+     * marker and goes on, and the first reset's discard stands.
+     */
+    @Test
+    fun aResetThatCannotReadThePointerItReplacesWritesNothing() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        failing = false
+        now += 60_000
+        val b = device("b", cloud)
+        val before = transportGenerations(cloud)
+        cloud.downloadHook = { name ->
+            if (name == SYNC_POINTER_PATH.substringAfterLast('/')) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500")))
+        }
+        assertIs<Result.Err>(b.repo.resetCloudData())
+        cloud.downloadHook = null
+        assertEquals(r.g2, generationOf(cloud), "the pointer still names g2")
+        assertEquals(before, transportGenerations(cloud), "no new generation was uploaded")
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(b.repo.resetCloudData())
+        val g3 = generationOf(cloud)
+        assertNotEquals(r.g2, g3)
+        assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "b's reset placed the marker for g1: ${markersIn(cloud)}")
+        assertDiscardStands(cloud, r.g1, g3)
+    }
+
+    /**
+     * After a reset of g1 to g2 whose marker failed (its device never syncs again), c joins g2 while g1's marker still
+     * cannot be placed; g2 is then marked retired, so c's next sync self-repairs it, writing a pointer that names no
+     * replaced generation. While g1's marker cannot be placed that sync fails before replacing the pointer; once it can,
+     * the self-repair places it and goes on, and the first reset's discard stands.
+     */
+    @Test
+    fun aSelfRepairKeepsTheDiscardOfThePointerItReplaces() = slowTest {
+        val cloud = FakeCloudStorage()
+        var failing = true
+        val r = resetWithFailedMarker(cloud) { failing }
+        now += 60_000
+        val c = device("c", cloud)
+        c.syncOk()
+        assertEquals(r.g2, c.generation())
+        assertTrue(markersIn(cloud).none { StaleCloudFiles.markerGeneration(it) == r.g1 }, "${markersIn(cloud)}")
+
+        cloud.put(StaleCloudFiles.markerName(r.g2), ByteArray(0))
+        now += 60_000
+        val before = transportGenerations(cloud)
+        assertIs<Result.Err>(c.repo.sync())
+        assertEquals(r.g2, generationOf(cloud), "the pointer still names g2")
+        assertEquals(before, transportGenerations(cloud), "no new generation was uploaded")
+
+        failing = false
+        now += 60_000
+        c.syncOk()
+        val g3 = generationOf(cloud)
+        assertNotEquals(r.g2, g3)
+        assertEquals(g3, c.generation())
+        assertTrue(StaleCloudFiles.markerName(r.g1, r.g2) in cloud.names(), "the self-repair placed the marker for g1: ${markersIn(cloud)}")
+        assertDiscardStands(cloud, r.g1, g3)
     }
 }

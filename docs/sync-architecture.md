@@ -843,7 +843,9 @@ promise that nothing is deleted.
   misses the pointer ("Moving from transport format 3"). It is placed only when that is known:
   - a reset that replaced the pointer marks the generation it replaced (when it knows it: `ks_generation` if the
     pointer's revision is the known pointer revision, else the downloaded pointer's, whose revision must be the one the write is
-    checked against). An unreadable pointer — which the reset repairs — leaves it unknown; the reset then marks its own
+    checked against). An unusable pointer — which the reset repairs — or one changed since it was found leaves it
+    unknown (any other failure to read the pointer fails the reset before anything is written, since the pointer may
+    record an earlier reset's discard, see "Orphaned generations" below); the reset then marks its own
     generation (`ks_generation`), which it leaves whatever the pointer named, the same way — recorded before the write,
     marked once the write is known to have won, never before the write: a write that fails leaves the pointer naming
     what it named, possibly that very generation, and a marker on it would set off a self-repair nobody asked for. It finds the
@@ -1151,12 +1153,15 @@ promise that nothing is deleted.
     reset's write won — all the resetting device waits for before placing its marker — so a device that has read that
     field (with the pointer, or downloaded for it) and lists files of `<X>` without the reset's marker
     `ks-<X>-<P>-v4-retired.json` (`<P>` the pointer's generation) places it (`DeltaSync.markDiscardedGeneration`, best
-    effort, not while the listing shows two pointers), and a reset reads the pointer it is about to replace and does the
-    same first (`DeltaSync.markDiscardedBeforeReset`). So the discard outlives a resetting device whose own marker
-    failed and that never syncs again: a later reset's pointer no longer names `<X>`, and without the marker `<X>`
-    would look like an orphaned generation, the data that reset discarded taken up again. Should no device read the
-    pointer before it is replaced (see "Delta sync: a reset's discard can be undone when nobody read its pointer" in
-    [known-issues.md](known-issues.md)), that can still happen;
+    effort, not while the listing shows two pointers). Every write that replaces a pointer — a reset, a self-repair, a
+    move from format 3 — first reads the pointer it replaces and places that marker, and fails before writing anything
+    if it cannot (`DeltaSync.keepDiscardBeforeReplacing`; the next attempt tries again): the write drops the field, the
+    only record of the discard in the cloud. So the discard outlives a resetting device whose own marker failed and that
+    never syncs again: a later pointer no longer names `<X>`, and without the marker `<X>` would look like an orphaned
+    generation, the data that reset discarded taken up again. Only a reset over an unusable pointer (one that does not
+    parse, or is too large — what a reset repairs) and an earlier build's reset replace it without reading the field
+    (see "Delta sync: a reset's discard can be undone when its pointer is replaced unread" in
+    [known-issues.md](known-issues.md)), and that can still happen then;
   - has a file older than the pointer this sync read, by the server's clock (`serverModifiedMillis`), with the pointer
     listed at that revision alone and at least `KS_ORPHAN_SETTLE_MS` (one hour) old. Every pointer write is
     revision-checked against the pointer its writer read before uploading the new generation's base, so a generation
@@ -1299,12 +1304,15 @@ again" in [known-issues.md](known-issues.md).
   replaces its generation by a new one ("Never pointed at again" there).
 - **Reset** (`resetCloudData()`, the recovery for unusable cloud data): join a new generation, upload the local
   full state as its base (as the first device does), then replace the pointer with a revision check, the new pointer
-  naming the generation it replaces in `"replaced"` (`null` when the old pointer cannot be read; a pointer it creates
+  naming the generation it replaces in `"replaced"` (`null` when the old pointer is unusable; a pointer it creates
   where it found none names its own generation if a pointer is known to have named it, else `null` — "Cloud File
-  Structure"). It looks the pointer up as step 1 does, so a name lookup
+  Structure"). Before anything is written it reads the pointer it replaces and places the marker of the generation that
+  pointer names in `"replaced"`, failing if it cannot (a pointer that cannot be read for a reason other than being
+  unusable, or a marker that cannot be placed; "Orphaned generations" under "Stale Generations and Archives"). It looks
+  the pointer up as step 1 does, so a name lookup
   that lags finds it through the known pointer revision and the reset replaces it in place. A revision mismatch (another device reset
   first) marks the generation it created as retired, then re-reads the pointer. The replaced generation is marked
-  retired (its own, when the old pointer cannot be read, once its write is known to have won), and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other
+  retired (its own, when the old pointer is unusable, once its write is known to have won), and its files stay as an archive for 30 days (see "Stale Generations and Archives"). Every other
   device sees the new generation and rejoins, sending its own full state — so data only another device held comes
   back, as it did when other devices merged the re-created file before. A device in the replaced generation rejoins
   without receiving from it; one in any other generation receives from its own first (step 1). So does the resetting
@@ -1313,7 +1321,7 @@ again" in [known-issues.md](known-issues.md).
   generation (every transfer is allowed; a failed receive fails the reset, unusable cloud data excepted, as in "The
   receive" under "Never pointed at again"), records it as lost and marks it, and goes on receiving from it afterwards,
   so the new base carries what only that generation held. It receives from its own generation the same way, and goes
-  on receiving from it afterwards, when the pointer it replaces cannot be read: it cannot tell whether that pointer
+  on receiving from it afterwards, when the pointer it replaces is unusable: it cannot tell whether that pointer
   named its generation, and its own pointer, carrying `"replaced":null`, has every other device receive from theirs, so
   what a device that no longer syncs sent there reaches the new base whether or not another device of that generation
   still syncs. That generation is then marked only by the reset's own marker, once its write is known to have won, and is
@@ -2573,7 +2581,7 @@ device joins a **new generation**, uploads its local full state as that generati
 with a revision check (a mismatch — another device reset first — aborts and re-reads the pointer), the new pointer
 naming the previous generation in `"replaced"` ("Cloud File Structure"). The previous
 generation is marked retired, and its files stay in place, unread, as the archive, until a later sync deletes them, no sooner than 30 days after the reset — the age of the
-generation's newest retirement marker and of the pointer counts, not the files' own ("Stale Generations and Archives"); when the reset cannot tell the previous generation (an unreadable pointer), it marks its own
+generation's newest retirement marker and of the pointer counts, not the files' own ("Stale Generations and Archives"); when the reset cannot tell the previous generation (an unusable pointer), it marks its own
 generation instead, once its write is known to have won, and the pointer carries `"replaced":null`, so every device
 receives from its own generation before rejoining. Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.

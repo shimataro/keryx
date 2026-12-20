@@ -1600,6 +1600,10 @@ internal class DeltaSync(
         // during the receive. What the receive merged stays (merging is idempotent), and the repair resumes on a network
         // that allows it.
         if (!bulkTransferAllowed()) return deferred("replacing a retired generation")
+        // The generation the pointer being replaced names as discarded keeps its marker before the write drops that
+        // field ([keepDiscardBeforeReplacing]); a pointer that cannot be read, or a marker that cannot be placed, fails
+        // the sync before anything is written, and the next one tries again.
+        keepDiscardBeforeRepair(cloud, expectedRev).valueOrElse { return it }
         val replaced = replaceGeneration(
             cloud,
             expectedRev = expectedRev,
@@ -1619,6 +1623,22 @@ internal class DeltaSync(
             }
             Replaced.Lost -> null
         }
+    }
+
+    /**
+     * [keepDiscardBeforeReplacing] for a self-repair's write over the pointer at [expectedRev], downloaded through that
+     * revision ([CloudStorage.downloadListed]), so a name lookup that misses the pointer (Google Drive's listing lag)
+     * still reads it. A pointer read at another revision has changed since (the write then fails, but on Google Drive it can still land
+     * over the one read), so its `"replaced"` is kept all the same. Any failure to read the pointer is returned: a pointer
+     * a sync cannot read fails that sync anyway.
+     */
+    private suspend fun keepDiscardBeforeRepair(cloud: CloudStorage, expectedRev: String): Result<Unit> {
+        val pointer = downloadPointer(cloud, pointerEntry(expectedRev)).valueOrElse {
+            Log.warn(TAG, "Sync: the pointer to be replaced cannot be read for the generation it names as discarded: ${it.exception.message}")
+            return it
+        }
+        if (pointer.rev != expectedRev) Log.info(TAG, "Sync: the pointer changed before its replacement; keeping its discard all the same")
+        return keepDiscardBeforeReplacing(cloud, pointer)
     }
 
     /**
@@ -1759,7 +1779,13 @@ internal class DeltaSync(
      * ([StaleGenerationCollector.markLostGeneration]), and the join records it for the trailing receive with what that
      * receive settled ([receiveTrailing]), so the new generation's base carries it.
      *
-     * A pointer found but unreadable names a generation the reset cannot tell ([replacedGeneration] is `null`). The
+     * Before anything is written, the generation the pointer being replaced names in `"replaced"` — an earlier reset's
+     * discard — has its marker placed ([keepDiscardBeforeReplacing]), since this reset's pointer drops that record; a
+     * pointer that cannot be read for it (a transient failure, a newer format) or a marker that cannot be placed fails
+     * the reset, which the user tries again ([replacedGeneration]). Only a pointer that is unusable — what a reset
+     * repairs — is replaced without it.
+     *
+     * A pointer found but unusable names a generation the reset cannot tell ([replacedGeneration] is `null`). The
      * pointer the reset writes then carries `"replaced":null`, so every other device receives from its own generation
      * before leaving it, and this device does too: it receives from its own generation first ([receiveBeforeLeaving],
      * as above), and the join records it for the trailing receive, so what a device that no longer syncs sent there
@@ -1780,25 +1806,26 @@ internal class DeltaSync(
                 ?.let { PointerLookup.Found(it.rev, listed = null) } ?: PointerLookup.Absent
             else -> located
         }
-        // The generation the pointer about to be replaced names as discarded keeps its marker, so this reset's pointer,
-        // which no longer names it, does not leave it looking like an orphaned generation.
-        when (lookup) {
-            is PointerLookup.Found -> markDiscardedBeforeReset(cloud, lookup.rev, lookup.listed)
-            is PointerLookup.Recreated -> (lookup.replaced as? SyncPointer.Replaced.Generation)?.generation
-                ?.takeIf { own != null && it != own }
-                ?.let { stale.markRetiredBestEffort(cloud, it, replacedBy = checkNotNull(own)) }
-            PointerLookup.Absent, PointerLookup.Superseded -> Unit
-        }
+        // The generation the pointer about to be replaced names as discarded has its marker placed before anything else,
+        // and the reset fails if it cannot be: this reset's pointer no longer names it, and would otherwise leave it
+        // looking like an orphaned generation ([keepDiscardBeforeReplacing]).
         val (expectedRev, replaced) = when (lookup) {
-            is PointerLookup.Found -> lookup.rev to replacedGeneration(cloud, lookup.rev, lookup.listed)
-            is PointerLookup.Recreated -> lookup.rev to own
+            is PointerLookup.Found -> lookup.rev to replacedGeneration(cloud, lookup.rev, lookup.listed).valueOrElse { return it }
+            is PointerLookup.Recreated -> {
+                // This device's own creation, settled: its fields are the ones it recorded with the reservation.
+                if (own != null) {
+                    val recreated = Pointer.Present(own, lookup.rev, lookup.created, lookup.replaced, lookup.format)
+                    keepDiscardBeforeReplacing(cloud, recreated).valueOrElse { return it }
+                }
+                lookup.rev to own
+            }
             PointerLookup.Absent, PointerLookup.Superseded -> null to null
         }
         // This device's own generation is not the one the reset replaces when the pointer names another generation, or
         // when none is found and no pointer is known to have named it: no reset retires it, so it is left the way a sync
         // leaves it for such a pointer — received from (every transfer is allowed here), recorded as lost and marked —
         // and the join records it for receiving afterwards. When the pointer names it, or once named it, the reset
-        // discards it. When the pointer cannot be read, the reset cannot tell whether it named this device's generation,
+        // discards it. When the pointer is unusable (or changed since it was found), the reset cannot tell whether it named this device's generation,
         // and its own pointer says as much (`"replaced":null`), so every other device receives from its own generation
         // before leaving it: this device does the same, received from and recorded for receiving afterwards, but not
         // marked here — [replaceGeneration] marks it once its write wins, since a write that fails leaves the pointer
@@ -1808,7 +1835,7 @@ internal class DeltaSync(
         var leaving: Pair<String, LeftFiles>? = null
         if (own != null && (notReplaced || replacedUnknown)) {
             if (replacedUnknown) {
-                Log.warn(TAG, "Reset: the pointer cannot be read; leaving this device's generation $own after receiving from it")
+                Log.warn(TAG, "Reset: the pointer is unusable or changed; leaving this device's generation $own after receiving from it")
             } else {
                 Log.warn(TAG, "Reset: the pointer does not name this device's generation $own; leaving it after receiving from it")
             }
@@ -1820,7 +1847,7 @@ internal class DeltaSync(
         }
         val written = if (expectedRev != null) {
             val named = replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
-            // A pointer found but unreadable: the generation it named is unknown, but this device's own is left by the
+            // A pointer found but unusable (or changed): the generation it named is unknown, but this device's own is left by the
             // reset whatever it was, so that one is retired — marked only once the write wins, since a write that fails
             // leaves the pointer naming what it named, which may be this very generation.
             replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named, leaving = leaving)
@@ -2116,25 +2143,35 @@ internal class DeltaSync(
     }
 
     /**
-     * The generation the pointer at revision [rev] names, which a reset is about to replace: this
-     * device's own when [rev] is the one it last read or wrote, otherwise read from the pointer itself — through
-     * [listed] when only the lookup by revision found it ([locatePointer]), by name otherwise.
-     * `null` when it cannot be told — the pointer unreadable (a broken pointer is what a reset repairs),
-     * or changed since [rev] (the reset's revision-checked write then fails anyway) — and the reset
-     * then retires only this device's own generation, after receiving from it ([reset]): whatever the old pointer
-     * named only stays in the cloud, and the pointer the reset writes carries `"replaced":null`, so every device
-     * receives from its own generation before leaving it ([SyncPointer]).
+     * The generation the pointer at revision [rev] names, which a reset is about to replace — this device's own when
+     * [rev] is the one it last read or wrote, otherwise read from the pointer itself — once the generation that pointer
+     * names in `"replaced"` has its marker ([keepDiscardBeforeReplacing]). The pointer is downloaded through [listed] when
+     * only the lookup by revision found it ([locatePointer]), by name otherwise.
+     *
+     * `Ok(null)` when the generation cannot be told: the pointer changed since [rev] (the reset's revision-checked write
+     * then fails anyway; the `"replaced"` of the pointer read in its place is kept all the same, since on Google Drive the
+     * write can still land over it), or it is unusable — it does not parse, or is too large
+     * ([CloudDataIncompatibleException]), which is what a reset repairs, so the reset goes on without knowing what it
+     * replaced: it retires only this device's own generation, after receiving from it ([reset]), whatever the old
+     * pointer named only stays in the cloud, and the pointer the reset writes carries `"replaced":null`, so every device
+     * receives from its own generation before leaving it ([SyncPointer]). Any other failure to read it — a transient one,
+     * a pointer of a newer format — or to place the marker fails the reset, before anything is written: a reset that went
+     * on would drop the only record of an earlier reset's discard.
      */
-    private suspend fun replacedGeneration(cloud: CloudStorage, rev: String, listed: CloudFileEntry?): String? {
-        val own = ownGeneration()
-        if (own != null && rev == knownPointerRev()) return own
-        return when (val downloaded = downloadPointer(cloud, listed)) {
-            is Result.Ok -> downloaded.value.takeIf { it.rev == rev }?.generation
-            is Result.Err -> {
-                Log.warn(TAG, "Reset: the replaced pointer cannot be read, so its generation stays unmarked: ${downloaded.exception.message}")
-                null
+    private suspend fun replacedGeneration(cloud: CloudStorage, rev: String, listed: CloudFileEntry?): Result<String?> {
+        val ownNamed = ownGeneration()?.takeIf { rev == knownPointerRev() }
+        val pointer = when (val downloaded = downloadPointer(cloud, listed)) {
+            is Result.Ok -> downloaded.value
+            is Result.Err -> return if (downloaded.exception is CloudDataIncompatibleException) {
+                Log.warn(TAG, "Reset: the replaced pointer is unusable, so what it names stays unmarked: ${downloaded.exception.message}")
+                Result.Ok(ownNamed)
+            } else {
+                Log.warn(TAG, "Reset: the pointer it replaces cannot be read; the reset fails: ${downloaded.exception.message}")
+                downloaded
             }
         }
+        keepDiscardBeforeReplacing(cloud, pointer).valueOrElse { return it }
+        return Result.Ok(ownNamed ?: pointer.takeIf { it.rev == rev }?.generation)
     }
 
     /**
@@ -2790,7 +2827,7 @@ internal class DeltaSync(
      * it, a later reset — whose pointer no longer names `X` — would leave `X` looking like an orphaned generation, and the
      * data the first reset discarded would be taken up again. Nothing is placed while the listing shows two pointers
      * (Google Drive's duplicate, which may name `X` still). Best effort: a failure is logged and a later sync that knows
-     * the field tries again; a reset tries too ([reset]).
+     * the field tries again, and every write replacing the pointer places it first or fails ([keepDiscardBeforeReplacing]).
      */
     private suspend fun markDiscardedGeneration(cloud: CloudStorage, read: ReadPointer, entries: List<CloudFileEntry>) {
         val pointer = read.pointer as? Pointer.Present ?: return
@@ -2804,21 +2841,19 @@ internal class DeltaSync(
     }
 
     /**
-     * Before a reset replaces the pointer at [rev] (found through [listed] when only the lookup by revision found it):
-     * places the marker of the generation that pointer names in `"replaced"`, replaced by the generation it names, as a
-     * sync reading it does ([markDiscardedGeneration]) — without a listing, so a marker already there only makes the
-     * `create` an "already there". Otherwise the reset's own pointer, which no longer names that generation, would leave
-     * it unmarked should its resetting device's marker have failed and no device have read the pointer since. Best
-     * effort: a pointer that cannot be read, or has changed since [rev], places nothing.
+     * Before a pointer write replaces [pointer] — a reset ([reset]), a self-repair or a move from format 3
+     * ([repairRetiredGeneration]): places the marker `ks-<X>-<P>-v4-retired.json` of the generation `X` that [pointer]
+     * (naming `P`) names in `"replaced"`, the one an earlier reset discarded, as a sync reading it does
+     * ([markDiscardedGeneration]) — without a listing, so a marker already there only makes the `create` an "already
+     * there". The write that follows drops that field, the only record of the discard in the cloud should that reset's
+     * own marker have failed and no device have read the pointer since; so the marker must be in place first, and a
+     * failure to place it is returned, for the caller to fail before writing anything — the next attempt tries again.
+     * Nothing is placed for a pointer naming no such generation.
      */
-    private suspend fun markDiscardedBeforeReset(cloud: CloudStorage, rev: String, listed: CloudFileEntry?) {
-        when (val downloaded = downloadPointer(cloud, listed)) {
-            is Result.Err -> Log.warn(TAG, "Reset: the pointer cannot be read for the generation it replaced: ${downloaded.exception.message}")
-            is Result.Ok -> {
-                val pointer = downloaded.value.takeIf { it.rev == rev } ?: return
-                val discarded = pointer.replacedGeneration?.takeIf { it != pointer.generation } ?: return
-                stale.markRetiredBestEffort(cloud, discarded, replacedBy = pointer.generation)
-            }
+    private suspend fun keepDiscardBeforeReplacing(cloud: CloudStorage, pointer: Pointer.Present): Result<Unit> {
+        val discarded = pointer.replacedGeneration?.takeIf { it != pointer.generation } ?: return Result.Ok(Unit)
+        return stale.markRetired(cloud, discarded, replacedBy = pointer.generation).onErr {
+            Log.warn(TAG, "Sync: placing the marker of generation $discarded, which the pointer it replaces names as discarded, failed: ${it.messageText}")
         }
     }
 
