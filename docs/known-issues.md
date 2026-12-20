@@ -931,7 +931,9 @@ without lag.
 **Triage**: `Fixable with a redesign`, `Expires over time`
 
 **Status**: not fixed — nothing is deleted; what is at stake is carrying the generation's changes over should the
-moving device never sync again. It ends once no earlier build writes format-3 generations any more.
+moving device never sync again. New cases end once no earlier build writes format-3 generations any more
+(`Expires over time`); a generation already left this way does not resolve by itself — it stays unreceived by the
+other devices until the device that moved from it syncs again (`Fixable with a redesign`, below).
 
 ### Symptom
 
