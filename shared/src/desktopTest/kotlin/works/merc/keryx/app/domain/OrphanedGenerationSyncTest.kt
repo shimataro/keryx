@@ -765,7 +765,10 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(list.takeLast(100).all { it in kept }, "nothing unconfirmed (no marker) is dropped")
     }
 
-    /** With no entry's marker confirmed, nothing is dropped: the list is kept whole, past the threshold. */
+    /**
+     * With no entry's marker confirmed, nothing is dropped while the pointer stays under [SYNC_POINTER_MAX_BYTES]: the
+     * list is kept whole, past the threshold, and no marker is placed for it.
+     */
     @Test
     fun aResetKeepsEveryUnconfirmedDiscardEvenPastTheThreshold() = slowTest {
         val cloud = FakeCloudStorage()
@@ -780,11 +783,118 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
         val bytes = cloud.bytesOf(SYNC_POINTER_PATH)!!
         val pointer = (SyncPointer.parse(bytes.decodeToString()) as Result.Ok).value
         assertEquals(list, pointer.discarded, "kept whole")
+        assertTrue(list.none { StaleCloudFiles.markerName(it.generation, it.replacedBy) in cloud.names() }, "no marker placed")
         assertTrue(bytes.size > SYNC_POINTER_DISCARDED_TRIM_BYTES)
         assertTrue(bytes.size < SYNC_POINTER_MAX_BYTES)
         val b = device("b", cloud)
         b.syncOk()
         assertEquals(pointer.generation, b.generation(), "the pointer still reads")
+    }
+
+    /**
+     * Seeds [cloud]'s pointer (naming its current generation, with `"replaced"` naming a fresh generation) with as many
+     * discards as fit under [SYNC_POINTER_MAX_BYTES], none with a marker — so a reset carrying them on, plus the replaced
+     * pair, passes the cap. That pair's marker, which the reset places before writing, is hidden from lookups by name (a
+     * lagging lookup answering "absent"), so no entry is confirmed and the cap is passed with every entry unconfirmed.
+     * Returns the seeded list.
+     */
+    private fun seedPointerAtTheCap(cloud: FakeCloudStorage): List<SyncPointer.Discard> {
+        val g = generationOf(cloud)
+        val x = ids()
+        val list = mutableListOf<SyncPointer.Discard>()
+        fun encoded(l: List<SyncPointer.Discard>) = SyncPointer.encode(g, replaced = SyncPointer.Replaced.Generation(x), discarded = l)
+        while (true) {
+            val next = list + SyncPointer.Discard(ids(), ids())
+            if (encoded(next).encodeToByteArray().size > SYNC_POINTER_MAX_BYTES) break
+            list += next.last()
+        }
+        cloud.put(SYNC_POINTER_PATH, encoded(list).encodeToByteArray())
+        val hidden = StaleCloudFiles.markerName(x, g)
+        cloud.metadataHook = { path -> if (path.endsWith(hidden)) cloud.queueMetadata(Result.Ok(null)) }
+        val carried = SyncPointer.discardsToCarry(g, SyncPointer.Replaced.Generation(x), list)
+        assertTrue(SyncPointer.encode(ids(), replaced = SyncPointer.Replaced.Generation(g), discarded = carried).encodeToByteArray().size > SYNC_POINTER_MAX_BYTES)
+        return list
+    }
+
+    /**
+     * A reset whose pointer, carrying every discard on, would pass [SYNC_POINTER_MAX_BYTES] with no entry's marker in
+     * place: after the confirmed pass finds none, the oldest entries are retired — each pair's marker placed — and
+     * dropped, oldest first, until the pointer fits under the cap. No pointer past the cap is ever written.
+     */
+    @Test
+    fun aResetPastTheCapRetiresTheOldestUnconfirmedDiscardsUntilThePointerFits() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val list = seedPointerAtTheCap(cloud)
+        assertTrue(list.size > 500, "${list.size}")
+        assertTrue(list.none { StaleCloudFiles.markerName(it.generation, it.replacedBy) in cloud.names() })
+
+        now += 60_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        val bytes = cloud.bytesOf(SYNC_POINTER_PATH)!!
+        assertTrue(bytes.size <= SYNC_POINTER_MAX_BYTES, "at or under the cap: ${bytes.size}")
+        val kept = (SyncPointer.parse(bytes.decodeToString()) as Result.Ok).value.discarded
+        val dropped = list.filterNot { it in kept }
+        assertTrue(dropped.isNotEmpty(), "entries were dropped")
+        assertEquals(list.take(dropped.size), dropped, "oldest first")
+        assertEquals(list.drop(dropped.size), kept.take(list.size - dropped.size), "the rest kept, in order")
+        for (d in dropped) {
+            assertTrue(StaleCloudFiles.markerName(d.generation, d.replacedBy) in cloud.names(), "a dropped entry's marker is placed: $d")
+        }
+        for (d in list.drop(dropped.size)) {
+            assertFalse(StaleCloudFiles.markerName(d.generation, d.replacedBy) in cloud.names(), "a kept entry is left unmarked: $d")
+        }
+        val b = device("b", cloud)
+        b.syncOk()
+        assertEquals((SyncPointer.parse(bytes.decodeToString()) as Result.Ok).value.generation, b.generation(), "the pointer reads")
+    }
+
+    /**
+     * A failure while trimming — a marker that cannot be placed, or a lookup by name that fails — is never taken as an
+     * absence: the reset fails without writing the pointer, which keeps every entry, and the next reset succeeds.
+     */
+    @Test
+    fun aFailureWhileTrimmingFailsThePointerWriteAndKeepsEveryEntry() = slowTest {
+        for (failure in listOf("placement", "lookup")) {
+            val cloud = FakeCloudStorage()
+            val a = device("a-$failure", cloud)
+            a.syncOk()
+            val list = seedPointerAtTheCap(cloud)
+            val oldest = StaleCloudFiles.markerName(list[0].generation, list[0].replacedBy)
+            if (failure == "placement") {
+                cloud.queueCreateOf(oldest, Result.Err(CloudStorageException("HTTP 500")))
+            } else {
+                val hideNewest = checkNotNull(cloud.metadataHook)
+                var failed = false
+                cloud.metadataHook = { path ->
+                    hideNewest(path)
+                    if (!failed && path.endsWith(oldest)) {
+                        failed = true
+                        cloud.queueMetadata(Result.Err(CloudStorageException("HTTP 500")))
+                    }
+                }
+            }
+            val before = cloud.bytesOf(SYNC_POINTER_PATH)!!.copyOf()
+
+            now += 60_000
+            assertIs<Result.Err>(a.repo.resetCloudData(), "$failure: the reset fails")
+            assertTrue(before.contentEquals(cloud.bytesOf(SYNC_POINTER_PATH)!!), "$failure: the pointer is not written")
+            assertEquals(list, (SyncPointer.parse(before.decodeToString()) as Result.Ok).value.discarded)
+            assertFalse(oldest in cloud.names(), "$failure: no marker of the oldest entry")
+
+            // The lookup has caught up meanwhile.
+            cloud.metadataHook = null
+            now += 60_000
+            val again = a.repo.resetCloudData()
+            assertIs<Result.Ok<Unit>>(again, "$failure: the next reset succeeds: $again")
+            val bytes = cloud.bytesOf(SYNC_POINTER_PATH)!!
+            assertTrue(bytes.size <= SYNC_POINTER_MAX_BYTES)
+            val kept = (SyncPointer.parse(bytes.decodeToString()) as Result.Ok).value.discarded
+            for (d in list.filterNot { it in kept }) {
+                assertTrue(StaleCloudFiles.markerName(d.generation, d.replacedBy) in cloud.names(), "$failure: a dropped entry has its marker: $d")
+            }
+        }
     }
 
     /** The generations [cloud] holds transport files of. */

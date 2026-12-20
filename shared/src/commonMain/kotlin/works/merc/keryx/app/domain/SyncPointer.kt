@@ -51,7 +51,9 @@ import works.merc.keryx.app.core.SchemaVersionException
  * pointer it replaces (a reset, a self-repair, a move from format 3) writes that pointer's list again, plus its
  * `"replaced"` pair when it names a generation ([Parsed.discardsToCarry]). The list is trimmed only once the pointer
  * would exceed [works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES], and then only of entries whose marker is
- * confirmed present, oldest first ([trimDiscarded]); an unconfirmed entry is never dropped. A `"replaced"` is
+ * confirmed present, oldest first; past [works.merc.keryx.app.core.SYNC_POINTER_MAX_BYTES], the oldest left are retired
+ * (their marker placed) and dropped until it fits ([trimDiscarded]). An entry is never dropped without its marker in
+ * place. A `"replaced"` is
  * dropped by the next write over the pointer, so without the list a generation two resets back would no longer be told
  * apart from an orphaned one (`docs/sync-architecture.md`, "Orphaned generations"). A creation never carries it (it read
  * no pointer). It was added without a format change too, and an earlier build ignores it; an earlier build's reset, or a
@@ -102,23 +104,48 @@ object SyncPointer {
     }
 
     /**
-     * [discarded] (oldest first) trimmed for a pointer write: while [encodedSize] of what is kept exceeds [limitBytes],
-     * the oldest entry not yet looked at is dropped if [confirmed] says its marker is present, and kept otherwise. An
-     * entry [confirmed] does not vouch for is never dropped, so with none confirmed the list is kept whole, past
-     * [limitBytes] if need be. Nothing is looked up while the list fits.
+     * [discarded] (oldest first) trimmed for a pointer write, in two passes:
+     *
+     * 1. While [encodedSize] of what is kept exceeds [limitBytes], the oldest entry not yet looked at is dropped if
+     *    [confirmed] finds its marker present (`Ok(true)`), and kept if it finds it absent (`Ok(false)`).
+     * 2. Should what is kept still exceed [capBytes] — too few entries confirmed — the oldest entries left are retired
+     *    one by one until it fits: [retire] places the pair's marker and confirms it, and only then is the entry
+     *    dropped. An entry [retirable] refuses (the generation the pointer names) is kept and skipped.
+     *
+     * Nothing is looked up while the list fits [limitBytes]. A failure of [confirmed] or [retire] is never taken as an
+     * absence: it is returned, for the write to fail without uploading anything and the next sync to try again. The
+     * result can still exceed [capBytes] only when [retirable] refuses what is left; the caller checks the size.
      */
     suspend fun trimDiscarded(
         discarded: List<Discard>,
         limitBytes: Long,
+        capBytes: Long,
         encodedSize: (List<Discard>) -> Int,
-        confirmed: suspend (Discard) -> Boolean,
-    ): List<Discard> {
+        confirmed: suspend (Discard) -> Result<Boolean>,
+        retire: suspend (Discard) -> Result<Unit>,
+        retirable: (Discard) -> Boolean = { true },
+    ): Result<List<Discard>> {
         val kept = discarded.distinct().toMutableList()
         var next = 0
         while (next < kept.size && encodedSize(kept) > limitBytes) {
-            if (confirmed(kept[next])) kept.removeAt(next) else next++
+            when (val present = confirmed(kept[next])) {
+                is Result.Err -> return present
+                is Result.Ok -> if (present.value) kept.removeAt(next) else next++
+            }
         }
-        return kept
+        next = 0
+        while (next < kept.size && encodedSize(kept) > capBytes) {
+            val entry = kept[next]
+            if (!retirable(entry)) {
+                next++
+                continue
+            }
+            when (val retired = retire(entry)) {
+                is Result.Err -> return retired
+                is Result.Ok -> kept.removeAt(next)
+            }
+        }
+        return Result.Ok(kept)
     }
 
     /**

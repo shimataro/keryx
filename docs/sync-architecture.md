@@ -177,13 +177,18 @@ encoded in its name rather than in a folder.
   The list is trimmed only when the pointer would exceed `SYNC_POINTER_DISCARDED_TRIM_BYTES` (half of
   `SYNC_POINTER_MAX_BYTES`, the largest pointer read): the write then drops the oldest entries whose marker
   `ks-<X>-<P>-v4-retired.json` a lookup by name finds — the confirmation a conflicting marker creation takes — until it
-  fits, and keeps every entry it cannot confirm so (a failed lookup included), wherever it is in the list. A dropped
-  entry's generation is then kept from being taken up by its marker alone, as before the list existed (see
+  fits, and keeps every entry a lookup finds absent, wherever it is in the list. With too few entries confirmed, the
+  list stays past the threshold and grows by one entry per reset (about 110 bytes each), but never past
+  `SYNC_POINTER_MAX_BYTES`: should the pointer still exceed it, the write retires the oldest entries left one by one —
+  places the pair's marker the way any retirement marker is placed (written, or found by name after a conflict) — and
+  drops each once its marker is in place, until the pointer fits; the generation then goes the usual way, its files
+  deleted about 30 days after that marker. An entry naming the generation the pointer itself names is never retired.
+  A failed lookup, or a marker that cannot be placed or confirmed, is never taken as an absence: the write fails
+  before anything is uploaded and the next sync tries again, and a pointer whose content would still exceed
+  `SYNC_POINTER_MAX_BYTES` is never written. A dropped entry's generation is then kept from being taken up by its
+  marker alone, as before the list existed (see
   [known-issues.md](known-issues.md#delta-sync-a-resets-discard-can-be-undone-when-its-pointer-is-replaced-unread)).
-  With too few entries confirmed, the list stays past the threshold and grows by one entry per reset (about 110 bytes
-  each); should it reach `SYNC_POINTER_MAX_BYTES` — some 600 discards whose markers no write could find — every device
-  reads the pointer as unusable (`CloudDataIncompatibleException`), automatic sync stops, and the reset offered writes
-  a new pointer without the list (the "unusable pointer" case of the same known issue). `"replaced"` names only the generation the last write replaced, so without the list the discard
+  `"replaced"` names only the generation the last write replaced, so without the list the discard
   of a reset two writes back would be recorded in the cloud by its marker alone ("Orphaned generations" under "Stale
   Generations and Archives"). An entry that is not an object of two different generation ids is skipped, and a field
   that is not an array reads as empty. Added without a format change too, and ignored by an earlier build.

@@ -745,12 +745,13 @@ next write placed before carrying the pair on, is left with only that marker onc
 whose listing lags behind the marker, or whose storage lost it, can then take it up as below.
 
 The list is also trimmed by this build itself, once the pointer would exceed `SYNC_POINTER_DISCARDED_TRIM_BYTES`: the
-oldest entries go first, and only those whose marker a lookup by name found ("Cloud File Structure" in
-[sync-architecture.md](sync-architecture.md)). A trimmed entry's generation is then in the same place: while its files
-still exist — until the stale-file deletion about 30 days after its marker — a device whose listing misses that marker
-(lagging behind, or the storage having lost it) can take it up as below. The discarded rows then return; nothing is
-lost, and every device converges on them. An entry not confirmed so is never trimmed; a list of them alone can grow
-until the pointer reads as unusable, which is the first case above.
+oldest entries go first, and only those whose marker a lookup by name found, or — should the pointer still pass
+`SYNC_POINTER_MAX_BYTES` — whose marker the write has just placed and confirmed ("Cloud File Structure" in
+[sync-architecture.md](sync-architecture.md)); a lookup or placement that fails fails the write instead, so the
+pointer never passes the cap. A trimmed entry's generation is then in the same place: a device whose listing misses
+that marker (lagging behind, or the storage having lost it) can take it up as below, but only while its files still
+exist — until the stale-file deletion about 30 days after the marker. The discarded rows then return; nothing is lost,
+and every device converges on them. Once the files are deleted, nothing of that generation can return.
 
 `<X>` then stays unmarked while no pointer names it any more, and a device can take it up as an orphaned generation:
 once its listing shows the replacing pointer at a single revision and at least an hour (`KS_ORPHAN_SETTLE_MS`) old by

@@ -588,7 +588,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   boolean `true` and as false when missing, unknown fields ignored; `"replaced"` round-tripping as a generation id or
   `null`, left out when absent, and read as unknown for `null`, a number or a malformed id; `"discarded"` round-tripping
   in order with each pair once, left out when empty, malformed entries skipped, and `discardsToCarry` adding the
-  `"replaced"` pair; `trimDiscarded` dropping only confirmed entries, oldest first, and only past its limit), the
+  `"replaced"` pair; `trimDiscarded` dropping only confirmed entries, oldest first, and only past its limit, retiring the oldest left past
+  the cap, and failing on a failed lookup or retirement), the
   recorded send's encoding, and
   `NetworkUsagePolicy.compactionAllowed`; `TransportFilesTest` for a fold keeping each covered delta's earliest known
   creation time and `finalizeBase` extending the vector only over old deltas and keeping clone copies listed.

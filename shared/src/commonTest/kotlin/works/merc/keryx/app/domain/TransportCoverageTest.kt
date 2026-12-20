@@ -2,9 +2,12 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES
+import works.merc.keryx.app.core.SYNC_POINTER_MAX_BYTES
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import kotlin.test.Test
@@ -428,33 +431,70 @@ class TransportCoverageTest {
     }
 
     /**
-     * [SyncPointer.trimDiscarded]: while what is kept is too large, the oldest entries [confirmed] vouches for go, and an
-     * unconfirmed one stays wherever it is; with none confirmed the list is kept whole, and while it fits nothing is
-     * looked up.
+     * [SyncPointer.trimDiscarded]: while what is kept passes the threshold, the oldest entries [confirmed] finds go, and an
+     * unconfirmed one stays wherever it is; past the cap, the oldest left are retired and go, skipping one that may not
+     * be; a failed lookup or retirement is returned, never taken as an absence; and while it fits nothing is looked up.
      */
     @Test
-    fun theDiscardedListIsTrimmedOnlyOfConfirmedEntriesOldestFirst() = runTest {
+    fun theDiscardedListIsTrimmedOnlyOfConfirmedOrRetiredEntriesOldestFirst() = runTest {
         val ids = List(10) { "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${it.toString().padStart(2, '0')}" }
         val list = ids.map { SyncPointer.Discard(it, gen) }
         val size: (List<SyncPointer.Discard>) -> Int = { it.size }
         val asked = mutableListOf<Int>()
-        suspend fun trim(limit: Long, confirmed: (Int) -> Boolean) = SyncPointer.trimDiscarded(list, limit, size) {
-            val i = list.indexOf(it)
-            asked += i
-            confirmed(i)
-        }
+        val retired = mutableListOf<Int>()
+        suspend fun trim(
+            limit: Long,
+            cap: Long = 100,
+            retirable: (Int) -> Boolean = { true },
+            retire: (Int) -> Result<Unit> = { Result.Ok(Unit) },
+            confirmed: (Int) -> Result<Boolean>,
+        ) = SyncPointer.trimDiscarded(
+            list, limit, cap, size,
+            confirmed = { asked += list.indexOf(it); confirmed(list.indexOf(it)) },
+            retire = { retired += list.indexOf(it); retire(list.indexOf(it)) },
+            retirable = { retirable(list.indexOf(it)) },
+        )
+        fun ok(r: Result<List<SyncPointer.Discard>>) = (r as Result.Ok).value
 
-        assertEquals(list, trim(10) { true }, "fits: kept whole")
+        assertEquals(list, ok(trim(10) { Result.Ok(true) }), "fits: kept whole")
         assertEquals(emptyList(), asked, "nothing looked up while it fits")
 
-        val trimmed = trim(6) { it != 1 && it != 4 }
-        assertEquals(listOf(1, 4, 6, 7, 8, 9).map(list::get), trimmed, "0, 2, 3, 5 go; 1 and 4 stay")
+        assertEquals(listOf(1, 4, 6, 7, 8, 9).map(list::get), ok(trim(6) { Result.Ok(it != 1 && it != 4) }), "0, 2, 3, 5 go; 1 and 4 stay")
         assertEquals(listOf(0, 1, 2, 3, 4, 5), asked, "oldest first, stopping once it fits")
+        assertEquals(emptyList(), retired, "under the cap: nothing retired")
 
         asked.clear()
-        assertEquals(list, trim(3) { false }, "none confirmed: kept whole, past the limit")
+        assertEquals(list, ok(trim(3) { Result.Ok(false) }), "none confirmed, under the cap: kept whole, past the limit")
         assertEquals((0..9).toList(), asked)
-        assertEquals((3..9).map(list::get), trim(3) { it < 3 }, "only the confirmed go, even if the rest stays past the limit")
+        assertEquals((3..9).map(list::get), ok(trim(3) { Result.Ok(it < 3) }), "only the confirmed go while under the cap")
+
+        retired.clear()
+        assertEquals((4..9).map(list::get), ok(trim(3, cap = 6) { Result.Ok(false) }), "past the cap: the oldest are retired")
+        assertEquals(listOf(0, 1, 2, 3), retired)
+        retired.clear()
+        assertEquals(listOf(list[0]) + (5..9).map(list::get), ok(trim(3, cap = 6, retirable = { it != 0 }) { Result.Ok(false) }))
+        assertEquals(listOf(1, 2, 3, 4), retired, "one that may not be retired is skipped and kept")
+
+        // 700 unconfirmed discards, at the real limits: retired oldest first until the pointer fits under the cap.
+        val many = List(700) { i -> SyncPointer.Discard(gen.dropLast(4) + i.toString().padStart(4, '0'), gen) }
+        val encoded: (List<SyncPointer.Discard>) -> Int = { SyncPointer.encode(gen, discarded = it).encodeToByteArray().size }
+        assertTrue(encoded(many) > SYNC_POINTER_MAX_BYTES)
+        val retiredMany = mutableListOf<SyncPointer.Discard>()
+        val keptMany = ok(
+            SyncPointer.trimDiscarded(
+                many, SYNC_POINTER_DISCARDED_TRIM_BYTES, SYNC_POINTER_MAX_BYTES, encoded,
+                confirmed = { Result.Ok(false) },
+                retire = { retiredMany += it; Result.Ok(Unit) },
+            ),
+        )
+        assertTrue(encoded(keptMany) <= SYNC_POINTER_MAX_BYTES, "${encoded(keptMany)}")
+        assertEquals(many.take(retiredMany.size), retiredMany, "retired oldest first")
+        assertEquals(many.drop(retiredMany.size), keptMany)
+        assertTrue(encoded(keptMany.drop(0) + retiredMany.last()) > SYNC_POINTER_MAX_BYTES, "no more retired than needed")
+
+        val failure = Result.Err(CloudStorageException("HTTP 500"))
+        assertEquals(failure, trim(3) { if (it == 2) failure else Result.Ok(true) }, "a failed lookup fails the trim")
+        assertEquals(failure, trim(3, cap = 6, retire = { if (it == 1) failure else Result.Ok(Unit) }) { Result.Ok(false) }, "so does a failed retirement")
     }
 
     @Test

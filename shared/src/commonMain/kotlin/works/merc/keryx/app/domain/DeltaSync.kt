@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.io.IOException
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.Clock
@@ -2284,15 +2285,38 @@ internal class DeltaSync(
         replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
         discarded: List<SyncPointer.Discard> = emptyList(),
     ): Result<String> {
-        // Past the threshold, the oldest discards whose marker is confirmed present go; an unconfirmed one never does.
+        // Past the threshold, the oldest discards whose marker is confirmed present go; should the pointer still pass the
+        // cap, the oldest left are retired (their marker placed and confirmed) and go too. A failed lookup or placement
+        // fails the write before anything is uploaded ([SyncPointer.trimDiscarded]).
+        val encodedSize: (List<SyncPointer.Discard>) -> Int =
+            { SyncPointer.encode(generation, created, replaced, discarded = it).encodeToByteArray().size }
         val kept = SyncPointer.trimDiscarded(
             discarded,
-            SYNC_POINTER_DISCARDED_TRIM_BYTES,
-            encodedSize = { SyncPointer.encode(generation, created, replaced, discarded = it).encodeToByteArray().size },
+            limitBytes = SYNC_POINTER_DISCARDED_TRIM_BYTES,
+            capBytes = SYNC_POINTER_MAX_BYTES,
+            encodedSize = encodedSize,
             confirmed = { stale.markerPresent(cloud, StaleCloudFiles.markerName(it.generation, it.replacedBy)) },
-        )
+            retire = { d ->
+                Log.info(TAG, "Sync: the pointer would pass its size cap; marking generation ${d.generation}, discarded for ${d.replacedBy}, retired")
+                try {
+                    stale.markRetired(cloud, d.generation, replacedBy = d.replacedBy)
+                } catch (e: IOException) {
+                    Result.Err(CloudStorageException("Writing the marker of generation ${d.generation} locally failed: ${e.message}"))
+                }
+            },
+            retirable = { it.generation != generation },
+        ).valueOrElse {
+            Log.warn(TAG, "Sync: trimming the pointer's discards failed; writing nothing: ${it.exception.message}")
+            return it
+        }
         if (kept.size < discarded.distinct().size) {
-            Log.info(TAG, "Sync: the pointer drops ${discarded.distinct().size - kept.size} discards whose markers are confirmed present")
+            Log.info(TAG, "Sync: the pointer drops ${discarded.distinct().size - kept.size} discards whose markers are present")
+        }
+        // The last guard: a pointer past the cap reads as unusable on every device ([downloadPointer]).
+        val size = encodedSize(kept)
+        if (size > SYNC_POINTER_MAX_BYTES) {
+            Log.error(TAG, "Sync: the pointer would be $size bytes, past the cap; writing nothing")
+            return Result.Err(CloudStorageException("The sync pointer would exceed $SYNC_POINTER_MAX_BYTES bytes"))
         }
         val written = withPointerFile(generation, created, replaced, discarded = kept) { path ->
             if (createOnly) createPointerFile(cloud, path, created, replaced) else cloud.upload(SYNC_POINTER_PATH, path, expectedRev)

@@ -143,8 +143,9 @@ const val SYNC_POINTER_MAX_BYTES = 64L * 1024
 
 /**
  * The size a pointer write keeps its `"discarded"` list under where it can: past it, the write drops the oldest entries
- * whose marker a lookup by name confirms is present, never an unconfirmed one (`domain/SyncPointer.trimDiscarded`). Half
- * of [SYNC_POINTER_MAX_BYTES], so unconfirmed entries still have room to grow before a pointer reads as malformed.
+ * whose marker a lookup by name confirms is present, never one found absent (`domain/SyncPointer.trimDiscarded`). Half
+ * of [SYNC_POINTER_MAX_BYTES], so unconfirmed entries have room to grow; should they reach that cap, the oldest are
+ * retired (their marker placed) and dropped instead, and no pointer past it is ever written.
  */
 const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
