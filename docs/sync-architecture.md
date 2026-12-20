@@ -182,7 +182,9 @@ encoded in its name rather than in a folder.
   `SYNC_POINTER_MAX_BYTES`: should the pointer still exceed it, the write retires the oldest entries left one by one —
   places the pair's marker the way any retirement marker is placed (written, or found by name after a conflict) — and
   drops each once its marker is in place, until the pointer fits; the generation then goes the usual way, its files
-  deleted about 30 days after that marker. An entry naming the generation the pointer itself names is never retired.
+  deleted about 30 days after that marker. An entry naming the generation the new pointer names, or the one the pointer being replaced names, is never
+  retired: should the write then fail, the live pointer would name a marked generation, and every device would repair
+  it unasked.
   A failed lookup, or a marker that cannot be placed or confirmed, is never taken as an absence: the write fails
   before anything is uploaded and the next sync tries again, and a pointer whose content would still exceed
   `SYNC_POINTER_MAX_BYTES` is never written. A dropped entry's generation is then kept from being taken up by its

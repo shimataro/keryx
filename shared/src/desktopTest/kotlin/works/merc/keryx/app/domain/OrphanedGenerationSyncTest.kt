@@ -796,12 +796,12 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
      * discards as fit under [SYNC_POINTER_MAX_BYTES], none with a marker — so a reset carrying them on, plus the replaced
      * pair, passes the cap. That pair's marker, which the reset places before writing, is hidden from lookups by name (a
      * lagging lookup answering "absent"), so no entry is confirmed and the cap is passed with every entry unconfirmed.
-     * Returns the seeded list.
+     * Returns the seeded list, [first] (when given) its oldest entry.
      */
-    private fun seedPointerAtTheCap(cloud: FakeCloudStorage): List<SyncPointer.Discard> {
+    private fun seedPointerAtTheCap(cloud: FakeCloudStorage, first: SyncPointer.Discard? = null): List<SyncPointer.Discard> {
         val g = generationOf(cloud)
         val x = ids()
-        val list = mutableListOf<SyncPointer.Discard>()
+        val list = mutableListOf<SyncPointer.Discard>().apply { first?.let(::add) }
         fun encoded(l: List<SyncPointer.Discard>) = SyncPointer.encode(g, replaced = SyncPointer.Replaced.Generation(x), discarded = l)
         while (true) {
             val next = list + SyncPointer.Discard(ids(), ids())
@@ -895,6 +895,39 @@ internal class OrphanedGenerationSyncTest : StaleCloudFilesSyncTestBase() {
                 assertTrue(StaleCloudFiles.markerName(d.generation, d.replacedBy) in cloud.names(), "$failure: a dropped entry has its marker: $d")
             }
         }
+    }
+
+    /**
+     * The carried list names the pointer's own generation P as discarded (`Discard(P, Y)`, unmarked — an earlier build's
+     * or a hand's doing) as its oldest entry, and the reset's pointer would pass the cap. The retire pass skips P — the
+     * generation the pointer being replaced names — and retires the next entry instead; so when the pointer write then
+     * fails, the live pointer still names an unmarked P, and no device takes the self-repair path for it.
+     */
+    @Test
+    fun theRetirePassNeverMarksTheGenerationThePointerBeingReplacedNames() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.syncOk()
+        val p = generationOf(cloud)
+        val list = seedPointerAtTheCap(cloud, first = SyncPointer.Discard(p, ids()))
+        assertEquals(p, list[0].generation)
+        cloud.queueUpload(Result.Err(CloudStorageException("HTTP 503")))
+
+        now += 60_000
+        assertIs<Result.Err>(a.repo.resetCloudData(), "the pointer write fails")
+        assertEquals(p, generationOf(cloud), "the live pointer still names P")
+        assertTrue(cloud.names().none { StaleCloudFiles.markerGeneration(it) == p }, "no marker of P: ${markersIn(cloud)}")
+        assertTrue(StaleCloudFiles.markerName(list[1].generation, list[1].replacedBy) in cloud.names(), "the next entry was retired instead")
+
+        cloud.metadataHook = null
+        val b = device("b", cloud)
+        now += 1_000
+        b.syncOk()
+        now += 1_000
+        a.syncOk()
+        assertEquals(p, generationOf(cloud), "no device repaired P")
+        assertEquals(p, b.generation())
+        assertTrue(cloud.names().none { StaleCloudFiles.markerGeneration(it) == p }, "${markersIn(cloud)}")
     }
 
     /** The generations [cloud] holds transport files of. */

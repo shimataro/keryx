@@ -1624,15 +1624,16 @@ internal class DeltaSync(
         // field ([keepDiscardBeforeReplacing]); a pointer that cannot be read, or a marker that cannot be placed, fails
         // the sync before anything is written, and the next one tries again. Every discard that pointer records goes
         // into the new one's `"discarded"`.
-        val discarded = keepDiscardBeforeRepair(cloud, expectedRev).valueOrElse { return it }
+        val read = keepDiscardBeforeRepair(cloud, expectedRev).valueOrElse { return it }
         val replaced = replaceGeneration(
             cloud,
             expectedRev = expectedRev,
             retire = generation,
             named = SyncPointer.Replaced.Unknown,
             leaving = generation to left,
-            discarded = discarded,
+            discarded = read.carried,
             retireAfterReceive = markAfterReceive,
+            liveGenerations = setOfNotNull(read.generation),
         ).valueOrElse { return it }
         return when (replaced) {
             Replaced.Won -> {
@@ -1656,14 +1657,14 @@ internal class DeltaSync(
      * a sync cannot read fails that sync anyway. Returns every discard the pointer records
      * ([Pointer.Present.discardsToCarry]), for the write to carry as its own `"discarded"`.
      */
-    private suspend fun keepDiscardBeforeRepair(cloud: CloudStorage, expectedRev: String): Result<List<SyncPointer.Discard>> {
+    private suspend fun keepDiscardBeforeRepair(cloud: CloudStorage, expectedRev: String): Result<ReplacedPointer> {
         val pointer = downloadPointer(cloud, pointerEntry(expectedRev)).valueOrElse {
             Log.warn(TAG, "Sync: the pointer to be replaced cannot be read for the generation it names as discarded: ${it.exception.message}")
             return it
         }
         if (pointer.rev != expectedRev) Log.info(TAG, "Sync: the pointer changed before its replacement; keeping its discard all the same")
         keepDiscardBeforeReplacing(cloud, pointer).valueOrElse { return it }
-        return Result.Ok(pointer.discardsToCarry)
+        return Result.Ok(ReplacedPointer(pointer.generation, pointer.discardsToCarry, read = pointer.generation))
     }
 
     /**
@@ -1848,10 +1849,14 @@ internal class DeltaSync(
         // Every discard the pointer being replaced records goes into the reset's own pointer (`"discarded"`), so a
         // later write's dropping of a `"replaced"` never leaves an earlier discard looking like an orphaned generation.
         var carried = emptyList<SyncPointer.Discard>()
+        // The generation the pointer read names, even one that changed since it was found: a write that fails leaves the
+        // live pointer naming it, so trimming the discards never retires it ([writePointer]).
+        var readGeneration: String? = null
         val (expectedRev, replaced) = when (lookup) {
             is PointerLookup.Found -> {
                 val read = replacedGeneration(cloud, lookup.rev, lookup.listed).valueOrElse { return it }
                 carried = read.carried
+                readGeneration = read.read
                 lookup.rev to read.generation
             }
             is PointerLookup.Recreated -> {
@@ -1895,7 +1900,10 @@ internal class DeltaSync(
             // A pointer found but unusable (or changed): the generation it named is unknown, but this device's own is left by the
             // reset whatever it was, so that one is retired — marked only once the write wins, since a write that fails
             // leaves the pointer naming what it named, which may be this very generation.
-            replaceGeneration(cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named, leaving = leaving, discarded = carried)
+            replaceGeneration(
+                cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named, leaving = leaving, discarded = carried,
+                liveGenerations = setOfNotNull(readGeneration, replaced, own),
+            )
         } else {
             // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
             val retire = own?.takeIf { known != null }
@@ -1960,6 +1968,7 @@ internal class DeltaSync(
         confirmOnWin: Boolean = true,
         discarded: List<SyncPointer.Discard> = emptyList(),
         retireAfterReceive: Boolean = false,
+        liveGenerations: Set<String> = emptySet(),
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
@@ -1971,7 +1980,10 @@ internal class DeltaSync(
         val written = if (expectedRev == null) {
             writePointer(cloud, generation, expectedRev = null, createOnly = true, replaced = named)
         } else {
-            writePointer(cloud, generation, expectedRev = expectedRev, createOnly = false, replaced = named, discarded = discarded)
+            writePointer(
+                cloud, generation, expectedRev = expectedRev, createOnly = false, replaced = named, discarded = discarded,
+                liveGenerations = liveGenerations + setOfNotNull(retire),
+            )
         }
         return when (written) {
             is Result.Ok -> {
@@ -2221,21 +2233,22 @@ internal class DeltaSync(
             is Result.Ok -> downloaded.value
             is Result.Err -> return if (downloaded.exception is CloudDataIncompatibleException) {
                 Log.warn(TAG, "Reset: the replaced pointer is unusable, so what it names stays unmarked: ${downloaded.exception.message}")
-                Result.Ok(ReplacedPointer(ownNamed, carried = emptyList()))
+                Result.Ok(ReplacedPointer(ownNamed, carried = emptyList(), read = null))
             } else {
                 Log.warn(TAG, "Reset: the pointer it replaces cannot be read; the reset fails: ${downloaded.exception.message}")
                 downloaded
             }
         }
         keepDiscardBeforeReplacing(cloud, pointer).valueOrElse { return it }
-        return Result.Ok(ReplacedPointer(ownNamed ?: pointer.takeIf { it.rev == rev }?.generation, pointer.discardsToCarry))
+        return Result.Ok(ReplacedPointer(ownNamed ?: pointer.takeIf { it.rev == rev }?.generation, pointer.discardsToCarry, read = pointer.generation))
     }
 
     /**
-     * What [replacedGeneration] read of the pointer a reset replaces: the [generation] it names (`null`: cannot be told),
-     * and the discards it records, which the reset's pointer [carried] over.
+     * What [replacedGeneration] (or [keepDiscardBeforeRepair]) read of the pointer a write replaces: the [generation] it
+     * names (`null`: cannot be told), the discards it records, which the new pointer [carried] over, and the generation
+     * the pointer downloaded names ([read]; `null` when unusable), even one that changed since it was found.
      */
-    private class ReplacedPointer(val generation: String?, val carried: List<SyncPointer.Discard>)
+    private class ReplacedPointer(val generation: String?, val carried: List<SyncPointer.Discard>, val read: String?)
 
     /**
      * Creates the pointer for [generation] where none is in place (step 1's `Pointer.Absent`), carrying
@@ -2275,6 +2288,10 @@ internal class DeltaSync(
      * (another device's pointer is in place, which the name lookup finds); any other failure keeps it, since the
      * creation may have landed. A failed reservation fails the write before anything is created: creating without one
      * would bring the hole back.
+     *
+     * [discarded] is trimmed first ([SyncPointer.trimDiscarded]); its retire pass never marks [generation] nor any of
+     * [liveGenerations] — the generation the pointer being replaced names, or may name — since a write that then fails
+     * leaves that pointer live.
      */
     private suspend fun writePointer(
         cloud: CloudStorage,
@@ -2284,6 +2301,7 @@ internal class DeltaSync(
         created: Boolean = false,
         replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
         discarded: List<SyncPointer.Discard> = emptyList(),
+        liveGenerations: Set<String> = emptySet(),
     ): Result<String> {
         // Past the threshold, the oldest discards whose marker is confirmed present go; should the pointer still pass the
         // cap, the oldest left are retired (their marker placed and confirmed) and go too. A failed lookup or placement
@@ -2304,7 +2322,9 @@ internal class DeltaSync(
                     Result.Err(CloudStorageException("Writing the marker of generation ${d.generation} locally failed: ${e.message}"))
                 }
             },
-            retirable = { it.generation != generation },
+            // Neither the generation the new pointer names nor one the pointer it replaces names (or may name): should the
+            // write fail, the live pointer would name a marked generation, and every device would repair it unasked.
+            retirable = { it.generation != generation && it.generation !in liveGenerations },
         ).valueOrElse {
             Log.warn(TAG, "Sync: trimming the pointer's discards failed; writing nothing: ${it.exception.message}")
             return it
