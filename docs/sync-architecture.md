@@ -1485,7 +1485,8 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    (another marker already lets them); a disconnect drops it with every other `ks_` record, which only leaves the
    generation unmarked. A format-3 generation is never taken up as an orphaned generation, so once its receipt stops
    counting only a device still receiving from it — the moving device, which goes on doing so until its files may go —
-   places a receipt naming the generation the pointer then names; until one does, its files stay (see "Delta sync: a
+   places a receipt naming the generation the pointer then names; until one does, its files stay — unless another marker already lets them go (an earlier build's
+   retirement marker for it, which that build places by its own rules, say) (see "Delta sync: a
    format-3 generation whose receipt stops counting is received only by the device that moved from it" in
    [known-issues.md](known-issues.md)).
 5. Losing the pointer write (another device moved first) marks the generation just made as lost; the next attempt

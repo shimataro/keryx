@@ -930,7 +930,7 @@ without lag.
 
 **Triage**: `Fixable with a redesign`, `Expires over time`
 
-**Status**: not fixed — nothing is deleted; what is at stake is carrying the generation's changes over should the
+**Status**: not fixed — this build deletes nothing on the receipt's account; what is at stake is carrying the generation's changes over should the
 moving device never sync again. New cases end once no earlier build writes format-3 generations any more
 (`Expires over time`); a generation already left this way does not resolve by itself — it stays unreceived by the
 other devices until the device that moved from it syncs again (`Fixable with a redesign`, below).
@@ -946,8 +946,8 @@ after another device's reset had replaced it —, the receipt stops counting and
 no other device takes a format-3 generation up as an orphaned one ("Orphaned generations" under "Stale Generations and
 Archives"): only the moving device, which goes on receiving from it until its files may go and joins the reset's
 generation with a full send, carries what it received from there and places a receipt naming the new generation. If
-that device never syncs again, the format-3 generation's files stay in the cloud storage, unreceived by any other
-device, with a change only they hold (sent there by an earlier build that has since stopped syncing too).
+that device never syncs again, the format-3 generation's files stay in the cloud storage — unless an earlier build's
+retirement marker lets them go, by that build's rules —, unreceived by any other device, with a change only they hold (sent there by an earlier build that has since stopped syncing too).
 
 ### Ruled out
 
