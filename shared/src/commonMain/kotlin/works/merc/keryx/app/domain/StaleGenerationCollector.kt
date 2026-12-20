@@ -477,6 +477,11 @@ internal class StaleGenerationCollector(
      * on another file's revision. This build never points again at a generation that has files (with no pointer in
      * place it replaces its own rather than pointing at it), so only an earlier build or a hand-made change can name
      * one meanwhile — left to [DeltaSync]'s self-repair and `docs/known-issues.md`.
+     *
+     * A reset landing between the re-read and a delete needs nothing more: it reaches only the state of the serial order
+     * "deletion, then reset". A reset discards what was forwarded into the generation it replaces, so a stale file this
+     * sync deletes after the reset's pointer write is one that the order "deletion first" would have deleted as well, and
+     * nothing the reset keeps — its own state, sent whole as its new generation's base — depends on it.
      */
     suspend fun collect(cloud: CloudStorage, doomed: List<String>, pointerRev: String?) {
         if (doomed.isEmpty() || !compactionAllowed()) return

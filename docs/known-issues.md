@@ -522,7 +522,10 @@ the content, so two files with one name are the same file.
   generation is taken up only once the pointer is an hour old, so a generation still being created is never taken for
   an orphaned one; and should Drive's check let such a generation become current after a device marked it anyway, the
   self-repair replaces it once more (a needless switch, with its full sends). Two first devices creating the pointer at
-  once resolve the same way.
+  once resolve the same way. A reset that loses this race to a move from transport format 3 ends with what it would have had after
+  losing cleanly: the move received the format-3 generation before replacing it, so the move's generation, now current,
+  holds what the reset's discard of that generation drops — as a reset refused by the move's write would have left it —
+  and the reset's own generation is handled as any overwritten one above.
   - One case of this window leaves two pointers: a first device that lost the pointer's creation marks its own
     generation retired ("Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)) and syncs
     again at once; if Drive's lookup still does not show the winner's pointer, the device creates a second pointer.
