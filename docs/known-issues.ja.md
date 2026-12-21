@@ -1102,7 +1102,7 @@ GNOME（AppIndicator 拡張）でウインドウをトレイに収納した状�
 ラベルとグレーアウト状態がその最初の 1 フレームだけ 1 拍遅れる。
 
 これは、GNOME でラベルが**恒久的に**古いままになっていた**別の**不具合（修正済み。
-`app-architecture.md` の `ItemsPropertiesUpdated` の段落を参照）の残りかすである。混同しないこと。
+`app-architecture.ja.md` の `ItemsPropertiesUpdated` の段落を参照）の残りかすである。混同しないこと。
 
 ### 診断
 

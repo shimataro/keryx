@@ -1170,7 +1170,7 @@ them read the label back out of a host-side cache.
 ### Symptom
 
 With the window hidden to the tray on GNOME (AppIndicator extension), opening the tray menu shows
-"非表示" (Hide) for an instant before it switches to "表示" (Show). The final label is correct; only
+"Hide" for an instant before it switches to "Show". The final label is correct; only
 the first painted frame carries the previous one. The in-app update entry behaves the same way while
 a download is running — its label and greyed-out state are a beat behind on that first frame.
 
