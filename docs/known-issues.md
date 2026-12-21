@@ -1317,10 +1317,10 @@ Link" — must be checked on a device so they are not cancelled too.
 **Status**: not fixed — the article's body only shows later, with its header and the loading bar up meanwhile; no
 data is lost, and the delay is at most the rest of a download of the same URL already under way. Stopping that
 download would cost a kept page its reading position (see "What a real fix would need"), so the delay is accepted.
-Most of the original problem is fixed: a neighbour the carousel preloads now holds its full document until the
-page on screen has pushed its own (`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen"
-in [app-architecture.md](app-architecture.md)), so a neighbour no longer pushes its document ahead of the article
-just opened. What the hold does not cover: a request a neighbour started **before** the selection changed, and one
+A neighbour the carousel preloads holds its full document until the page on screen has pushed its own
+(`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen" in
+[app-architecture.md](app-architecture.md)), so it does not push its document ahead of the article just opened.
+What the hold does not cover: a request a neighbour started **before** the selection changed, and one
 it starts once its hold times out (`READER_NEIGHBOUR_HOLD_TIMEOUT_MS`) while the page on screen still has not
 pushed its document — its article's body slow to arrive, say. And pushing first does not by itself make Chromium
 start the page on screen's request first (see Diagnosis), though in every measured run it did.
