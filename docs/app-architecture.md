@@ -2140,7 +2140,9 @@ override, stays out of the template.
   cancels any link activation whose event is not trusted, and one reports the user's own (trusted)
   clicks, and a link's context menu being opened (for its "Open Link") with the link in its path that
   WebKit would follow (a resource reference such as SVG's `<image>` or `<use>` inside a link counts as
-  that link). The gate opens a click only within a second of such a click, wherever it leads (the
+  that link); on iOS, WebKit also names the link a long press opens its menu on (`WKUIDelegate`'s
+  `contextMenuConfigurationForElement`), which the page cannot see inside a closed shadow root. The
+  gate opens a click only within a second of such a click, wherever it leads (the
   page's own click handler may set that, which a script could equally use, so matching the link would
   only refuse working links), or within 30 seconds of that link's context menu, only once per report,
   and only in the document it came from: the reader drops it when it loads another document, and takes

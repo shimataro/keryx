@@ -1281,7 +1281,10 @@ inside a shadow root, opens nothing unless such an unused input has just come be
 at most once per input: within a second of a user's click anywhere in the page, a script can open a link
 of its choice (as a page's own click handler can by rewriting the clicked link, so the gate does not
 match the link); and within 30 seconds of the user opening a link's context menu and closing it without
-"Open Link", a script's non-cancelable synthetic click on that same link opens it. The Compose
+"Open Link", a script's non-cancelable synthetic click on that same link opens it. On macOS, "Open Link"
+from the context menu of a link inside a closed shadow root opens nothing: the page cannot see that link,
+so it reports no menu for it (iOS learns of the link from WebKit itself); a click on it still opens. The
+Compose
 readers (desktop, Android) keep their own link interception and do not have this rule. Apple's age
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
@@ -1301,10 +1304,11 @@ and setting `isJavaScriptEnabled = false` (SNS embeds then degrade to the `<bloc
 their own embed code ships), or isolating the body in an `<iframe sandbox srcdoc>` so it cannot
 reach the reader's document at all.
 
-For the SwiftUI reader's context-menu case, the gate would have to know that a link's context menu closed
-without "Open Link" and that a navigation came from the menu, not the page — WebKit offers no public way
-to tell on macOS (iOS has `WKUIDelegate`'s context-menu callbacks) — or the body would have to be
-isolated as above.
+For the SwiftUI reader's context-menu cases, the gate would have to know that a link's context menu
+closed without "Open Link" and that a navigation came from the menu, not the page, and on macOS learn the
+menu's link from WebKit as iOS does. WebKit offers no public way to tell any of this on macOS; iOS's
+`WKUIDelegate` context-menu callbacks may serve there. Otherwise the body would have to be isolated as
+above.
 
 ## Android: a carousel neighbour's script request already in flight can still delay the article on screen
 
