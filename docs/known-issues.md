@@ -550,8 +550,7 @@ the content, so two files with one name are the same file.
     with the lower id and deletes the other, so a device whose create's outcome it never learned (the response lost, or
     the check after the create failing) and whose file was the one deleted finds a 404 by its id, gets "in use" when it
     sends the creation again under that id, finds a 404 again and, while the listing still misses the winner's pointer,
-    takes the pointer as absent — as it did before the reservation, and the case above follows. The reservation does
-    not make this worse. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
+    takes the pointer as absent, and the case above follows. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
     pending: the device reads and joins that pointer, and the join drops the record without sending the creation again.
     Should the original request still land after that, it makes a second pointer naming the generation the device left
     — which no pointer was known to name, so it marked it when leaving (step 1 of "Sync Flow") — and this is the case
