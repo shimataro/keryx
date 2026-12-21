@@ -111,7 +111,7 @@ struct ArticleWebView {
         in: .defaultClient
     )
 
-    /// Declares `keryxNavigableHref(node)`, for `syntheticClickGuard`: a node's raw `href` when it
+    /// Declares `keryxNavigableHref(node)`, shared by the click scripts: a node's raw `href` when it
     /// is a link WebKit follows on a click — HTML's `<a>` / `<area>`, SVG's `<a>` (`href`, else
     /// `xlink:href`), any MathML element with `href` — and `null` otherwise, so a resource reference
     /// such as SVG's `<image href>` or `<use href>` inside a link is skipped for the link around it.
@@ -135,20 +135,35 @@ struct ArticleWebView {
     /// The name the page posts the user's own activations under (`activationReporter`).
     private static let activationMessageName = "keryxReaderActivation"
 
-    /// Reports, from every frame, the user's own (trusted) click — mouse, touch or keyboard.
-    /// `ReaderNavigationGate` opens a click navigation only right after one, so a click a script
-    /// synthesizes with no user click just before it — non-cancelable, or inside a shadow root — opens
-    /// nothing. It carries no URL: the page's own click handler may still set where the click leads. A
-    /// link's context menu is not reported: neither the page nor WebKit tells the app on every platform
-    /// whether its "Open Link" was chosen or the menu dismissed, so it grants nothing. Its handler is in
-    /// the same content world, so the page's own scripts cannot post to it.
+    /// Reports, from every frame, the user's own (trusted) input that may open a page: a click —
+    /// mouse, touch or keyboard — and a link's context menu being opened (iOS's long press, macOS's
+    /// secondary click), with the absolute URL of the link in its path (the same link rule as
+    /// `syntheticClickGuard`); a context menu on no link is not reported. A click carries no URL: the
+    /// page's own click handler may still set where it leads. `ReaderNavigationGate` opens a click
+    /// navigation only after such a report, so a click a script synthesizes with no user input just
+    /// before it — non-cancelable, or inside a shadow root — opens nothing. Its handler is in the same
+    /// content world, so the page's own scripts cannot post to it.
     @MainActor
     private static let activationReporter = WKUserScript(
         source: """
             (() => {
-              const post = () => window.webkit.messageHandlers.\(activationMessageName).postMessage('click');
+              const post = (message) => window.webkit.messageHandlers.\(activationMessageName).postMessage(message);
+              \(navigableLinkSource)
+              const linkOf = (event) => {
+                for (const node of event.composedPath()) {
+                  const href = keryxNavigableHref(node);
+                  if (href === null) continue;
+                  try { return new URL(href, node.baseURI).href; } catch (e) { return null; }
+                }
+                return null;
+              };
               window.addEventListener('click', (event) => {
-                if (event.isTrusted) post();
+                if (event.isTrusted) post({ contextMenu: false });
+              }, { capture: true, passive: true });
+              window.addEventListener('contextmenu', (event) => {
+                if (!event.isTrusted) return;
+                const href = linkOf(event);
+                if (href !== null) post({ href, contextMenu: true });
               }, { capture: true, passive: true });
             })();
             """,
@@ -756,10 +771,16 @@ struct ArticleWebView {
             #endif
         }
 
-        /// Handles a message from `activationReporter`: the user's own click.
+        /// Handles a message from `activationReporter`.
         fileprivate func didReceiveActivationMessage(_ body: Any) {
-            guard body as? String == "click" else { return }
-            gate.userClicked(at: .now)
+            guard let message = body as? [String: Any],
+                  let isContextMenu = (message["contextMenu"] as? NSNumber)?.boolValue else { return }
+            guard isContextMenu else {
+                gate.userClicked(at: .now)
+                return
+            }
+            guard let href = (message["href"] as? String).flatMap(URL.init(string:)) else { return }
+            gate.userOpenedContextMenu(on: href, at: .now)
         }
 
         /// Handles a message from `scrollReporter`.
@@ -834,6 +855,8 @@ extension ArticleWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let webView = ReaderWebViewWarmUp.takeWarmedWebView() ?? WKWebView()
         Self.installUserScripts(on: webView, coordinator: context.coordinator)
+        // For the link a long press opens the menu on (`contextMenuWillPresentForElement`).
+        webView.uiDelegate = context.coordinator
         // Transparent until the first document paints, so a page whose body is still loading shows
         // the reader's own background (`ReaderPageView`) rather than WebKit's default white — the
         // document itself paints the same background once loaded.
@@ -892,6 +915,19 @@ enum ReaderWebViewWarmUp {
         webViewCreated = true
         defer { warmed = nil }
         return warmed
+    }
+}
+#endif
+
+#if os(iOS)
+extension ArticleWebView.Coordinator: WKUIDelegate {
+    /// A long press about to present a link's menu: WebKit names the link itself, so its "Open Link" is
+    /// let through even when the page cannot see the link (inside a closed shadow root), as
+    /// `activationReporter`'s `contextmenu` report does for the rest. Only told of the menu, this
+    /// leaves WebKit's default menu as it is — unlike `contextMenuConfigurationForElement`, where
+    /// answering `nil` shows no menu at all.
+    func webView(_ webView: WKWebView, contextMenuWillPresentForElement elementInfo: WKContextMenuElementInfo) {
+        if let link = elementInfo.linkURL { gate.userOpenedContextMenu(on: link, at: .now) }
     }
 }
 #endif

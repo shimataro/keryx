@@ -80,6 +80,29 @@ struct ReaderNavigationGateTests {
     }
 
     @Test
+    func aLinksContextMenuLetsOnlyItsOpenLinkThroughForLonger() {
+        let gate = ReaderNavigationGate()
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+
+        // Another link is refused without using the menu up.
+        #expect(gate.decide(url: otherSiteUrl, kind: .mainFrameClick, now: start + .seconds(5)) == .cancel)
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(30)) == .openInBrowser(articleUrl))
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(30)) == .cancel)
+
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(30_001)) == .cancel)
+    }
+
+    @Test
+    func aLaterInputReplacesTheEarlierOne() {
+        let gate = ReaderNavigationGate()
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+        gate.userClicked(at: start + .seconds(10))
+
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(12)) == .cancel)
+    }
+
+    @Test
     func theNextDocumentNeverOpensAPageOnInputTheReplacedOneHad() {
         let gate = ReaderNavigationGate()
         gate.userClicked(at: start)
@@ -87,6 +110,10 @@ struct ReaderNavigationGateTests {
         gate.endDocumentLoad()
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(100)) == .cancel)
 
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+        gate.beginDocumentLoad()
+        gate.endDocumentLoad()
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(1)) == .cancel)
     }
 
     @Test
@@ -95,6 +122,7 @@ struct ReaderNavigationGateTests {
         let gate = ReaderNavigationGate()
         gate.beginDocumentLoad()
         gate.userClicked(at: start)
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
         gate.endDocumentLoad()
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(100)) == .cancel)
 
