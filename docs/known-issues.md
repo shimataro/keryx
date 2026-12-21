@@ -1886,12 +1886,13 @@ Updating that device.
 
 ## Cloud sync: an earlier build rejoins a created pointer's generation without receiving from its own
 
-**Triage**: `Expires over time`
+**Triage**: `Expires over time`, `Non-shipping build only`
 
 **Status**: open only for devices running a build older than the pointer's `"created"` field (for a reset's or
-self-repair's pointer, its `"replaced"` field), and only for a pointer of transport format 3 that carries it; it
-closes once every
-device syncing to the folder is updated, and such a build cannot be changed after the fact.
+self-repair's pointer, its `"replaced"` field), and only for a pointer of transport format 3 that carries it — which
+only an unreleased build writes, so it needs such a build to have synced to the folder (`Non-shipping build only`). It
+closes once every device syncing to the folder is updated (`Expires over time`), and such a build cannot be changed
+after the fact.
 
 ### Symptom
 
