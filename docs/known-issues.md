@@ -787,9 +787,7 @@ generation has been seen, readable by every build. The earlier-build case goes a
 
 **Triage**: `Accepted as spec`
 
-**Status**: not fixed — nothing is lost; the cost is cloud storage. Transport format 4's chained vectors closed the
-loss this used to be (a clone's duplicate that one listing missed was implied by a vector without being folded, and
-could be garbage-collected with its change gone). What remains is that a copy a fold cannot place on a chain is named
+**Status**: not fixed — nothing is lost; the cost is cloud storage: a copy a fold cannot place on a chain is named
 for good.
 
 ### Symptom
