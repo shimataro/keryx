@@ -855,7 +855,7 @@ extension ArticleWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let webView = ReaderWebViewWarmUp.takeWarmedWebView() ?? WKWebView()
         Self.installUserScripts(on: webView, coordinator: context.coordinator)
-        // For the link a long press opens the menu on (`contextMenuConfigurationForElement`).
+        // For the link a long press opens the menu on (`contextMenuWillPresentForElement`).
         webView.uiDelegate = context.coordinator
         // Transparent until the first document paints, so a page whose body is still loading shows
         // the reader's own background (`ReaderPageView`) rather than WebKit's default white — the
@@ -921,16 +921,13 @@ enum ReaderWebViewWarmUp {
 
 #if os(iOS)
 extension ArticleWebView.Coordinator: WKUIDelegate {
-    /// A long press opening a link's menu: WebKit names the link itself, so its "Open Link" is let
-    /// through even when the page cannot see the link (inside a closed shadow root), as
-    /// `activationReporter`'s `contextmenu` report does for the rest. The default menu is kept (`nil`).
-    func webView(
-        _ webView: WKWebView,
-        contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
-        completionHandler: @escaping @MainActor @Sendable (UIContextMenuConfiguration?) -> Void
-    ) {
+    /// A long press about to present a link's menu: WebKit names the link itself, so its "Open Link" is
+    /// let through even when the page cannot see the link (inside a closed shadow root), as
+    /// `activationReporter`'s `contextmenu` report does for the rest. Only told of the menu, this
+    /// leaves WebKit's default menu as it is — unlike `contextMenuConfigurationForElement`, where
+    /// answering `nil` shows no menu at all.
+    func webView(_ webView: WKWebView, contextMenuWillPresentForElement elementInfo: WKContextMenuElementInfo) {
         if let link = elementInfo.linkURL { gate.userOpenedContextMenu(on: link, at: .now) }
-        completionHandler(nil)
     }
 }
 #endif
