@@ -1365,8 +1365,8 @@ Native library (linux-aarch64/libcomposewebview_wry.so) not found in resource pa
 画像しか持たない段落やリンクの実ブロック画像への昇格を含む）を再現する。ブラウザエンジンを本当に
 必要とする埋め込み（iframe、スクリプト駆動のウィジェット、動画）は、外部ブラウザで開くボタンになる。
 文字サイズやブロックの余白は、このアプリの `MaterialTheme.typography` ではなく、ドキュメント自身の
-UA 既定の等幅スケール（`ArticleTextStyles.kt`）から導く——理由は `app-architecture.md`「Article
-Reader (native WebView)」を参照。
+UA 既定の文字サイズ（`ArticleTextStyles.kt`）から導く——理由は `app-architecture.ja.md`「記事リーダー
+（ネイティブ WebView）」を参照。
 
 `-Dkeryx.reader.webview=false` を渡すと任意のデスクトップ環境でフォールバックを強制できる。
 ネイティブ WebView が利用できる環境で見た目を作り込むには事実上これが最も手軽な手段である。
@@ -1386,9 +1386,9 @@ Reader (native WebView)」を参照。
 
 ### 本当の修正に必要なこと
 
-上流のライブラリは `dev.nucleusframework:composewebview` に移行しており、この項目を書いた時点で確認した
-リリースには `nucleus/native/linux-aarch64/libcompose_webview_linux.so` が同梱されていた（当てにする前に、
-公開されている成果物の `nucleus/native/` ディレクトリを確認し直すこと）。ただし採用は
+上流のライブラリは `dev.nucleusframework:composewebview` に移行している。Maven Central の `composewebview-jvm` 1.0.3 は
+`nucleus/native/linux-aarch64/libcompose_webview_linux.so` を同梱し、Compose 1.12.0 に依存する（`gradle/libs.versions.toml` の
+`compose-multiplatform` と比べる）。それより後のリリースは、その jar の `nucleus/native/` ディレクトリと POM を確かめる。ただし採用は
 バージョン上げでは済まない。Wry のデスクトップバックエンドは削除され、README はデスクトップの
 WebView に Nucleus Tao バックエンドが必須だと明記している — *"Desktop is Tao-only … Swing/Compose
 Desktop without Tao will not host the WebView"* — アプリのエントリポイントは

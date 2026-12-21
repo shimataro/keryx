@@ -1468,9 +1468,10 @@ comes from the OS itself — so neither property has any effect there.
 
 ### What a real fix would need
 
-The upstream library has moved to `dev.nucleusframework:composewebview`, whose release checked when
-this entry was written bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` (re-check the
-published artifact's `nucleus/native/` directory before relying on it). Adopting it is not a
+The upstream library has moved to `dev.nucleusframework:composewebview`. Its `composewebview-jvm` 1.0.3 on Maven
+Central bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` and depends on Compose 1.12.0 (compare
+`compose-multiplatform` in `gradle/libs.versions.toml`); for a later release, check its jar's `nucleus/native/` directory and its
+POM. Adopting it is not a
 version bump: the Wry desktop backend is gone, and its README states that the desktop web view now
 requires the Nucleus Tao backend — *"Desktop is Tao-only … Swing/Compose Desktop without Tao will
 not host the WebView"*, with the app's entry point becoming
