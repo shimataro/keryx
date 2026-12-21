@@ -793,7 +793,9 @@ directly, as do the placeholder and the "no content" notice, which paint at once
   The neighbour's hold is `ReaderOnScreenSettlement` (`ui/home/ReaderNeighbourHold.kt`): the carousel
   makes one per selection and hands it to its slots, the page on screen settles it once the document it
   last pushed is the one it is given and no body is pending (`readerOnScreenSettled`), and a held slot
-  waits in `awaitReaderNeighbourRelease` before `ReaderDocumentPusher.release`. A new selection's
+  waits in `awaitReaderNeighbourRelease`, which calls `ReaderDocumentPusher.release` right where it sees
+  the condition hold, with no suspension in between, so a selection changed meanwhile cannot slip in
+  unseen. A new selection's
   settlement reaches the slots in the same composition that changes the selection, so no slot reads an
   earlier one's, and every request retires the previous hold's token. The Linux arm64 fallback (`ArticleContentView`) draws with Compose and is
   unaffected.

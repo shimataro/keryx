@@ -767,7 +767,8 @@ Android（API 29 以降のみ——`setVerticalScrollbarThumbDrawable`／
   別の記事に切り替わるときだけである。隣の保留は `ReaderOnScreenSettlement`（`ui/home/ReaderNeighbourHold.kt`）が
   担う: カルーセルが選択ごとに 1 つ作ってスロットに渡し、表示中のページは、最後に送った文書が今の文書で本文の
   待ちもないとき（`readerOnScreenSettled`）にそれを決着させ、保留中のスロットは `awaitReaderNeighbourRelease` で
-  待ってから `ReaderDocumentPusher.release` を呼ぶ。新しい選択の決着オブジェクトは選択を変えるのと同じ
+  待つ。この関数は、条件が成り立ったのを見たその場で、中断を挟まずに `ReaderDocumentPusher.release` を呼ぶので、
+  その間に選択が変わっても見落とさない。新しい選択の決着オブジェクトは選択を変えるのと同じ
   コンポジションでスロットに届くので、どのスロットも前の選択のものを読まず、リクエストのたびに前の保留の
   トークンは失効する。Linux arm64 のフォールバック（`ArticleContentView`）は
   Compose で描くので影響しない。
