@@ -1877,15 +1877,13 @@ Updating that device.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
+**Status**: open, in three cases set out under "Symptom". In each, a file of a generation a device has left is still
 unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
 the generation, or first shows in its listing, only then, from a device that never syncs again — or every device
 receiving from it stops syncing before its listing shows the file; (2) it is of a newer
 transport schema than every device still receiving from the generation can merge, and those devices are updated only
 after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
-name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
-receive's download of it failed so nothing of its copy was recorded, and the receive before leaving sees only a copy
-deleted since, or none, while its lookup by name lags.
+name of that device shows the copy that remains.
 
 ### Symptom
 
@@ -1916,20 +1914,12 @@ The record can also end while a file of the generation that a listing showed the
 such a file awaiting an update, or any other — is still there. Whether it is still there rests on the copies of it the
 device has learned of — every listing entry of its name in a sync that receives from the generation as one being or
 having been left (a receive before leaving, the trailing receive, and the ordinary receive of the generation the departure
-copies (`ks_departure_copies`) name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
+copies (`ks_departure_copies`) name, for a file it has not merged), the copy such a receive's download got, a copy a lookup by name finds —
 and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
 create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
 or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as
 gone, the record ends, and the remaining copy is deleted with the rest of the generation's files — the case above of a
 file a listing first shows only then.
-
-The ordinary receive of the current generation records no copy of a file the departure copies do not hold: a file of a
-generation the device never left, or one new to a generation it rejoined (the join moved there only what the
-trailing-receive record held). If such a file's copy B is listed (or reached by name) by an ordinary receive whose
-download of it fails, the file stays unmerged with nothing recorded of B. Should the device then leave the generation
-(its own replaced without a reset, or a self-repair of the rejoined one) while its listing shows only a copy deleted
-since, or none, and its lookup by name lags, the receive before leaving takes the file as gone and records it as seen,
-and B is deleted with the generation's files.
 
 ### Why it is not closed
 
@@ -1940,9 +1930,6 @@ no other way to find it; a copy a download's fallback by name found, or a failed
 the device could not record — the app stopped, or the write failed, between the lookup's answer and the write, which
 comes before the copy's contents are requested (a fallback's) or before the failure is returned (a failed download's) —
 counts as one the device never learned of. Closing it needs the devices to agree when a left generation's files may go.
-Recording the copies of every unmerged file of the current generation in every ordinary receive, for the case of a file
-the departure copies do not hold, is a change to the sync algorithm and to persisted state, with a write in every sync
-that lists unmerged files; it was left out of the fix that records the copies of the files they do hold.
 
 ### What a real fix would need
 
@@ -1953,7 +1940,4 @@ with its unsent changes through a full send rather than sending into it. Persist
 before its lookup by name does not close the copy that could not be recorded: the mark carries no revision, so it can
 never tell the file gone (it stays even if the app stops after the lookup answered "none" and before the mark is
 cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
-receive before leaving and the receive afterwards end. For a file the departure copies do not hold: every ordinary
-receive recording, before any download, every listing entry of each listed file of the current generation not in
-`sync_applied` — and the copies its downloads reach by name or a failed download's lookup by name finds — in a persisted
-record the receive before leaving reads, pruned as files merge.
+receive before leaving and the receive afterwards end.
