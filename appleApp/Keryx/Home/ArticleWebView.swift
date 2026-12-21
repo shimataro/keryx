@@ -7,7 +7,7 @@ import WebKit
 /// `ArticleWebViewHtml.kt`) and gates navigation: a click that would replace the top-level page is
 /// opened in the external browser, while a top-level navigation nobody clicked is dropped. Only an SNS
 /// embed's own navigation inside an iframe loads in place (see `ReaderNavigationGate`). A click opens
-/// externally only right after the page reported the user's own input for it (`activationReporter`),
+/// externally only right after the page reported the user's own input (`activationReporter`),
 /// and a cancelable click a script synthesizes is also cancelled in the page (`syntheticClickGuard`).
 /// The page reports its scroll
 /// position (`scrollReporter`), so a document loaded again after WebContent died returns to where the
@@ -87,7 +87,8 @@ struct ArticleWebView {
     /// SVG's `<a>` and MathML's `href`. It runs in its own content world, before any
     /// page script, so the page can neither remove the listener nor replace the `preventDefault` it
     /// calls. `preventDefault` is a no-op on a non-cancelable event, and a click inside a shadow root
-    /// may never reach this listener; `activationReporter` keeps those from opening anything.
+    /// may never reach this listener; `activationReporter` keeps those from opening anything unless
+    /// the user's own input has just come before.
     @MainActor
     private static let syntheticClickGuard = WKUserScript(
         source: """
@@ -135,49 +136,34 @@ struct ArticleWebView {
     private static let activationMessageName = "keryxReaderActivation"
 
     /// Reports, from every frame, the user's own (trusted) input that may open a page: a click —
-    /// mouse, touch or keyboard — with the absolute URL of the link in its path, or `null` for none
-    /// (for a server-side image map, the link's URL WebKit appends the clicked point to, `serverMap`),
-    /// and a link's context menu being opened (iOS's long press, macOS's secondary click), with that
-    /// link's URL; a context menu on no link is not reported. `ReaderNavigationGate` opens a click
-    /// navigation only after such a report, so a click a script synthesizes — non-cancelable, or
-    /// inside a shadow root — opens nothing. Its handler is in the same content world, so the page's
-    /// own scripts cannot post to it; it uses the same link rule as `syntheticClickGuard`.
+    /// mouse, touch or keyboard — and a link's context menu being opened (iOS's long press, macOS's
+    /// secondary click), with the absolute URL of the link in its path (the same link rule as
+    /// `syntheticClickGuard`); a context menu on no link is not reported. A click carries no URL: the
+    /// page's own click handler may still set where it leads. `ReaderNavigationGate` opens a click
+    /// navigation only after such a report, so a click a script synthesizes with no user input just
+    /// before it — non-cancelable, or inside a shadow root — opens nothing. Its handler is in the same
+    /// content world, so the page's own scripts cannot post to it.
     @MainActor
     private static let activationReporter = WKUserScript(
         source: """
             (() => {
               const post = (message) => window.webkit.messageHandlers.\(activationMessageName).postMessage(message);
               \(navigableLinkSource)
-              const html = 'http://www.w3.org/1999/xhtml';
-              // A click on an `<img ismap>` (with no `usemap`) inside an HTML `<a>`: WebKit appends the
-              // clicked point, `?x,y`, to the link's trimmed raw `href` before resolving it.
-              const isServerMap = (link, target) =>
-                link.namespaceURI === html && link.localName === 'a' &&
-                target instanceof Element && target.namespaceURI === html && target.localName === 'img' &&
-                target.hasAttribute('ismap') && !target.getAttribute('usemap');
               const linkOf = (event) => {
-                const path = event.composedPath();
-                for (const node of path) {
+                for (const node of event.composedPath()) {
                   const href = keryxNavigableHref(node);
                   if (href === null) continue;
-                  try {
-                    if (event.type === 'click' && isServerMap(node, path[0])) {
-                      return { href: new URL(href.trim() + '?', node.baseURI).href, serverMap: true };
-                    }
-                    return { href: new URL(href, node.baseURI).href, serverMap: false };
-                  } catch (e) {
-                    return { href: null, serverMap: false };
-                  }
+                  try { return new URL(href, node.baseURI).href; } catch (e) { return null; }
                 }
-                return { href: null, serverMap: false };
+                return null;
               };
               window.addEventListener('click', (event) => {
-                if (event.isTrusted) post({ ...linkOf(event), contextMenu: false });
+                if (event.isTrusted) post({ contextMenu: false });
               }, { capture: true, passive: true });
               window.addEventListener('contextmenu', (event) => {
                 if (!event.isTrusted) return;
-                const { href } = linkOf(event);
-                if (href !== null) post({ href, serverMap: false, contextMenu: true });
+                const href = linkOf(event);
+                if (href !== null) post({ href, contextMenu: true });
               }, { capture: true, passive: true });
             })();
             """,
@@ -786,10 +772,12 @@ struct ArticleWebView {
         fileprivate func didReceiveActivationMessage(_ body: Any) {
             guard let message = body as? [String: Any],
                   let isContextMenu = (message["contextMenu"] as? NSNumber)?.boolValue else { return }
-            let href = (message["href"] as? String).flatMap(URL.init(string:))
-            if isContextMenu, href == nil { return }
-            let isServerMap = (message["serverMap"] as? NSNumber)?.boolValue ?? false
-            gate.userActivated(href: href, isContextMenu: isContextMenu, isServerMap: isServerMap, at: .now)
+            guard isContextMenu else {
+                gate.userClicked(at: .now)
+                return
+            }
+            guard let href = (message["href"] as? String).flatMap(URL.init(string:)) else { return }
+            gate.userOpenedContextMenu(on: href, at: .now)
         }
 
         /// Handles a message from `scrollReporter`.

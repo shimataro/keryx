@@ -9,7 +9,7 @@ import Foundation
 /// click — even to one of the article's own links). Navigating freely inside the app would also make
 /// it an "unrestricted web access" browser for App Store age-rating purposes. WebKit reports a "click"
 /// a script synthesizes as `.linkActivated` exactly like a person's, so a click opens externally only
-/// right after the page reported the user's own (trusted) input for it (`userActivated`); a cancelable
+/// right after the page reported the user's own (trusted) input (`userClicked`, `userOpenedContextMenu`); a cancelable
 /// synthetic click is also cancelled in the page by `ArticleWebView`. See "A feed body's own JavaScript
 /// runs inside the article reader" in `docs/known-issues.md` for what remains.
 @MainActor
@@ -71,15 +71,13 @@ final class ReaderNavigationGate {
     /// one replaces it.
     private var activation: Activation?
 
-    private struct Activation {
-        /// The link the input was on, or nil for none found (a click on no link, or on one inside a
-        /// closed shadow root).
-        let href: URL?
-        let isContextMenu: Bool
-        /// A click on a server-side image map (`<a href><img ismap></a>`): WebKit navigates to `href`
-        /// with the clicked point, `x,y`, appended, which `href` already ends in the `?` for.
-        let isServerMap: Bool
-        let at: ContinuousClock.Instant
+    private enum Activation {
+        /// A click anywhere in the page. Not tied to a link: the page's own click handler may set
+        /// where it leads (rewriting the link's `href`), which a script could equally use to send the
+        /// click elsewhere, so matching the link would only refuse working links.
+        case click(at: ContinuousClock.Instant)
+        /// A link's context menu being opened, for its "Open Link": only that link's URL.
+        case contextMenu(href: URL, at: ContinuousClock.Instant)
     }
 
     /// Marks the start of the reader's own document load; call right before `loadHTMLString`.
@@ -93,12 +91,15 @@ final class ReaderNavigationGate {
         awaitingDocumentLoad = false
     }
 
-    /// Records the user's own (trusted) input in the page, at `at`: a click (`isContextMenu` false) on
-    /// the link `href`, or on no link (`href` nil), or a link's context menu being opened. Only the
-    /// latest counts. `isServerMap` marks a click on a server-side image map, whose `href` is the
-    /// link's URL up to the `?` WebKit appends the clicked point after.
-    func userActivated(href: URL?, isContextMenu: Bool, isServerMap: Bool = false, at: ContinuousClock.Instant) {
-        activation = Activation(href: href, isContextMenu: isContextMenu, isServerMap: isServerMap, at: at)
+    /// Records the user's own (trusted) click in the page, at `at`. Only the latest input counts.
+    func userClicked(at: ContinuousClock.Instant) {
+        activation = .click(at: at)
+    }
+
+    /// Records the user opening the context menu of the link `href` in the page, at `at`. Only the
+    /// latest input counts.
+    func userOpenedContextMenu(on href: URL, at: ContinuousClock.Instant) {
+        activation = .contextMenu(href: href, at: at)
     }
 
     /// Decides a navigation to `url` (of `kind`), at `now`.
@@ -114,31 +115,27 @@ final class ReaderNavigationGate {
         }
     }
 
-    /// Whether the user's own input allows a click navigation to `url` at `now` — fresh, and on that
-    /// link (a click on no link allows any; a click on a server-side image map, that link with a clicked
-    /// point appended). An input that allows it is used up, so one input opens at
-    /// most one page; a stale one is dropped. One on another link is kept, so a script activating a
-    /// different link first cannot use it up ahead of the user's own navigation.
+    /// Whether the user's own input allows a click navigation to `url` at `now`: a click within
+    /// `clickActivationWindow`, or that link's context menu within `contextMenuActivationWindow`. An
+    /// input that allows it is used up, so one input opens at most one page; a stale one is dropped. A
+    /// context menu on another link is kept, so a script activating a different link first cannot use
+    /// it up ahead of the user's "Open Link".
     private func consumeActivation(for url: URL, now: ContinuousClock.Instant) -> Bool {
-        guard let activation else { return false }
-        let window = activation.isContextMenu ? Self.contextMenuActivationWindow : Self.clickActivationWindow
-        guard now - activation.at <= window else {
-            self.activation = nil
+        switch activation {
+        case nil:
             return false
+        case let .click(at):
+            activation = nil
+            return now - at <= Self.clickActivationWindow
+        case let .contextMenu(href, at):
+            guard now - at <= Self.contextMenuActivationWindow else {
+                activation = nil
+                return false
+            }
+            guard href.absoluteString == url.absoluteString else { return false }
+            activation = nil
+            return true
         }
-        if let href = activation.href, !Self.isSameLink(url, as: href, serverMap: activation.isServerMap) { return false }
-        self.activation = nil
-        return true
-    }
-
-    /// Whether `url` is where the link `href` leads: `href` itself, or for a server-side image map,
-    /// `href` (ending in its `?`) followed by the clicked point `x,y`.
-    private static func isSameLink(_ url: URL, as href: URL, serverMap: Bool) -> Bool {
-        let target = url.absoluteString
-        let link = href.absoluteString
-        guard serverMap else { return target == link }
-        guard target.hasPrefix(link) else { return false }
-        return target.dropFirst(link.count).wholeMatch(of: /-?[0-9]+,-?[0-9]+/) != nil
     }
 
     /// The reader's own load: a nobody-clicked top-level navigation to the blank base URL while

@@ -34,13 +34,13 @@ struct ReaderNavigationGateTests {
     // MARK: - Top-level navigations
 
     @Test
-    func aClickThatWouldReplaceThePageOpensExternallyRightAfterTheUsersClickOnIt() {
+    func aClickThatWouldReplaceThePageOpensExternallyRightAfterTheUsersClick() {
         let gate = ReaderNavigationGate()
 
         // One of the article's own links, or an iframe's `target="_top"` link.
-        gate.userActivated(href: articleUrl, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(50)) == .openInBrowser(articleUrl))
-        gate.userActivated(href: otherSiteUrl, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
         #expect(gate.decide(url: otherSiteUrl, kind: .mainFrameClick, now: start + .seconds(1)) == .openInBrowser(otherSiteUrl))
     }
 
@@ -53,7 +53,7 @@ struct ReaderNavigationGateTests {
     @Test
     func aClickLongAfterTheUsersInputIsDroppedAndTheStaleInputForgotten() {
         let gate = ReaderNavigationGate()
-        gate.userActivated(href: articleUrl, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
 
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(1_001)) == .cancel)
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(1_002)) == .cancel)
@@ -62,79 +62,50 @@ struct ReaderNavigationGateTests {
     @Test
     func oneUserInputOpensAtMostOnePage() {
         let gate = ReaderNavigationGate()
-        gate.userActivated(href: nil, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
 
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start) == .openInBrowser(articleUrl))
         #expect(gate.decide(url: otherSiteUrl, kind: .mainFrameClick, now: start) == .cancel)
     }
 
     @Test
-    func aClickOnAnotherLinkThanTheUsersIsDroppedWithoutUsingTheUsersInputUp() {
+    func theUsersClickOpensWhereThePagesClickHandlerSentIt() {
+        // The page's click handler rewrote the clicked link's `href`, or the link sits in a closed shadow
+        // root or carries the clicked point of a server-side image map: the click opens what WebKit follows.
         let gate = ReaderNavigationGate()
-        gate.userActivated(href: articleUrl, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
+        let rewritten = URL(string: "https://example.com/map?10,20")!
 
-        // A script activating another link in reaction to the user's click.
-        #expect(gate.decide(url: otherSiteUrl, kind: .mainFrameClick, now: start) == .cancel)
-        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start) == .openInBrowser(articleUrl))
+        #expect(gate.decide(url: rewritten, kind: .mainFrameClick, now: start) == .openInBrowser(rewritten))
     }
 
     @Test
-    func aClickOnNoLinkFoundAllowsTheNavigationItLeadsTo() {
-        // A link inside a closed shadow root: the page sees no link in the click's path.
+    func aLinksContextMenuLetsOnlyItsOpenLinkThroughForLonger() {
         let gate = ReaderNavigationGate()
-        gate.userActivated(href: nil, isContextMenu: false, at: start)
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
 
-        #expect(gate.decide(url: otherSiteUrl, kind: .mainFrameClick, now: start) == .openInBrowser(otherSiteUrl))
-    }
-
-    @Test
-    func aLinksContextMenuLetsItsOpenLinkThroughForLonger() {
-        let gate = ReaderNavigationGate()
-        gate.userActivated(href: articleUrl, isContextMenu: true, at: start)
-
+        // Another link is refused without using the menu up.
         #expect(gate.decide(url: otherSiteUrl, kind: .mainFrameClick, now: start + .seconds(5)) == .cancel)
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(30)) == .openInBrowser(articleUrl))
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(30)) == .cancel)
 
-        gate.userActivated(href: articleUrl, isContextMenu: true, at: start)
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
         #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(30_001)) == .cancel)
     }
 
     @Test
-    func aClickOnAServerSideImageMapOpensTheLinkWithTheClickedPoint() {
-        let map = URL(string: "https://example.com/map?")!
-        for opened in ["https://example.com/map?10,20", "https://example.com/map?-3,0"] {
-            let gate = ReaderNavigationGate()
-            gate.userActivated(href: map, isContextMenu: false, isServerMap: true, at: start)
-            #expect(gate.decide(url: URL(string: opened)!, kind: .mainFrameClick, now: start) == .openInBrowser(URL(string: opened)!))
-        }
-    }
-
-    @Test
-    func aServerSideImageMapClickOpensNothingButItsLinkWithAPoint() {
+    func aLaterInputReplacesTheEarlierOne() {
         let gate = ReaderNavigationGate()
-        gate.userActivated(href: URL(string: "https://example.com/map?")!, isContextMenu: false, isServerMap: true, at: start)
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+        gate.userClicked(at: start + .seconds(10))
 
-        for other in ["https://example.com/map?", "https://example.com/map?10,20x", "https://example.com/map?10", "https://example.com/other?10,20"] {
-            #expect(gate.decide(url: URL(string: other)!, kind: .mainFrameClick, now: start) == .cancel)
-        }
-        let fragment = ReaderNavigationGate()
-        fragment.userActivated(href: URL(string: "https://example.com/map#a?")!, isContextMenu: false, isServerMap: true, at: start)
-        let pointInFragment = URL(string: "https://example.com/map#a?3,4")!
-        #expect(fragment.decide(url: pointInFragment, kind: .mainFrameClick, now: start) == .openInBrowser(pointInFragment))
-    }
-
-    @Test
-    func anOrdinaryLinkClickDoesNotOpenItsUrlWithAPointAppended() {
-        let gate = ReaderNavigationGate()
-        gate.userActivated(href: URL(string: "https://example.com/map")!, isContextMenu: false, at: start)
-
-        #expect(gate.decide(url: URL(string: "https://example.com/map?10,20")!, kind: .mainFrameClick, now: start) == .cancel)
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(12)) == .cancel)
     }
 
     @Test
     func aClickWithNoUrlIsDropped() {
         let gate = ReaderNavigationGate()
-        gate.userActivated(href: nil, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
 
         #expect(gate.decide(url: nil, kind: .mainFrameClick, now: start) == .cancel)
     }
@@ -191,7 +162,7 @@ struct ReaderNavigationGateTests {
     func aClickIsNeverTakenForTheDocumentLoadEvenWhileOneIsInFlight() {
         let gate = ReaderNavigationGate()
         gate.beginDocumentLoad()
-        gate.userActivated(href: documentUrl, isContextMenu: false, at: start)
+        gate.userClicked(at: start)
 
         // Not allowed in place; the click is handed to the external-browser path, which refuses a
         // non-http(s) URL.

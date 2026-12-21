@@ -1275,14 +1275,13 @@ still run, but a navigation that would replace the whole page never loads in pla
 opens in the external browser (http/https only), a top-level navigation nobody clicked (`location = …`,
 a meta refresh) is dropped, and only an embed's own navigation inside an iframe loads. A click a script
 synthesizes (`a.click()`, a cancelable dispatched `click`) is cancelled in the page itself, and a click
-opens externally only right after the page reported the user's own (trusted) click on that link, or the
-opening of that link's context menu for its "Open Link" — so a non-cancelable synthetic click, or one on an
-anchor inside a shadow root, opens nothing unless it is on the link such an unused input was on. What
-remains, each at most once per input: within a second of a user's click on content where the page finds no
-link (a link inside a closed shadow root looks the same), a script can activate a link of its choice; and
-within 30 seconds of the user opening a link's context menu and closing it without "Open Link", or within a
-second of a user's click on a link whose navigation the page itself prevented, a script's non-cancelable
-synthetic click on that same link opens it. The Compose
+opens externally only right after the page reported the user's own (trusted) click, or the opening of
+that link's context menu for its "Open Link" — so a non-cancelable synthetic click, or one on an anchor
+inside a shadow root, opens nothing unless such an unused input has just come before. What remains, each
+at most once per input: within a second of a user's click anywhere in the page, a script can open a link
+of its choice (as a page's own click handler can by rewriting the clicked link, so the gate does not
+match the link); and within 30 seconds of the user opening a link's context menu and closing it without
+"Open Link", a script's non-cancelable synthetic click on that same link opens it. The Compose
 readers (desktop, Android) keep their own link interception and do not have this rule. Apple's age
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
@@ -1302,7 +1301,7 @@ and setting `isJavaScriptEnabled = false` (SNS embeds then degrade to the `<bloc
 their own embed code ships), or isolating the body in an `<iframe sandbox srcdoc>` so it cannot
 reach the reader's document at all.
 
-For the SwiftUI reader's same-link case, the gate would have to know that a link's context menu closed
+For the SwiftUI reader's context-menu case, the gate would have to know that a link's context menu closed
 without "Open Link" and that a navigation came from the menu, not the page — WebKit offers no public way
 to tell on macOS (iOS has `WKUIDelegate`'s context-menu callbacks) — or the body would have to be
 isolated as above.
