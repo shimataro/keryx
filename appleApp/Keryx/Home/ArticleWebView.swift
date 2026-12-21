@@ -606,6 +606,9 @@ struct ArticleWebView {
             let wasPending = documentLoad.isPending
             guard documentLoad.documentMayBeLost() else {
                 guard wasPending else { return }
+                // The reload budget is spent: no load of the document will end the gate's wait any more,
+                // and the page on screen takes the user's input again.
+                abandonDocumentLoad()
                 if let token = headerStage.token {
                     // The header's reload budget is spent: the document must not wait for it. Loaded
                     // outside the navigation callback, like a reload.
@@ -616,7 +619,7 @@ struct ArticleWebView {
                     }
                     return
                 }
-                // The reload budget is spent: the reader stops waiting, and so does the indicator.
+                // The reader stops waiting, and so does the indicator.
                 loadingProgress.documentAbandoned()
                 updateLoadingIndicator()
                 return
