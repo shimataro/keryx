@@ -2137,16 +2137,14 @@ override, stays out of the template.
   reports it as `.linkActivated` just like a person's — otherwise a feed body or an embed could open any
   page externally (or launch another app) as soon as an article is shown or merely preloaded for a
   swipe. `ArticleWebView` installs user scripts in their own content world and in every frame: one
-  cancels any link activation whose event is not trusted, and one reports the user's own (trusted)
-  clicks, and a link's context menu being opened (for its "Open Link") with the link in its path that
-  WebKit would follow (a resource reference such as SVG's `<image>` or `<use>` inside a link counts as
-  that link); on iOS, WebKit also names the link a long press opens its menu on (`WKUIDelegate`'s
-  `contextMenuWillPresentForElement`), which the page cannot see inside a closed shadow root. The
-  gate opens a click only within a second of such a click, wherever it leads (the
-  page's own click handler may set that, which a script could equally use, so matching the link would
-  only refuse working links), or within 30 seconds of that link's context menu, only once per report,
-  and only in the document it came from: the reader drops it when it loads another document, and takes
-  none while that load is in flight. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
+  cancels any link activation whose event is not trusted (a link being what WebKit follows: a resource
+  reference such as SVG's `<image>` or `<use>` inside a link counts as that link), and one reports the
+  user's own (trusted) clicks. The gate opens a click only within a second of such a click, wherever it
+  leads (the page's own click handler may set that, which a script could equally use, so matching the
+  link would only refuse working links), only once per click, and only in the document it came from: the
+  reader drops it when it loads another document, and takes none while that load is in flight. A link's
+  context menu grants nothing, so its "Open Link" opens nothing: neither the page nor WebKit's public API
+  tells the app on every platform whether "Open Link" was chosen or the menu dismissed. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
   article reader" in [known-issues.md](known-issues.md) for what remains. This keeps the app from
   being an in-app browser, which Apple's age-rating questionnaire would count as unrestricted web
   access. The Compose readers do not apply the main-frame rule. Because WebKit drops a document load
