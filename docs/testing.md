@@ -1793,9 +1793,12 @@ several seconds, and open it on each platform — macOS and iOS (WebKit) above a
   slow one's body never replaces it.
 - Change the theme (or text size) while an ordinary article is on screen: it redraws in place, with no
   header-only step.
-- On Android and iOS, swipe to a neighbour the reader has kept ready: it already shows its whole
-  article (a view out of sight loads its document directly, with no header stage), and swiping back
-  keeps the previous article's scroll position.
+- On Android and iOS, once the article on screen has shown its body, swipe to a neighbour the reader has
+  kept ready: it already shows its whole article (a view out of sight loads its document with no header
+  stage of its own), and swiping back keeps the previous article's scroll position.
+- On Android, swipe to a neighbour right after opening an article whose body is slow to arrive, before
+  that body shows: the neighbour, still holding its document for the page on screen, shows its header
+  first and fills in its body at once, with no further wait for the article it was swiped away from.
 - On Android, with several articles whose bodies load the **same** slow script URL (sent with
   `Cache-Control: no-store`), open one of them from the list: its body shows once that script has
   arrived for it, not after the neighbours' downloads of the same script as well. A server log of the
