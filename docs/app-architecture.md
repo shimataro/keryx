@@ -770,7 +770,10 @@ directly, as do the placeholder and the "no content" notice, which paint at once
   header before its body. Requests a neighbour started before the selection changed are not held back,
   and neither is a document going back to a reading position (`ReaderScrollRestoration.hasPositionFor`:
   a reload after the renderer died, a restore after the process died) — loading late, it could still be
-  loading when swiped to, and the first touch there ends the restore.
+  loading when swiped to, and the first touch there ends the restore. A kept page loading its article again
+  in that window with no position to go back to (its renderer rebuilt while at the top) holds like a new
+  preload, since its requests would compete the same way; once the page on screen has pushed, the
+  selection stays settled, so a later re-render (a theme or text-size change) never holds.
 - **The loading indicator covers the document, not the header.** Its delay starts when the header is
   loaded, and only the document's own parse hides it; nothing of the header's does.
 - **The scroll position belongs to the document.** `ReaderScrollRestoration` is told about the
