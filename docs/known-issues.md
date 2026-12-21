@@ -685,12 +685,12 @@ pointer again and finds it gone. Either way nothing is lost. Should Microsoft cr
 is lost either: the pointer written names in `"replaced"` the generation its writer replaced, so a device that started a
 generation of its own meanwhile receives from it before leaving it ("Cloud File Structure" and "Never pointed at again"
 in [sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is
-the stub. The entry stays because the behavior is still undocumented.
+the stub.
 
 ### Symptom
 
-None observed. A revision-checked write — the sync pointer on a reset or self-repair, the pre-delta `keryx.db.gz`
-stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
+None observed. A revision-checked write — the sync pointer on a reset, a self-repair or the move from transport
+format 3, the pre-delta `keryx.db.gz` stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
 documentation does not pin down.
 
 ### Diagnosis
