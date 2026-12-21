@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -58,6 +59,7 @@ import works.merc.keryx.app.presentation.article.extractLinks
 import works.merc.keryx.app.presentation.article.wrapArticleHtml
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Displays [document] in a native web view — see the other overload. */
@@ -257,15 +259,26 @@ private fun ReaderWebViewHost(
     }
     // Read by the push below, which is keyed on the document rather than on this.
     val currentBodyPending by rememberUpdatedState(bodyPending)
+    // The narrow layout's carousel: whether the page on screen has pushed its document for the current
+    // selection (null outside the carousel). A neighbour holds its own full document until then, so the
+    // page on screen's requests start first (see ReaderOnScreenSettlement).
+    val settlement = LocalReaderOnScreenSettlement.current
+    val currentSettlement = rememberUpdatedState(settlement)
+    val currentHtml by rememberUpdatedState(html)
     val viewReady = isReaderWebViewReady(webViewState.loadingState, viewCreated = webViewState.webView != null)
     LaunchedEffect(viewReady, webViewState.loadingState, html) {
         if (shouldLoadArticleHtml(viewReady, pusher.requestedHtml, html)) {
             // The indicator covers the document from here, through a header-only document pushed first;
             // a header that stood in for this same article's body hands over its start time.
             loadingToken = loadingIndicator.documentRequested(readerScrollNowMillis(), articleId, currentBodyPending)
-            // A view out of sight (a carousel neighbour loaded ahead of a swipe) loads the document
-            // directly: its header would never paint there (see readerShowsHeaderBeforeBody).
-            pusher.request(html, articleId, headerHtml, onScreen = isActive.value)
+            // A view out of sight (a carousel neighbour loaded ahead of a swipe) does not go through a
+            // header stage: its header would never paint there (see readerShowsHeaderBeforeBody). It
+            // still holds its document while the page on screen has not pushed its own.
+            pusher.request(
+                html, articleId, headerHtml,
+                onScreen = isActive.value,
+                holdUntilOnScreenSettled = settlement != null && !settlement.settled,
+            )
         } else if (
             webViewState.loadingState is LoadingState.Finished && pusher.requestedHtml == html &&
             pusher.isDocument(pusher.generation)
@@ -292,9 +305,13 @@ private fun ReaderWebViewHost(
             isCurrent = { pusher.generation == generation },
         )
         if (!gaveUp) return@LaunchedEffect
+        val holdToken = pusher.holdToken(generation)
         if (headerToken != null) {
             // The header-only document never made it: the document itself must not wait for it.
             pusher.headerFinished(headerToken)
+        } else if (holdToken != null) {
+            // Nor for a held neighbour's header.
+            pusher.release(holdToken)
         } else {
             // Nothing is loading any more: the bar must not stay up for a document the reader gave up on.
             loadingIndicator.documentAbandoned(token)
@@ -323,7 +340,21 @@ private fun ReaderWebViewHost(
         val generation = pushGeneration
         if (generation == 0) return@LaunchedEffect
         val headerToken = pusher.headerToken(generation)
-        if (headerToken != null) {
+        val holdToken = pusher.holdToken(generation)
+        if (holdToken != null) {
+            // A neighbour holding its document for the page on screen: released once that page has
+            // pushed its own, once this page comes on screen, or at the timeout. Its header is not the
+            // document either, so the indicator goes on waiting.
+            awaitReaderNeighbourRelease(
+                settled = { currentSettlement.value?.settled != false },
+                isOnScreen = { isActive.value },
+                indicator = loadingIndicator,
+                nowMillis = ::readerScrollNowMillis,
+                onVisibilityChanged = { loadingVisible = it },
+            )
+            // Only while this hold is still the current one (the pusher checks the token).
+            pusher.release(holdToken)
+        } else if (headerToken != null) {
             awaitReaderHeaderPaint(
                 marker = readerDocumentMarker(generation),
                 indicator = loadingIndicator,
@@ -343,6 +374,14 @@ private fun ReaderWebViewHost(
                 onVisibilityChanged = { loadingVisible = it },
             )
         }
+    }
+    // The page on screen tells the carousel once it has pushed its document for the current selection
+    // (readerOnScreenSettled): its neighbours then push theirs. Keyed on the selection's settlement, so
+    // a new selection starts over; never for a page out of sight.
+    LaunchedEffect(settlement, active) {
+        if (settlement == null || !active) return@LaunchedEffect
+        snapshotFlow { readerOnScreenSettled(pusher.pushedDocument, currentHtml, currentBodyPending) }.first { it }
+        settlement.settle()
     }
 
     // The native webview (a heavyweight AWT component wrapping a real OS-native browser
