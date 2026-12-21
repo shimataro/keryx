@@ -1863,16 +1863,19 @@ generation's base may be gone: devices that join it wait for a base that never a
 does not reach them (it believes it has sent it).
 
 The next sync of a device running this build that may make a bulk transfer (an automatic sync on a metered network
-waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) lists the
-generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the earlier
-build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts until a
+waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) finds the
+re-created pointer of transport format 3 and moves from it ("Moving from transport format 3" in
+[sync-architecture.md](sync-architecture.md)): it receives what the generation's files still hold and replaces the
+generation by a new one, which every device of this build rejoins with a full send. The earlier build reads the new
+pointer as newer than it understands and stops ("update the app"); once updated, it receives from its old generation
+and rejoins with a full send, and the data only it held comes back. The state lasts until a
 device running this build makes such a sync after the pointer was re-created — for example while every device syncing
 to the folder runs an earlier build, or while those of this build sync only automatically on a metered network.
 
 ### Why it is not closed
 
 The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair needs a
-device of this build to make a sync that may transfer in bulk and to see the marker.
+device of this build to make a sync that may transfer in bulk, which moves from the re-created format-3 pointer.
 
 It needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses data only
 once the generation's files are gone, which also needs the device to have stayed on the old generation for 30 days.
