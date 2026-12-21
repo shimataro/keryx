@@ -184,8 +184,8 @@ introduce the defect — it only pushed the row past the threshold that exposes 
 Upstream reports of the same assertion:
 [compose-multiplatform#3977](https://github.com/JetBrains/compose-multiplatform/issues/3977),
 [issuetracker 303256075](https://issuetracker.google.com/issues/303256075).
-compose-multiplatform#3977 was closed in April 2024, yet the crash still reproduces on the versions
-this app uses — see "Re-checking after a library update" below for the last check.
+The crash still reproduces on the versions this app uses — see "Re-checking after a library update"
+below for the last check.
 
 ### Mitigation: fewer nodes per row
 
@@ -241,8 +241,8 @@ Listed so they are not tried again:
 - Both of the above combined.
 - `requestScrollToItem`, which defers the scroll to the next measure pass.
 - Upgrading to a newer Compose Multiplatform pre-release (confirmed to actually resolve in the
-  dependency graph; still reproduces 5 / 5 as of the version tested — re-check per "Re-checking
-  after a library update" below rather than trusting this version number indefinitely).
+  dependency graph): it still reproduced 5 / 5. Whether a later release fixes it is tracked under
+  "Re-checking after a library update" below.
 
 The only thing that prevents it is removing the scroll-into-view behaviour entirely, which would
 mean the selected article can sit off-screen during keyboard navigation. That is a worse trade than
