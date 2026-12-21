@@ -214,7 +214,8 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   over a deleted one, then the earliest `created_at`, then the smallest id (`tags.getByName`).
 - Name, color and sort order are each last-write-wins by their own stamp (like the user-edited fields of `feeds`),
   so two devices changing different fields of the same tag both keep their change. `updated_at` stamps creation,
-  deletion and reactivation.
+  deletion and reactivation only: a rename, recolor or reorder leaves it alone, so an edit on a device that has not
+  seen a delete does not undo it (versions before this rule moved it on every edit).
 `feed_tags`: `feed_id` + `tag_id`(composite PK), `deleted_at`, `updated_at`. Tag attach/detach is represented via `deleted_at`.
 
 ### folders

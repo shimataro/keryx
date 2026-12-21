@@ -88,7 +88,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 | Cache-cleanup deletion of an article | Last-write-wins, separately from the star; a starred article stays visible even if another device's cleanup deleted it |
 | Article body | OR merge (keep if present on either side) |
 | Subscription list (add) | OR merge |
-| Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion) |
+| Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion). A tag or folder deleted on one device stays deleted even if another renames, recolors or reorders it at the same time; creating the name again brings it back |
 | Device-local settings | Not synced |
 
 When two devices change the same item before syncing, every device keeps the same one, decided by the

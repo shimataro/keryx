@@ -1930,7 +1930,8 @@ Merge SQL (`MergeSql`) key points:
   subscribed anew at its URL.
 - **tags / folders: per-field last-write-wins**, like feeds: name (`name_updated_at`), color (`color_updated_at`,
   tags), sort order (`sort_order_updated_at`) each by its own stamp; `updated_at` stamps creation, deletion and
-  reactivation. Two devices changing different fields of the same tag both keep their change. Rows are matched by
+  reactivation only. Two devices changing different fields of the same tag both keep their change, and a rename,
+  recolor or reorder concurrent with a delete does not undo the delete (creating the name again does). Rows are matched by
   **id only** — a tag's or folder's id is derived from its creation-time name (`IdGenerator.tagId` /
   `IdGenerator.folderId`; the v2→v3 migration re-keyed the existing rows once), so the same name created
   independently on two devices converges into one row through the ordinary per-field merge. A row whose id main

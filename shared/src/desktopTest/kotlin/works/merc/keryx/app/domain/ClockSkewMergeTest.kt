@@ -589,6 +589,62 @@ class ClockSkewMergeTest {
         )
     }
 
+    /**
+     * An edit does not touch the deletion: a tag or folder deleted on B stays deleted on both devices although A,
+     * not having seen the delete, edited it with a greater stamp. The edit itself is kept on the deleted row.
+     */
+    private fun anEditDoesNotUndoAConcurrentDelete(
+        seed: (KeryxDatabase, Long) -> Unit,
+        edit: (KeryxDatabase, Long) -> Unit,
+        delete: (KeryxDatabase, Long) -> Unit,
+        read: (KeryxDatabase) -> String?,
+        expected: String,
+    ) = bothOrders { aFirst ->
+        concurrentEdits(aFirst, { db, _, now -> seed(db, now) }, editA = edit, editB = delete, read = read, expected = expected)
+    }
+
+    private fun tagState(db: KeryxDatabase) =
+        db.tagsQueries.getById("t1").executeAsOneOrNull()?.let { "${it.name} ${it.color} deleted=${it.deleted_at != null}" }
+
+    private fun folderState(db: KeryxDatabase) =
+        db.foldersQueries.getById("d1").executeAsOneOrNull()?.let { "${it.name} ${it.sort_order} deleted=${it.deleted_at != null}" }
+
+    @Test
+    fun aTagRenameDoesNotUndoAConcurrentDelete() = anEditDoesNotUndoAConcurrentDelete(
+        seed = { db, now -> db.insertTag("t1", "Work", now = now) },
+        edit = { db, now -> db.tagsQueries.updateName(name = "Job", now = now, id = "t1") },
+        delete = { db, now -> db.tagsQueries.softDelete(now, now, "t1") },
+        read = ::tagState,
+        expected = "Job null deleted=true",
+    )
+
+    @Test
+    fun aTagRecolorDoesNotUndoAConcurrentDelete() = anEditDoesNotUndoAConcurrentDelete(
+        seed = { db, now -> db.insertTag("t1", "Work", now = now) },
+        edit = { db, now -> db.tagsQueries.updateColor(color = "#00ff00", now = now, id = "t1") },
+        delete = { db, now -> db.tagsQueries.softDelete(now, now, "t1") },
+        read = ::tagState,
+        expected = "Work #00ff00 deleted=true",
+    )
+
+    @Test
+    fun aFolderRenameDoesNotUndoAConcurrentDelete() = anEditDoesNotUndoAConcurrentDelete(
+        seed = { db, now -> db.insertFolder("d1", "Work", now = now) },
+        edit = { db, now -> db.foldersQueries.updateName(name = "Job", now = now, id = "d1") },
+        delete = { db, now -> db.foldersQueries.softDelete(now, now, "d1") },
+        read = ::folderState,
+        expected = "Job 0 deleted=true",
+    )
+
+    @Test
+    fun aFolderReorderDoesNotUndoAConcurrentDelete() = anEditDoesNotUndoAConcurrentDelete(
+        seed = { db, now -> db.insertFolder("d1", "Work", now = now) },
+        edit = { db, now -> db.foldersQueries.updateSortOrder(7L, now, "d1") },
+        delete = { db, now -> db.foldersQueries.softDelete(now, now, "d1") },
+        read = ::folderState,
+        expected = "Work 7 deleted=true",
+    )
+
     @Test
     fun concurrentGlobalSettingEditsConvergeOnTheGreaterStamp() = bothOrders { aFirst ->
         concurrentEdits(
