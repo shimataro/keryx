@@ -213,7 +213,7 @@ const val KS_DELTA_GRACE_MS = 7 * MILLIS_PER_DAY
 /**
  * A device whose last receive is older than [KS_DELTA_GRACE_MS] minus this margin fetches the bases
  * of its generation, since a delta it never saw may have been garbage-collected meanwhile. The
- * margin covers listing delay and clock differences between devices.
+ * margin covers listing delay. Both ages are the server's, whatever the device's clock says.
  */
 const val KS_RECEIVE_STALE_MARGIN_MS = MILLIS_PER_DAY
 
@@ -456,8 +456,17 @@ const val SYNC_STATE_KS_POINTER_REV_EARLIER = "ks_pointer_rev"
  */
 const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
 
-/** When this device last completed a receive (Unix millis, its own clock). */
-const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
+/**
+ * The server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<Unix millis>`:
+ * it counts only for that generation and identity, since an earlier build's join does not remove it.
+ */
+const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
+
+/**
+ * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing
+ * once that clock was set. Never read here, and removed when [SYNC_STATE_KS_RECEIVED_SERVER_AT] is written.
+ */
+const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"

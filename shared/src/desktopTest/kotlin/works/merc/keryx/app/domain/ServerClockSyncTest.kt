@@ -15,6 +15,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -29,6 +31,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -134,6 +138,139 @@ class ServerClockSyncTest {
         override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
             is Result.Ok -> Result.Ok(r.value.map { if (unknown(it.name)) it.copy(serverAgeMillis = null, serverModifiedMillis = null) else it })
             is Result.Err -> r
+        }
+    }
+
+    // ---- How long a device has been away ----
+
+    /** A device that has completed a receive, and a base it does not know, planted in its generation since. */
+    private suspend fun TestScope.awayFromABase(cloud: FakeCloudStorage, clock: Clock = this@ServerClockSyncTest.clock): SyncDevice {
+        cloud.serverClock = { now }
+        val a = device("a", cloud, clock)
+        a.db.insertFeed("own", now = now)
+        a.syncOk()
+        now += 1_000
+        a.syncOk() // its own base is listed now, so this receive completes
+        assertNotNull(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT))
+        cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("unseen"))
+        return a
+    }
+
+    private fun generationOf(cloud: FakeCloudStorage) = basesOf(cloud).first().generation
+
+    /** Away for longer than the bases' deltas are sure to stay, though its own clock, set meanwhile, says less. */
+    @Test
+    fun aLongAbsenceIsSeenWhateverTheDevicesClockWasSetToMeanwhile() = slowTest {
+        for ((before, after) in listOf(2 to 0, 0 to -2)) {
+            val cloud = FakeCloudStorage()
+            var skewDays = before
+            val a = awayFromABase(cloud, clock = { now + skewDays * MILLIS_PER_DAY })
+            now += 6 * MILLIS_PER_DAY + MILLIS_PER_DAY / 2
+            skewDays = after
+
+            a.syncOk()
+
+            assertTrue(a.db.hasFeed("unseen"), "its clock went from $before to $after days off")
+        }
+    }
+
+    /** The other way round, a clock set forward does not make a short absence a long one. */
+    @Test
+    fun aShortAbsenceFetchesNoUnknownBaseEvenAfterTheClockWasSetForward() = slowTest {
+        val cloud = FakeCloudStorage()
+        var skew = 0L
+        val a = awayFromABase(cloud, clock = { now + skew })
+        now += MILLIS_PER_DAY
+        skew = 30 * MILLIS_PER_DAY
+
+        a.syncOk()
+
+        assertFalse(a.db.hasFeed("unseen"))
+    }
+
+    @Test
+    fun aDeviceIsAwayTooLongJustPastTheGracePeriodMinusTheMargin() = slowTest {
+        for ((extra, fetched) in listOf(0L to false, 1L to true)) {
+            val cloud = FakeCloudStorage()
+            val a = awayFromABase(cloud)
+            now += KS_DELTA_GRACE_MS - KS_RECEIVE_STALE_MARGIN_MS + extra
+
+            a.syncOk()
+
+            assertEquals(fetched, a.db.hasFeed("unseen"), "$extra ms past")
+        }
+    }
+
+    @Test
+    fun aListingWithNoServerTimeCountsAsAwayTooLongAndRecordsNothing() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        var unknown = false
+        val a = device("a", NoServerTimes(cloud) { unknown })
+        a.db.insertFeed("own", now = now)
+        a.syncOk()
+        now += 1_000
+        a.syncOk()
+        val recorded = assertNotNull(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT))
+        cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("unseen"))
+        now += 1_000
+        unknown = true
+
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("unseen"))
+        assertEquals(recorded, a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT))
+    }
+
+    /** A server time before the recorded one proves nothing either. */
+    @Test
+    fun aServerTimeBeforeTheLastReceivesCountsAsAwayTooLong() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = awayFromABase(cloud)
+        now -= MILLIS_PER_DAY
+
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("unseen"))
+    }
+
+    @Test
+    fun aRecordOfAnEarlierBuildIsNotTrustedAndIsReplacedOnce() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = awayFromABase(cloud)
+        a.db.sync_stateQueries.delete(SYNC_STATE_KS_RECEIVED_SERVER_AT)
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_RECEIVED_AT_EARLIER, now.toString())
+        now += 1_000
+
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("unseen"))
+        assertNull(a.state(SYNC_STATE_KS_RECEIVED_AT_EARLIER))
+        // From then on nothing is fetched beyond what an ordinary sync needs.
+        cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("later"))
+        val downloads = cloud.downloadCount
+        repeat(3) {
+            now += 60_000
+            a.syncOk()
+        }
+        assertEquals(downloads, cloud.downloadCount)
+        assertFalse(a.db.hasFeed("later"))
+    }
+
+    /** An earlier build's join leaves the record of the generation or identity it left behind. */
+    @Test
+    fun aRecordOfAnotherGenerationOrIdentityDoesNotCount() = slowTest {
+        for (field in 0..1) {
+            val cloud = FakeCloudStorage()
+            val a = awayFromABase(cloud)
+            val parts = checkNotNull(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT)).split('|').toMutableList()
+            parts[field] = ids()
+            a.db.sync_stateQueries.upsert(SYNC_STATE_KS_RECEIVED_SERVER_AT, parts.joinToString("|"))
+            now += 1_000
+
+            a.syncOk()
+
+            assertTrue(a.db.hasFeed("unseen"), "field $field")
         }
     }
 

@@ -428,8 +428,9 @@ this build writes it only for a format-3 pointer, mirroring `ks_pointer_record`,
 made under, whether the pointer carried `"created":true` and what it carried as `"replaced"`, as
 `<reservation>|<1 or 0>|<replaced>|<format>` — `<replaced>` being `-` for no such field, `null`, or a generation id, and
 `<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
-the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
-clock), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
+last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
+is never read and is removed when this one is written), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -595,14 +596,19 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    explicitly (`ks_covered`) counts as merged only when its own name is in `sync_applied`: the cursor proves only that
    some file of each `(device, seq)` was merged, and a clone's duplicate of a `seq` below the cursor is a different
    file, whose changes may be nowhere else.
-   - **Joining, or away too long.** When joining — and whenever `ks_received_at` is older than `KS_DELTA_GRACE_MS`
-     minus `KS_RECEIVE_STALE_MARGIN_MS` (one day, for listing delay and clock differences) — every listed base this
+   - **Joining, or away too long.** When joining — and whenever `ks_received_server_at` is older than `KS_DELTA_GRACE_MS`
+     minus `KS_RECEIVE_STALE_MARGIN_MS` (one day, for listing delay) — every listed base this
      device does not know is fetched. A delta is garbage-collected only once it is that old (see below), so a device
      that received within that time has seen every delta that can have gone; one that has not may have missed deltas
      that left no gap behind (the last deltas of an identity that went quiet), which only the bases still hold.
-     `ks_received_at` is recorded only by a receive that left no gap, missed no file, and saw at least one base it
+     Both times are the server's (the time of the listing received from, against this listing's), as garbage
+     collection's are: the device's own clock, set back or forward meanwhile, could show a long absence as a short one.
+     A device whose record is missing, of another generation or identity, or later than this listing, or whose listing
+     has no server time, counts as away too long; so the first sync after updating from a build without the record
+     fetches the unknown bases once (on a metered network under "Changes only", that sync waits).
+     `ks_received_server_at` is recorded only by a receive that left no gap, missed no file, and saw at least one base it
      knows — so a joining device whose listing does not show the generation's base yet keeps looking for it. The
-     receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
+     receive before a device leaves its generation does the same whatever `ks_received_server_at` says ("The receive" under
      "Never pointed at again").
    - **Gone meanwhile.** A listed file whose download fails while every copy of it this device knows of — every listing
      entry of the name, the copy its fallback by name reached even if its transfer then failed (Google Drive, "Listing"),

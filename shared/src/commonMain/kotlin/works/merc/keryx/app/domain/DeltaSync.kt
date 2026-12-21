@@ -49,7 +49,8 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
-import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
@@ -2756,7 +2757,8 @@ internal class DeltaSync(
             // A pointer creation made for the generation left behind is of no use to this one.
             deleteState(SYNC_STATE_KS_POINTER_PENDING)
             deleteState(SYNC_STATE_KS_ATTEMPT)
-            deleteState(SYNC_STATE_KS_RECEIVED_AT)
+            deleteState(SYNC_STATE_KS_RECEIVED_AT_EARLIER)
+            deleteState(SYNC_STATE_KS_RECEIVED_SERVER_AT)
             deleteState(SYNC_STATE_KS_BASES)
             deleteState(SYNC_STATE_KS_OWN_LISTED)
             deleteState(SYNC_STATE_KS_OWN_WRITTEN)
@@ -3310,9 +3312,12 @@ internal class DeltaSync(
         val applied = merged.applied
         val appliedSeqs = merged.appliedSeqs
         val cursor = merged.cursor
-        val receivedAt = state(SYNC_STATE_KS_RECEIVED_AT)?.toLongOrNull()
-        // A receive time in the future (the clock was set back since) proves nothing about what was seen.
-        val sinceReceived = receivedAt?.let { clock.nowMillis() - it }
+        // By the server's clock, which decides when a delta may be garbage-collected: the device's own may have been set
+        // back or forward since, and would then show a long absence as a short one. An unknown time, or one before
+        // the last receive's, proves nothing about what was seen.
+        val receivedPrefix = "$generation|$self|"
+        val receivedAt = state(SYNC_STATE_KS_RECEIVED_SERVER_AT)?.takeIf { it.startsWith(receivedPrefix) }?.removePrefix(receivedPrefix)?.toLongOrNull()
+        val sinceReceived = receivedAt?.let { listing.serverNow?.minus(it) }
         val stale = exhaustive || joining || sinceReceived == null || sinceReceived < 0 || sinceReceived > KS_DELTA_GRACE_MS - KS_RECEIVE_STALE_MARGIN_MS
 
         fun lacks(base: BaseCoverage): Boolean = merged.lacks(base)
@@ -3451,7 +3456,13 @@ internal class DeltaSync(
             // Only once every base is accounted for: a joining device whose listing does not show the
             // generation's base yet keeps looking for it ("stale") until it does.
             val sawBase = listing.bases.keys.any { it.fileName in cache }
-            if (!gapsRemain && gone.isEmpty() && sawBase) setState(SYNC_STATE_KS_RECEIVED_AT, clock.nowMillis().toString())
+            // The listing's time, not the receive's end: what appeared since the listing was not seen.
+            if (!gapsRemain && gone.isEmpty() && sawBase && listing.serverNow != null) {
+                db.transaction {
+                    setState(SYNC_STATE_KS_RECEIVED_SERVER_AT, "$receivedPrefix${listing.serverNow}")
+                    deleteState(SYNC_STATE_KS_RECEIVED_AT_EARLIER)
+                }
+            }
             val covering = fetchedBases + knownBefore.filterNot(::lacks)
             val settled = buildSet {
                 fetchedBases.mapTo(this) { it.name }

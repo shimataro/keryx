@@ -41,7 +41,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
-import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -521,13 +521,13 @@ class SyncRepositoryTest {
         val (name, bytes) = SyncFiles.transportFile(TransportMeta(gen, TransportFileKind.DELTA, other, 1, now), feedRow("fy"))
         cloud.put(name.fileName, bytes)
         cloud.downloadHook = { if (it == name.fileName) cloud.files.remove(it) }
-        val receivedBefore = a.state(SYNC_STATE_KS_RECEIVED_AT)
+        val receivedBefore = a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT)
         now += 1
 
         a.syncOk()
 
         assertFalse(a.db.hasFeed("fy"))
-        assertEquals(receivedBefore, a.state(SYNC_STATE_KS_RECEIVED_AT), "a receive that missed a file is not complete")
+        assertEquals(receivedBefore, a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT), "a receive that missed a file is not complete")
         assertTrue(a.db.sync_bookkeepingQueries.cursorAll().executeAsList().none { it.device == other })
     }
 
@@ -546,7 +546,7 @@ class SyncRepositoryTest {
         cloud.plantDelta(gen, x, 1, feedRow("fx1"))
         a.syncOk()
         assertTrue(a.db.hasFeed("fx1"))
-        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_AT) != null, "a received recently, so its receive is not stale")
+        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT) != null, "a received recently, so its receive is not stale")
 
         val d2 = cloud.plantDelta(gen, x, 2, feedRow("fx2"))
         val d3 = cloud.plantDelta(gen, x, 3, feedRow("fx3"))

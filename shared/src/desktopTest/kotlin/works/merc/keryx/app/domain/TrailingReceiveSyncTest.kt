@@ -20,7 +20,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
-import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
@@ -253,7 +253,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fx1"))
-        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_AT) != null, "a received recently, so its receive is not stale")
+        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT) != null, "a received recently, so its receive is not stale")
 
         val d2 = cloud.plantDelta(g1, x, 2, feedRow("fx2"))
         val d3 = cloud.plantDelta(g1, x, 3, feedRow("fx3"))
@@ -1676,6 +1676,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     private suspend fun TestScope.aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches(
         drive: DriveEmulator,
     ): RejoinedBaseForCompaction {
+        // Without a server time every receive would fetch the bases it does not know, P among them.
+        drive.listingDate = "Thu, 01 Jan 2026 01:00:00 GMT"
         val a = driveDevice(drive, "a")
         val b = driveDevice(drive, "b")
         a.db.insertFeed("fa", now = 1)
@@ -1716,7 +1718,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncAsksForUpdate("the sync in the rejoined g1")
         assertEquals(g1, c.generation(), "c is back in g1")
-        assertNotNull(c.state(SYNC_STATE_KS_RECEIVED_AT), "the rejoined g1's receive completed")
+        assertNotNull(c.state(SYNC_STATE_KS_RECEIVED_SERVER_AT), "the rejoined g1's receive completed")
         val departure = checkNotNull(TrailingReceiveRecord.decodeDepartureCopies(c.state(SYNC_STATE_KS_DEPARTURE_COPIES)))
         assertEquals(newer, departure.pending[p], "the join moved P to the departure copies as awaiting an update: $departure")
         assertEquals(setOf("idcopyA001:1"), departure.copies[p], "$departure")

@@ -75,7 +75,7 @@ class MeteredDeferralTest {
      */
     @Test
     fun aStopBeforeTheReceiveIsNotRetriedAgainstTheCloudWhileTheNetworkForbidsIt() = slowTest {
-        val cloud = FakeCloudStorage()
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
         val net = Net()
         val (_, a) = joined(cloud, net)
         cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("unseen"))
