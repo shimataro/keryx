@@ -103,6 +103,35 @@ struct ReaderNavigationGateTests {
     }
 
     @Test
+    func theNextDocumentNeverOpensAPageOnInputTheReplacedOneHad() {
+        let gate = ReaderNavigationGate()
+        gate.userClicked(at: start)
+        gate.beginDocumentLoad()
+        gate.endDocumentLoad()
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(100)) == .cancel)
+
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+        gate.beginDocumentLoad()
+        gate.endDocumentLoad()
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .seconds(1)) == .cancel)
+    }
+
+    @Test
+    func inputReportedWhileADocumentLoadIsInFlightIsNotTaken() {
+        // The replaced document's late reports.
+        let gate = ReaderNavigationGate()
+        gate.beginDocumentLoad()
+        gate.userClicked(at: start)
+        gate.userOpenedContextMenu(on: articleUrl, at: start)
+        gate.endDocumentLoad()
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(100)) == .cancel)
+
+        // Once the new document is in, its own input counts again.
+        gate.userClicked(at: start + .milliseconds(200))
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start + .milliseconds(300)) == .openInBrowser(articleUrl))
+    }
+
+    @Test
     func aClickWithNoUrlIsDropped() {
         let gate = ReaderNavigationGate()
         gate.userClicked(at: start)
@@ -161,11 +190,10 @@ struct ReaderNavigationGateTests {
     @Test
     func aClickIsNeverTakenForTheDocumentLoadEvenWhileOneIsInFlight() {
         let gate = ReaderNavigationGate()
-        gate.beginDocumentLoad()
         gate.userClicked(at: start)
+        gate.beginDocumentLoad()
 
-        // Not allowed in place; the click is handed to the external-browser path, which refuses a
-        // non-http(s) URL.
-        #expect(gate.decide(url: documentUrl, kind: .mainFrameClick, now: start) == .openInBrowser(documentUrl))
+        // Not allowed in place, nor opened: the input belonged to the document being replaced.
+        #expect(gate.decide(url: documentUrl, kind: .mainFrameClick, now: start) == .cancel)
     }
 }

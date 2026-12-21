@@ -80,9 +80,13 @@ final class ReaderNavigationGate {
         case contextMenu(href: URL, at: ContinuousClock.Instant)
     }
 
-    /// Marks the start of the reader's own document load; call right before `loadHTMLString`.
+    /// Marks the start of the reader's own document load; call right before `loadHTMLString`. The
+    /// user's input on the document being replaced is dropped, and none is taken until this load ends
+    /// (`endDocumentLoad`): the old document's reports, posted before it went, arrive before WebKit
+    /// reports the new one committed, so the new document never opens a page on input it never had.
     func beginDocumentLoad() {
         awaitingDocumentLoad = true
+        activation = nil
     }
 
     /// Marks the document load as committed or failed, so a later `about:blank` is no longer taken
@@ -91,14 +95,17 @@ final class ReaderNavigationGate {
         awaitingDocumentLoad = false
     }
 
-    /// Records the user's own (trusted) click in the page, at `at`. Only the latest input counts.
+    /// Records the user's own (trusted) click in the page, at `at`. Only the latest input counts, and
+    /// none while a document load is in flight.
     func userClicked(at: ContinuousClock.Instant) {
+        guard !awaitingDocumentLoad else { return }
         activation = .click(at: at)
     }
 
     /// Records the user opening the context menu of the link `href` in the page, at `at`. Only the
-    /// latest input counts.
+    /// latest input counts, and none while a document load is in flight.
     func userOpenedContextMenu(on href: URL, at: ContinuousClock.Instant) {
+        guard !awaitingDocumentLoad else { return }
         activation = .contextMenu(href: href, at: at)
     }
 

@@ -2142,8 +2142,9 @@ override, stays out of the template.
   WebKit would follow (a resource reference such as SVG's `<image>` or `<use>` inside a link counts as
   that link). The gate opens a click only within a second of such a click, wherever it leads (the
   page's own click handler may set that, which a script could equally use, so matching the link would
-  only refuse working links), or within 30 seconds of that link's context menu, and only once per
-  report. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
+  only refuse working links), or within 30 seconds of that link's context menu, only once per report,
+  and only in the document it came from: the reader drops it when it loads another document, and takes
+  none while that load is in flight. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
   article reader" in [known-issues.md](known-issues.md) for what remains. This keeps the app from
   being an in-app browser, which Apple's age-rating questionnaire would count as unrestricted web
   access. The Compose readers do not apply the main-frame rule. Because WebKit drops a document load
