@@ -1884,42 +1884,6 @@ once the generation's files are gone, which also needs the device to have stayed
 
 Updating that device.
 
-## Cloud sync: an earlier build rejoins a created pointer's generation without receiving from its own
-
-**Triage**: `Expires over time`, `Non-shipping build only`
-
-**Status**: open only for devices running a build older than the pointer's `"created"` field (for a reset's or
-self-repair's pointer, its `"replaced"` field), and only for a pointer of transport format 3 that carries it — which
-only an unreleased build writes, so it needs such a build to have synced to the folder (`Non-shipping build only`). It
-closes once every device syncing to the folder is updated (`Expires over time`), and such a build cannot be changed
-after the fact.
-
-### Symptom
-
-When the pointer is removed from outside the app, a device of this build that finds no pointer replaces the generation
-it is in and creates a pointer carrying `"created":true` ("Cloud File Structure" and "Never pointed at again" under
-"Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). A device of this build in another
-generation — one a reset made, which the replacing device missed while offline — receives from its own generation
-before rejoining the new one, so a change only a device that has since stopped syncing sent there reaches the new
-generation. A device running an earlier build cannot read a pointer this build writes, which is of transport format 4: it
-stops ("update the app") and, once updated, receives from its own generation first. It does read a format-3 pointer
-that carries the field — written by a build that knows the field but predates format 4, none of which was released,
-or by this build settling such a build's interrupted creation — and ignores the field there (as it ignores every
-unknown field), rejoining without receiving; it ignores a reset's or self-repair's `"replaced"` the same way, so it
-also rejoins without receiving when that names a generation other than its own. If it is the only device left in that generation, such a change stays only in that generation's files, which
-are deleted 30 days after the generation is marked.
-
-### Why it is not closed
-
-The earlier build's behavior cannot be changed. Transport format 4 keeps it from reading any pointer this build
-writes, but not a format-3 pointer that carries the field. It needs a pointer removed from outside the app, a reset the replacing device missed,
-and a device that stopped syncing after sending into the reset's generation that no device of this build received
-from.
-
-### What a real fix would need
-
-Updating that device.
-
 ## Delta sync: a delta reaching a left generation after its grace period is not carried over
 
 **Triage**: `Fixable with a redesign`

@@ -171,9 +171,8 @@ encoded in its name rather than in a folder.
   reset retired it (step 1). It stays until the next reset or self-repair rewrites the pointer. Only the JSON boolean
   `true` counts; a missing field or any other value reads as not created. It was added without a format change (format
   3 then): every build since delta sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a
-  pointer as before (see "Cloud sync:
-  an earlier build rejoins a created pointer's generation without receiving from its own" in
-  [known-issues.md](known-issues.md)).
+  pointer as before; this build writes it only in format 4, which an earlier build does not read ("Moving from
+  transport format 3").
 - The pointer's optional `"replaced"` names the generation a reset replaced when it wrote the pointer over another one
   with a revision check (`"replaced":"<genId>"`), or is JSON `null` when that generation could not be told — the
   pointer it replaced could not be read — and always for a self-repair, which receives from the generation it replaces
