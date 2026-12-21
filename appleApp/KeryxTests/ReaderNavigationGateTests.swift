@@ -100,6 +100,38 @@ struct ReaderNavigationGateTests {
     }
 
     @Test
+    func aClickOnAServerSideImageMapOpensTheLinkWithTheClickedPoint() {
+        let map = URL(string: "https://example.com/map?")!
+        for opened in ["https://example.com/map?10,20", "https://example.com/map?-3,0"] {
+            let gate = ReaderNavigationGate()
+            gate.userActivated(href: map, isContextMenu: false, isServerMap: true, at: start)
+            #expect(gate.decide(url: URL(string: opened)!, kind: .mainFrameClick, now: start) == .openInBrowser(URL(string: opened)!))
+        }
+    }
+
+    @Test
+    func aServerSideImageMapClickOpensNothingButItsLinkWithAPoint() {
+        let gate = ReaderNavigationGate()
+        gate.userActivated(href: URL(string: "https://example.com/map?")!, isContextMenu: false, isServerMap: true, at: start)
+
+        for other in ["https://example.com/map?", "https://example.com/map?10,20x", "https://example.com/map?10", "https://example.com/other?10,20"] {
+            #expect(gate.decide(url: URL(string: other)!, kind: .mainFrameClick, now: start) == .cancel)
+        }
+        let fragment = ReaderNavigationGate()
+        fragment.userActivated(href: URL(string: "https://example.com/map#a?")!, isContextMenu: false, isServerMap: true, at: start)
+        let pointInFragment = URL(string: "https://example.com/map#a?3,4")!
+        #expect(fragment.decide(url: pointInFragment, kind: .mainFrameClick, now: start) == .openInBrowser(pointInFragment))
+    }
+
+    @Test
+    func anOrdinaryLinkClickDoesNotOpenItsUrlWithAPointAppended() {
+        let gate = ReaderNavigationGate()
+        gate.userActivated(href: URL(string: "https://example.com/map")!, isContextMenu: false, at: start)
+
+        #expect(gate.decide(url: URL(string: "https://example.com/map?10,20")!, kind: .mainFrameClick, now: start) == .cancel)
+    }
+
+    @Test
     func aClickWithNoUrlIsDropped() {
         let gate = ReaderNavigationGate()
         gate.userActivated(href: nil, isContextMenu: false, at: start)

@@ -2140,9 +2140,10 @@ override, stays out of the template.
   cancels any link activation whose event is not trusted, and one reports the user's own (trusted)
   clicks, with the link in each one's path that WebKit would follow (a resource reference such as SVG's
   `<image>` or `<use>` inside a link counts as that link), and a link's context menu being opened (for its "Open
-  Link"). The gate opens a click only within a second of such a click on the same link (or on no link
-  found, as for one inside a closed shadow root), or within 30 seconds of that link's context menu, and
-  only once per report. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
+  Link"). The gate opens a click only within a second of such a click on the same link (for a
+  server-side image map, that link with the clicked point appended; or on no link found, as for one
+  inside a closed shadow root), or within 30 seconds of that link's context menu, and only once per
+  report. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
   article reader" in [known-issues.md](known-issues.md) for what remains. This keeps the app from
   being an in-app browser, which Apple's age-rating questionnaire would count as unrestricted web
   access. The Compose readers do not apply the main-frame rule. Because WebKit drops a document load

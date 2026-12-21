@@ -76,6 +76,9 @@ final class ReaderNavigationGate {
         /// closed shadow root).
         let href: URL?
         let isContextMenu: Bool
+        /// A click on a server-side image map (`<a href><img ismap></a>`): WebKit navigates to `href`
+        /// with the clicked point, `x,y`, appended, which `href` already ends in the `?` for.
+        let isServerMap: Bool
         let at: ContinuousClock.Instant
     }
 
@@ -92,9 +95,10 @@ final class ReaderNavigationGate {
 
     /// Records the user's own (trusted) input in the page, at `at`: a click (`isContextMenu` false) on
     /// the link `href`, or on no link (`href` nil), or a link's context menu being opened. Only the
-    /// latest counts.
-    func userActivated(href: URL?, isContextMenu: Bool, at: ContinuousClock.Instant) {
-        activation = Activation(href: href, isContextMenu: isContextMenu, at: at)
+    /// latest counts. `isServerMap` marks a click on a server-side image map, whose `href` is the
+    /// link's URL up to the `?` WebKit appends the clicked point after.
+    func userActivated(href: URL?, isContextMenu: Bool, isServerMap: Bool = false, at: ContinuousClock.Instant) {
+        activation = Activation(href: href, isContextMenu: isContextMenu, isServerMap: isServerMap, at: at)
     }
 
     /// Decides a navigation to `url` (of `kind`), at `now`.
@@ -111,7 +115,8 @@ final class ReaderNavigationGate {
     }
 
     /// Whether the user's own input allows a click navigation to `url` at `now` — fresh, and on that
-    /// link (a click on no link allows any). An input that allows it is used up, so one input opens at
+    /// link (a click on no link allows any; a click on a server-side image map, that link with a clicked
+    /// point appended). An input that allows it is used up, so one input opens at
     /// most one page; a stale one is dropped. One on another link is kept, so a script activating a
     /// different link first cannot use it up ahead of the user's own navigation.
     private func consumeActivation(for url: URL, now: ContinuousClock.Instant) -> Bool {
@@ -121,9 +126,19 @@ final class ReaderNavigationGate {
             self.activation = nil
             return false
         }
-        if let href = activation.href, href.absoluteString != url.absoluteString { return false }
+        if let href = activation.href, !Self.isSameLink(url, as: href, serverMap: activation.isServerMap) { return false }
         self.activation = nil
         return true
+    }
+
+    /// Whether `url` is where the link `href` leads: `href` itself, or for a server-side image map,
+    /// `href` (ending in its `?`) followed by the clicked point `x,y`.
+    private static func isSameLink(_ url: URL, as href: URL, serverMap: Bool) -> Bool {
+        let target = url.absoluteString
+        let link = href.absoluteString
+        guard serverMap else { return target == link }
+        guard target.hasPrefix(link) else { return false }
+        return target.dropFirst(link.count).wholeMatch(of: /-?[0-9]+,-?[0-9]+/) != nil
     }
 
     /// The reader's own load: a nobody-clicked top-level navigation to the blank base URL while
