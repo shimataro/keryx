@@ -86,7 +86,11 @@ internal class ReaderDocumentPusher(
         val headerToken = headerBeforeBody.documentRequested(articleId, hasBody = headerHtml != null, onScreen = onScreen)
         when {
             headerToken != null && headerHtml != null -> push(headerHtml, headerToken = headerToken)
-            !onScreen && holdUntilOnScreenSettled && headerHtml != null -> {
+            // A document going back to a reading position (a reload after the renderer died, a restore
+            // after the process died) is not held: loading late, it would still be loading when a swipe
+            // brings it on screen, and the first touch there would end the restore.
+            !onScreen && holdUntilOnScreenSettled && headerHtml != null &&
+                !scrollRestoration.hasPositionFor(readerDocumentKey(html)) -> {
                 isHolding = true
                 push(headerHtml, holdToken = holdToken)
             }

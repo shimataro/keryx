@@ -84,6 +84,13 @@ class ReaderScrollRestoration(restored: SavedReaderScroll? = null) {
         phase = target?.let { Phase.Pending(it) } ?: Phase.Idle
     }
 
+    /**
+     * Whether loading the document keyed [key] now would scroll it back to a position: the current
+     * document loaded again with a [reloadStarted] pending, or the document the offer is for.
+     */
+    fun hasPositionFor(key: String): Boolean =
+        if (key == documentKey) phase is Phase.Pending else offer?.documentKey == key
+
     /** The reader is about to load the current document again: scroll it back to the last position. */
     fun reloadStarted() {
         phase = lastFraction?.let { Phase.Pending(it) } ?: Phase.Idle

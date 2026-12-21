@@ -14,6 +14,7 @@ import works.merc.keryx.app.presentation.article.ReaderDocumentLoad
 import works.merc.keryx.app.presentation.article.ReaderHeaderBeforeBody
 import works.merc.keryx.app.presentation.article.ReaderLoadingIndicator
 import works.merc.keryx.app.presentation.article.ReaderScrollRestoration
+import works.merc.keryx.app.presentation.article.SavedReaderScroll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -32,10 +33,10 @@ class ReaderNeighbourHoldTest {
     private val log = mutableListOf<String>()
 
     /** One reader web view's pusher, with the state [ArticleWebView] keeps around it. */
-    private inner class Page(val name: String) {
+    private inner class Page(val name: String, scrollRestoration: ReaderScrollRestoration = ReaderScrollRestoration()) {
         val pusher = ReaderDocumentPusher(
             ReaderHeaderBeforeBody(),
-            ReaderScrollRestoration(),
+            scrollRestoration,
             ReaderDocumentLoad(),
             load = { log += "$name:${it.substringAfter("</head>").substringBefore("</html>")}" },
         )
@@ -257,6 +258,36 @@ class ReaderNeighbourHoldTest {
 
         assertTrue(wait.isCompleted)
         assertEquals(listOf("next:<body>HEADER-b</body>", "next:<body>FULL-b</body>", "selection changed"), log)
+    }
+
+    /**
+     * A neighbour whose document goes back to a reading position (restored after the process died, or
+     * reloaded after its renderer died) is not held: held, it could still be loading when swiped to,
+     * and a touch there would end the restore.
+     */
+    @Test
+    fun aNeighbourGoingBackToAReadingPositionIsNotHeld() = runTest {
+        val settlement = ReaderOnScreenSettlement()
+        val restored = Page(
+            "restored",
+            ReaderScrollRestoration(SavedReaderScroll(readerDocumentKey(doc("b")), 0.5)),
+        )
+        restored.request(doc("b"), "b", header("b"), settlement)
+        assertNull(restored.pusher.holdToken(restored.pusher.generation))
+
+        val reloadRestoration = ReaderScrollRestoration()
+        val first = Page("first", reloadRestoration)
+        first.request(doc("c"), "c", header("c"), settlement = null)
+        reloadRestoration.scrolled(0.5, 0L)
+        reloadRestoration.reloadStarted()
+        val rebuilt = Page("rebuilt", reloadRestoration)
+        rebuilt.request(doc("c"), "c", header("c"), settlement)
+        assertNull(rebuilt.pusher.holdToken(rebuilt.pusher.generation))
+
+        assertEquals(
+            listOf("restored:<body>FULL-b</body>", "first:<body>FULL-c</body>", "rebuilt:<body>FULL-c</body>"),
+            log,
+        )
     }
 
     /**

@@ -767,7 +767,10 @@ directly, as do the placeholder and the "no content" notice, which paint at once
   then — or until it comes on screen itself, or `READER_NEIGHBOUR_HOLD_TIMEOUT_MS` (3 s, longer than the
   header stage, so a header that never paints still goes first) has passed. The cost: right after an
   article is opened, its neighbours start loading a little later, and one swiped to meanwhile shows its
-  header before its body. Requests a neighbour started before the selection changed are not held back.
+  header before its body. Requests a neighbour started before the selection changed are not held back,
+  and neither is a document going back to a reading position (`ReaderScrollRestoration.hasPositionFor`:
+  a reload after the renderer died, a restore after the process died) — loading late, it could still be
+  loading when swiped to, and the first touch there ends the restore.
 - **The loading indicator covers the document, not the header.** Its delay starts when the header is
   loaded, and only the document's own parse hides it; nothing of the header's does.
 - **The scroll position belongs to the document.** `ReaderScrollRestoration` is told about the
