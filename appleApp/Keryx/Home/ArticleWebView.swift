@@ -6,8 +6,10 @@ import WebKit
 /// `docs/app-architecture.md`. Loads pre-wrapped HTML (never raw article `content` — see
 /// `ArticleWebViewHtml.kt`) and gates navigation: a click that would replace the top-level page is
 /// opened in the external browser, while a top-level navigation nobody clicked is dropped. Only an SNS
-/// embed's own navigation inside an iframe loads in place (see `ReaderNavigationGate`). A click a
-/// script synthesizes is cancelled in the page (`syntheticClickGuard`). The page reports its scroll
+/// embed's own navigation inside an iframe loads in place (see `ReaderNavigationGate`). A click opens
+/// externally only right after the page reported the user's own input (`activationReporter`),
+/// and a cancelable click a script synthesizes is also cancelled in the page (`syntheticClickGuard`).
+/// The page reports its scroll
 /// position (`scrollReporter`), so a document loaded again after WebContent died returns to where the
 /// user was (`ReaderScrollRestoration`, the rule `:shared` holds for both UIs). The page also reports
 /// when its document has parsed (`parseReporter`), which drives the reader's loading indicator
@@ -81,26 +83,88 @@ struct ArticleWebView {
     /// `a.click()` or dispatching a synthetic click — in every frame. WebKit reports such a click as
     /// `.linkActivated` just like a real one, so without this a script could open any page in the
     /// external browser (or another app) the moment an article is shown, or merely preloaded for a
-    /// swipe. Any element carrying `href` or `xlink:href` counts as a link, so SVG and MathML anchors
-    /// are covered along with HTML's `<a>` / `<area>`. It runs in its own content world, before any
+    /// swipe. A link is what WebKit follows on a click (`navigableLinkSource`): HTML's `<a>` / `<area>`,
+    /// SVG's `<a>` and MathML's `href`. It runs in its own content world, before any
     /// page script, so the page can neither remove the listener nor replace the `preventDefault` it
-    /// calls. `preventDefault` is a no-op on a non-cancelable event, which this therefore cannot stop
-    /// (see the same known-issues entry).
+    /// calls. `preventDefault` is a no-op on a non-cancelable event, and a click inside a shadow root
+    /// may never reach this listener; `activationReporter` keeps those from opening anything unless
+    /// the user's own input has just come before.
     @MainActor
     private static let syntheticClickGuard = WKUserScript(
         source: """
             (() => {
+              \(navigableLinkSource)
               const preventDefault = Event.prototype.preventDefault;
               window.addEventListener('click', (event) => {
                 if (event.isTrusted) return;
                 for (const node of event.composedPath()) {
-                  if (node instanceof Element && (node.hasAttribute('href')
-                      || node.hasAttributeNS('http://www.w3.org/1999/xlink', 'href'))) {
+                  if (keryxNavigableHref(node) !== null) {
                     preventDefault.call(event);
                     return;
                   }
                 }
               }, true);
+            })();
+            """,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: false,
+        in: .defaultClient
+    )
+
+    /// Declares `keryxNavigableHref(node)`, shared by the click scripts: a node's raw `href` when it
+    /// is a link WebKit follows on a click — HTML's `<a>` / `<area>`, SVG's `<a>` (`href`, else
+    /// `xlink:href`), any MathML element with `href` — and `null` otherwise, so a resource reference
+    /// such as SVG's `<image href>` or `<use href>` inside a link is skipped for the link around it.
+    private static let navigableLinkSource = """
+        const keryxNavigableHref = (node) => {
+          if (!(node instanceof Element)) return null;
+          const ns = node.namespaceURI;
+          if (ns === 'http://www.w3.org/1999/xhtml') {
+            return node.localName === 'a' || node.localName === 'area' ? node.getAttribute('href') : null;
+          }
+          if (ns === 'http://www.w3.org/2000/svg') {
+            return node.localName === 'a'
+              ? node.getAttribute('href') ?? node.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+              : null;
+          }
+          if (ns === 'http://www.w3.org/1998/Math/MathML') return node.getAttribute('href');
+          return null;
+        };
+        """
+
+    /// The name the page posts the user's own activations under (`activationReporter`).
+    private static let activationMessageName = "keryxReaderActivation"
+
+    /// Reports, from every frame, the user's own (trusted) input that may open a page: a click —
+    /// mouse, touch or keyboard — and a link's context menu being opened (iOS's long press, macOS's
+    /// secondary click), with the absolute URL of the link in its path (the same link rule as
+    /// `syntheticClickGuard`); a context menu on no link is not reported. A click carries no URL: the
+    /// page's own click handler may still set where it leads. `ReaderNavigationGate` opens a click
+    /// navigation only after such a report, so a click a script synthesizes with no user input just
+    /// before it — non-cancelable, or inside a shadow root — opens nothing. Its handler is in the same
+    /// content world, so the page's own scripts cannot post to it.
+    @MainActor
+    private static let activationReporter = WKUserScript(
+        source: """
+            (() => {
+              const post = (message) => window.webkit.messageHandlers.\(activationMessageName).postMessage(message);
+              \(navigableLinkSource)
+              const linkOf = (event) => {
+                for (const node of event.composedPath()) {
+                  const href = keryxNavigableHref(node);
+                  if (href === null) continue;
+                  try { return new URL(href, node.baseURI).href; } catch (e) { return null; }
+                }
+                return null;
+              };
+              window.addEventListener('click', (event) => {
+                if (event.isTrusted) post({ contextMenu: false });
+              }, { capture: true, passive: true });
+              window.addEventListener('contextmenu', (event) => {
+                if (!event.isTrusted) return;
+                const href = linkOf(event);
+                if (href !== null) post({ href, contextMenu: true });
+              }, { capture: true, passive: true });
             })();
             """,
         injectionTime: .atDocumentStart,
@@ -221,12 +285,14 @@ struct ArticleWebView {
     private static func installUserScripts(on webView: WKWebView, coordinator: Coordinator) {
         let controller = webView.configuration.userContentController
         controller.addUserScript(syntheticClickGuard)
+        controller.addUserScript(activationReporter)
         controller.addUserScript(scrollReporter)
         controller.addUserScript(parseReporter)
         // The controller retains its handlers for as long as the view lives; the weak proxies keep it
         // from also keeping the coordinator alive.
         controller.add(ScrollMessageProxy(coordinator), contentWorld: .defaultClient, name: scrollMessageName)
         controller.add(ParseMessageProxy(coordinator), contentWorld: .defaultClient, name: parseMessageName)
+        controller.add(ActivationMessageProxy(coordinator), contentWorld: .defaultClient, name: activationMessageName)
     }
 
     /// Removes the handlers `installUserScripts` added, and stops the coordinator's pending work, when
@@ -236,6 +302,7 @@ struct ArticleWebView {
         let controller = webView.configuration.userContentController
         controller.removeScriptMessageHandler(forName: scrollMessageName, contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: parseMessageName, contentWorld: .defaultClient)
+        controller.removeScriptMessageHandler(forName: activationMessageName, contentWorld: .defaultClient)
         coordinator.tearDown()
     }
 
@@ -253,6 +320,21 @@ struct ArticleWebView {
             guard message.frameInfo.isMainFrame,
                   let kind = (message.body as? String).flatMap(ParseMessageKind.init(rawValue:)) else { return }
             coordinator?.didReceiveParseMessage(kind)
+        }
+    }
+
+    /// Forwards the user's activations to the coordinator without retaining it — from every frame,
+    /// since a link in an embed's iframe (`target="_top"` / `"_blank"`) navigates the main frame.
+    @MainActor
+    private final class ActivationMessageProxy: NSObject, WKScriptMessageHandler {
+        private weak var coordinator: Coordinator?
+
+        init(_ coordinator: Coordinator) {
+            self.coordinator = coordinator
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            coordinator?.didReceiveActivationMessage(message.body)
         }
     }
 
@@ -524,6 +606,9 @@ struct ArticleWebView {
             let wasPending = documentLoad.isPending
             guard documentLoad.documentMayBeLost() else {
                 guard wasPending else { return }
+                // The reload budget is spent: no load of the document will end the gate's wait any more,
+                // and the page on screen takes the user's input again.
+                abandonDocumentLoad()
                 if let token = headerStage.token {
                     // The header's reload budget is spent: the document must not wait for it. Loaded
                     // outside the navigation callback, like a reload.
@@ -534,7 +619,7 @@ struct ArticleWebView {
                     }
                     return
                 }
-                // The reload budget is spent: the reader stops waiting, and so does the indicator.
+                // The reader stops waiting, and so does the indicator.
                 loadingProgress.documentAbandoned()
                 updateLoadingIndicator()
                 return
@@ -686,6 +771,18 @@ struct ArticleWebView {
             #endif
         }
 
+        /// Handles a message from `activationReporter`.
+        fileprivate func didReceiveActivationMessage(_ body: Any) {
+            guard let message = body as? [String: Any],
+                  let isContextMenu = (message["contextMenu"] as? NSNumber)?.boolValue else { return }
+            guard isContextMenu else {
+                gate.userClicked(at: .now)
+                return
+            }
+            guard let href = (message["href"] as? String).flatMap(URL.init(string:)) else { return }
+            gate.userOpenedContextMenu(on: href, at: .now)
+        }
+
         /// Handles a message from `scrollReporter`.
         fileprivate func didReceiveScrollMessage(_ body: Any) {
             guard let message = body as? [String: Any],
@@ -718,7 +815,7 @@ struct ArticleWebView {
                 targetIsMainFrame: navigationAction.targetFrame?.isMainFrame,
                 isLinkActivated: navigationAction.navigationType == .linkActivated
             )
-            let decision = gate.decide(url: navigationAction.request.url, kind: kind)
+            let decision = gate.decide(url: navigationAction.request.url, kind: kind, now: .now)
             switch decision {
             case let .openInBrowser(url):
                 // The URL comes from the feed: only http(s) is ever handed to the OS.
@@ -758,6 +855,8 @@ extension ArticleWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let webView = ReaderWebViewWarmUp.takeWarmedWebView() ?? WKWebView()
         Self.installUserScripts(on: webView, coordinator: context.coordinator)
+        // For the link a long press opens the menu on (`contextMenuWillPresentForElement`).
+        webView.uiDelegate = context.coordinator
         // Transparent until the first document paints, so a page whose body is still loading shows
         // the reader's own background (`ReaderPageView`) rather than WebKit's default white — the
         // document itself paints the same background once loaded.
@@ -816,6 +915,19 @@ enum ReaderWebViewWarmUp {
         webViewCreated = true
         defer { warmed = nil }
         return warmed
+    }
+}
+#endif
+
+#if os(iOS)
+extension ArticleWebView.Coordinator: WKUIDelegate {
+    /// A long press about to present a link's menu: WebKit names the link itself, so its "Open Link" is
+    /// let through even when the page cannot see the link (inside a closed shadow root), as
+    /// `activationReporter`'s `contextmenu` report does for the rest. Only told of the menu, this
+    /// leaves WebKit's default menu as it is — unlike `contextMenuConfigurationForElement`, where
+    /// answering `nil` shows no menu at all.
+    func webView(_ webView: WKWebView, contextMenuWillPresentForElement elementInfo: WKContextMenuElementInfo) {
+        if let link = elementInfo.linkURL { gate.userOpenedContextMenu(on: link, at: .now) }
     }
 }
 #endif

@@ -184,8 +184,8 @@ introduce the defect — it only pushed the row past the threshold that exposes 
 Upstream reports of the same assertion:
 [compose-multiplatform#3977](https://github.com/JetBrains/compose-multiplatform/issues/3977),
 [issuetracker 303256075](https://issuetracker.google.com/issues/303256075).
-compose-multiplatform#3977 was closed in April 2024, yet the crash still reproduces on the versions
-this app uses — see "Re-checking after a library update" below for the last check.
+The crash still reproduces on the versions this app uses — see "Re-checking after a library update"
+below for the last check.
 
 ### Mitigation: fewer nodes per row
 
@@ -241,8 +241,8 @@ Listed so they are not tried again:
 - Both of the above combined.
 - `requestScrollToItem`, which defers the scroll to the next measure pass.
 - Upgrading to a newer Compose Multiplatform pre-release (confirmed to actually resolve in the
-  dependency graph; still reproduces 5 / 5 as of the version tested — re-check per "Re-checking
-  after a library update" below rather than trusting this version number indefinitely).
+  dependency graph): it still reproduced 5 / 5. Whether a later release fixes it is tracked under
+  "Re-checking after a library update" below.
 
 The only thing that prevents it is removing the scroll-into-view behaviour entirely, which would
 mean the selected article can sit off-screen during keyboard navigation. That is a worse trade than
@@ -550,8 +550,7 @@ the content, so two files with one name are the same file.
     with the lower id and deletes the other, so a device whose create's outcome it never learned (the response lost, or
     the check after the create failing) and whose file was the one deleted finds a 404 by its id, gets "in use" when it
     sends the creation again under that id, finds a 404 again and, while the listing still misses the winner's pointer,
-    takes the pointer as absent — as it did before the reservation, and the case above follows. The reservation does
-    not make this worse. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
+    takes the pointer as absent, and the case above follows. Nor is a creation settled when step 1's name lookup finds another device's pointer while it is
     pending: the device reads and joins that pointer, and the join drops the record without sending the creation again.
     Should the original request still land after that, it makes a second pointer naming the generation the device left
     — which no pointer was known to name, so it marked it when leaving (step 1 of "Sync Flow") — and this is the case
@@ -686,12 +685,12 @@ pointer again and finds it gone. Either way nothing is lost. Should Microsoft cr
 is lost either: the pointer written names in `"replaced"` the generation its writer replaced, so a device that started a
 generation of its own meanwhile receives from it before leaving it ("Cloud File Structure" and "Never pointed at again"
 in [sync-architecture.md](sync-architecture.md)). A stub written that way is harmless, since what is put in place is
-the stub. The entry stays because the behavior is still undocumented.
+the stub.
 
 ### Symptom
 
-None observed. A revision-checked write — the sync pointer on a reset or self-repair, the pre-delta `keryx.db.gz`
-stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
+None observed. A revision-checked write — the sync pointer on a reset, a self-repair or the move from transport
+format 3, the pre-delta `keryx.db.gz` stub — whose file is removed between the device's read and its write gets an answer from OneDrive that the
 documentation does not pin down.
 
 ### Diagnosis
@@ -714,15 +713,12 @@ documentation of conditional requests for `If-Match` and how a missing item is a
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: not fixed — nothing is lost: what a confirmed reset discarded can come back on every device. Only when the
-marker stays unplaced — the resetting device's placement failed and its retries (`ks_retire_confirmed`, each later
-sync) have not yet succeeded, and no other device placed it either (one reading the pointer places it best effort, and
-not always), and that pointer was then replaced by a write that could not read it: a
-reset over a pointer it reads as unusable, or an earlier build's reset. Such a write also drops the pointer's
-`"discarded"` list, so an earlier discard it carried can come back the same way while a device's listing does not show
-that discard's marker. The same holds for an entry this build trims from the list once its marker is confirmed or
-placed: while a device's listing misses that marker, the generation can come back as long as its files still exist
-(see the trimming paragraph below).
+**Status**: not fixed — keeping a reset's discard apart from the pointer's content needs a redesign of how discards
+are recorded (see "What a real fix would need"). Nothing is lost: what a confirmed reset discarded can come back on
+every device, only while its marker is unplaced and the pointer naming it was replaced by a write that could not read
+it (a reset over a pointer it reads as unusable, or an earlier build's reset). A discard the pointer's `"discarded"`
+list carried, or one this build trimmed from it, can come back the same way while a device's listing misses its
+marker and the generation's files still exist (see "Symptom").
 
 ### Symptom
 
@@ -791,9 +787,7 @@ generation has been seen, readable by every build. The earlier-build case goes a
 
 **Triage**: `Accepted as spec`
 
-**Status**: not fixed — nothing is lost; the cost is cloud storage. Transport format 4's chained vectors closed the
-loss this used to be (a clone's duplicate that one listing missed was implied by a vector without being folded, and
-could be garbage-collected with its change gone). What remains is that a copy a fold cannot place on a chain is named
+**Status**: not fixed — nothing is lost; the cost is cloud storage: a copy a fold cannot place on a chain is named
 for good.
 
 ### Symptom
@@ -838,8 +832,8 @@ every device is updated.
 
 In a generation of transport format 3, an earlier build folds, implies and deletes by its own rules: a clone's
 duplicate that one listing misses can be implied by a vector without having been folded and then garbage-collected,
-its change in no file, and a build from before the server-clock rules can take a delta written by a clock running
-behind for an old one. This build never sends into, folds in or deletes from a format-3 generation: it receives from
+its change in no file, and, since every such build predates the server-clock rules, a delta written by a clock
+running behind can be taken for an old one. This build never sends into, folds in or deletes from a format-3 generation: it receives from
 it and replaces it by a format-4 one ("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)),
 after which an earlier build stops at the format-4 pointer ("update the app") before writing anything — unless its
 name lookup misses that pointer ("Delta sync: an earlier build that misses a format-4 pointer leaves its generation
@@ -897,36 +891,6 @@ downloading its files once, and the first to have received them all places its r
 ### What a real fix would need
 
 Every device on a build of transport format 4 or later; an earlier build cannot be changed.
-
-## Delta sync: a deleted file awaiting an update with no recorded revision keeps a left generation's receipt waiting
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: not fixed — nothing is lost; the cost is cloud storage, and a lookup or two per sync on that device.
-
-### Symptom
-
-A device that leaves its generation after receiving from it, or moves from a transport-format-3 one, retires it with its
-receipt marker only once every file of it awaiting an update (a file of a newer transport schema) is settled ("Never
-pointed at again", "Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). Such a file the
-departure copies hold without a revision — met by an earlier receive before leaving and recorded awaiting an update
-with no listing entry's revision known — is never taken as gone: with no revision to look up, a name lookup that finds
-nothing is not proof (Google Drive's can lag), so the lookup stays unknown. Once that file is deleted from the cloud
-storage, the receipt is never placed, the generation stays recorded on that device, and that device goes on receiving
-from it. Unless another device takes the generation up as an orphaned one and places its receipt (never for a format-3
-generation), its files stay in the cloud storage for good.
-
-### Ruled out
-
-- **Taking the file as gone when the listing omits it and the name lookup misses it** — both can lag on Google Drive
-  right after a write, so a file still there, with a change only it holds, would be taken for gone and its generation
-  let go.
-
-### What a real fix would need
-
-A positive proof that the file is gone: for example recording a revision (or Drive file id) for every file awaiting an
-update when it is first met, so the lookup by revision can tell, or a provider operation that confirms a name's absence
-without lag.
 
 ## Delta sync: an orphan deleted on a receipt into a generation a reset then discards survives only on the devices that merged it
 
@@ -1206,7 +1170,7 @@ them read the label back out of a host-side cache.
 ### Symptom
 
 With the window hidden to the tray on GNOME (AppIndicator extension), opening the tray menu shows
-"非表示" (Hide) for an instant before it switches to "表示" (Show). The final label is correct; only
+"Hide" for an instant before it switches to "Show". The final label is correct; only
 the first painted frame carries the previous one. The in-app update entry behaves the same way while
 a download is running — its label and greyed-out state are a beat behind on that first frame.
 
@@ -1310,15 +1274,20 @@ The SwiftUI app's reader (`ReaderNavigationGate`) additionally refuses to become
 still run, but a navigation that would replace the whole page never loads in place — a click on it
 opens in the external browser (http/https only), a top-level navigation nobody clicked (`location = …`,
 a meta refresh) is dropped, and only an embed's own navigation inside an iframe loads. A click a script
-synthesizes (`a.click()`, a cancelable dispatched `click`) is cancelled in the page itself. It is not
-airtight, in two ways. `preventDefault` does nothing on a non-cancelable event, so a script
-dispatching `new MouseEvent('click', {bubbles: true})` at a link still activates it. And the guard
-finds the link through the event's `composedPath()` on `window`, treating any element with an `href`
-or `xlink:href` attribute as one (so SVG and MathML anchors count, not only HTML's `<a>` and
-`<area>`), so an anchor inside a *closed* shadow root (which `composedPath()` omits) or a
-non-composed click dispatched inside a shadow root (which never reaches `window`) can also activate
-the link. WebKit reports each of these as a user click — the page opens in the external browser
-(http/https only) without anyone clicking. The Compose
+synthesizes (`a.click()`, a cancelable dispatched `click`) is cancelled in the page itself, and a click
+opens externally only right after the page reported the user's own (trusted) click, or the opening of
+that link's context menu for its "Open Link" — so a non-cancelable synthetic click, or one on an anchor
+inside a shadow root, opens nothing unless such an unused input has just come before. What remains, each
+at most once per input: within a second of a user's click anywhere in the page, a script can open a link
+of its choice (as a page's own click handler can by rewriting the clicked link, so the gate does not
+match the link); and within 30 seconds of the user opening a link's context menu and closing it without
+"Open Link", a script's non-cancelable synthetic click on that same link opens it. That last case is kept
+on purpose: it opens only a link the user opened the menu on, once, over http/https, and the public API
+cannot tell a dismissed menu from a chosen "Open Link" — refusing the menu altogether would leave its
+"Open Link" doing nothing. On macOS, "Open Link"
+from the context menu of a link inside a closed shadow root opens nothing: the page cannot see that link,
+so it reports no menu for it (iOS learns of the link from WebKit itself); a click on it still opens. The
+Compose
 readers (desktop, Android) keep their own link interception and do not have this rule. Apple's age
 rating counts in-app browsing of arbitrary pages as "unrestricted web access" (16+), which this keeps
 the SwiftUI app clear of.
@@ -1338,13 +1307,11 @@ and setting `isJavaScriptEnabled = false` (SNS embeds then degrade to the `<bloc
 their own embed code ships), or isolating the body in an `<iframe sandbox srcdoc>` so it cannot
 reach the reader's document at all.
 
-For the shadow-DOM gap in the SwiftUI reader specifically, `WKNavigationAction` has no public way to
-tell a user's click from a script's, so the fix is to record genuine user activation instead of
-inferring it from the event path: the in-page script reports each trusted `click`/`pointerup`/key
-event to the native side (a `WKScriptMessageHandler`), and `ReaderNavigationGate` opens a
-`.mainFrameClick` externally only while such a report is fresh (about a second old) and unused. The
-cost is that actions with no DOM click — iOS's long-press "Open Link", macOS's context-menu "Open
-Link" — must be checked on a device so they are not cancelled too.
+For the SwiftUI reader's context-menu cases, the gate would have to know that a link's context menu
+closed without "Open Link" and that a navigation came from the menu, not the page, and on macOS learn the
+menu's link from WebKit as iOS does. WebKit offers no public way to tell any of this on macOS; iOS's
+`WKUIDelegate` context-menu callbacks may serve there. Otherwise the body would have to be isolated as
+above.
 
 ## Android: a carousel neighbour's script request already in flight can still delay the article on screen
 
@@ -1353,10 +1320,10 @@ Link" — must be checked on a device so they are not cancelled too.
 **Status**: not fixed — the article's body only shows later, with its header and the loading bar up meanwhile; no
 data is lost, and the delay is at most the rest of a download of the same URL already under way. Stopping that
 download would cost a kept page its reading position (see "What a real fix would need"), so the delay is accepted.
-Most of the original problem is fixed: a neighbour the carousel preloads now holds its full document until the
-page on screen has pushed its own (`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen"
-in [app-architecture.md](app-architecture.md)), so a neighbour no longer pushes its document ahead of the article
-just opened. What the hold does not cover: a request a neighbour started **before** the selection changed, and one
+A neighbour the carousel preloads holds its full document until the page on screen has pushed its own
+(`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen" in
+[app-architecture.md](app-architecture.md)), so it does not push its document ahead of the article just opened.
+What the hold does not cover: a request a neighbour started **before** the selection changed, and one
 it starts once its hold times out (`READER_NEIGHBOUR_HOLD_TIMEOUT_MS`) while the page on screen still has not
 pushed its document — its article's body slow to arrive, say. And pushing first does not by itself make Chromium
 start the page on screen's request first (see Diagnosis), though in every measured run it did.
@@ -1504,9 +1471,10 @@ comes from the OS itself — so neither property has any effect there.
 
 ### What a real fix would need
 
-The upstream library has moved to `dev.nucleusframework:composewebview`, whose release checked when
-this entry was written bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` (re-check the
-published artifact's `nucleus/native/` directory before relying on it). Adopting it is not a
+The upstream library has moved to `dev.nucleusframework:composewebview`. Its `composewebview-jvm` 1.0.3 on Maven
+Central bundles `nucleus/native/linux-aarch64/libcompose_webview_linux.so` and depends on Compose 1.12.0 (compare
+`compose-multiplatform` in `gradle/libs.versions.toml`); for a later release, check its jar's `nucleus/native/` directory and its
+POM. Adopting it is not a
 version bump: the Wry desktop backend is gone, and its README states that the desktop web view now
 requires the Nucleus Tao backend — *"Desktop is Tao-only … Swing/Compose Desktop without Tao will
 not host the WebView"*, with the app's entry point becoming
@@ -1564,7 +1532,7 @@ assembly, and the race is a property of the CI runner's environment (Spotlight i
 mounted volume), not of anything this app configures. A retry is the only available mitigation
 short of GitHub or the JDK addressing it upstream.
 
-## macOS: dropping a folder between folders crashed inside SwiftUI
+## macOS: dropping a folder between folders crashes inside SwiftUI
 
 **Triage**: `Not fixable (external)`, `Re-check on each update`
 
@@ -1700,8 +1668,7 @@ frames were wrong. Sidebar rows (feeds, folders, tags) did the same.
 Measured with a slow (60 pt/s) XCUITest drag, recorded with `simctl io recordVideo` and read frame by
 frame at 60 fps: the row stayed put for about 200 ms, then moved about 30 pt in one frame on the
 iOS 17.0 simulator (iPhone 15 Pro), and about 17 pt on the iOS 26.5 simulator (iPhone 17 Pro); a
-sidebar row moved 27 pt and 17–18 pt. It was smaller on iOS 26, which is likely why it was first
-noticed on iOS 17.
+sidebar row moved 27 pt and 17–18 pt.
 
 ### Diagnosis
 
@@ -1738,9 +1705,8 @@ sidebar, a plain `UICollectionView` list with UIKit's own context menu, did it t
 - **This app's own code.** The minimal app above has the jump, and taking out the measuring code
   changed nothing.
 - **The row's `Button`.** Replacing it with a tap gesture kept the jump.
-- **Rebuilding the list or a scroll made just before** (the `List`'s rebuild on window attachment and
-  on return from the sidebar, and its held scrolls, since removed with the `List`), and the return
-  flash. The jump happened just as often long after any of them.
+- **Rebuilding the list or a scroll made just before**, and the return flash. The jump happened just as
+  often long after any of them.
 - **Moving the menu from the row to the `List`.** The jump went away only while the menu could not
   open (the list had no selection); once it could, the jump came back.
 - **SwiftUI redrawing the row during the swipe.** No row was redrawn during any swipe measured.
@@ -1767,9 +1733,8 @@ where the background is only dimmed, not blurred (iPad).
 
 - **Article list** (`ArticleCollectionViewController`): the collection view's own menu, with the
   highlight and dismissal previews returned from its delegate, and the row's look (`ArticleRowLabel`)
-  hosted as the preview. SwiftUI's `.contextMenu` cannot be told where to point its highlight; while
-  the list was a SwiftUI `List`, the workaround had to find the `List`'s own cell by walking up the view
-  tree. macOS keeps SwiftUI's `.contextMenu`.
+  hosted as the preview. SwiftUI's `.contextMenu` cannot be told where to point its highlight.
+  macOS keeps SwiftUI's `.contextMenu`.
 - **Sidebar** (`SidebarCollectionViewController`): the same, with an image of the cell as the preview.
 
 The one visible difference is the press itself: the row no longer swells slightly while the finger is
@@ -1901,50 +1866,22 @@ generation's base may be gone: devices that join it wait for a base that never a
 does not reach them (it believes it has sent it).
 
 The next sync of a device running this build that may make a bulk transfer (an automatic sync on a metered network
-waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) lists the
-generation's marker, which is never deleted, and replaces the generation as a reset does; every device, the earlier
-build's included, then rejoins the new generation with a full send, and that data comes back. The state lasts until a
+waits; a manual sync always repairs — "Network Gate" in [sync-architecture.md](sync-architecture.md)) finds the
+re-created pointer of transport format 3 and moves from it ("Moving from transport format 3" in
+[sync-architecture.md](sync-architecture.md)): it receives what the generation's files still hold and replaces the
+generation by a new one, which every device of this build rejoins with a full send. The earlier build reads the new
+pointer as newer than it understands and stops ("update the app"); once updated, it receives from its old generation
+and rejoins with a full send, and the data only it held comes back. The state lasts until a
 device running this build makes such a sync after the pointer was re-created — for example while every device syncing
 to the folder runs an earlier build, or while those of this build sync only automatically on a metered network.
 
 ### Why it is not closed
 
 The earlier build's device does not check, and no provider lets the cloud refuse its pointer write; the repair needs a
-device of this build to make a sync that may transfer in bulk and to see the marker.
+device of this build to make a sync that may transfer in bulk, which moves from the re-created format-3 pointer.
 
 It needs a pointer deleted from outside the app, and can then happen at the device's next sync. It loses data only
 once the generation's files are gone, which also needs the device to have stayed on the old generation for 30 days.
-
-### What a real fix would need
-
-Updating that device.
-
-## Cloud sync: an earlier build rejoins a created pointer's generation without receiving from its own
-
-**Triage**: `Expires over time`
-
-**Status**: open only for devices running a build older than the pointer's `"created"` field (for a reset's or
-self-repair's pointer, its `"replaced"` field); it closes once every
-device syncing to the folder is updated, and such a build cannot be changed after the fact.
-
-### Symptom
-
-When the pointer is removed from outside the app, a device of this build that finds no pointer replaces the generation
-it is in and creates a pointer carrying `"created":true` ("Cloud File Structure" and "Never pointed at again" under
-"Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). A device of this build in another
-generation — one a reset made, which the replacing device missed while offline — receives from its own generation
-before rejoining the new one, so a change only a device that has since stopped syncing sent there reaches the new
-generation. A device running an earlier build ignores the field (as it ignores every unknown field) and rejoins without
-receiving; it ignores a reset's or self-repair's `"replaced"` the same way, so it also rejoins without receiving when
-that names a generation other than its own. If it is the only device left in that generation, such a change stays only in that generation's files, which
-are deleted 30 days after the generation is marked.
-
-### Why it is not closed
-
-The earlier build's behavior cannot be changed, and keeping it from reading the pointer at all (a new pointer format)
-would stop it syncing altogether. It needs a pointer removed from outside the app, a reset the replacing device missed,
-and a device that stopped syncing after sending into the reset's generation that no device of this build received
-from.
 
 ### What a real fix would need
 
@@ -1954,15 +1891,13 @@ Updating that device.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open, in four cases set out under "Symptom". In each, a file of a generation a device has left is still
+**Status**: open, in three cases set out under "Symptom". In each, a file of a generation a device has left is still
 unmerged when that generation's files may be deleted (30 days after its newest marker and the pointer): (1) it reaches
 the generation, or first shows in its listing, only then, from a device that never syncs again — or every device
 receiving from it stops syncing before its listing shows the file; (2) it is of a newer
 transport schema than every device still receiving from the generation can merge, and those devices are updated only
 after the deletion; (3) on Google Drive, every copy of it the device recorded is deleted, and no listing or lookup by
-name of that device shows the copy that remains; (4) the device's departure copies do not hold it, an ordinary
-receive's download of it failed so nothing of its copy was recorded, and the receive before leaving sees only a copy
-deleted since, or none, while its lookup by name lags.
+name of that device shows the copy that remains.
 
 ### Symptom
 
@@ -1993,20 +1928,12 @@ The record can also end while a file of the generation that a listing showed the
 such a file awaiting an update, or any other — is still there. Whether it is still there rests on the copies of it the
 device has learned of — every listing entry of its name in a sync that receives from the generation as one being or
 having been left (a receive before leaving, the trailing receive, and the ordinary receive of the generation the departure
-copies (`ks_departure_copies`) name, for a file they hold), the copy such a receive's download got, a copy a lookup by name finds —
+copies (`ks_departure_copies`) name, for a file it has not merged), the copy such a receive's download got, a copy a lookup by name finds —
 and on Google Drive one name can have several copies: a resend whose name lookup lags creates a second one, and Drive's
 create race then keeps one of them and deletes the other. If every copy the device recorded is deleted and no listing
 or lookup by name of that device shows the copy that remains before the generation's files may go, the file counts as
 gone, the record ends, and the remaining copy is deleted with the rest of the generation's files — the case above of a
 file a listing first shows only then.
-
-The ordinary receive of the current generation records no copy of a file the departure copies do not hold: a file of a
-generation the device never left, or one new to a generation it rejoined (the join moved there only what the
-trailing-receive record held). If such a file's copy B is listed (or reached by name) by an ordinary receive whose
-download of it fails, the file stays unmerged with nothing recorded of B. Should the device then leave the generation
-(its own replaced without a reset, or a self-repair of the rejoined one) while its listing shows only a copy deleted
-since, or none, and its lookup by name lags, the receive before leaving takes the file as gone and records it as seen,
-and B is deleted with the generation's files.
 
 ### Why it is not closed
 
@@ -2017,9 +1944,6 @@ no other way to find it; a copy a download's fallback by name found, or a failed
 the device could not record — the app stopped, or the write failed, between the lookup's answer and the write, which
 comes before the copy's contents are requested (a fallback's) or before the failure is returned (a failed download's) —
 counts as one the device never learned of. Closing it needs the devices to agree when a left generation's files may go.
-Recording the copies of every unmerged file of the current generation in every ordinary receive, for the case of a file
-the departure copies do not hold, is a change to the sync algorithm and to persisted state, with a write in every sync
-that lists unmerged files; it was left out of the fix that records the copies of the files they do hold.
 
 ### What a real fix would need
 
@@ -2030,7 +1954,4 @@ with its unsent changes through a full send rather than sending into it. Persist
 before its lookup by name does not close the copy that could not be recorded: the mark carries no revision, so it can
 never tell the file gone (it stays even if the app stops after the lookup answered "none" and before the mark is
 cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
-receive before leaving and the receive afterwards end. For a file the departure copies do not hold: every ordinary
-receive recording, before any download, every listing entry of each listed file of the current generation not in
-`sync_applied` — and the copies its downloads reach by name or a failed download's lookup by name finds — in a persisted
-record the receive before leaving reads, pruned as files merge.
+receive before leaving and the receive afterwards end.

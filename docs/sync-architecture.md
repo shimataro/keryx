@@ -171,9 +171,8 @@ encoded in its name rather than in a folder.
   reset retired it (step 1). It stays until the next reset or self-repair rewrites the pointer. Only the JSON boolean
   `true` counts; a missing field or any other value reads as not created. It was added without a format change (format
   3 then): every build since delta sync (v0.30.0) ignores fields it does not know, so an earlier build reads such a
-  pointer as before (see "Cloud sync:
-  an earlier build rejoins a created pointer's generation without receiving from its own" in
-  [known-issues.md](known-issues.md)).
+  pointer as before; this build writes it only in format 4, which an earlier build does not read ("Moving from
+  transport format 3").
 - The pointer's optional `"replaced"` names the generation a reset replaced when it wrote the pointer over another one
   with a revision check (`"replaced":"<genId>"`), or is JSON `null` when that generation could not be told — the
   pointer it replaced could not be read — and always for a self-repair, which receives from the generation it replaces
@@ -270,8 +269,9 @@ sync file whose download failed is taken as gone only once every copy this devic
 name, the copy the download's fallback by name reached — reported by `downloadListed` before its contents are requested,
 so even when they then fail —, the copy a failed download's lookup by name found, and, for a file of a generation this device left, every revision recorded for it — every
 copy an earlier listing showed, a fallback reached, or a lookup found, "Receiving afterwards" —, and for a file of the
-generation this device is leaving, every copy an earlier attempt at the receive before leaving listed, reached
-through a fallback, or found by a failed download's lookup by name, `ks_departure_copies`) is absent and its name
+generation this device is in or is leaving and has not merged, every copy an earlier ordinary receive or attempt at the
+receive before leaving listed, reached through a fallback, or found by a failed download's lookup by name,
+`ks_departure_copies`) is absent and its name
 finds nothing either ("Gone meanwhile" under "Receiving"); a lookup that fails is never a file gone: Drive may list two copies of one name, and the
 listed copy's id being gone leaves the other, which a download falls back to by name and a lagging listing or name
 lookup can miss.
@@ -454,7 +454,7 @@ placed — "Never pointed at again" in the same section),
 "When"), `ks_trailing_receive` (JSON: each generation this device left after receiving from it, or took up as an orphaned one ("Orphaned generations" under "Stale Generations and Archives"), with the names of its
 files already merged, covered, found gone, or found unusable there (a file shown unusable on its own), and the names of
 its files of a newer transport schema awaiting an update, each with the transport schema version it was met as and the revisions of every copy of it this device has learned of, and, for every other file of it a listing showed and this device has not seen, the revisions of every copy of it learned of — kept until its files may be deleted, every file listed there has
-been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); "Receiving afterwards" under "Never pointed at again"), `ks_departure_copies` (JSON: this device's own generation it is leaving, with, per file name of it, the revisions of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it reached through a download's fallback by name or a failed download's lookup by name found — recorded as each is found, a fallback's before its contents are requested — so a failed or stopped attempt keeps them; cleared by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions that record holds for its unseen files with the transport schema version of each file awaiting an update — those recorded without a revision by name alone — so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — back in a generation it left, say — its ordinary receive records the copies of every file it holds (known copies and files awaiting an update alike) the same way — every listing entry before any download, and the copies its downloads, and compaction's, reach by name or a failed download's lookup by name finds — so the receive that leaves the generation again asks after them too; one naming another generation is ignored — same section), `ks_legacy_stub_rev`, `sync_index_pending` (present
+been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); "Receiving afterwards" under "Never pointed at again"), `ks_departure_copies` (JSON: this device's own generation — the one it is in, or is about to leave — with, per file name of it, the revisions of the copies the ordinary receive and the receive before leaving learned of for each of its files not yet merged: every listing entry of each such listed file — recorded before any download (the ordinary receive's for a base right before it downloads it) — and the copies they reached through a download's fallback by name or a failed download's lookup by name found — recorded as each is found, a fallback's before its contents are requested — so a failed or stopped attempt keeps them; cleared by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions that record holds for its unseen files with the transport schema version of each file awaiting an update — those recorded without a revision by name alone — so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — the one it is in all along, or one it left and is back in — its ordinary receive records the same way the copies of every file of it not in `sync_applied` — every listing entry of each such delta, and of each file it already holds (known copies and files awaiting an update alike), before any download, a base's right before the receive downloads it, and the copies its downloads, and compaction's, reach by name or a failed download's lookup by name finds — so the receive that leaves the generation asks after them too; a file leaves it once in `sync_applied` or covered by a base this device has merged, in the transaction of the receive that drops stale names from `sync_applied`; one naming another generation is ignored — same section), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
 above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
@@ -608,9 +608,10 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      entry of the name, the copy its fallback by name reached even if its transfer then failed (Google Drive, "Listing"),
      and for a file of a generation this device left every revision recorded for it, such a copy included — recorded as
      soon as the fallback finds it, before its contents are requested ("Receiving afterwards" under "Never pointed at
-     again"), as is the copy a failed download's lookup by name finds, and as are every listing entry an earlier attempt
-     at the receive before leaving this device's own generation listed and every such copy it reached or found
-     (`ks_departure_copies`, "The receive" there) — is absent (`metadataListed`)
+     again"), as is the copy a failed download's lookup by name finds, and as are, for a file of this device's own
+     generation it has not merged, every listing entry an earlier ordinary receive there or attempt at the receive before
+     leaving it listed and every such copy it reached or found (`ks_departure_copies`, "Receiving afterwards" there) — is
+     absent (`metadataListed`)
      and its
      name (`metadata`) finds nothing either (garbage-collected, the listing not caught up) counts as not listed (a lookup
      that fails is a failed download, which the next sync tries again): nothing is merged from it, and the cursor stops below it unless a base this receive fetches
@@ -772,9 +773,9 @@ once is safe. Folding is skipped on a metered network or under Data Saver / Low 
 `KS_DOWNLOAD_CONCURRENCY` at a time as in "Receiving", so when the network stops allowing the fold, the downloads
 already running finish (a few small files) and no further one starts. Nothing waits for a fold: a transient
 failure is logged and left to a later sync, while a corrupt or too-new input is reported like any other cloud file.
-While this device is back in a generation it left, a fold's downloads record the copies of the files
-`ks_departure_copies` holds as the ordinary receive's do ("Receiving afterwards" under "Never pointed at again"); a
-failure to record one is a local failure, not the fold's, and fails the sync.
+A fold's downloads record the copies of every delta of the generation not in `sync_applied`, and of every file
+`ks_departure_copies` already holds, as the ordinary receive's do ("Receiving afterwards" under "Never pointed at
+again"); a failure to record one is a local failure, not the fold's, and fails the sync.
 
 **How.** Every base that no other base dominates, plus every listed delta none of them covers, is validated and
 folded with `ReduceSql` into a new base. A base is **never built from the local database**: the local merge skips
@@ -1006,7 +1007,8 @@ promise that nothing is deleted.
     except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
     by a later sync — never without its files received; what the failed attempt learned of the copies — its listing's
-    entries and those a download's fallback by name reached — is kept for that sync (`ks_departure_copies`, "Receiving afterwards" below) — with one
+    entries and those a download's fallback by name reached — is kept for that sync, with what the ordinary receives
+    before it recorded of the files this device has not merged (`ks_departure_copies`, "Receiving afterwards" below) — with one
     exception: cloud data the receive finds unusable
     (`CloudDataIncompatibleException`: a corrupt file, or a constraint violation that "Merge Failure Classification"
     pins on the cloud rows). Failing the sync with it would offer the cloud-data reset and suspend automatic syncs
@@ -1034,7 +1036,18 @@ promise that nothing is deleted.
     are requested, and the copy a failed download's lookup by name finds before the failure is returned
     (`ks_departure_copies`, each in its own transaction), so an attempt that fails or stops keeps them: the next attempt asks after them before taking a file as
     gone ("Gone meanwhile"), even while its listing still shows only a copy deleted since, and a file an earlier attempt
-    listed or reached that the next one's listing omits is not settled either (unless `sync_applied` holds it). The join moves the copies
+    listed or reached that the next one's listing omits is not settled either (unless `sync_applied` holds it). The
+    ordinary receive of the generation, in every sync before the one that leaves it, records the same way the copies of every file of it this
+    device has not merged (not in `sync_applied`) — every listing entry of each such delta, and of each file
+    `ks_departure_copies` already holds, before any download, a base's right before the receive downloads it (a base it
+    does not fetch holds nothing beyond the deltas already merged and the unmerged listed deltas recorded before any
+    download), and the copies its downloads, and compaction's ("Bases and Garbage Collection"), reach by name or a failed
+    download's lookup by name finds, as each is found — so the receive
+    before leaving asks after the copy of a file whose ordinary download failed even when its own listing shows only a
+    copy deleted since, or none, and its lookup by name lags. A file leaves `ks_departure_copies` once it is in
+    `sync_applied` or covered by a base this device has merged, in the transaction of the receive that drops stale names
+    from `sync_applied` (so a merged name never comes back as unsettled once it has left `sync_applied`; a sync whose
+    unmerged files and their copies are unchanged writes nothing). The join moves the copies
     of every file not settled into `ks_trailing_receive` and clears `ks_departure_copies`, as every join of another
     generation does, since the generation they were reached in is then no longer being left; a rejoin of the same
     generation after a clone was detected (step 2 of "Sync Flow") keeps them, since that generation is still the one being left. A
@@ -1085,12 +1098,12 @@ promise that nothing is deleted.
     while such a file, moved to `ks_departure_copies` with its version, is still there by the same rule (a listed one counts
     as there, since the ordinary receive does not always fetch a listed file — an unknown base, when that receive is not
     stale and finds no gap; a lookup that finds it adds the copy found there). The ordinary receive there records the
-    copies of every file `ks_departure_copies` holds — the known ones the join moved there as well as those awaiting an
-    update — as a receive before leaving does: every listing entry of it before any download, and each copy a download —
+    copies of every file of the generation it has not merged — the known ones the join moved to `ks_departure_copies` and
+    those awaiting an update included, and one new to the generation since alike — as a receive before leaving does
+    ("Receiving afterwards" above): every listing entry before any download (a base's right before the receive downloads
+    it, unless `ks_departure_copies` already holds it), and each copy a download —
     the ordinary receive's, or compaction's ("Bases and Garbage Collection") — reaches by name or a failed download's lookup by name finds as it is found, so the self-repair that leaves the
-    generation again asks after those copies before taking a file as gone (a file `ks_departure_copies` does not hold —
-    one new to the generation since — is not recorded this way: see
-    [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)),
+    generation again asks after those copies before taking a file as gone,
     and a later sync whose listing and name lookup both miss the file still finds it through a revision recorded then, as long
     as that copy is still there (should every recorded copy be deleted while an unrecorded one stays, see
     [known-issues.md](known-issues.md#delta-sync-a-delta-reaching-a-left-generation-after-its-grace-period-is-not-carried-over)); and

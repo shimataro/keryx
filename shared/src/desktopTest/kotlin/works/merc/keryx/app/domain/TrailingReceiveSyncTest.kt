@@ -9,7 +9,9 @@ import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
+import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
+import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
@@ -3701,5 +3703,387 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(g1 in trailing(a))
         a.repo.clearSyncFailureState()
         assertNull(a.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+    }
+
+    // ---- The ordinary receive records the copies of every file of the current generation it has not merged ----
+
+    /** [d]'s departure copies, of whichever generation they name. */
+    private fun departureOf(d: SyncDevice): TrailingReceiveRecord.DepartureCopies? =
+        TrailingReceiveRecord.decodeDepartureCopies(d.state(SYNC_STATE_KS_DEPARTURE_COPIES))
+
+    /** The names in [d]'s `sync_applied`. */
+    private fun appliedOf(d: SyncDevice): Set<String> = d.db.sync_bookkeepingQueries.appliedAll().executeAsList().toSet()
+
+    /** The transport file names [cloud] holds that it did not hold as [before]. */
+    private fun FakeCloudStorage.newSince(before: Set<String>): Set<String> = transportNames().map { it.fileName }.toSet() - before
+
+    /** A transport name of a delta of [generation] that no cloud holds, for a record to name. */
+    private fun absentDelta(generation: String, seq: Long): String =
+        TransportFileName(generation, TransportFileKind.DELTA, "66666666-6666-4666-8666-666666666666", seq, now, "0123456789ab").fileName
+
+    /**
+     * The known issue's case (4), on Google Drive: a's own g1 holds a delta X of another device that a has never left, so
+     * its departure copies hold nothing of X. a's ordinary receive lists X as copy B, and B's download fails, so that
+     * sync fails with X unmerged — B is recorded all the same. Then g1's pointer is removed, and a leaves g1 after
+     * receiving from it: that receive's listing shows only copy A, deleted right after it, while listings and name lookups
+     * miss B. A's download fails and its fallback by name finds nothing — but B, recorded by the ordinary receive, is
+     * found by its id, so X is not taken as gone: the sync fails and a stays in g1. Once B is shown, it is merged and a
+     * leaves g1.
+     */
+    @Test
+    fun aCopyAFailedOrdinaryDownloadListedIsAskedAfterByTheReceiveBeforeLeaving() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice(drive, "a")
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(drive)
+        assertNull(departureOf(a), "nothing recorded while every listed file is merged")
+
+        val (xName, bytes) = SyncFiles.transportFile(
+            TransportMeta(g1, TransportFileKind.DELTA, "77777777-7777-4777-8777-777777777777", 1, now),
+            feedRow("fX"),
+        )
+        val x = xName.fileName
+        drive.files["idcopyB002"] = DriveEmulator.DriveFile("idcopyB002", x, 1, bytes)
+        drive.failMediaOf = { id -> id == "idcopyB002" }
+        now += 60_000
+        val failed = a.repo.sync()
+        assertIs<Result.Err>(failed, "$failed")
+        assertIs<CloudStorageException>(failed.exception)
+        assertFalse(a.db.hasFeed("fX"))
+        assertEquals(setOf("idcopyB002:1"), departureCopiesOf(a, g1, x), "the ordinary receive recorded B: ${departureOf(a)}")
+
+        // The pointer is gone; the receive before leaving lists only A, deleted right after that listing, while B is
+        // hidden from listings and, with X's name, from name lookups.
+        drive.failMediaOf = { false }
+        drive.files["idcopyA001"] = DriveEmulator.DriveFile("idcopyA001", x, 1, bytes)
+        drive.hideIdFromListings("idcopyB002", 1_000)
+        drive.files.remove(checkNotNull(drive.fileNamed(pointerName)).id)
+        var listingsInG1 = 0
+        drive.dropResponseOf = { request ->
+            if (request.kind == DriveEmulator.Kind.LIST && request.name == null && a.state(SYNC_STATE_KS_GENERATION) == g1) {
+                if (++listingsInG1 == 1) {
+                    drive.files.remove("idcopyA001")
+                    drive.hideFromListings(x, 1_000)
+                }
+            }
+            false
+        }
+        now += 60_000
+        val leaving = a.repo.sync()
+        assertIs<Result.Err>(leaving, "not taken as gone while B, recorded by the ordinary receive, is there: $leaving")
+        assertIs<CloudStorageException>(leaving.exception)
+        assertEquals(1, listingsInG1, "the receive before leaving listed g1")
+        assertEquals(g1, a.generation(), "a has not left g1")
+        assertNull(trailing(a)[g1], "${trailing(a)}")
+        assertFalse(a.db.hasFeed("fX"))
+
+        drive.dropResponseOf = { false }
+        drive.hideFromListings(x, 0)
+        drive.hideIdFromListings("idcopyB002", 0)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fX"), "copy B is merged")
+        assertNotEquals(g1, a.generation(), "a left g1")
+    }
+
+    /**
+     * b sends a delta D into the generation a is in. a's next sync records D's listing entry before D is downloaded, and
+     * once D is merged its receive's prune drops it from the record. In the same sync a sends a delta large enough to meet
+     * the compaction threshold and compacts, folding D and the bases it downloads, all merged: none of them is recorded.
+     * Returns a, the generation, D, a's large delta and the copies recorded for D at each download of it.
+     */
+    private suspend fun TestScope.aCompactionAfterReceivingADelta(cloud: FakeCloudStorage): CompactedAfterReceiving {
+        val (a, b, g) = twoDevicesInOneGeneration(cloud)
+        val before = cloud.transportNames().map { it.fileName }.toSet()
+        b.db.insertFeed("fb2", now = 3)
+        b.syncOk()
+        val d = cloud.newSince(before).single()
+        val filler = buildString { val r = java.util.Random(1); repeat(200_000) { append("0123456789abcdef"[r.nextInt(16)]) } }
+        a.driver.execute(
+            null,
+            "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('fBig', 'https://fBig', '$filler', 1, 1, 0)",
+            0,
+        )
+        val recordedAtDownload = mutableListOf<Set<String>?>()
+        cloud.downloadHook = { name -> if (name == d) recordedAtDownload += departureCopiesOf(a, g, d) }
+        val beforeA = cloud.transportNames().map { it.fileName }.toSet()
+        now += 60_000
+        a.syncOk()
+        cloud.downloadHook = null
+        val sentByA = cloud.newSince(beforeA)
+        val big = sentByA.single { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+        assertTrue(sentByA.any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }, "a compacted: $sentByA")
+        assertTrue(a.db.hasFeed("fb2"))
+        return CompactedAfterReceiving(a, g, d, big, recordedAtDownload)
+    }
+
+    /** What [aCompactionAfterReceivingADelta] sets up. */
+    private class CompactedAfterReceiving(
+        val a: SyncDevice,
+        val g: String,
+        val d: String,
+        val big: String,
+        val recordedAtDownload: List<Set<String>?>,
+    )
+
+    @Test
+    fun theOrdinaryReceiveRecordsAnUnmergedDeltaBeforeDownloadingItAndDropsItOnceMerged() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aCompactionAfterReceivingADelta(cloud)
+        val (a, g, d) = Triple(setup.a, setup.g, setup.d)
+        assertEquals(listOf(setOf(cloud.files.getValue(d).rev)), setup.recordedAtDownload, "recorded before the receive's download")
+        assertTrue(d in appliedOf(a))
+        val departure = checkNotNull(departureOf(a))
+        assertEquals(g, departure.generation)
+        assertEquals(emptyMap(), departure.copies, "compaction records no merged file: $departure")
+        assertEquals(emptyMap(), departure.pending)
+    }
+
+    /**
+     * c joins a's generation after a's compaction ([aCompactionAfterReceivingADelta]): its joining receive records every
+     * listed delta before any download — none is merged yet — and fetches the base, which covers D and a's large delta,
+     * so it never downloads either. Their names are then dropped from the record: covered by the base c merged.
+     */
+    @Test
+    fun aDeltaCoveredByAMergedBaseLeavesTheRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aCompactionAfterReceivingADelta(cloud)
+        val (g, d, big) = Triple(setup.g, setup.d, setup.big)
+        val c = device("c", cloud)
+        val downloaded = mutableListOf<String>()
+        var recordedAtFirstDownload: TrailingReceiveRecord.DepartureCopies? = null
+        cloud.downloadHook = { name ->
+            if (TransportFileName.parse(name) != null) {
+                if (downloaded.isEmpty()) recordedAtFirstDownload = departureOf(c)
+                downloaded += name
+            }
+        }
+        now += 60_000
+        c.syncOk()
+        cloud.downloadHook = null
+        assertEquals(g, c.generation())
+        assertFalse(d in downloaded || big in downloaded, "the base covers both: $downloaded")
+        val recorded = checkNotNull(recordedAtFirstDownload) { "recorded before any download" }
+        assertTrue(d in recorded.copies && big in recorded.copies, "$recorded")
+        assertTrue(c.db.hasFeed("fb2") && c.db.hasFeed("fBig"))
+        val departure = checkNotNull(departureOf(c))
+        assertFalse(d in departure.copies || big in departure.copies, "covered by the merged base: $departure")
+        assertTrue(departure.copies.keys.none { it in appliedOf(c) }, "no merged name is left: $departure")
+    }
+
+    /**
+     * The record as an earlier build writes it — the same format, its copies only — holds a merged name M and a name U
+     * of the generation that no file has and nothing merged or covers. The next sync drops M and keeps U, with its
+     * revisions; and a sync after it, with nothing new, writes nothing to the record (a trigger fails any write).
+     */
+    @Test
+    fun theReceivesPruneKeepsAnUnmergedNameAndAnUnchangedSyncWritesNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val merged = appliedOf(a).first()
+        val unmerged = absentDelta(g, 9)
+        a.db.sync_stateQueries.upsert(
+            SYNC_STATE_KS_DEPARTURE_COPIES,
+            """{"generation":"$g","copies":{"$merged":["r1"],"$unmerged":["r2","r3"]}}""",
+        )
+        assertEquals(setOf(merged, unmerged), departureOf(a)?.copies?.keys, "an earlier build's record decodes")
+        now += 60_000
+        a.syncOk()
+        val pruned = checkNotNull(departureOf(a))
+        assertEquals(mapOf(unmerged to setOf("r2", "r3")), pruned.copies, "the merged name leaves, the unmerged one stays")
+
+        for (event in listOf("INSERT", "UPDATE")) {
+            a.driver.execute(
+                null,
+                "CREATE TRIGGER no_departure_write_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "BEGIN SELECT RAISE(ABORT, 'departure copies written'); END",
+                0,
+            )
+        }
+        now += 60_000
+        a.syncOk()
+        assertEquals(pruned, departureOf(a))
+    }
+
+    /**
+     * The receive's prune runs in the transaction that drops stale names from `sync_applied`: a base S of a's generation,
+     * merged (in `sync_applied`) and no longer listed, leaves `sync_applied` in a's next sync — and the departure copies,
+     * which hold it. A trigger fails that write of the record: the sync fails, and S is still in `sync_applied` and in the
+     * record, so it never leaves the one without the other. Once the trigger is gone, both drop it.
+     */
+    @Test
+    fun aFailedPruneKeepsTheStaleNamesInSyncApplied() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val stale = TransportFileName(g, TransportFileKind.BASE, "66666666-6666-4666-8666-666666666666", 1, now, "0123456789ab").fileName
+        a.db.sync_bookkeepingQueries.insertApplied(stale)
+        a.db.sync_stateQueries.upsert(
+            SYNC_STATE_KS_DEPARTURE_COPIES,
+            TrailingReceiveRecord.encodeDepartureCopies(TrailingReceiveRecord.DepartureCopies(g, mapOf(stale to setOf("r1")))),
+        )
+        for (event in listOf("INSERT", "UPDATE")) {
+            a.driver.execute(
+                null,
+                "CREATE TRIGGER fail_prune_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_DEPARTURE_COPIES' " +
+                    "AND NEW.value NOT LIKE '%$stale%' BEGIN SELECT RAISE(ABORT, 'prune failed'); END",
+                0,
+            )
+        }
+        now += 60_000
+        // A local DB failure, propagated as an exception (docs/error-design.md), not a cloud failure returned as a Result.
+        val failure = assertFails { a.repo.sync() }
+        assertFalse(failure is KeryxException, "$failure")
+        assertTrue(failure.message.orEmpty().contains("prune failed"), "$failure")
+        assertTrue(stale in appliedOf(a), "the stale name's deletion rolled back with the prune")
+        assertEquals(setOf("r1"), departureCopiesOf(a, g, stale))
+
+        for (event in listOf("INSERT", "UPDATE")) a.driver.execute(null, "DROP TRIGGER fail_prune_$event", 0)
+        now += 60_000
+        a.syncOk()
+        assertFalse(stale in appliedOf(a), "S was stale")
+        assertNull(departureCopiesOf(a, g, stale))
+    }
+
+    /** A delta of another device in [generation] large enough to meet the compaction threshold, planted in [cloud]. */
+    private fun FakeCloudStorage.plantLargeDelta(generation: String): String {
+        val filler = buildString { val r = java.util.Random(1); repeat(200_000) { append("0123456789abcdef"[r.nextInt(16)]) } }
+        return plantDelta(
+            generation, ids(), 1,
+            "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('fBig', 'https://fBig', '$filler', 1, 1, 0)",
+        ).fileName
+    }
+
+    /**
+     * A stale base of another device covers deltas of a's own identity it never wrote (a clone restored from a backup):
+     * a's receive merges it, then rejoins the generation, which clears `sync_applied`. Every listed delta is unmerged
+     * again, so they are all recorded in the departure copies before the rejoin's receive downloads anything.
+     */
+    @Test
+    fun aRejoinAfterACloneSeenInABaseRecordsEveryListedDeltaBeforeItsReceiveDownloads() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val self = checkNotNull(a.state(SYNC_STATE_KS_DEVICE_ID))
+        val last = checkNotNull(a.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        cloud.plantBase(g, ids(), mapOf(self to last + 3), feedRow("fromBase"))
+        val listedDeltas = cloud.transportNames().filter { it.generation == g && it.kind == TransportFileKind.DELTA }.map { it.fileName }.toSet()
+        assertTrue(listedDeltas.isNotEmpty(), "${cloud.names()}")
+        assertTrue(listedDeltas.all { it in appliedOf(a) }, "a merged every listed delta before")
+        var recordedAtRejoinsFirstDownload: TrailingReceiveRecord.DepartureCopies? = null
+        var rejoinDownloads = 0
+        cloud.downloadHook = { name ->
+            if (TransportFileName.parse(name) != null && a.state(SYNC_STATE_KS_DEVICE_ID) != self) {
+                if (rejoinDownloads++ == 0) recordedAtRejoinsFirstDownload = departureOf(a)
+            }
+        }
+        now += KS_DELTA_GRACE_MS // stale: the unknown base is fetched
+        a.syncOk()
+        cloud.downloadHook = null
+        assertNotEquals(self, a.state(SYNC_STATE_KS_DEVICE_ID), "rejoined")
+        assertEquals(g, a.generation())
+        assertTrue(rejoinDownloads > 0, "the rejoin's receive downloaded")
+        val recorded = checkNotNull(recordedAtRejoinsFirstDownload) { "recorded before the rejoin's first download" }
+        assertEquals(g, recorded.generation)
+        assertTrue(recorded.copies.keys.containsAll(listedDeltas), "every listed delta, unmerged again: $recorded vs $listedDeltas")
+    }
+
+    /**
+     * A fresh base U of another device, which covers nothing a lacks, is listed in a's generation; the ordinary receive
+     * does not fetch it. A large delta of another device makes a compact, and compaction downloads U only to read its coverage: that
+     * download fails, and its lookup by name finds U's copy — which is not recorded, since a never merges U.
+     */
+    @Test
+    fun compactionDoesNotRecordAnUnmergedBaseItDownloadsOnlyForItsCoverage() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val u = cloud.plantBase(g, ids(), emptyMap(), feedRow("fU")).fileName
+        cloud.plantLargeDelta(g)
+        a.db.insertFeed("fa2", now = 3) // a sends before compacting
+        var sent = false
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.AFTER_SEND_UPLOAD) sent = true }
+        val uDownloadedAfterSend = mutableListOf<Boolean>()
+        cloud.downloadHook = { name ->
+            if (name == u) {
+                uDownloadedAfterSend += sent
+                // The download fails, and the lookup by U's listed revision misses it: the lookup by name finds it.
+                cloud.queueDownload(Result.Err(CloudStorageException("download failed")))
+                cloud.queueMetadataListed(Result.Ok(null))
+            }
+        }
+        now += 60_000
+        val result = a.repo.sync()
+        cloud.downloadHook = null
+        a.repo.testHook = null
+        assertIs<Result.Ok<Unit>>(result, "compaction's failure is its own: $result")
+        assertEquals(listOf(true), uDownloadedAfterSend, "only compaction downloads U")
+        assertFalse(a.db.hasFeed("fU"))
+        assertFalse(u in appliedOf(a))
+        assertNull(departureCopiesOf(a, g, u), "${departureOf(a)}")
+    }
+
+    /**
+     * a merges a stale base B whose vector covers deltas 1–5 of another device that no listing shows. The departure copies
+     * hold X, that device's delta 2, unlisted: B's vector alone implies it, which, with no listing showing X, does not
+     * settle it — it stays, while B, merged, leaves the record.
+     */
+    @Test
+    fun aDeltaOnlyAMergedBasesVectorImpliesWhileUnlistedStaysInTheRecord() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val other = "66666666-6666-4666-8666-666666666666"
+        val b = cloud.plantBase(g, ids(), mapOf(other to 5), feedRow("fromBase")).fileName
+        val x = TransportFileName(g, TransportFileKind.DELTA, other, 2, PLANTED_FILE_TIME_MS - KS_DELTA_GRACE_MS - 1, "0123456789ab").fileName
+        a.db.sync_stateQueries.upsert(
+            SYNC_STATE_KS_DEPARTURE_COPIES,
+            TrailingReceiveRecord.encodeDepartureCopies(TrailingReceiveRecord.DepartureCopies(g, mapOf(x to setOf("r1")))),
+        )
+        now += KS_DELTA_GRACE_MS // stale: the unknown base is fetched
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fromBase") && b in appliedOf(a), "a merged B")
+        assertNull(departureCopiesOf(a, g, b), "B, merged, left the record: ${departureOf(a)}")
+        assertEquals(setOf("r1"), departureCopiesOf(a, g, x), "X, unlisted, stays: ${departureOf(a)}")
+    }
+
+    /** A fresh base U of another device that covers nothing a lacks is not fetched by the ordinary receive, nor recorded. */
+    @Test
+    fun anUnknownBaseTheOrdinaryReceiveDoesNotFetchIsNotRecorded() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val u = cloud.plantBase(g, ids(), emptyMap(), feedRow("fU")).fileName
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { downloaded += it }
+        now += 60_000
+        a.syncOk()
+        cloud.downloadHook = null
+        assertFalse(u in downloaded, "$downloaded")
+        assertFalse(a.db.hasFeed("fU"))
+        assertNull(departureCopiesOf(a, g, u), "${departureOf(a)}")
+    }
+
+    /**
+     * A stale base B of another device is listed, so a's ordinary receive fetches it; its download fails. B's listing
+     * entry was recorded right before the download, so the failed sync keeps it.
+     */
+    @Test
+    fun aBaseWhoseOrdinaryDownloadFailsKeepsItsListingEntryRecorded() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g) = twoDevicesInOneGeneration(cloud)
+        val b = cloud.plantBase(g, ids(), mapOf("66666666-6666-4666-8666-666666666666" to 1), feedRow("fromBase")).fileName
+        val listedRev = cloud.files.getValue(b).rev
+        var bDownloads = 0
+        cloud.downloadHook = { name ->
+            if (name == b) {
+                bDownloads++
+                cloud.queueDownload(Result.Err(CloudStorageException("download failed")))
+            }
+        }
+        now += KS_DELTA_GRACE_MS // stale: the unknown base is fetched
+        val failed = a.repo.sync()
+        cloud.downloadHook = null
+        assertIs<Result.Err>(failed, "$failed")
+        assertIs<CloudStorageException>(failed.exception)
+        assertEquals(1, bDownloads)
+        assertFalse(a.db.hasFeed("fromBase"))
+        assertEquals(setOf(listedRev), departureCopiesOf(a, g, b), "${departureOf(a)}")
     }
 }

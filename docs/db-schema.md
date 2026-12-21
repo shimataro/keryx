@@ -296,19 +296,24 @@ deleted, every file listed there has been seen and every file awaiting an update
 revision absent, and not found by name — one listed before is then recorded as seen; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); see "Receiving afterwards" under
 "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_departure_copies` (JSON
 `{"generation": …, "copies": {<file name>: [<rev>, …]}, "pendingVersions": {<file name>: <version>}}`, `copies` and `pendingVersions` each left out when
-empty (`copies` is empty when every file recorded awaits an update without a revision): this device's own generation it is leaving, and per file name of it the revisions
-of every listing entry of each listed file the receive before leaving has not merged — recorded before any download — and of the copies it
-reached through a download's fallback by name, or a failed download's lookup by name found, on Google Drive — recorded as each is found, a
-fallback's before its contents are requested — so a failed or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
+empty (`copies` is empty when every file recorded awaits an update without a revision): this device's own generation — the one it is in, or is about to leave —
+and per file name of it the revisions of the copies the ordinary receive and the receive before leaving learned of for each of its files not yet
+merged: every listing entry of each such listed file — recorded before any download (the ordinary receive's for a base right before it
+downloads it) — and the copies they reached through a download's fallback by name, or a failed download's lookup by name found, on Google
+Drive — recorded as each is found, a fallback's before its contents are requested — so a failed or stopped attempt keeps them and the next one asks after them before taking a file as gone; cleared
 by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation
 moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions
 that record holds for its unseen files, and in `pendingVersions` the transport schema version of each file awaiting an update (one recorded
 without a revision included), so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an
-update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — back in a
-generation it left, say — its ordinary receive records the copies of every file it holds (known copies and files awaiting an update alike)
-the same way — every listing entry before any download, and the copies its downloads, and compaction's, reach by name or a failed
-download's lookup by name finds — so the receive that leaves the generation again asks after them too; one naming another generation is ignored; see "The
-receive" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
+update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — the one
+it is in all along, or one it left and is back in — its ordinary receive records the same way the copies of every file of it not in
+`sync_applied` — every listing entry of each such delta, and of each file the value already holds (known copies and files awaiting an
+update alike), before any download, a base's right before the receive downloads it, and the copies its downloads, and compaction's, reach
+by name or a failed download's lookup by name finds — so the receive that leaves the generation asks after them too, even for a file
+whose ordinary download failed and that its own listing and lookup by name then miss; a file leaves the value once it is in `sync_applied`
+or covered by a base this device has merged, in the transaction of the receive that drops stale names from `sync_applied` (a sync that
+changes nothing writes nothing); one naming another generation is ignored; see "Receiving
+afterwards" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
 

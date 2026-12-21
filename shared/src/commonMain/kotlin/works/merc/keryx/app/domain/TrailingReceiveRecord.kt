@@ -189,18 +189,25 @@ internal object TrailingReceiveRecord {
     private fun String.isFileOf(generation: String): Boolean = TransportFileName.parse(this)?.generation == generation
 
     /**
-     * `sync_state.ks_departure_copies` ([works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES]): the [generation]
-     * the receive before leaving is leaving, and per file name of it the revisions of the copies that receive learned of
-     * ([copies]; never empty): every listing entry of each listed file it had not merged (recorded before any download),
-     * and every copy its downloads reached by name or a failed download's lookup by name found — and, when this device
+     * `sync_state.ks_departure_copies` ([works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES]): this device's own
+     * [generation] — the one it is in, or is about to leave — and per file name of it the revisions of the copies the
+     * ordinary receive and the receive before leaving learned of for each of its files not yet merged ([copies]; never
+     * empty): every listing entry of each such listed file (recorded before any download; the ordinary receive's for a
+     * base right before it downloads it), and every copy their downloads reached by name or a failed download's lookup
+     * by name found — and, when this device
      * joined [generation] while [Record] held it, the revisions that record held for its unseen files ([Record.known],
      * and [Record.pending]'s with a revision), moved here by that join. That join also moves, per file name, the transport
      * schema version of every file [Record] held as awaiting an update ([pending]; those recorded without a revision
      * included, which have no [copies] entry), so the join that leaves [generation] again records them as awaiting an
-     * update once more, with their revisions, rather than as known copies. While this device is back in [generation],
-     * its ordinary receive (and compaction's downloads) add to [copies] the same way for every file named here (in
-     * [copies] or [pending]): every listing entry of such a file before any download, and every copy its downloads reach
-     * by name or a failed download's lookup by name finds; they never add to [pending].
+     * update once more, with their revisions, rather than as known copies. While this device is in [generation] — back
+     * in it, or in it all along — its ordinary receive (and compaction's downloads) add to [copies] the same way for
+     * every file of it not merged (not in `sync_applied`): every listing entry of each such delta, and of each file named
+     * here (in [copies] or [pending]), before any download, of a base right before the receive downloads it, and every
+     * copy their downloads reach by name or a failed download's lookup by name finds; they never add to [pending]. So the
+     * receive before leaving asks after the copies of a file an ordinary download failed to get, even when its own
+     * listing and lookup by name miss them. A name leaves both maps once it is merged or covered by a base this device
+     * has merged (`DeltaSync.dropUnlisted`, in the transaction that drops stale names from `sync_applied`). An earlier
+     * build reading a record that holds such names takes them as files its own receives recorded, which they are.
      */
     data class DepartureCopies(
         val generation: String,

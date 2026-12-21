@@ -658,36 +658,55 @@ internal class DeltaSync(
             rejoin(generation)
             joining = true
         }
-        // Every file the current generation's departure copies hold — the known copies and the files awaiting an update
-        // that the join rejoining a generation this device left moved there, or those a receive before leaving recorded
-        // and its join has not taken yet: every listing entry of one this listing shows is recorded before any download,
-        // and the copies the ordinary receive's downloads reach by name, or a failed download's lookup by name finds, as
-        // each is found — as a receive before leaving records them — so the self-repair that leaves the generation again
-        // asks after them before taking the file as gone, and a later sync whose listing and name lookup both miss a file
-        // awaiting an update still finds it through a revision recorded here ([pendingNeedingUpdate]). Recording only adds
-        // revisions; it never marks a file as awaiting an update. A device whose departure copies name no generation it
-        // is in records nothing. No download runs yet, so this write needs no [recording] lock; a failure fails the sync,
-        // before any cloud call, as the local failure it is.
-        val departure = departureCopies(generation)
-        val recordedNames = departure.copies.keys + departure.pending.keys
-        addDepartureCopies(
-            generation,
-            (listing.deltas.keys + listing.bases.keys)
-                .filter { it.fileName in recordedNames }
-                .associate { it.fileName to listing.revs[it].orEmpty() },
-        )
+        // The copies of every file of the current generation this device has not merged are recorded in its departure
+        // copies, as a receive before leaving records them, so the receive that leaves the generation — its own replaced
+        // without a reset, a self-repair — asks after them before taking a file as gone, even when its listing shows only a
+        // copy deleted since, or none, and its lookup by name lags (an ordinary download that failed would otherwise leave
+        // nothing of the copy it was after): every listing entry of each listed delta not in `sync_applied`, and of each
+        // listed file the departure copies already hold (the known copies and the files awaiting an update the join
+        // rejoining a generation this device left moved there, or those a receive before leaving recorded and its join
+        // has not taken yet), before any download; a listed base's entries right before the receive fetches it
+        // ([receive]'s `onCopiesFound`) — a base the receive does not fetch (an unknown one, when it is not stale and finds
+        // no gap) holds nothing beyond the deltas already merged and the unmerged listed deltas recorded here, and would
+        // never be merged or pruned; and the copies the
+        // ordinary receive's downloads reach by name, or a failed download's lookup by name finds, as each is found. A
+        // later sync whose listing and name lookup both miss a file awaiting an update still finds it through a revision
+        // recorded here ([pendingNeedingUpdate]). Recording only adds revisions; it never marks a file as awaiting an
+        // update. What is recorded leaves the record once merged or covered by a merged base ([dropUnlisted]), and
+        // nothing changed writes nothing ([addDepartureCopiesInTransaction]). No download runs yet, so this write needs no
+        // [recording] lock; a failure fails the sync, before any cloud call, as the local failure it is.
+        // [applied] is read again after a rejoin (which clears `sync_applied`) and before compaction (after this sync's
+        // merge), never while a download records.
+        var applied = appliedNames()
+        fun recordUnmerged() {
+            val departure = departureCopies(generation)
+            val recordedNames = departure.copies.keys + departure.pending.keys
+            addDepartureCopies(
+                generation,
+                (listing.deltas.keys + listing.bases.keys)
+                    .filter { it.fileName !in applied && (it.kind == TransportFileKind.DELTA || it.fileName in recordedNames) }
+                    .associate { it.fileName to listing.revs[it].orEmpty() },
+            )
+        }
+        recordUnmerged()
         // Serialised: [fetchDeltas]' downloads run concurrently, and their recordings queue here rather than on the
         // database's write lock.
         val recording = Mutex()
         val recordDepartureCopy: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
-            if (name.fileName in recordedNames) recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
+            if (name.fileName !in applied) recording.withLock { addDepartureCopies(generation, mapOf(name.fileName to revs)) }
         }
-        // Compaction's downloads record the same copies ([compact]), but [compact] logs and swallows every failure, while
-        // a failure to record is a local DB failure, not a fold's: its first one is held here (set under [recording]) and
-        // rethrown as soon as [compact] returns, so the sync fails as with the ordinary receive's recorder.
+        // Compaction's downloads record the same copies ([compact]) of a delta not merged, or of a file the record already
+        // holds — not of a base it only reads for its coverage, which this device never merges, as above. [compact] logs
+        // and swallows every failure, while a failure to record is a local DB failure, not a fold's: its first one is held
+        // here (set under [recording]) and rethrown as soon as [compact] returns, so the sync fails as with the ordinary
+        // receive's recorder.
         var compactionRecordFailure: Throwable? = null
+        var recordedBeforeCompacting: Set<String> = emptySet()
         val recordDepartureCopyWhileCompacting: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
-            if (name.fileName in recordedNames) {
+            if (
+                name.fileName !in applied &&
+                (name.kind == TransportFileKind.DELTA || name.fileName in recordedBeforeCompacting)
+            ) {
                 recording.withLock {
                     try {
                         addDepartureCopies(generation, mapOf(name.fileName to revs))
@@ -716,6 +735,9 @@ internal class DeltaSync(
                 if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
                 Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
                 rejoin(generation)
+                // The rejoin cleared `sync_applied`: every listed delta is unmerged again.
+                applied = appliedNames()
+                recordUnmerged()
                 exceptPath = receivedPath(
                     receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
                         .valueOrElse { return it },
@@ -732,6 +754,10 @@ internal class DeltaSync(
             if (sent != null) listing.deltaNames += sent
             // Only now that what the trailing receive merged has gone out with the send.
             markReceivedGenerations(cloud, generation, listing)
+            // What this sync's receive merged is not recorded again, and the record as the receive's prune left it
+            // ([dropUnlisted]) decides which bases compaction's downloads record.
+            applied = appliedNames()
+            recordedBeforeCompacting = departureCopies(generation).let { it.copies.keys + it.pending.keys }
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -915,9 +941,11 @@ internal class DeltaSync(
     }
 
     /**
-     * The departure copies of [generation] ([SYNC_STATE_KS_DEPARTURE_COPIES]): the revisions of the copies the receives
-     * before leaving it learned of, per file name — every listing entry of each listed file they had not merged, and
-     * every copy their downloads reached by name or a failed download's lookup by name found — and those the
+     * The departure copies of [generation] ([SYNC_STATE_KS_DEPARTURE_COPIES]), this device's own generation (the one it
+     * is in, or is about to leave): the revisions of the copies the ordinary receive (compaction's downloads included)
+     * and the receive before leaving learned of for each of its files not yet merged, per file name — every listing
+     * entry of each such listed file, and every copy their downloads reached by name or a failed download's lookup by
+     * name found (see [syncAttempt] for which the ordinary receive records) — and those the
      * trailing-receive record held for [generation]'s unseen files when this device joined it, with the versions of the
      * files it held as awaiting an update ([join], [TrailingReceiveRecord.DepartureCopies.pending]); empty when it records
      * another generation or none.
@@ -928,8 +956,9 @@ internal class DeltaSync(
             ?: TrailingReceiveRecord.DepartureCopies(generation, emptyMap())
 
     /**
-     * Adds [copies] — revisions per file name — to the copies recorded for [generation], the own generation a receive
-     * before leaving is leaving ([SYNC_STATE_KS_DEPARTURE_COPIES]), in one transaction that reads the record again
+     * Adds [copies] — revisions per file name — to the copies recorded for [generation], this device's own generation
+     * that its ordinary receive or the receive before leaving records them for ([SYNC_STATE_KS_DEPARTURE_COPIES]), in
+     * one transaction that reads the record again
      * ([addDepartureCopiesInTransaction]).
      */
     private fun addDepartureCopies(generation: String, copies: Map<String, Set<String>>) {
@@ -2694,9 +2723,10 @@ internal class DeltaSync(
             // A move's retirement of [generation] waits for a receive that has ended with the join: the generation is
             // current again, and leaving it later retires it anew.
             stale.dropRetireAfterReceive { it == generation }
-            // Only a receive before leaving this device's own generation, or a join moving the copies above, writes the
-            // departure copies, so they name the generation it is in. A rejoin of that generation (a clone detected)
-            // keeps them: it is still being left, and its next receive before leaving asks after them. Any other join
+            // Only the receives of this device's own generation — its ordinary receive (and compaction's downloads) while
+            // it is in it, and the receive before leaving it — or a join moving the copies above, write the departure
+            // copies, so they name the generation it is in. A rejoin of that generation (a clone detected) keeps them: it
+            // is still this device's generation, and the receive that leaves it asks after them. Any other join
             // leaves it behind, [leaving]'s copies being in the record now (none when another device's reset retired
             // it). The copies [generation]'s record held are added, so a receive before leaving it asks after them.
             val departure = TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))
@@ -3244,7 +3274,8 @@ internal class DeltaSync(
      * [onCopiesFound] gets, for a file this receive downloads, the revision of each copy its download resolves by name, as
      * the copy is found and before its contents are requested, and of the copy a failed download's lookup by name finds
      * ([downloadAndValidateUnchecked]) — on the download's
-     * coroutine, so for deltas possibly concurrently ([fetchDeltas]).
+     * coroutine, so for deltas possibly concurrently ([fetchDeltas]). For a base it also gets, before its download, the
+     * revisions of every listing entry of its name.
      */
     private suspend fun receive(
         cloud: CloudStorage,
@@ -3295,6 +3326,9 @@ internal class DeltaSync(
         suspend fun mayFetchBase(name: TransportFileName): Boolean = downloads.pathFor(name) != null || bulkTransferAllowed()
 
         suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
+            // Only bases come here: their listing entries go to [onCopiesFound] before the download, as a delta's are
+            // recorded before the receive ([syncAttempt]).
+            onCopiesFound(name, listing.revs[name].orEmpty())
             val coverage = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) }).valueOrElse { return it } ?: run {
                 gone += name
                 return Result.Ok(null)
@@ -3935,6 +3969,15 @@ internal class DeltaSync(
      * (sent and deleted between two syncs of a device that syncs less often than the grace period, say)
      * is judged by the device-time rules alone ([ServerSeen.Unlisted]), or it would stay in `sync_applied` for good.
      * A name leaving `sync_applied` leaves the record with it.
+     *
+     * In the same transaction, the departure copies of this device's generation ([SYNC_STATE_KS_DEPARTURE_COPIES]) drop
+     * every file now settled ([settledDepartureNames]): in `sync_applied` — read before the stale names leave it, so a
+     * merged name never comes back as unsettled once it has left — or covered by a known base this device has merged.
+     * Nothing is lost by keeping a merged name longer: a receive before leaving skips a name `sync_applied` holds
+     * ([leftFiles]). No copy is recorded while this runs: [receive] calls it once its downloads and merge are done, and
+     * compaction's recording ([syncAttempt]) starts only after [receive] has returned; the record is read again inside
+     * the transaction all the same. A sync with nothing stale, no change to the own-listed record and nothing to drop
+     * from the departure copies writes nothing.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
         val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.fileName } + listing.bases.keys.map { it.fileName }
@@ -3956,10 +3999,49 @@ internal class DeltaSync(
         }.toSet()
         // Names no longer in `sync_applied` (leaving it now, or before) leave the record.
         record.keys.retainAll { it in applied && it !in stale }
-        if (stale.isEmpty() && record == before) return
+        val generation = ownGeneration()
+        fun settled(departure: TrailingReceiveRecord.DepartureCopies?): Set<String> =
+            if (departure == null) emptySet() else settledDepartureNames(departure, listing, applied, known)
+        fun storedDeparture() = generation?.let { g ->
+            TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))?.takeIf { it.generation == g }
+        }
+        if (stale.isEmpty() && record == before && settled(storedDeparture()).isEmpty()) return
         db.transaction {
+            val departure = storedDeparture()
+            val settledNow = settled(departure)
+            if (departure != null && settledNow.isNotEmpty()) {
+                val pruned = TrailingReceiveRecord.DepartureCopies(
+                    departure.generation,
+                    departure.copies - settledNow,
+                    departure.pending - settledNow,
+                )
+                setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(pruned))
+            }
             stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) }
             saveOwnListed(record)
+        }
+    }
+
+    /**
+     * The names [departure] records that are settled, for [dropUnlisted] to drop: in [applied] (`sync_applied`, merged),
+     * or a delta a known base ([known]) this device has merged (its name in [applied]) covers — by name ([BaseCoverage.covered]),
+     * or, while [listing] shows it, as that listing shows it ([BaseCoverage.covers]), the rule [receive] decides which
+     * deltas to fetch by. A delta only the vector of such a base implies while no listing shows it is kept: what decides it
+     * is the device-time rule alone, and a lagging listing may be what hides it. A known base this device has not merged
+     * (one compaction read only for its coverage) settles nothing here.
+     */
+    private fun settledDepartureNames(
+        departure: TrailingReceiveRecord.DepartureCopies,
+        listing: Listing,
+        applied: Set<String>,
+        known: Collection<BaseCoverage>,
+    ): Set<String> {
+        val merged = known.filter { it.name in applied }
+        return (departure.copies.keys + departure.pending.keys).filterTo(mutableSetOf()) { name ->
+            if (name in applied) return@filterTo true
+            if (merged.any { name in it.covered }) return@filterTo true
+            val parsed = TransportFileName.parse(name) ?: return@filterTo false
+            parsed in listing.deltas && merged.any { it.covers(parsed, listing.seen(parsed)) }
         }
     }
 
@@ -4158,8 +4240,8 @@ internal class DeltaSync(
      * input is reported like any other cloud file.
      *
      * [onCopiesFound] gets, per file its downloads fetch, the revision of each copy a download resolves by name, and of
-     * the copy a failed download's lookup by name finds ([fetch], [fetchDeltas]) — the rejoined generation's departure
-     * copies ([syncAttempt]). A failure of it is swallowed here like any other; the caller holds and rethrows it.
+     * the copy a failed download's lookup by name finds ([fetch], [fetchDeltas]) — for the departure copies of this
+     * device's own generation ([syncAttempt]). A failure of it is swallowed here like any other; the caller holds and rethrows it.
      */
     private suspend fun compact(
         cloud: CloudStorage,

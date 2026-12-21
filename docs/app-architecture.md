@@ -2133,13 +2133,21 @@ override, stays out of the template.
   page (a link in the article, a script-built link, `target="_top"`, `target="_blank"`) opens in the
   external browser through `openInBrowserIfAllowed` (http/https only); a top-level navigation nobody clicked
   (`location`, meta refresh) is cancelled, even when it targets one of the article's links. A click a
-  script synthesizes (`a.click()`, a dispatched `click` event) is not meant to count as a click: WebKit
-  reports it as `.linkActivated` just like a person's, so `ArticleWebView` installs a user script, in
-  its own content world and in every frame, that cancels any link activation whose event is not
-  trusted — otherwise a feed body or an embed could open any page externally (or launch another app)
-  as soon as an article is shown or merely preloaded for a swipe. JavaScript stays enabled, and the
-  guard has a known gap (an anchor inside a closed shadow root); see "A feed body's own JavaScript
-  runs inside the article reader" in [known-issues.md](known-issues.md). This keeps the app from
+  script synthesizes (`a.click()`, a dispatched `click` event) does not count as a click, though WebKit
+  reports it as `.linkActivated` just like a person's — otherwise a feed body or an embed could open any
+  page externally (or launch another app) as soon as an article is shown or merely preloaded for a
+  swipe. `ArticleWebView` installs user scripts in their own content world and in every frame: one
+  cancels any link activation whose event is not trusted, and one reports the user's own (trusted)
+  clicks, and a link's context menu being opened (for its "Open Link") with the link in its path that
+  WebKit would follow (a resource reference such as SVG's `<image>` or `<use>` inside a link counts as
+  that link); on iOS, WebKit also names the link a long press opens its menu on (`WKUIDelegate`'s
+  `contextMenuWillPresentForElement`), which the page cannot see inside a closed shadow root. The
+  gate opens a click only within a second of such a click, wherever it leads (the
+  page's own click handler may set that, which a script could equally use, so matching the link would
+  only refuse working links), or within 30 seconds of that link's context menu, only once per report,
+  and only in the document it came from: the reader drops it when it loads another document, and takes
+  none while that load is in flight. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
+  article reader" in [known-issues.md](known-issues.md) for what remains. This keeps the app from
   being an in-app browser, which Apple's age-rating questionnaire would count as unrestricted web
   access. The Compose readers do not apply the main-frame rule. Because WebKit drops a document load
   still in flight when another top-level navigation starts (one the gate refuses included), the
@@ -2152,7 +2160,7 @@ override, stays out of the template.
   browser a link opened is in front, say — which leaves the reader blank. `ArticleWebView`'s
   `webViewWebContentProcessDidTerminate` loads the HTML it holds again and scrolls it back to where
   the user was. The page reports its scroll position, as a fraction of its scrollable height, to a
-  message handler registered in the same content world as the synthetic-click script above (so the page's own
+  message handler registered in the same content world as the click scripts above (so the page's own
   scripts cannot post to it); once the reloaded document finishes loading the reader scrolls it to
   the last fraction, and re-applies it for a few seconds while the content grows (images arriving),
   stopping at once when the user scrolls, taps or presses a key (`:shared`'s
@@ -2223,7 +2231,7 @@ On macOS, `SidebarDropGuard` decides where a drop lands and applies it (the posi
 - **Every feed and folder drop is decided and applied by `SidebarDropGuard`
   (`Home/Sidebar/SidebarDropGuard.swift`), never by SwiftUI.** SwiftUI's own drop handling crashed
   applying a folder drop, refused or misplaced others, and marked the cursor with "+" (see "macOS:
-  dropping a folder between folders crashed inside SwiftUI" in [known-issues.md](known-issues.md)),
+  dropping a folder between folders crashes inside SwiftUI" in [known-issues.md](known-issues.md)),
   so the `List` carries no `.onInsert`/`.onDrop`. The guard adds methods to the `NSOutlineView`
   behind the `List` and to its data source:
   - The data source's `outlineView(_:validateDrop:proposedItem:proposedChildIndex:)` reads the
