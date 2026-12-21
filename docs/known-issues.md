@@ -713,15 +713,12 @@ documentation of conditional requests for `If-Match` and how a missing item is a
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: not fixed — nothing is lost: what a confirmed reset discarded can come back on every device. Only when the
-marker stays unplaced — the resetting device's placement failed and its retries (`ks_retire_confirmed`, each later
-sync) have not yet succeeded, and no other device placed it either (one reading the pointer places it best effort, and
-not always), and that pointer was then replaced by a write that could not read it: a
-reset over a pointer it reads as unusable, or an earlier build's reset. Such a write also drops the pointer's
-`"discarded"` list, so an earlier discard it carried can come back the same way while a device's listing does not show
-that discard's marker. The same holds for an entry this build trims from the list once its marker is confirmed or
-placed: while a device's listing misses that marker, the generation can come back as long as its files still exist
-(see the trimming paragraph below).
+**Status**: not fixed — keeping a reset's discard apart from the pointer's content needs a redesign of how discards
+are recorded (see "What a real fix would need"). Nothing is lost: what a confirmed reset discarded can come back on
+every device, only while its marker is unplaced and the pointer naming it was replaced by a write that could not read
+it (a reset over a pointer it reads as unusable, or an earlier build's reset). A discard the pointer's `"discarded"`
+list carried, or one this build trimmed from it, can come back the same way while a device's listing misses its
+marker and the generation's files still exist (see "Symptom").
 
 ### Symptom
 
