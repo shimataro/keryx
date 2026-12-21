@@ -104,11 +104,12 @@ struct ReaderNavigationGateTests {
     }
 
     @Test
-    func aClickWithNoUrlIsDropped() {
+    func aClickWithNoUrlIsDroppedAndUsesTheUsersClickUp() {
         let gate = ReaderNavigationGate()
         gate.userClicked(at: start)
 
         #expect(gate.decide(url: nil, kind: .mainFrameClick, now: start) == .cancel)
+        #expect(gate.decide(url: articleUrl, kind: .mainFrameClick, now: start) == .cancel)
     }
 
     @Test

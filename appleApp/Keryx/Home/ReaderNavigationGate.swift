@@ -99,7 +99,7 @@ final class ReaderNavigationGate {
         switch kind {
         case .subframe: return .allow
         case .mainFrameClick:
-            guard let url, consumeClick(now: now) else { return .cancel }
+            guard consumeClick(now: now), let url else { return .cancel }
             return .openInBrowser(url)
         // Nobody clicked: never open anything, even a URL that is one of the article's own links.
         case .mainFrameOther: return .cancel
