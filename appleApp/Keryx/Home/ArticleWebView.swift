@@ -83,8 +83,8 @@ struct ArticleWebView {
     /// `a.click()` or dispatching a synthetic click — in every frame. WebKit reports such a click as
     /// `.linkActivated` just like a real one, so without this a script could open any page in the
     /// external browser (or another app) the moment an article is shown, or merely preloaded for a
-    /// swipe. Any element carrying `href` or `xlink:href` counts as a link, so SVG and MathML anchors
-    /// are covered along with HTML's `<a>` / `<area>`. It runs in its own content world, before any
+    /// swipe. A link is what WebKit follows on a click (`navigableLinkSource`): HTML's `<a>` / `<area>`,
+    /// SVG's `<a>` and MathML's `href`. It runs in its own content world, before any
     /// page script, so the page can neither remove the listener nor replace the `preventDefault` it
     /// calls. `preventDefault` is a no-op on a non-cancelable event, and a click inside a shadow root
     /// may never reach this listener; `activationReporter` keeps those from opening anything.
@@ -92,12 +92,12 @@ struct ArticleWebView {
     private static let syntheticClickGuard = WKUserScript(
         source: """
             (() => {
+              \(navigableLinkSource)
               const preventDefault = Event.prototype.preventDefault;
               window.addEventListener('click', (event) => {
                 if (event.isTrusted) return;
                 for (const node of event.composedPath()) {
-                  if (node instanceof Element && (node.hasAttribute('href')
-                      || node.hasAttributeNS('http://www.w3.org/1999/xlink', 'href'))) {
+                  if (keryxNavigableHref(node) !== null) {
                     preventDefault.call(event);
                     return;
                   }
@@ -109,6 +109,27 @@ struct ArticleWebView {
         forMainFrameOnly: false,
         in: .defaultClient
     )
+
+    /// Declares `keryxNavigableHref(node)`, shared by the click scripts: a node's raw `href` when it
+    /// is a link WebKit follows on a click — HTML's `<a>` / `<area>`, SVG's `<a>` (`href`, else
+    /// `xlink:href`), any MathML element with `href` — and `null` otherwise, so a resource reference
+    /// such as SVG's `<image href>` or `<use href>` inside a link is skipped for the link around it.
+    private static let navigableLinkSource = """
+        const keryxNavigableHref = (node) => {
+          if (!(node instanceof Element)) return null;
+          const ns = node.namespaceURI;
+          if (ns === 'http://www.w3.org/1999/xhtml') {
+            return node.localName === 'a' || node.localName === 'area' ? node.getAttribute('href') : null;
+          }
+          if (ns === 'http://www.w3.org/2000/svg') {
+            return node.localName === 'a'
+              ? node.getAttribute('href') ?? node.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+              : null;
+          }
+          if (ns === 'http://www.w3.org/1998/Math/MathML') return node.getAttribute('href');
+          return null;
+        };
+        """
 
     /// The name the page posts the user's own activations under (`activationReporter`).
     private static let activationMessageName = "keryxReaderActivation"
@@ -125,10 +146,10 @@ struct ArticleWebView {
         source: """
             (() => {
               const post = (message) => window.webkit.messageHandlers.\(activationMessageName).postMessage(message);
+              \(navigableLinkSource)
               const linkOf = (event) => {
                 for (const node of event.composedPath()) {
-                  if (!(node instanceof Element)) continue;
-                  const href = node.getAttribute('href') ?? node.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+                  const href = keryxNavigableHref(node);
                   if (href === null) continue;
                   try { return new URL(href, node.baseURI).href; } catch (e) { return null; }
                 }

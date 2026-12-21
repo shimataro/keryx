@@ -2138,7 +2138,8 @@ override, stays out of the template.
   page externally (or launch another app) as soon as an article is shown or merely preloaded for a
   swipe. `ArticleWebView` installs user scripts in their own content world and in every frame: one
   cancels any link activation whose event is not trusted, and one reports the user's own (trusted)
-  clicks, with the link in each one's path, and a link's context menu being opened (for its "Open
+  clicks, with the link in each one's path that WebKit would follow (a resource reference such as SVG's
+  `<image>` or `<use>` inside a link counts as that link), and a link's context menu being opened (for its "Open
   Link"). The gate opens a click only within a second of such a click on the same link (or on no link
   found, as for one inside a closed shadow root), or within 30 seconds of that link's context menu, and
   only once per report. JavaScript stays enabled; see "A feed body's own JavaScript runs inside the
