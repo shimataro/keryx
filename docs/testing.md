@@ -1774,6 +1774,9 @@ messages the SwiftUI reader accepts; the network itself needs a manual check. Th
 
 `ReaderHeaderBeforeBodyTest` (`:shared`) covers when the header goes first, `ReaderHeaderPushTest`,
 `ReaderDocumentTest` and `ArticleDetailPaneTest` the Compose side's order of pushes and its fallbacks,
+`ReaderNeighbourHoldTest` the Android carousel's neighbour holding its document until the page on screen
+has pushed its own (pushed in that order whichever side runs first, released at the timeout, on coming on
+screen, never by an earlier selection or an earlier hold),
 and `ReaderHeaderStageTests` (`KeryxTests`) which signals end the SwiftUI reader's header stage — the
 header's paint, never its parse, a stale paint after an article switch, the timeout when no paint
 comes, and a view out of sight loading its document directly; `ArticleWebViewHtmlTest` covers the
@@ -1790,9 +1793,20 @@ several seconds, and open it on each platform — macOS and iOS (WebKit) above a
   slow one's body never replaces it.
 - Change the theme (or text size) while an ordinary article is on screen: it redraws in place, with no
   header-only step.
-- On Android and iOS, swipe to a neighbour the reader has kept ready: it already shows its whole
-  article (a view out of sight loads its document directly, with no header stage), and swiping back
-  keeps the previous article's scroll position.
+- On Android and iOS, once the article on screen has shown its body, swipe to a neighbour the reader has
+  kept ready: it already shows its whole article (a view out of sight loads its document with no header
+  stage of its own), and swiping back keeps the previous article's scroll position.
+- On Android, swipe to a neighbour right after opening an article whose body is slow to arrive, before
+  that body shows: the neighbour, still holding its document for the page on screen, shows its header
+  first and fills in its body at once, with no further wait for the article it was swiped away from.
+- On Android, with several articles whose bodies load the **same** slow script URL (sent with
+  `Cache-Control: no-store`), open one of them from the list at a phone width, with no reader open before
+  (so no page kept across the selection is still downloading that script) and its body stored already (so
+  it arrives well within the hold's timeout): its body shows about as soon as with the control — each
+  article given its own script URL — not after the neighbours' downloads of the same script as well. The
+  time is what passes or fails; the order of the script requests in a server log is only something to
+  look at when it fails, since pushing first does not guarantee Chromium's request order (see the entry in
+  [known-issues.md](known-issues.md)).
 - With a reading position restored after the process was killed in the background (see "(Android)
   Restoring the reader after the process dies" above), the article comes back at that position, not at the top.
 

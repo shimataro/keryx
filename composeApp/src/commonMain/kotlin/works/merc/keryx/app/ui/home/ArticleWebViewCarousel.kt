@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -61,6 +62,9 @@ internal const val ARTICLE_READER_SLOT_COUNT = 3
  * KDoc): a page more than one away from the settled one is no longer any slot's assignment, so its
  * `WebView` gets reused for whatever page *is* newly in range — reloading fresh content — the same
  * "two articles away and back loses position" limit `docs/testing.md` already documents.
+ *
+ * Each selection gets a [ReaderOnScreenSettlement] of its own, handed to every slot: the neighbours
+ * hold their full documents until the page on screen has pushed its own, so its requests start first.
  */
 @Composable
 internal fun ArticleWebViewCarousel(
@@ -77,23 +81,28 @@ internal fun ArticleWebViewCarousel(
     unavailable: Set<String> = emptySet(),
     readerContent: ReaderContent = ReaderContent.None,
 ) {
-    for (slot in 0 until ARTICLE_READER_SLOT_COUNT) {
-        key(slot) {
-            ArticleWebViewSlot(
-                slot = slot,
-                pagerState = pagerState,
-                pages = pages,
-                contents = contents,
-                selectedId = selectedId,
-                bylineFeeds = bylineFeeds,
-                requestContent = requestContent,
-                widthPx = widthPx,
-                theme = theme,
-                strings = strings,
-                reader = reader,
-                unavailable = unavailable,
-                readerContent = readerContent,
-            )
+    // New for every selection, in the same composition that changes it, so no slot can read an earlier
+    // selection's settlement — see ReaderOnScreenSettlement.
+    val settlement = remember(selectedId) { ReaderOnScreenSettlement() }
+    CompositionLocalProvider(LocalReaderOnScreenSettlement provides settlement) {
+        for (slot in 0 until ARTICLE_READER_SLOT_COUNT) {
+            key(slot) {
+                ArticleWebViewSlot(
+                    slot = slot,
+                    pagerState = pagerState,
+                    pages = pages,
+                    contents = contents,
+                    selectedId = selectedId,
+                    bylineFeeds = bylineFeeds,
+                    requestContent = requestContent,
+                    widthPx = widthPx,
+                    theme = theme,
+                    strings = strings,
+                    reader = reader,
+                    unavailable = unavailable,
+                    readerContent = readerContent,
+                )
+            }
         }
     }
 }

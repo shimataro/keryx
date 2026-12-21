@@ -758,6 +758,22 @@ directly, as do the placeholder and the "no content" notice, which paint at once
   or built off screen is not). The article is still recorded as the one the view was given, so when
   that neighbour comes on screen with the same article nothing is loaded again. A view that leaves the
   screen during a stage — or a window hidden meanwhile — gets no paint, and the timeout ends its stage.
+- **A carousel neighbour waits for the page on screen (Android).** The page on screen pushes its document
+  only once its header has painted, so a neighbour pushing at once would start its requests first, and
+  when both load the same script URL the engine makes the later request wait for the earlier one: the
+  article the user opened would wait for its neighbour's download. So within the narrow layout's
+  carousel a neighbour given an article with a body, while the page on screen has not yet pushed its own
+  document for the current selection, pushes that article's header alone and holds its document until
+  then — or until it comes on screen itself, or `READER_NEIGHBOUR_HOLD_TIMEOUT_MS` (3 s, longer than the
+  header stage, so a header that never paints still goes first) has passed. The cost: right after an
+  article is opened, its neighbours start loading a little later, and one swiped to meanwhile shows its
+  header before its body. Requests a neighbour started before the selection changed are not held back,
+  and neither is a document going back to a reading position (`ReaderScrollRestoration.hasPositionFor`:
+  a reload after the renderer died, a restore after the process died) — loading late, it could still be
+  loading when swiped to, and the first touch there ends the restore. A kept page loading its article again
+  in that window with no position to go back to (its renderer rebuilt while at the top) holds like a new
+  preload, since its requests would compete the same way; once the page on screen has pushed, the
+  selection stays settled, so a later re-render (a theme or text-size change) never holds.
 - **The loading indicator covers the document, not the header.** Its delay starts when the header is
   loaded, and only the document's own parse hides it; nothing of the header's does.
 - **The scroll position belongs to the document.** `ReaderScrollRestoration` is told about the
@@ -779,8 +795,15 @@ directly, as do the placeholder and the "no content" notice, which paint at once
   is held outside the renderer key, so a WebView rebuilt after its renderer died reloads the same
   article's document directly. The Android carousel's slots follow the same rule as the single reader:
   the decision lives in each slot's own web view, and a slot that is not the active one is out of
-  sight, so it loads its document directly; only the active slot switching to another article goes
-  through a header stage. The Linux arm64 fallback (`ArticleContentView`) draws with Compose and is
+  sight, so it goes through no header stage; only the active slot switching to another article does.
+  The neighbour's hold is `ReaderOnScreenSettlement` (`ui/home/ReaderNeighbourHold.kt`): the carousel
+  makes one per selection and hands it to its slots, the page on screen settles it once the document it
+  last pushed is the one it is given and no body is pending (`readerOnScreenSettled`), and a held slot
+  waits in `awaitReaderNeighbourRelease`, which calls `ReaderDocumentPusher.release` right where it sees
+  the condition hold, with no suspension in between, so a selection changed meanwhile cannot slip in
+  unseen. A new selection's
+  settlement reaches the slots in the same composition that changes the selection, so no slot reads an
+  earlier one's, and every request retires the previous hold's token. The Linux arm64 fallback (`ArticleContentView`) draws with Compose and is
   unaffected.
 - **SwiftUI (macOS, iOS).** `ReaderDocument` carries `articleId` and `headerHtml`, and
   `ArticleWebView.Coordinator.show` loads the header and then the document through the same `load` that

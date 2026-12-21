@@ -1346,45 +1346,56 @@ event to the native side (a `WKScriptMessageHandler`), and `ReaderNavigationGate
 cost is that actions with no DOM click — iOS's long-press "Open Link", macOS's context-menu "Open
 Link" — must be checked on a device so they are not cancelled too.
 
-## Android: a preloaded neighbour article can delay the article on screen when both load the same script
+## Android: a carousel neighbour's script request already in flight can still delay the article on screen
 
-**Triage**: `Should fix before release`
+**Triage**: `Accepted as spec`
 
-**Status**: not fixed — part of the cause is external (Chromium serializing requests for one URL),
-and closing it needs the carousel's preloading to be coordinated across its pages, a redesign outside
-the change that found it. Applies to the narrow-layout reader carousel on Android only
-(`ArticleWebViewCarousel`, shown where touch is the primary input); desktop has no carousel, and the
-iOS pager was not observed to do it.
+**Status**: not fixed — the article's body only shows later, with its header and the loading bar up meanwhile; no
+data is lost, and the delay is at most the rest of a download of the same URL already under way. Stopping that
+download would cost a kept page its reading position (see "What a real fix would need"), so the delay is accepted.
+Most of the original problem is fixed: a neighbour the carousel preloads now holds its full document until the
+page on screen has pushed its own (`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen"
+in [app-architecture.md](app-architecture.md)), so a neighbour no longer pushes its document ahead of the article
+just opened. What the hold does not cover: a request a neighbour started **before** the selection changed, and one
+it starts once its hold times out (`READER_NEIGHBOUR_HOLD_TIMEOUT_MS`) while the page on screen still has not
+pushed its document — its article's body slow to arrive, say. And pushing first does not by itself make Chromium
+start the page on screen's request first (see Diagnosis), though in every measured run it did.
+Applies to the narrow-layout reader carousel on Android only (`ArticleWebViewCarousel`, shown where touch is
+the primary input); desktop has no carousel, and the iOS pager was not observed to do it.
 
 ### Symptom
 
-On a slow network, an article whose feed body loads a parser-blocking `<script src>` shows its body
-later than that script takes to arrive when a neighbour article the carousel is preloading loads the
-**same script URL**. While it waits, the reader shows the article's header and the loading bar.
+On a slow network, an article whose feed body loads a parser-blocking `<script src>` can show its body later
+than that script takes to arrive, when a page the carousel keeps across the selection change — one that was
+already a neighbour, or the article on screen before — is still downloading the **same script URL**. For
+example, at a tablet width, choosing from the list an article two rows from the one on screen while that one's
+neighbours are still loading. While it waits, the reader shows the article's header and the loading bar.
 
 ### Diagnosis
 
-The carousel keeps a web view for each neighbour of the article on screen
-(`HorizontalPager`'s `beyondViewportPageCount = 1` in `ArticleDetailPane.kt`), and each loads its
-article's document while out of sight. Since the header is shown before the body
-(`ReaderHeaderBeforeBody`, `:shared`), the page on screen pushes its full document only after its
-header has painted, while an out-of-sight neighbour (`onScreen = false`) pushes its full document at
-once — so a neighbour's requests tend to start about a second ahead of those of the page on screen.
+The hold covers only a neighbour's push made while the selection's page on screen has not yet pushed its
+document; a page that keeps its article across the selection change pushes nothing new, so a request it already
+started goes on, and with the same no-store URL the article on screen's request waits for it.
 
 Measured on an Android emulator against a local feed server whose script took 8 s and was sent with
-`Cache-Control: no-store`:
+`Cache-Control: no-store`, the article opened from the list among articles sharing `slow.js?d=8`:
 
-- Several articles sharing `slow.js?d=8`: the article on screen showed its body after about 16 s in
-  one run and about 26 s in another, and the server log recorded the requests for that URL completing
-  one at a time, 8 s apart.
-- Each article with its own URL (`slow.js?d=8&a=5`): the body showed after about 8 s, as the script's
-  delay alone predicts.
+- Before the hold: its body showed after about 24 s in each of three runs (about 16 s and 26 s in earlier
+  runs), the server recording the requests for that URL completing one at a time, 8 s apart, the article on
+  screen's last.
+- With the hold: its body showed after 8.2–8.5 s in each of three runs, its request the first to reach the
+  server — as with a script URL of its own per article (about 8.2 s).
+- Opening an article, going back within a second and opening another two rows down: the second article's
+  body showed after about 8.3 s, its request running alongside the first one's rather than after it, which
+  had stopped holding the URL once its document was replaced. The case above, where the page keeps its
+  document, was not reproduced.
 
-That Chromium makes a second request for a URL wait on the first one in flight (its HTTP cache's
-per-URL lock) is an inference from its known behaviour, not something observed inside Chromium. With
-a script that can be cached — a shared embed script such as `https://platform.twitter.com/widgets.js`
-usually is — the waiting request is then answered from the cache, so the delay is at most the rest of
-the neighbour's own download. It roughly doubles only when the script may not be cached.
+That Chromium makes a second request for a URL wait on the first one in flight (its HTTP cache's per-URL
+lock) is an inference from its known behaviour and from the server log, not something observed inside
+Chromium. Nor does the hold make Chromium start the page on screen's request first: it pushes that page's
+document first, and in every measured run its request reached the server first. With a script that can be
+cached — a shared embed script such as `https://platform.twitter.com/widgets.js` usually is — a waiting
+request is answered from the cache, so the delay is at most the rest of the download already running.
 
 ### Ruled out
 
@@ -1393,11 +1404,11 @@ the neighbour's own download. It roughly doubles only when the script may not be
 
 ### What a real fix would need
 
-Hold a neighbour's full document until the page on screen has pushed its own: the carousel shares,
-across its pages, whether the page on screen has started its full document, and a neighbour waits for
-that — bounded (for example by `READER_HEADER_PAINT_TIMEOUT_MS`), since the page on screen may push no
-full document at all (a placeholder, an article without a body). The cost is that a neighbour swiped to
-right after an article is opened shows a little later.
+When the selection changes, stop the downloads a kept page has in flight before the page on screen pushes its
+document — for example, by reloading a kept page's document (or holding it again) while its own document has
+not finished loading. Not taken: it throws away downloads already under way, and a kept page reloaded that way
+starts again from the top, so swiping back to it loses the reading position the carousel exists to keep — a
+worse surprise than a body that arrives a little later.
 
 ## Linux on arm64: the article reader has no native web-view binary, and the window freezes
 

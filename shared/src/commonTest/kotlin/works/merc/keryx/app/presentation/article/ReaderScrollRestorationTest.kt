@@ -16,6 +16,28 @@ class ReaderScrollRestorationTest {
         ReaderScrollRestoration(SavedReaderScroll(key, fraction)).also { it.documentReplaced(key) }
 
     @Test
+    fun hasPositionForAReloadWithAPositionOrTheOfferedDocumentOnly() {
+        val reloaded = ReaderScrollRestoration()
+        reloaded.documentReplaced("a")
+        assertFalse(reloaded.hasPositionFor("a"))
+        reloaded.scrolled(0.4, start)
+        assertFalse(reloaded.hasPositionFor("a"))
+        reloaded.reloadStarted()
+        assertTrue(reloaded.hasPositionFor("a"))
+        assertFalse(reloaded.hasPositionFor("b"))
+        reloaded.documentFinished(start, reapplyOnGrowth = true)
+        assertFalse(reloaded.hasPositionFor("a"))
+
+        val offered = ReaderScrollRestoration(SavedReaderScroll("a", 0.4))
+        assertTrue(offered.hasPositionFor("a"))
+        assertFalse(offered.hasPositionFor("b"))
+        offered.documentReplaced("a")
+        assertTrue(offered.hasPositionFor("a"))
+
+        assertFalse(ReaderScrollRestoration(SavedReaderScroll("a", 0.0)).hasPositionFor("a"))
+    }
+
+    @Test
     fun aReloadReturnsToTheLastRecordedPositionOnceLoaded() {
         val restoration = ReaderScrollRestoration()
         restoration.documentReplaced("a")
