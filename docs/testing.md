@@ -1800,10 +1800,13 @@ several seconds, and open it on each platform — macOS and iOS (WebKit) above a
   that body shows: the neighbour, still holding its document for the page on screen, shows its header
   first and fills in its body at once, with no further wait for the article it was swiped away from.
 - On Android, with several articles whose bodies load the **same** slow script URL (sent with
-  `Cache-Control: no-store`), open one of them from the list: its body shows once that script has
-  arrived for it, not after the neighbours' downloads of the same script as well. A server log of the
-  script requests shows the article on screen's request among the first, not last; giving each article
-  its own script URL is the control, and the two should take about as long.
+  `Cache-Control: no-store`), open one of them from the list at a phone width, with no reader open before
+  (so no page kept across the selection is still downloading that script) and its body stored already (so
+  it arrives well within the hold's timeout): its body shows about as soon as with the control — each
+  article given its own script URL — not after the neighbours' downloads of the same script as well. The
+  time is what passes or fails; the order of the script requests in a server log is only something to
+  look at when it fails, since pushing first does not guarantee Chromium's request order (see the entry in
+  [known-issues.md](known-issues.md)).
 - With a reading position restored after the process was killed in the background (see "(Android)
   Restoring the reader after the process dies" above), the article comes back at that position, not at the top.
 
