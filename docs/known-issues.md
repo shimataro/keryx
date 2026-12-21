@@ -892,36 +892,6 @@ downloading its files once, and the first to have received them all places its r
 
 Every device on a build of transport format 4 or later; an earlier build cannot be changed.
 
-## Delta sync: a deleted file awaiting an update with no recorded revision keeps a left generation's receipt waiting
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: not fixed — nothing is lost; the cost is cloud storage, and a lookup or two per sync on that device.
-
-### Symptom
-
-A device that leaves its generation after receiving from it, or moves from a transport-format-3 one, retires it with its
-receipt marker only once every file of it awaiting an update (a file of a newer transport schema) is settled ("Never
-pointed at again", "Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). Such a file the
-departure copies hold without a revision — met by an earlier receive before leaving and recorded awaiting an update
-with no listing entry's revision known — is never taken as gone: with no revision to look up, a name lookup that finds
-nothing is not proof (Google Drive's can lag), so the lookup stays unknown. Once that file is deleted from the cloud
-storage, the receipt is never placed, the generation stays recorded on that device, and that device goes on receiving
-from it. Unless another device takes the generation up as an orphaned one and places its receipt (never for a format-3
-generation), its files stay in the cloud storage for good.
-
-### Ruled out
-
-- **Taking the file as gone when the listing omits it and the name lookup misses it** — both can lag on Google Drive
-  right after a write, so a file still there, with a change only it holds, would be taken for gone and its generation
-  let go.
-
-### What a real fix would need
-
-A positive proof that the file is gone: for example recording a revision (or Drive file id) for every file awaiting an
-update when it is first met, so the lookup by revision can tell, or a provider operation that confirms a name's absence
-without lag.
-
 ## Delta sync: an orphan deleted on a receipt into a generation a reset then discards survives only on the devices that merged it
 
 **Triage**: `Fixable with a redesign`
