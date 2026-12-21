@@ -1348,14 +1348,15 @@ Link" — must be checked on a device so they are not cancelled too.
 
 ## Android: a carousel neighbour's script request already in flight can still delay the article on screen
 
-**Triage**: `Fixable with a redesign`
+**Triage**: `Accepted as spec`
 
-**Status**: mostly fixed — a neighbour the carousel preloads now holds its full document until the page on
-screen has pushed its own (`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen" in
-[app-architecture.md](app-architecture.md)), so a neighbour no longer starts its requests ahead of the article
-just opened. What remains: a request a neighbour started **before** the selection changed is not held back;
-stopping it means giving up a download already under way and showing a kept page again from the start, a
-trade-off outside the change that added the hold (see "What a real fix would need").
+**Status**: not fixed — the article's body only shows later, with its header and the loading bar up meanwhile; no
+data is lost, and the delay is at most the rest of a download of the same URL already under way. Stopping that
+download would cost a kept page its reading position (see "What a real fix would need"), so the delay is accepted.
+Most of the original problem is fixed: a neighbour the carousel preloads now holds its full document until the
+page on screen has pushed its own (`ReaderOnScreenSettlement`, "A carousel neighbour waits for the page on screen"
+in [app-architecture.md](app-architecture.md)), so a neighbour no longer starts its requests ahead of the article
+just opened; only a request a neighbour started **before** the selection changed is not held back.
 Applies to the narrow-layout reader carousel on Android only (`ArticleWebViewCarousel`, shown where touch is
 the primary input); desktop has no carousel, and the iOS pager was not observed to do it.
 
@@ -1402,8 +1403,9 @@ request is answered from the cache, so the delay is at most the rest of the down
 
 When the selection changes, stop the downloads a kept page has in flight before the page on screen pushes its
 document — for example, by reloading a kept page's document (or holding it again) while its own document has
-not finished loading — and decide whether the downloads given up that way, and a kept page shown again from the
-start, are worth it.
+not finished loading. Not taken: it throws away downloads already under way, and a kept page reloaded that way
+starts again from the top, so swiping back to it loses the reading position the carousel exists to keep — a
+worse surprise than a body that arrives a little later.
 
 ## Linux on arm64: the article reader has no native web-view binary, and the window freezes
 
