@@ -1774,6 +1774,9 @@ messages the SwiftUI reader accepts; the network itself needs a manual check. Th
 
 `ReaderHeaderBeforeBodyTest` (`:shared`) covers when the header goes first, `ReaderHeaderPushTest`,
 `ReaderDocumentTest` and `ArticleDetailPaneTest` the Compose side's order of pushes and its fallbacks,
+`ReaderNeighbourHoldTest` the Android carousel's neighbour holding its document until the page on screen
+has pushed its own (pushed in that order whichever side runs first, released at the timeout, on coming on
+screen, never by an earlier selection or an earlier hold),
 and `ReaderHeaderStageTests` (`KeryxTests`) which signals end the SwiftUI reader's header stage — the
 header's paint, never its parse, a stale paint after an article switch, the timeout when no paint
 comes, and a view out of sight loading its document directly; `ArticleWebViewHtmlTest` covers the
@@ -1793,6 +1796,11 @@ several seconds, and open it on each platform — macOS and iOS (WebKit) above a
 - On Android and iOS, swipe to a neighbour the reader has kept ready: it already shows its whole
   article (a view out of sight loads its document directly, with no header stage), and swiping back
   keeps the previous article's scroll position.
+- On Android, with several articles whose bodies load the **same** slow script URL (sent with
+  `Cache-Control: no-store`), open one of them from the list: its body shows once that script has
+  arrived for it, not after the neighbours' downloads of the same script as well. A server log of the
+  script requests shows the article on screen's request among the first, not last; giving each article
+  its own script URL is the control, and the two should take about as long.
 - With a reading position restored after the process was killed in the background (see "(Android)
   Restoring the reader after the process dies" above), the article comes back at that position, not at the top.
 

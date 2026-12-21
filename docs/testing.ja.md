@@ -1783,7 +1783,10 @@ Network Link Conditioner、Android ではエミュレータのネットワーク
 ### リーダーは本文より先にヘッダーを表示する
 
 ヘッダーを先に出すかどうかは `ReaderHeaderBeforeBodyTest`（`:shared`）が、Compose 側のプッシュの順序と
-代替の経路は `ReaderHeaderPushTest`・`ReaderDocumentTest`・`ArticleDetailPaneTest` が、SwiftUI のリーダーで
+代替の経路は `ReaderHeaderPushTest`・`ReaderDocumentTest`・`ArticleDetailPaneTest` が、Android のカルーセルの
+隣のページが表示中のページの文書を待って自分の文書を保留すること（どちらが先に動いてもその順に送ること、
+タイムアウトや画面に入ったときに解除されること、前の選択や前の保留では解除されないこと）は
+`ReaderNeighbourHoldTest` が、SwiftUI のリーダーで
 ヘッダー段階を終える合図——パースではなくヘッダーの描画、記事を切り替えた後の古い描画、描画が来ないときの
 タイムアウト、画面外のビューが文書を直接読み込むこと——は `ReaderHeaderStageTests`（`KeryxTests`）が、
 共有の描画スクリプトとヘッダーだけの文書は `ArticleWebViewHtmlTest` がカバーしているが、エンジンがヘッダーを
@@ -1800,6 +1803,10 @@ Network Link Conditioner、Android ではエミュレータのネットワーク
 - Android と iOS で、リーダーが用意している隣の記事へスワイプする: その記事はすでに全体が表示されており
   （画面外のビューはヘッダー段階を挟まず文書を直接読み込む）、スワイプして戻ると前の記事のスクロール位置は
   保たれている。
+- Android で、本文が**同じ**遅いスクリプトの URL（`Cache-Control: no-store` で返す）を読む記事を複数用意し、
+  一覧からその 1 つを開く: 本文はそのスクリプトが届いた時点で表示され、隣のページによる同じスクリプトの
+  ダウンロードの後まで待たされない。スクリプトのリクエストのサーバーログでは、表示中の記事のリクエストが
+  最後ではなく最初のほうにある。記事ごとに別のスクリプト URL にしたものが対照で、両者の時間はほぼ同じになる。
 - バックグラウンドでプロセスが終了させられた後に読んでいた位置を復元するとき（上の「（Android）プロセス終了後の
   リーダーの復元」を参照）、記事は先頭ではなくその位置に戻る。
 
