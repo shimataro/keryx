@@ -832,8 +832,8 @@ every device is updated.
 
 In a generation of transport format 3, an earlier build folds, implies and deletes by its own rules: a clone's
 duplicate that one listing misses can be implied by a vector without having been folded and then garbage-collected,
-its change in no file, and a build from before the server-clock rules can take a delta written by a clock running
-behind for an old one. This build never sends into, folds in or deletes from a format-3 generation: it receives from
+its change in no file, and, since every such build predates the server-clock rules, a delta written by a clock
+running behind can be taken for an old one. This build never sends into, folds in or deletes from a format-3 generation: it receives from
 it and replaces it by a format-4 one ("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)),
 after which an earlier build stops at the format-4 pointer ("update the app") before writing anything — unless its
 name lookup misses that pointer ("Delta sync: an earlier build that misses a format-4 pointer leaves its generation
