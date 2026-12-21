@@ -2055,7 +2055,8 @@ Merge SQL (`MergeSql`) key points:
     stamp is compared; then `body_updated_at`, then the values. So `content` is effectively OR-merged, a summary
     never replaces content, a light row (NULL `content`/`summary`) never erases a body, and the title, URL, author
     and the rest always come from the same version as the body. `summary` is dropped to NULL once the article has
-    `content`. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
+    `content`. A refresh's local write follows the same precedence (`articles.insert` keeps the stored `content` when
+    the fetch has none), so a device cannot end up holding a body the others' merges refuse. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
     leaves it), never on a read, star or deletion — so a device that merely opened an article cannot make its older
     body beat another device's newer one.
   - **Read** — `is_read` by `read_at`.

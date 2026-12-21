@@ -151,14 +151,23 @@ class SyncSimulationTest {
             now += 1 + random.nextLong(max)
         }
 
+        /** Which version of each item a fetch gets, from a stream of its own so the main operation stream is unchanged. */
+        private val bodyRandom = Random(seed * 31 + 19)
+
+        /**
+         * The feed at [url]. Between fetches each item switches between an excerpt only and the full text, and its
+         * title and text are edited, so devices fetching at different times store different versions of an article.
+         */
         fun rss(url: String): String {
             val n = url.substringAfterLast('/').substringBefore('.')
             val items = (1..12).joinToString("") { i ->
-                "<item><guid>$url#$i</guid><title>Item $n.$i</title><link>https://site.example/$n/$i</link>" +
-                    "<description>&lt;p&gt;Body $n $i&lt;/p&gt;</description>" +
+                val edition = bodyRandom.nextInt(3)
+                val full = if (bodyRandom.nextBoolean()) "<content:encoded>&lt;p&gt;Body $n $i full $edition&lt;/p&gt;</content:encoded>" else ""
+                "<item><guid>$url#$i</guid><title>Item $n.$i v${bodyRandom.nextInt(2)}</title><link>https://site.example/$n/$i</link>" +
+                    "<description>&lt;p&gt;Body $n $i&lt;/p&gt;</description>$full" +
                     "<pubDate>${WEEKDAYS[(i - 1) % 7]}, ${i.toString().padStart(2, '0')} Jan 2024 10:00:00 GMT</pubDate></item>"
             }
-            return "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Feed $n</title>" +
+            return "<?xml version=\"1.0\"?><rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel><title>Feed $n</title>" +
                 "<link>https://site.example/$n</link><description>d</description>$items</channel></rss>"
         }
     }

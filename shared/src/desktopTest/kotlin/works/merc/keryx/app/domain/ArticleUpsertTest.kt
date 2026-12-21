@@ -1,8 +1,11 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.data.remote.ParsedArticle
 import works.merc.keryx.app.ftsManager
 import works.merc.keryx.app.ftsManagerIndexed
@@ -132,6 +135,8 @@ class ArticleUpsertTest {
             repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", content = "", summary = "summary")))
             val a = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
             assertEquals("summary", a.summary)
+            // Stored as NULL, not "": the merge ranks any content, "" included, above a summary.
+            assertNull(a.content)
         } finally {
             driver.close()
         }
@@ -265,4 +270,150 @@ class ArticleUpsertTest {
             driver.close()
         }
     }
+
+    /** Stores [first] at time 1000 and [second] at 2000 as the same article, then hands over both rows. */
+    private fun refetch(
+        first: ParsedArticle,
+        second: ParsedArticle,
+        between: (SqlDriver, String) -> Unit = { _, _ -> },
+        check: (before: Articles, after: Articles) -> Unit,
+    ) {
+        val (driver, db) = inMemoryDb()
+        try {
+            var now = 1000L
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { now })
+            db.insertFeed("f1")
+            repo.upsertParsed("f1", listOf(first))
+            val id = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne().id
+            between(driver, id)
+            val before = db.articlesQueries.getById(id).executeAsOne()
+            now = 2000L
+            repo.upsertParsed("f1", listOf(second))
+            check(before, db.articlesQueries.getById(id).executeAsOne())
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aFetchedSummaryDoesNotReplaceTheStoredContent() = refetch(
+        ParsedArticle(guid = "g1", title = "A", content = "full text"),
+        ParsedArticle(guid = "g1", title = "A", summary = "teaser"),
+    ) { before, after ->
+        assertEquals("full text", after.content)
+        assertNull(after.summary)
+        assertEquals("full text", after.search_text)
+        // Nothing the body group holds changed, so its stamp stays where it was.
+        assertEquals(before.body_updated_at, after.body_updated_at)
+    }
+
+    @Test
+    fun aFetchWithoutAnyBodyKeepsTheStoredContent() = refetch(
+        ParsedArticle(guid = "g1", title = "A", content = "full text"),
+        ParsedArticle(guid = "g1", title = "A"),
+    ) { before, after ->
+        assertEquals("full text", after.content)
+        assertEquals("full text", after.search_text)
+        assertEquals(before.body_updated_at, after.body_updated_at)
+    }
+
+    @Test
+    fun aFetchWithoutAnyBodyKeepsTheStoredSummary() = refetch(
+        ParsedArticle(guid = "g1", title = "A", summary = "teaser"),
+        ParsedArticle(guid = "g1", title = "A"),
+    ) { before, after ->
+        assertNull(after.content)
+        assertEquals("teaser", after.summary)
+        assertEquals("teaser", after.search_text)
+        assertEquals(before.body_updated_at, after.body_updated_at)
+    }
+
+    @Test
+    fun fetchedContentReplacesTheStoredSummary() = refetch(
+        ParsedArticle(guid = "g1", title = "A", summary = "teaser"),
+        ParsedArticle(guid = "g1", title = "A", content = "full text"),
+    ) { _, after ->
+        assertEquals("full text", after.content)
+        assertNull(after.summary)
+        assertEquals("full text", after.search_text)
+        assertEquals(2000L, after.body_updated_at)
+    }
+
+    @Test
+    fun fetchedContentReplacesTheStoredContent() = refetch(
+        ParsedArticle(guid = "g1", title = "A", content = "first edition"),
+        ParsedArticle(guid = "g1", title = "A", content = "second edition"),
+    ) { _, after ->
+        assertEquals("second edition", after.content)
+        assertEquals("second edition", after.search_text)
+        assertEquals(2000L, after.body_updated_at)
+    }
+
+    @Test
+    fun aFetchedSummaryReplacesTheStoredSummary() = refetch(
+        ParsedArticle(guid = "g1", title = "A", summary = "teaser"),
+        ParsedArticle(guid = "g1", title = "A", summary = "new teaser"),
+    ) { _, after ->
+        assertEquals("new teaser", after.summary)
+        assertEquals("new teaser", after.search_text)
+        assertEquals(2000L, after.body_updated_at)
+    }
+
+    @Test
+    fun aNewTitleIsTakenWhileTheStoredContentIsKept() = refetch(
+        ParsedArticle(guid = "g1", title = "A", content = "full text", url = "u1"),
+        ParsedArticle(guid = "g1", title = "A2", summary = "teaser", url = "u2"),
+    ) { _, after ->
+        assertEquals("A2", after.title)
+        assertEquals("u2", after.url)
+        assertEquals("full text", after.content)
+        assertNull(after.summary)
+        // The stamp moves, so the new title reaches the other devices.
+        assertEquals(2000L, after.body_updated_at)
+    }
+
+    @Test
+    fun theStoredContentOfADeletedArticleIsKeptToo() = refetch(
+        ParsedArticle(guid = "g1", title = "A", content = "full text"),
+        ParsedArticle(guid = "g1", title = "A", summary = "teaser"),
+        between = { driver, id -> driver.stampArticleDeleted(id, 1500L) },
+    ) { before, after ->
+        assertEquals(before.deleted_at, after.deleted_at)
+        assertEquals("full text", after.content)
+        assertNull(after.summary)
+    }
+
+    @Test
+    fun blankFetchedContentIsStoredAsNone() = refetch(
+        ParsedArticle(guid = "g1", title = "A", content = "full text"),
+        ParsedArticle(guid = "g1", title = "A", content = "  ", summary = "teaser"),
+    ) { _, after -> assertEquals("full text", after.content) }
+
+    @Test
+    fun aRefetchThatKeepsTheStoredContentQueuesNothingToSend() {
+        val (driver, db) = inMemoryDb()
+        try {
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { 1000L })
+            db.insertFeed("f1")
+            repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", content = "full text")))
+            driver.execute(null, "UPDATE sync_capture SET enabled = 1", 0)
+            driver.execute(null, "DELETE FROM sync_outbox", 0)
+
+            repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", summary = "teaser")))
+            assertEquals(0L, outboxCount(driver))
+
+            // The capture is on: a change of the body group is queued.
+            repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A2", summary = "teaser")))
+            assertEquals(1L, outboxCount(driver))
+        } finally {
+            driver.close()
+        }
+    }
+
+    private fun outboxCount(driver: SqlDriver): Long = driver.executeQuery(
+        null,
+        "SELECT COUNT(*) FROM sync_outbox",
+        { c -> c.next(); QueryResult.Value(c.getLong(0)!!) },
+        0,
+    ).value
 }

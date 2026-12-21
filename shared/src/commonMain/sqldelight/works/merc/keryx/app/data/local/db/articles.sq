@@ -225,6 +225,12 @@ GROUP BY f.folder_id;
 -- (MAX(now, previous + 1), like the other stamps) only when a body column actually changes, so a
 -- refresh that rewrites an unchanged article leaves it where it was. Every SET expression is
 -- evaluated against the row as it was, so the comparison sees the old body.
+-- content / summary: a stored content is kept when the fetched one is NULL (a feed that went from full
+-- text to excerpts), and a stored summary when the fetch has no body at all; summary is NULL once there
+-- is content. This is the merge's own precedence (SyncLww.ARTICLE_BODY ranks content, then any body,
+-- before the stamp): replacing content here would leave this device with a body every other device's
+-- merge refuses, for good. search_text stays with the body that is kept; the comparison is against the
+-- values actually stored, so a fetch that changes nothing does not move the stamp.
 -- :feed_id is resolved through ks_id_remap like every feed id a write takes (see feeds.sq): a refresh
 -- holds the feed id across its network I/O, so a re-key that lands meanwhile must not make its
 -- articles fail the FOREIGN KEY or form a second (feed_id, guid) key beside the row the re-key
@@ -240,19 +246,22 @@ INSERT INTO articles (
 ON CONFLICT(feed_id, guid) DO UPDATE SET
     url = excluded.url,
     title = excluded.title,
-    summary = excluded.summary,
-    content = excluded.content,
+    summary = CASE WHEN COALESCE(excluded.content, content) IS NULL THEN COALESCE(excluded.summary, summary) END,
+    content = COALESCE(excluded.content, content),
     author = excluded.author,
     published_at = excluded.published_at,
     thumbnail_url = excluded.thumbnail_url,
     cached_at = excluded.cached_at,
-    search_text = excluded.search_text,
+    search_text = CASE
+        WHEN excluded.content IS NOT NULL OR (content IS NULL AND excluded.summary IS NOT NULL) THEN excluded.search_text
+        ELSE search_text
+    END,
     updated_at = excluded.updated_at,
     body_updated_at = CASE
         WHEN url IS NOT excluded.url
             OR title IS NOT excluded.title
-            OR summary IS NOT excluded.summary
-            OR content IS NOT excluded.content
+            OR summary IS NOT (CASE WHEN COALESCE(excluded.content, content) IS NULL THEN COALESCE(excluded.summary, summary) END)
+            OR content IS NOT COALESCE(excluded.content, content)
             OR author IS NOT excluded.author
             OR published_at IS NOT excluded.published_at
             OR thumbnail_url IS NOT excluded.thumbnail_url
