@@ -10,7 +10,7 @@ import SwiftUI
 /// folder dropped between folders, and also a feed proposed into a feed row, with an out-of-range
 /// index (`HeterogeneousCollection.element(at:)`, macOS 26); it refuses a folder over a folder's
 /// feeds; it moves the target elsewhere while refusing; it answers "copy", so the cursor carries a
-/// "+". See "macOS: dropping a folder between folders crashed inside SwiftUI" in
+/// "+". See "macOS: dropping a folder between folders crashes inside SwiftUI" in
 /// `docs/known-issues.md`.
 ///
 /// So the guard adds methods of its own to the classes of the outline and its data source

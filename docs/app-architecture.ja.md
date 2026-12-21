@@ -2116,7 +2116,7 @@ macOS では、ドロップの行き先を決めて適用するのは `SidebarDr
   （`Home/Sidebar/SidebarDropGuard.swift`）が決めて適用する。** SwiftUI 自身のドロップ処理は、フォルダーの
   ドロップの適用で落ち、ほかのドロップも断ったり違う位置にしたりし、カーソルに「+」を付けた
   （[known-issues.ja.md](known-issues.ja.md) の「macOS: フォルダーをフォルダーの間に落とすと SwiftUI の中で
-  クラッシュした」を参照）。そのため `List` には `.onInsert`/`.onDrop` を付けない。ガードは、`List` の背後にある
+  クラッシュする」を参照）。そのため `List` には `.onInsert`/`.onDrop` を付けない。ガードは、`List` の背後にある
   `NSOutlineView` とそのデータソースにメソッドを足す。
   - データソースの `outlineView(_:validateDrop:proposedItem:proposedChildIndex:)` は、提案された行を、その行が持つ
     マーカー（`SidebarRowMarker`。各行の内容の背後にある見えないビューで、行の `SidebarItemID` を載せる）で読み

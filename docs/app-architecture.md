@@ -2223,7 +2223,7 @@ On macOS, `SidebarDropGuard` decides where a drop lands and applies it (the posi
 - **Every feed and folder drop is decided and applied by `SidebarDropGuard`
   (`Home/Sidebar/SidebarDropGuard.swift`), never by SwiftUI.** SwiftUI's own drop handling crashed
   applying a folder drop, refused or misplaced others, and marked the cursor with "+" (see "macOS:
-  dropping a folder between folders crashed inside SwiftUI" in [known-issues.md](known-issues.md)),
+  dropping a folder between folders crashes inside SwiftUI" in [known-issues.md](known-issues.md)),
   so the `List` carries no `.onInsert`/`.onDrop`. The guard adds methods to the `NSOutlineView`
   behind the `List` and to its data source:
   - The data source's `outlineView(_:validateDrop:proposedItem:proposedChildIndex:)` reads the

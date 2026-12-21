@@ -90,7 +90,7 @@
   One macOS-only suite hosts real AppKit views without the app: `SidebarDropGuardTests` puts a `List`
   shaped like the sidebar in an offscreen window and sends it drops through a stand-in
   `NSDraggingInfo`. It checks what the sidebar's drop guard assumes about SwiftUI's internals, so a
-  new SDK or macOS that changes them fails CI — see "macOS: dropping a folder between folders crashed
+  new SDK or macOS that changes them fails CI — see "macOS: dropping a folder between folders crashes
   inside SwiftUI" in [known-issues.md](known-issues.md).
 
 New tests are placed at the same relative path as the code under test.

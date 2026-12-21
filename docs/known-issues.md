@@ -1529,7 +1529,7 @@ assembly, and the race is a property of the CI runner's environment (Spotlight i
 mounted volume), not of anything this app configures. A retry is the only available mitigation
 short of GitHub or the JDK addressing it upstream.
 
-## macOS: dropping a folder between folders crashed inside SwiftUI
+## macOS: dropping a folder between folders crashes inside SwiftUI
 
 **Triage**: `Not fixable (external)`, `Re-check on each update`
 
