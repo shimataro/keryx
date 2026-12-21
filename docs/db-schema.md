@@ -115,8 +115,10 @@ the sync bookkeeping tables / `articles_fts` (virtual).
   each last-write-wins on its own in the merge, kept apart from the content `updated_at` so another device's refresh
   cannot undo a manual edit. Only the query editing a field stamps it; `upsert` (refresh) touches none, except that
   a re-subscribe stamps `sort_order_updated_at` with its new end-of-group `sort_order`. NULL means "no such event"
-  (distinct from "happened at time 0"). Unsubscription is `softDelete`; re-subscription stamps `deleted_updated_at`
-  through `stampResubscribed` inside `subscribeFeed`.
+  (distinct from "happened at time 0"). Unsubscription is `softDelete`; a subscription — of a new feed as well
+  as of an unsubscribed one — stamps `deleted_updated_at` through `stampResubscribed` inside `subscribeFeed`, so it
+  beats an earlier unsubscribe made on another device. Adding a feed that is already subscribed stamps nothing. A
+  subscription made by a version before this rule has no stamp and loses to any unsubscribe.
 
 ### feed_fetch_state (device-local, non-sync)
 

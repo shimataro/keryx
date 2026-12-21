@@ -113,6 +113,22 @@ class FeedIdentityMergeTest {
         assertEquals(emptyList(), foreignKeyViolations(db))
     }
 
+    /** One URL under two ids, subscribed under one and unsubscribed under the other: the later stamp decides. */
+    @Test
+    fun aSubscriptionFoldedWithATombstoneFollowsTheLaterStamp() {
+        // The subscription's stamp (null: made by a version that did not stamp it) to whether the feed stays subscribed.
+        for ((subscribedAt, subscribed) in listOf(300L to true, 100L to false, null to false)) {
+            fun alive() = feed("fp", url = url, updatedAt = 100, deletedUpdatedAt = subscribedAt)
+            fun tombstone() = feed("fq", url = url, updatedAt = 100, deletedAt = 200, deletedUpdatedAt = 200)
+            for ((main, file) in listOf(::alive to ::tombstone, ::tombstone to ::alive)) {
+                val db = localDb(main())
+                mergeWithMarker(db, deltaOf(file()))
+                val expected = if (subscribed) "fp|null" else "fp|200"
+                assertEquals(listOf(expected), rows(db, "SELECT id, deleted_at FROM feeds"), "subscribed at $subscribedAt")
+            }
+        }
+    }
+
     // ---- review finding #1: a star on one row and a cleanup of the other, merged into one ----
 
     /** P's g1 starred at 100; Q's g1 deleted by a cleanup at 200 (never starred there). */

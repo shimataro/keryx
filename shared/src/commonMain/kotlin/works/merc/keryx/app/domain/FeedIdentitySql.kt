@@ -90,10 +90,11 @@ import app.cash.sqldelight.db.SqlDriver
  * main can hold (`MergeFailureClassifier`).
  *
  * **Subscription state stays plain last-write-wins** ([SyncLww.FEED_DELETION]): a feed folded with a
- * tombstone that carries a newer `deleted_updated_at` comes out unsubscribed — a fresh subscription has
- * no stamp. This is intentional: two devices holding one URL under the same id already behave so (an
- * unsubscribe propagates over a fresh subscribe), and the identity step only puts rows of one feed on
- * one id, so it must not invent a different rule. Only the local merge of a refresh's redirect
+ * tombstone that carries a newer `deleted_updated_at` comes out unsubscribed, and one subscribed after
+ * the tombstone's stamp stays subscribed (every subscription is stamped; one made by a version that did
+ * not has none and loses to any tombstone). Two devices holding one URL under the same id behave the
+ * same, and the identity step only puts rows of one feed on one id, so it must not invent a different
+ * rule. Only the local merge of a refresh's redirect
  * (`FeedRepository.applyFetch`) revives the merged feed when the user still had either side, as an
  * explicit, stamped re-subscribe.
  *

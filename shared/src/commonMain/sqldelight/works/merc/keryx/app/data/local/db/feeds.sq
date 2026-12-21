@@ -130,9 +130,9 @@ ON CONFLICT(id) DO UPDATE SET
 softDelete:
 UPDATE feeds SET deleted_at = :deleted_at, updated_at = MAX(:updated_at, updated_at + 1), deleted_updated_at = MAX(:deleted_updated_at, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
 
--- Stamps the subscription-state timestamp on re-subscribe (upsert has already cleared
--- deleted_at back to NULL); lets an unsubscribe -> re-subscribe propagate over a refresh. Moves only
--- forward, as in softDelete.
+-- Stamps the subscription-state timestamp on a subscribe, of a new feed or of an unsubscribed one (upsert
+-- has already cleared deleted_at back to NULL), so the subscription beats every earlier unsubscribe in the
+-- merge, one made on another device included. Moves only forward, as in softDelete.
 stampResubscribed:
 UPDATE feeds SET deleted_updated_at = MAX(?, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
 

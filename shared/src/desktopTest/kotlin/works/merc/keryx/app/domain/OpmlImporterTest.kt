@@ -165,6 +165,8 @@ class OpmlImporterTest {
 
             assertEquals(OpmlImportOutcome(added = 1, failed = 1), outcome)
             assertEquals(listOf("https://ex.com/feed"), db.feedsQueries.getAllIncludingDeleted().executeAsList().map { it.url })
+            // An import is a subscription like any other: stamped, so it beats an earlier unsubscribe elsewhere.
+            assertNotNull(db.feedsQueries.getByUrl("https://ex.com/feed").executeAsOne().deleted_updated_at)
         } finally {
             driver.close()
         }

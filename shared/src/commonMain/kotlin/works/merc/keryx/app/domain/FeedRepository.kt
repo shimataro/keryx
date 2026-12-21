@@ -619,10 +619,12 @@ class FeedRepository(
             // re-subscribed feed (current != null) keeps its prior folder instead — upsert never
             // touches folder_id, so there's nothing to do for that case.
             if (current == null && folderId != null) feeds.updateFolder(folderId = folderId, updatedAt = now, folderUpdatedAt = now, id = feedId)
-            // Re-subscribing (feed was soft-deleted) is a subscription-state change: stamp its
-            // last-wins timestamp so it propagates over another device's refresh on the next sync.
+            // Subscribing (a new row, or one that was soft-deleted) is a subscription-state change: stamp
+            // its last-wins timestamp, so it beats an earlier unsubscribe of the same feed — one this device
+            // has seen, or one another device made and has not synced yet. Adding a feed that is already
+            // subscribed changes nothing and stamps nothing.
+            if (current == null || current.deleted_at != null) feeds.stampResubscribed(now, feedId)
             if (current?.deleted_at != null) {
-                feeds.stampResubscribed(now, feedId)
                 // upsert moved it to the end of its old group; stamp that sort order too, or the merge's
                 // per-field last-write-wins (mergeFeedSortOrder) would never carry the new position to
                 // another device.

@@ -137,8 +137,9 @@
   それぞれ独立に後勝ちになる。内容の `updated_at` と切り離すことで、他デバイスのリフレッシュが手動の編集を打ち消さない。
   フィールドを編集するクエリだけがそのスタンプを打ち、`upsert`（リフレッシュ）は一切触らない——ただし再購読は、
   グループ末尾の新しい `sort_order` と一緒に `sort_order_updated_at` を打刻する。NULL = そのイベント無し（「時刻 0 に
-  発生」とは区別）。購読解除は `softDelete`、再購読は `subscribeFeed` 内の `stampResubscribed` が `deleted_updated_at` を
-  打刻する。
+  発生」とは区別）。購読解除は `softDelete`、購読（新しいフィードも、購読解除済みのフィードも）は `subscribeFeed` 内の
+  `stampResubscribed` が `deleted_updated_at` を打刻するので、別の端末で先に行われた購読解除に勝つ。購読中のフィードを
+  もう一度追加しても打刻しない。この規則より前のバージョンで行った購読には打刻がなく、どの購読解除にも負ける。
 
 ### feed_fetch_state（端末ローカル、非同期）
 

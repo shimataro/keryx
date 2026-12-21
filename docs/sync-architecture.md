@@ -2032,7 +2032,9 @@ Merge SQL (`MergeSql`) key points:
   pre-delta merge and the trailing receive ("Receiving afterwards" under "Never pointed at again") run with capture
   on, so what they write is sent like any other row they change. **Subscription state
   stays plain last-write-wins**: a feed folded with a tombstone carrying a newer `deleted_updated_at` comes out
-  unsubscribed, exactly as when two devices hold one URL under the same id; the identity step only puts rows of one
+  unsubscribed, and one subscribed after the tombstone's stamp stays subscribed (every subscription is stamped; one
+  from a version that did not stamp it loses to any tombstone), exactly as when two devices hold one URL under the
+  same id; the identity step only puts rows of one
   feed on one id and invents no rule of its own. Once the merge has committed, `DeltaSync` republishes `ks_id_remap`
   (`IdRemaps.publishFromDb`) as for tags and folders, and the merge's listener notification includes
   `feed_fetch_state`.
