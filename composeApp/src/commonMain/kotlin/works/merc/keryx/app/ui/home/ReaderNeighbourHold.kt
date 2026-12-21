@@ -69,8 +69,13 @@ internal fun readerOnScreenSettled(pushedDocument: String?, html: String, bodyPe
 /**
  * Waits, for a neighbour holding its full document, until it may push it: the page on screen has
  * settled ([settled] — read afresh each time, so it follows the current selection's settlement), this
- * page has itself come on screen ([isOnScreen]), or [READER_NEIGHBOUR_HOLD_TIMEOUT_MS] has passed. The
- * caller then releases the hold.
+ * page has itself come on screen ([isOnScreen]), or [READER_NEIGHBOUR_HOLD_TIMEOUT_MS] has passed; then
+ * calls [release].
+ *
+ * [release] runs right where the condition was seen to hold, with no suspension in between: resuming the
+ * caller first would take a dispatch, in which the selection could change — a page kept as a neighbour of
+ * the new selection is given nothing new, so its hold token would still be current, and it would push
+ * ahead of a page on screen that has not settled.
  *
  * Meanwhile the loading indicator, whose delay started when the held request was made, is revealed
  * through [onVisibilityChanged] once that delay has passed, as for a header stage: the page may come on
@@ -82,6 +87,7 @@ internal suspend fun awaitReaderNeighbourRelease(
     indicator: ReaderLoadingIndicator,
     nowMillis: () -> Long,
     onVisibilityChanged: (Boolean) -> Unit,
+    release: () -> Unit,
 ) = coroutineScope {
     onVisibilityChanged(indicator.isVisible(nowMillis()))
     val reveal = launch {
@@ -89,8 +95,11 @@ internal suspend fun awaitReaderNeighbourRelease(
         delay(wait)
         onVisibilityChanged(indicator.isVisible(nowMillis()))
     }
-    withTimeoutOrNull(READER_NEIGHBOUR_HOLD_TIMEOUT_MS) {
+    val releasedOnSettle = withTimeoutOrNull(READER_NEIGHBOUR_HOLD_TIMEOUT_MS) {
         snapshotFlow { settled() || isOnScreen() }.first { it }
+        release()
     }
+    // At the timeout the hold is released whatever the selection is, so the dispatch before this changes nothing.
+    if (releasedOnSettle == null) release()
     reveal.cancel()
 }

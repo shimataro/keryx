@@ -351,9 +351,9 @@ private fun ReaderWebViewHost(
                 indicator = loadingIndicator,
                 nowMillis = ::readerScrollNowMillis,
                 onVisibilityChanged = { loadingVisible = it },
+                // Only while this hold is still the current one (the pusher checks the token).
+                release = { pusher.release(holdToken) },
             )
-            // Only while this hold is still the current one (the pusher checks the token).
-            pusher.release(holdToken)
         } else if (headerToken != null) {
             awaitReaderHeaderPaint(
                 marker = readerDocumentMarker(generation),

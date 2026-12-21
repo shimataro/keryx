@@ -50,17 +50,21 @@ class ReaderNeighbourHoldTest {
             )
 
         /** As the push-generation effect for a held push: waits for its release and releases the hold. */
-        fun TestScope.awaitRelease(settlement: () -> ReaderOnScreenSettlement?): Job {
+        fun TestScope.awaitRelease(
+            settled: (() -> Boolean)? = null,
+            indicator: ReaderLoadingIndicator = ReaderLoadingIndicator(),
+            settlement: () -> ReaderOnScreenSettlement?,
+        ): Job {
             val token = assertNotNull(pusher.holdToken(pusher.generation), "$name holds")
             return launch {
                 awaitReaderNeighbourRelease(
-                    settled = { settlement()?.settled != false },
+                    settled = settled ?: { settlement()?.settled != false },
                     isOnScreen = { onScreen.value },
-                    indicator = ReaderLoadingIndicator(),
+                    indicator = indicator,
                     nowMillis = { currentTime },
                     onVisibilityChanged = { },
+                    release = { pusher.release(token) },
                 )
-                pusher.release(token)
             }
         }
 
@@ -211,6 +215,48 @@ class ReaderNeighbourHoldTest {
         applyState()
         assertTrue(wait.isCompleted)
         assertEquals("next:<body>FULL-b</body>", log.last())
+    }
+
+    /**
+     * The selection changes in the first dispatch after the wait sees the page on screen settled: the
+     * neighbour has already pushed by then, so its push belongs to the selection it was released for.
+     * The loading indicator's reveal is still pending, so ending the wait means waiting for that child to
+     * finish cancelling, a dispatch. Fails when the release waits for the caller to resume, which runs
+     * after that change.
+     */
+    @Test
+    fun aHoldIsReleasedBeforeAnySelectionChangeQueuedAfterItsConditionHeld() = runTest {
+        var current = ReaderOnScreenSettlement()
+        val neighbour = Page("next")
+        neighbour.request(doc("b"), "b", header("b"), current)
+        var changeQueued = false
+        // Requested just now, so its loading bar is still to be revealed for the whole wait.
+        val indicator = ReaderLoadingIndicator().apply { documentRequested(currentTime, "b") }
+        val wait = with(neighbour) {
+            awaitRelease(
+                indicator = indicator,
+                settlement = { current },
+                settled = {
+                    val settled = current.settled
+                    if (settled && !changeQueued) {
+                        changeQueued = true
+                        // Runs at the next dispatch, as a new selection's composition would.
+                        launch {
+                            current = ReaderOnScreenSettlement()
+                            log += "selection changed"
+                        }
+                    }
+                    settled
+                },
+            )
+        }
+        applyState()
+
+        current.settle()
+        applyState()
+
+        assertTrue(wait.isCompleted)
+        assertEquals(listOf("next:<body>HEADER-b</body>", "next:<body>FULL-b</body>", "selection changed"), log)
     }
 
     /**
