@@ -162,14 +162,14 @@ Wi-Fi につながったときに保留中の変更を同期するのはこの�
 例外を投げても（例: `maybeRebuildFtsIndex` が `FtsManager` の `busy_timeout` に達する場合）残りの
 ステップをスキップさせない:
 
-1. `cleanUpArticleCacheIfDue`（後述）。
-2. 初回クラウド同期——デスクトップの `runStartupTasks` と同じ位置・同じゲート。
-3. フィード更新とその新着記事通知（2 と 3 は同期を先に行う1回の `RefreshCycleRunner.run` サイクル
+1. 初回クラウド同期——デスクトップの `runStartupTasks` と同じ位置・同じゲート。
+2. フィード更新とその新着記事通知（1 と 2 は同期を先に行う1回の `RefreshCycleRunner.run` サイクル
    として実行される）
+3. キャッシュ削除 `cleanUpArticleCacheAfterCycle`（後述）。
 4. `checkForUpdateAndNotify`
 5. `maybeRebuildFtsIndex`
 
-（ステップ3〜5は `FeedRefreshWorker` が実行するのと同じ3関数——後述——から、ステップ2で既にカバー済みの
+（ステップ2・4・5は `FeedRefreshWorker` が実行するのと同じ3関数——後述——から、ステップ1で既にカバー済みの
 同期処理を除いたもの。）
 
 これは意図的に `Application.onCreate` ではなく **Activity** 側に置いている:
@@ -594,7 +594,7 @@ favicon を持っていない場合に限って書き込む。
 
 ## 起動時タスク（`runStartupTasks` / `runAndroidStartupTasks`）
 
-共有の5ステップからなるメンテナンスシーケンス——キャッシュ削除・初回クラウド同期・フィード更新・
+共有の5ステップからなるメンテナンスシーケンス——初回クラウド同期・フィード更新・キャッシュ削除・
 アップデート確認・FTS heal——は1か所にまとまっており、commonMain の `domain/StartupMaintenanceTasks.kt`
 の `runStartupMaintenance` がそれで、プラットフォームごとに重複実装されているわけではない。デスクトップの
 `runStartupTasks`（`desktopMain/StartupTasks.kt`）はその前にデスクトップ固有の2ステップ——macOS の
@@ -604,14 +604,16 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 `runStartupMaintenance` 呼び出しを `MaintenanceGate`（プロセスにつき1回限り、Worker とは同時に走らず、実行中の Worker を待つ）で
 包むだけである（理由はそのファイル自身の KDoc を参照）:
 
-1. キャッシュ削除（`cleanUpArticleCacheIfDue`。前回から 24 時間以上経過時）。
-2. クラウドプロバイダーに接続済みなら初回同期（`SyncRepository.sync(SyncTrigger.AUTOMATIC)`）——
+1. クラウドプロバイダーに接続済みなら初回同期（`SyncRepository.sync(SyncTrigger.AUTOMATIC)`）——
    デスクトップは Dropbox / OneDrive / Google Drive、Android も同じ 3 種（ただし Google Drive は
    Play 開発者サービスが利用できる環境のみ）。起動時であっても前述の
    `SyncTrigger.AUTOMATIC` のゲートを迂回するわけではなく、`autoSyncSuspended` が真の間は、
    この呼び出しでダウンロードもマージもアップロードも行われない。
-3. フィード更新とその新着記事通知。2 と 3 は `SYNC_THEN_REFRESH` 順の1回の `RefreshCycleRunner.run`
+2. フィード更新とその新着記事通知。1 と 2 は `SYNC_THEN_REFRESH` 順の1回の `RefreshCycleRunner.run`
    サイクルとして実行されるため、その間の隙間も処理中として扱われる。
+3. キャッシュ削除（`cleanUpArticleCacheAfterCycle`。前回から 24 時間以上経過時）。このシーケンスの間に
+   プロバイダーに接続している（いた）場合は、その中で同期がクラウドの変更を受信したときだけ行う（[db-schema.ja.md](db-schema.ja.md) の
+   「キャッシュ削除」を参照）。見送ったときは、次の起動でやり直す。
 4. 自動/バックグラウンドのスケジュールでのアップデート確認（`checkForUpdateAndNotify`）。
 5. FTS 全再構築（`maybeRebuildFtsIndex`、前回から 24 時間以上 かつ アイドル時のみ。下記）。
 

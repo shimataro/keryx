@@ -1955,3 +1955,30 @@ before its lookup by name does not close the copy that could not be recorded: th
 never tell the file gone (it stays even if the app stops after the lookup answered "none" and before the mark is
 cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
 receive before leaving and the receive afterwards end.
+
+## Sync: a cache cleanup made while disconnected deletes articles on every device
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a device that ran without a cloud provider connected (or whose credential store could not be
+read at startup, which reads as not connected), had articles expire by its own `cached_at`, and is connected (again)
+later.
+
+### Symptom
+
+With no provider connected, the startup cleanup judges articles by what this device alone has seen. If it had not
+refreshed a feed for longer than the retention period while other devices had, it soft-deletes articles those devices
+still see. Once it is connected, the deletions are sent and win over the others' rows by their stamp
+(`deleted_updated_at`), so the articles disappear there too. Starred articles stay visible, and the latest 10 per feed
+as this device knew them are not deleted. The rows and their bodies stay in each device's database.
+
+### Why it is not closed
+
+The merge decides a deletion by its stamp alone. The tombstone does not say up to when the deleting device had seen
+the article in its feed, so a receiver cannot tell "expired everywhere" from "expired only for the sender". Not cleaning up
+while disconnected would leave a device used without a cloud growing without bound.
+
+### What a real fix would need
+
+A tombstone made by a cleanup carrying the `cached_at` it was judged by, and a merge rule by which a later `cached_at`
+on another device undoes it — a change to the transport format and the deletion group's rule.

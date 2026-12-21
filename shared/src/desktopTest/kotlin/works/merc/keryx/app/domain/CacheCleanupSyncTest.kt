@@ -1,0 +1,318 @@
+package works.merc.keryx.app.domain
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.koin.dsl.koinApplication
+import org.koin.dsl.module
+import works.merc.keryx.app.FakeTokenStorage
+import works.merc.keryx.app.InMemoryFaviconMissStore
+import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.data.cloud.DropboxAuthManager
+import works.merc.keryx.app.data.cloud.OAuthTokens
+import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.LocalSettingsStore
+import works.merc.keryx.app.data.remote.FaviconResolver
+import works.merc.keryx.app.data.remote.FeedFetcher
+import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.singleProviderCloudSession
+import java.io.File
+import java.nio.file.Files
+import kotlin.random.Random
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+/**
+ * The startup cache cleanup of a device that syncs ([runStartupMaintenance]): it judges articles only by a state that
+ * includes what the other devices saw, so a device that was off for longer than the retention period does not delete
+ * articles everywhere. `runBlocking` rather than `runTest`: MockEngine plus `HttpTimeout` (see testing.md).
+ */
+class CacheCleanupSyncTest {
+    private var now = 1_700_000_000_000L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val ids = idSource(Random(5))
+    private val cloud = FakeCloudStorage().also { it.serverClock = { now } }
+    private val devices = mutableListOf<Device>()
+    private val clients = mutableListOf<HttpClient>()
+
+    @AfterTest
+    fun cleanup() {
+        devices.forEach { it.close() }
+        clients.forEach { it.close() }
+        scope.cancel()
+    }
+
+    private inner class Device(label: String, private val network: () -> AutoSyncScope = { AutoSyncScope.FULL }) : AutoCloseable {
+        private val clock = Clock { now }
+        val sync = SyncDevice(label, cloud, clock, scope, ids, automaticSyncScopeFlow = { flowOf(network()) })
+        private val settingsDir: File = Files.createTempDirectory("keryx-cleanup-$label").toFile()
+        val settings = SettingsRepository(
+            sync.db, LocalSettingsStore(dirOverride = settingsDir.absolutePath), SyncScheduler {}, clock,
+            writeDispatcher = Dispatchers.Unconfined,
+        )
+
+        /** The deferred syncs the cleanup asked for. */
+        var scheduled = 0
+
+        /** What the feed's server answers; also a hook into the refresh stage. */
+        var feedResponse: () -> Pair<String, HttpStatusCode> = { "" to HttpStatusCode.InternalServerError }
+
+        private fun client(handler: () -> Pair<String, HttpStatusCode>) = HttpClient(
+            MockEngine { handler().let { (body, status) -> respond(body, status) } },
+        ) {
+            followRedirects = false
+            expectSuccess = false
+            install(HttpTimeout)
+        }.also { clients += it }
+
+        init {
+            devices += this
+        }
+
+        /** One launch of the app: a new process over the same database. */
+        suspend fun start() {
+            sync.restart()
+            val articles = ArticleRepository(sync.db, FtsSearch(sync.driver), SyncScheduler { scheduled++ }, clock, Dispatchers.Unconfined)
+            val feeds = FeedRepository(
+                sync.db, FeedFetcher(client { feedResponse() }), FaviconResolver(client { "" to HttpStatusCode.NotFound }), articles, sync.fts,
+                SyncScheduler {}, NotificationCenter(), clock, Dispatchers.Unconfined,
+                faviconMisses = InMemoryFaviconMissStore(), driver = sync.driver,
+            )
+            val authClient = client { "{}" to HttpStatusCode.OK }
+            val session = singleProviderCloudSession(
+                client = authClient, tokenStorage = FakeTokenStorage(OAuthTokens(accessToken = "token")),
+                authManager = DropboxAuthManager(authClient, clock = clock), clock = clock,
+            )
+            val runner = RefreshCycleRunner(
+                sync.activityCenter, feeds, sync.repo, session, NewArticleNotifier(OsNotificationSink { _, _ -> }),
+                settings, FakeNotificationMessages(), NotificationCenter(), clock,
+            )
+            settings.completeSetup()
+            // The update check and the index rebuild find nothing here and fail on their own, as the steps may.
+            val koin = koinApplication {
+                modules(
+                    module {
+                        single<Clock> { clock }
+                        single { settings }
+                        single { articles }
+                        single { sync.repo }
+                        single { runner }
+                        single { sync.activityCenter }
+                    },
+                )
+            }.koin
+            runStartupMaintenance(koin)
+        }
+
+        suspend fun syncNow() {
+            assertIs<Result.Ok<Unit>>(sync.repo.sync())
+        }
+
+        fun alive(): Int = count("deleted_at IS NULL")
+
+        fun count(where: String): Int = TransportFixtures.rows(sync.file, "SELECT COUNT(*) FROM articles WHERE $where").single().toInt()
+
+        fun lastCleanup(): Long? = settings.getLocalSettings().lastCacheCleanupAt
+
+        /** As a refresh that still finds every article in the feed. */
+        fun seeAllArticlesAgain() = sync.driver.execute(null, "UPDATE articles SET cached_at = $now, updated_at = $now", 0)
+
+        override fun close() {
+            sync.close()
+            settingsDir.deleteRecursively()
+        }
+    }
+
+    /** Two devices holding the same feed with [ARTICLES] articles, all last seen now. */
+    private suspend fun twoSyncedDevices(network: () -> AutoSyncScope = { AutoSyncScope.FULL }): Pair<Device, Device> {
+        val a = Device("a")
+        val b = Device("b", network)
+        a.sync.db.insertFeed("f1", now = now, url = FEED_URL)
+        for (i in 1..ARTICLES) {
+            a.sync.db.articlesQueries.insert(
+                id = "a$i", feed_id = "f1", guid = "g$i", url = "u$i", title = "T$i", summary = null, content = "body $i",
+                author = null, published_at = i.toLong(), thumbnail_url = null, is_read = 0, read_at = null,
+                is_starred = 0, starred_at = null, cached_at = now, search_text = "body $i", updated_at = now, created_at = now,
+            )
+        }
+        a.syncNow()
+        b.syncNow()
+        a.syncNow()
+        assertEquals(ARTICLES, b.alive())
+        return a to b
+    }
+
+    private fun failTheNextListings() = repeat(20) { cloud.queueList(Result.Err(CloudStorageException("offline"))) }
+
+    @Test
+    fun aDeviceOffForLongerThanTheRetentionPeriodDeletesNothingTheOthersStillSee(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        a.syncNow()
+
+        b.start()
+
+        assertEquals(ARTICLES, b.alive())
+        assertEquals(now, b.lastCleanup(), "the cleanup ran, on the received state")
+        b.syncNow()
+        a.syncNow()
+        assertEquals(ARTICLES, a.alive())
+    }
+
+    @Test
+    fun anUnlimitedRetentionSetElsewhereIsReceivedBeforeTheCleanup(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        a.settings.setCacheRetentionDays(null)
+        a.syncNow()
+
+        b.start()
+
+        assertEquals(ARTICLES, b.alive())
+    }
+
+    @Test
+    fun articlesExpiredEverywhereAreDeletedAndTheDeletionIsSent(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+
+        b.start()
+
+        assertEquals(PROTECTED, b.alive())
+        assertEquals(1, b.scheduled, "nothing syncs after the cleanup by itself")
+        b.syncNow()
+        a.syncNow()
+        assertEquals(PROTECTED, a.alive())
+    }
+
+    @Test
+    fun articlesTheRefreshStillFindsAreNotDeleted(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        val items = (1..ARTICLES).joinToString("") { "<item><guid>g$it</guid><title>T$it</title><description>body $it</description></item>" }
+        b.feedResponse = { "<rss version=\"2.0\"><channel><title>F</title>$items</channel></rss>" to HttpStatusCode.OK }
+
+        b.start()
+
+        assertEquals(ARTICLES, b.alive())
+        assertEquals(now, b.lastCleanup())
+    }
+
+    @Test
+    fun aFailedReceiveSkipsTheCleanupUntilAStartupWhoseSyncWorks(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        failTheNextListings()
+
+        b.start()
+
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+
+        cloud.clearQueues()
+        b.start()
+        assertEquals(PROTECTED, b.alive())
+        assertNotNull(b.lastCleanup())
+    }
+
+    @Test
+    fun aSyncHeldBackForTheNetworkSkipsTheCleanup(): Unit = runBlocking {
+        var network = AutoSyncScope.FULL
+        val (_, b) = twoSyncedDevices { network }
+        now += 35 * MILLIS_PER_DAY
+        network = AutoSyncScope.NONE
+
+        b.start() // the sync is deferred, which returns Ok
+
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+    }
+
+    @Test
+    fun aSendThatFailsAfterTheReceiveDoesNotSkipTheCleanup(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        b.sync.db.insertFeed("f2", now = now) // something to send
+        repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("too large"))) }
+
+        b.start()
+
+        assertNotNull(b.sync.repo.lastSyncError.value, "the sync was meant to fail")
+        assertEquals(PROTECTED, b.alive())
+    }
+
+    /** The very first device: there is nothing to receive, so a send that can never succeed must not block cleanups. */
+    @Test
+    fun aFirstDeviceWhoseFullSendFailsStillCleansUp(): Unit = runBlocking {
+        val a = Device("a")
+        a.sync.db.insertFeed("f1", now = now, url = FEED_URL)
+        repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("too large"))) }
+
+        a.start()
+
+        assertNotNull(a.sync.repo.lastSyncError.value, "the sync was meant to fail")
+        assertEquals(now, a.lastCleanup())
+    }
+
+    @Test
+    fun aProviderConnectedOrDisconnectedDuringTheCycleSkipsTheCleanup(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        for (connectedAtStart in listOf(true, false)) {
+            cloud.clearQueues()
+            failTheNextListings()
+            b.sync.connected = connectedAtStart
+            b.feedResponse = { b.sync.connected = !connectedAtStart; "" to HttpStatusCode.InternalServerError }
+
+            b.start()
+
+            assertEquals(!connectedAtStart, b.sync.connected, "the connection was meant to change during the refresh")
+            assertEquals(ARTICLES, b.alive(), "connected at start: $connectedAtStart")
+            assertNull(b.lastCleanup())
+        }
+    }
+
+    @Test
+    fun aReceiveFromAnEarlierConnectionDoesNotCount(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        assertEquals(1, b.sync.repo.completedReceives.value)
+        b.sync.repo.clearSyncFailureState()
+        assertEquals(0, b.sync.repo.completedReceives.value)
+    }
+
+    @Test
+    fun withNoProviderConnectedTheCleanupRunsAsBefore(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        b.sync.connected = false
+
+        b.start()
+
+        assertEquals(PROTECTED, b.alive())
+        assertEquals(now, b.lastCleanup())
+    }
+
+    private companion object {
+        const val FEED_URL = "https://ex.com/feed"
+        const val ARTICLES = 15
+
+        /** The latest articles of a feed, which a cleanup always keeps. */
+        const val PROTECTED = 10
+    }
+}

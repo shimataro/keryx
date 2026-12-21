@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -137,6 +138,7 @@ class SyncRepository(
 ) : SyncScheduler {
 
     private val mutex = Mutex()
+    private val _completedReceives = MutableStateFlow(0)
     private val _syncPhase = MutableStateFlow(SyncPhase.IDLE)
 
     private val engine = DeltaSync(
@@ -152,6 +154,7 @@ class SyncRepository(
         compactionAllowed = { compactionAllowedFlow().first() },
         setPhase = { _syncPhase.value = it },
         publishIdRemaps = publishIdRemaps,
+        onReceived = { _completedReceives.update { it + 1 } },
     )
 
     /** Interrupts or observes a sync at a [SyncHookPoint]; for tests only. */
@@ -305,6 +308,17 @@ class SyncRepository(
     val lastSyncAuthFailed: StateFlow<Boolean> = _lastSyncAuthFailed
 
     /**
+     * How many syncs of the current connection have finished receiving in this process: grows once a sync has merged
+     * everything the cloud held for this device, whether or not its send then succeeds; back to 0 when the connection
+     * is torn down. [sync]'s result cannot tell this — a suspended or deferred sync returns [Result.Ok] too. For
+     * [cleanUpArticleCacheAfterCycle], which must not judge articles by a state older than the cloud's.
+     */
+    val completedReceives: StateFlow<Int> = _completedReceives
+
+    /** Whether a cloud provider is connected now. */
+    fun isConnected(): Boolean = cloudProvider() != null
+
+    /**
      * True while the cloud DB is known-unusable and automatic syncing is therefore paused (see
      * [sync]). Deliberately in-memory, not persisted: a process restart is a free, honest retry
      * (another device may have reset the cloud in the meantime), and suppressing repeated failures
@@ -361,6 +375,7 @@ class SyncRepository(
             _lastSyncError.value = null
             _lastSyncAuthFailed.value = false
             _autoSyncSuspended.value = false
+            _completedReceives.value = 0
             engine.clearConnectionState()
         }
         clearNetworkDeferral()

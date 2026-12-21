@@ -2668,6 +2668,13 @@ rather than physically removing them. The tombstones travel as light rows and pr
 (the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
 article. Tombstones are not physically reclaimed yet (future work).
 
+Since the deletion reaches every device, a device with a provider connected cleans up only once a sync of that startup
+has finished receiving (`DeltaSync`'s `onReceived`, counted in `SyncRepository.completedReceives`): otherwise one that was off for
+longer than the retention period would delete articles the others still see. The receive counts whether or not the send
+after it succeeds, so a device that cannot send can still clean up. A cleanup made while no provider was connected is
+the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in
+[known-issues.md](known-issues.md#sync-a-cache-cleanup-made-while-disconnected-deletes-articles-on-every-device)).
+
 Cleanup decides by `cached_at`, the last time an article was seen in its feed. The merge still keeps the newest
 value, but a delta carries a `cached_at` change only when its day changes. A device that does not refresh a feed
 itself may therefore see another device's `cached_at` up to about a day late, and so clean up an unstarred article at

@@ -496,6 +496,8 @@ class ArticleRepository(
     /**
      * Soft-deletes articles older than the specified retention period.
      *
+     * A deletion is sent with the next sync, like reading state ([SyncScheduler.scheduleDeferredSync]).
+     *
      * @param retentionDays The maximum number of days articles may be retained; `null` disables expiration.
      */
     fun deleteExpiredArticles(retentionDays: Int?) {
@@ -504,11 +506,12 @@ class ArticleRepository(
         val cutoff = now - retentionDays.toLong() * MILLIS_PER_DAY
         // Soft-delete (not physical DELETE) so the deletion propagates via the sync merge
         // instead of being resurrected from the cloud on the next sync.
-        articles.softDeleteExpired(
+        val deleted = articles.softDeleteExpired(
             deleted_at = now,
             deleted_updated_at = now,
             updated_at = now,
             cached_at = cutoff,
-        )
+        ).value
+        if (deleted > 0) syncScheduler.scheduleDeferredSync()
     }
 }

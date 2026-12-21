@@ -38,8 +38,8 @@ suspend fun runMaintenanceStep(name: String, step: suspend () -> Unit) {
 /**
  * The maintenance sequence desktop's `StartupTasks.kt` and Android's `AndroidStartupTasks.kt` both
  * run at startup, sharing this one implementation rather than each hand-writing the same five
- * [runMaintenanceStep] calls: cache cleanup, initial cloud sync, feed refresh (the two run as one
- * [RefreshCycleRunner] cycle), update check, FTS heal. Each caller wraps this with whatever else its own platform needs before/after it (desktop's
+ * [runMaintenanceStep] calls: initial cloud sync, feed refresh (the two run as one
+ * [RefreshCycleRunner] cycle), cache cleanup, update check, FTS heal. Each caller wraps this with whatever else its own platform needs before/after it (desktop's
  * macOS translocation warning and stale-self-replace-artifact cleanup run before this; Android's
  * [MaintenanceGate] wraps around the call instead).
  *
@@ -47,10 +47,16 @@ suspend fun runMaintenanceStep(name: String, step: suspend () -> Unit) {
  * records ("last ran at") is not persisted until then — hence the gate below, checked before anything
  * else runs. It is deliberately not itself a [runMaintenanceStep]: it is control flow for
  * the whole sequence, not a step that can independently fail.
+ *
+ * The cache cleanup comes after the cycle, and with a provider connected only if this cycle received what the cloud
+ * holds ([cleanUpArticleCacheAfterCycle]): it judges an article by when it was last seen in its feed, which on a device
+ * that was off for a month is a month ago although other devices still see it — and its deletion would reach them.
  */
 suspend fun runStartupMaintenance(koin: Koin) {
     if (!koin.get<SettingsRepository>().isSetupComplete()) return
-    runMaintenanceStep("cacheCleanup") { cleanUpArticleCacheIfDue(koin) }
+    // Read before the cycle. When it cannot be read, nothing tells whether the cleanup is safe, so it waits.
+    var before: ConnectionBeforeCycle? = null
+    runMaintenanceStep("connectionCheck") { before = connectionBeforeCycle(koin) }
     // Sync-then-refresh here (the reverse of the other callers), but still one cycle for
     // ActivityCenter's busy checks. Each stage keeps its own failure isolation through `step`; the
     // outer step only covers resolving the runner itself.
@@ -61,8 +67,32 @@ suspend fun runStartupMaintenance(koin: Koin) {
             step = ::runMaintenanceStep,
         )
     }
+    before?.let { runMaintenanceStep("cacheCleanup") { cleanUpArticleCacheAfterCycle(koin, it) } }
     runMaintenanceStep("updateCheck") { checkForUpdateAndNotify(koin) }
     runMaintenanceStep("ftsRebuild") { maybeRebuildFtsIndex(koin) }
+}
+
+/** What [cleanUpArticleCacheAfterCycle] compares with: the state before the startup cycle. */
+internal class ConnectionBeforeCycle(val connected: Boolean, val completedReceives: Int)
+
+internal fun connectionBeforeCycle(koin: Koin): ConnectionBeforeCycle {
+    val syncRepository = koin.get<SyncRepository>()
+    return ConnectionBeforeCycle(syncRepository.isConnected(), syncRepository.completedReceives.value)
+}
+
+/**
+ * [cleanUpArticleCacheIfDue], unless a provider is or was connected and no receive has completed since [before]: this
+ * device's articles may then look expired only because it has not heard from the others. A skipped cleanup records
+ * nothing, so the next startup tries again.
+ */
+internal suspend fun cleanUpArticleCacheAfterCycle(koin: Koin, before: ConnectionBeforeCycle) {
+    val syncRepository = koin.get<SyncRepository>()
+    val received = syncRepository.completedReceives.value > before.completedReceives
+    if ((before.connected || syncRepository.isConnected()) && !received) {
+        Log.info(LOG_TAG, "Cache cleanup skipped: no sync has received the cloud's changes since startup")
+        return
+    }
+    cleanUpArticleCacheIfDue(koin)
 }
 
 /**

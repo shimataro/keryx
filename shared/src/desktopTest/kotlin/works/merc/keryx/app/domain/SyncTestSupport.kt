@@ -419,6 +419,10 @@ internal class SyncDevice(
     var activityCenter = ActivityCenter()
         private set
 
+    /** Whether a cloud provider is connected; the state it leaves behind is the test's to clear. */
+    @Volatile
+    var connected = true
+
     init {
         if (existingDbFile == null) {
             val (f, d, database) = fileDb()
@@ -442,7 +446,7 @@ internal class SyncDevice(
             driver = driver,
             db = db,
             ftsManager = fts,
-            cloudProvider = { cloud },
+            cloudProvider = { cloud.takeIf { connected } },
             clock = clock,
             scope = scope,
             activityCenter = activityCenter,

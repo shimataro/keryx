@@ -251,6 +251,11 @@ internal class DeltaSync(
      * ([V2IdentitySql]). Never called inside the merge's transaction.
      */
     private val publishIdRemaps: suspend () -> Unit = {},
+    /**
+     * Called in a sync once this device holds everything the cloud's current sync data held for it — whatever becomes of
+     * the send that follows ([SyncRepository.completedReceives]).
+     */
+    private val onReceived: () -> Unit = {},
 ) {
     /** Called at each [SyncHookPoint] with the file name concerned; for tests only. */
     var testHook: (suspend (SyncHookPoint, String) -> Unit)? = null
@@ -584,7 +589,13 @@ internal class DeltaSync(
                 if (!bulkTransferAllowed()) return deferred("creating a generation")
                 val fresh = newId()
                 join(fresh, pointerRev = null, leaving = leaving)
-                sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse { return it }
+                sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse {
+                    // Nothing else to receive: no pointer names any sync data, and what this device's own generation
+                    // held is merged (unless some of it could not be read). Not reported when the send succeeds: the
+                    // pointer may still be lost to another device, whose data the next attempt receives.
+                    if (leaving?.second?.unsettled.isNullOrEmpty()) onReceived()
+                    return it
+                }
                 when (val created = createPointer(cloud, fresh)) {
                     // Another device created the pointer first: the next read sees its generation
                     // and this device rejoins there. The base just sent is never pointed at, so
@@ -745,6 +756,7 @@ internal class DeltaSync(
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
+            onReceived()
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
@@ -1701,9 +1713,14 @@ internal class DeltaSync(
             discarded = read.carried,
             retireAfterReceive = markAfterReceive,
             liveGenerations = setOfNotNull(read.generation),
-        ).valueOrElse { return it }
+        ).valueOrElse {
+            // All the pointer's generation held is merged, whatever became of the replacement's send.
+            if (left.unsettled.isEmpty()) onReceived()
+            return it
+        }
         return when (replaced) {
             Replaced.Won -> {
+                if (left.unsettled.isEmpty()) onReceived()
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
