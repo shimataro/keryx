@@ -1665,8 +1665,7 @@ frames were wrong. Sidebar rows (feeds, folders, tags) did the same.
 Measured with a slow (60 pt/s) XCUITest drag, recorded with `simctl io recordVideo` and read frame by
 frame at 60 fps: the row stayed put for about 200 ms, then moved about 30 pt in one frame on the
 iOS 17.0 simulator (iPhone 15 Pro), and about 17 pt on the iOS 26.5 simulator (iPhone 17 Pro); a
-sidebar row moved 27 pt and 17–18 pt. It was smaller on iOS 26, which is likely why it was first
-noticed on iOS 17.
+sidebar row moved 27 pt and 17–18 pt.
 
 ### Diagnosis
 
@@ -1703,9 +1702,8 @@ sidebar, a plain `UICollectionView` list with UIKit's own context menu, did it t
 - **This app's own code.** The minimal app above has the jump, and taking out the measuring code
   changed nothing.
 - **The row's `Button`.** Replacing it with a tap gesture kept the jump.
-- **Rebuilding the list or a scroll made just before** (the `List`'s rebuild on window attachment and
-  on return from the sidebar, and its held scrolls, since removed with the `List`), and the return
-  flash. The jump happened just as often long after any of them.
+- **Rebuilding the list or a scroll made just before**, and the return flash. The jump happened just as
+  often long after any of them.
 - **Moving the menu from the row to the `List`.** The jump went away only while the menu could not
   open (the list had no selection); once it could, the jump came back.
 - **SwiftUI redrawing the row during the swipe.** No row was redrawn during any swipe measured.
@@ -1732,9 +1730,8 @@ where the background is only dimmed, not blurred (iPad).
 
 - **Article list** (`ArticleCollectionViewController`): the collection view's own menu, with the
   highlight and dismissal previews returned from its delegate, and the row's look (`ArticleRowLabel`)
-  hosted as the preview. SwiftUI's `.contextMenu` cannot be told where to point its highlight; while
-  the list was a SwiftUI `List`, the workaround had to find the `List`'s own cell by walking up the view
-  tree. macOS keeps SwiftUI's `.contextMenu`.
+  hosted as the preview. SwiftUI's `.contextMenu` cannot be told where to point its highlight.
+  macOS keeps SwiftUI's `.contextMenu`.
 - **Sidebar** (`SidebarCollectionViewController`): the same, with an image of the cell as the preview.
 
 The one visible difference is the press itself: the row no longer swells slightly while the finger is
