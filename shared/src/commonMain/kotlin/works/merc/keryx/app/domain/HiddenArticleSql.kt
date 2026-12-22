@@ -154,10 +154,12 @@ internal object HiddenArticleSql {
 
     private fun noteKey(alias: String): String = "'$SYNC_STATE_KS_EXPOSED_PREFIX' || $alias.id"
 
-    /** What a note holds of the article in [alias]: its star and deletion, and which body it has. */
-    private fun noteValue(alias: String): String = (
-        (STATE_COLUMNS + "body_updated_at").map { "$alias.$it" } + "length($alias.content)" + "length($alias.summary)"
-        ).joinToString(" || '|' || ") { "IFNULL($it, '')" }
+    /**
+     * What a note holds of the article in [alias]: its star and deletion, and its body — the text itself, since two bodies
+     * can share a time and a length. Few articles are ever exposed.
+     */
+    private fun noteValue(alias: String): String =
+        (STATE_COLUMNS + "body_updated_at" + "content" + "summary").joinToString(" || '|' || ") { "quote($alias.$it)" }
 
     /** Whether the exposed article in [alias] is noted in the state it is in. */
     private fun noted(alias: String): String =
