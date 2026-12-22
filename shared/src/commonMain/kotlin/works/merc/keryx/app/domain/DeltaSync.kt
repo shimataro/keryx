@@ -749,9 +749,11 @@ internal class DeltaSync(
         var exceptPath: String? = null
         // A left generation's file only a newer build can merge, which this sync completing still reports.
         var needsUpdate: SchemaVersionException? = null
+        var receivedAll = false
         try {
             exceptPath = receivedPath(
-                receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy).valueOrElse { return it },
+                receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
+                    .valueOrElse { return it }.also { receivedAll = it.isComplete() },
             ) { return it }
             if (!joining && cloneDetectedInBases(listing)) {
                 // Best effort ([deleteDbBestEffort]): the deferral or the rejoin below stands. The rejoin's receive deletes
@@ -766,12 +768,13 @@ internal class DeltaSync(
                 recordUnmerged()
                 exceptPath = receivedPath(
                     receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
-                        .valueOrElse { return it },
+                        .valueOrElse { return it }.also { receivedAll = it.isComplete() },
                 ) { return it }
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
-            onReceived()
+            // Not after a receive that knows it missed something: the cache cleanup would judge articles without it.
+            if (receivedAll) onReceived()
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
@@ -1870,6 +1873,8 @@ internal class DeltaSync(
             Log.warn(TAG, "Sync: deleting a duplicate pointer failed; the next sync tries again: ${it.messageText}")
         }
     }
+
+    private fun Received.isComplete(): Boolean = this is Received.Done && complete
 
     /**
      * The merged copy a finished [receive] left (see [Received.Done]), or — through [stop], which
@@ -3282,9 +3287,10 @@ internal class DeltaSync(
          * Merged what there was; [path] is the folded file when anything was fetched. [settled] names the listed files
          * the receive has accounted for — merged now or before, covered by a base merged now or a known one that lacks
          * nothing, or gone by the time they were downloaded — which is what a receive before leaving reports as seen
-         * ([receiveBeforeLeaving]).
+         * ([receiveBeforeLeaving]). [complete] is false when it knows it missed something: a gap in a device's deltas, a
+         * listed file gone before its download, or no base seen yet.
          */
-        class Done(val path: String?, val settled: Set<String>) : Received
+        class Done(val path: String?, val settled: Set<String>, val complete: Boolean) : Received
 
         /** Stopped before a base download that the network does not allow; nothing was merged. */
         data object Deferred : Received
@@ -3471,7 +3477,8 @@ internal class DeltaSync(
             // generation's base yet keeps looking for it ("stale") until it does.
             val sawBase = listing.bases.keys.any { it.fileName in cache }
             // The listing's time, not the receive's end: what appeared since the listing was not seen.
-            if (!gapsRemain && gone.isEmpty() && sawBase && listing.serverNow != null) {
+            val complete = !gapsRemain && gone.isEmpty() && sawBase
+            if (complete && listing.serverNow != null) {
                 db.transaction {
                     setState(SYNC_STATE_KS_RECEIVED_SERVER_AT, "$receivedPrefix${listing.serverNow}")
                     deleteState(SYNC_STATE_KS_RECEIVED_AT_EARLIER)
@@ -3487,7 +3494,7 @@ internal class DeltaSync(
             }
             testHook?.invoke(SyncHookPoint.AFTER_RECEIVE, if (accumulatorCreated) accumulator else "")
             succeeded = true
-            return Result.Ok(Received.Done(if (accumulatorCreated) accumulator else null, settled))
+            return Result.Ok(Received.Done(if (accumulatorCreated) accumulator else null, settled, complete))
         } finally {
             // Best effort, as in [syncAttempt]: a failure unwinding through here (a failure to record a copy a download
             // reached, say) reaches the caller as itself. The next fold file's creation deletes what is left first.

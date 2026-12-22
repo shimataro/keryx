@@ -2718,7 +2718,8 @@ rather than physically removing them. The tombstones travel as light rows ("Bodi
 article. Tombstones are not physically reclaimed yet (future work).
 
 Since the deletion reaches every device, a device with a provider connected cleans up only once a sync of that startup
-has finished receiving (`DeltaSync`'s `onReceived`, counted in `SyncRepository.completedReceives`): otherwise one that was off for
+has finished receiving (`DeltaSync`'s `onReceived`, counted in `SyncRepository.completedReceives`) without knowing of anything it missed — a gap
+in a device's deltas, a listed file already gone, no base seen: otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. A cleanup made while no provider was connected is
 the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in

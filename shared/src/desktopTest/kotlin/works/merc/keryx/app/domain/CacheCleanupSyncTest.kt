@@ -231,6 +231,31 @@ class CacheCleanupSyncTest {
         assertNotNull(b.lastCleanup())
     }
 
+    /** A listing that lags shows a later delta but not the one that says the articles are still in the feed. */
+    @Test
+    fun aReceiveThatMissesAFileSkipsTheCleanup(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        val before = cloud.names()
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        a.syncNow()
+        a.sync.db.insertFeed("f2", now = now)
+        a.syncNow()
+        val last = cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.fileName !in before }.maxBy { it.number }.fileName
+        cloud.listingHides = { it !in before && it != last }
+
+        b.start()
+
+        assertEquals(2, TransportFixtures.rows(b.sync.file, "SELECT id FROM feeds").size, "the later delta was meant to arrive")
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+
+        cloud.listingHides = { false }
+        b.start()
+        assertEquals(ARTICLES, b.alive())
+        assertEquals(now, b.lastCleanup())
+    }
+
     @Test
     fun aSyncHeldBackForTheNetworkSkipsTheCleanup(): Unit = runBlocking {
         var network = AutoSyncScope.FULL
