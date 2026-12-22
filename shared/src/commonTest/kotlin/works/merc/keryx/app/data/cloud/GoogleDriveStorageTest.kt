@@ -982,21 +982,17 @@ class GoogleDriveStorageTest {
     }
 
     @Test
-    fun renameRenamesTheWinnerAndDeletesDuplicates() = runTest {
+    fun renameRenamesDuplicatesTooAndDeletesNothing() = runTest {
         val (s, history, verify) = storage(
             "tok",
             { respond("""{"files":[{"id":"F1","version":"r1"},{"id":"F2","version":"r2"}]}""", HttpStatusCode.OK) },
+            { respond("""{"id":"F2","version":"r3"}""", HttpStatusCode.OK) },
             { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
-            { respond("", HttpStatusCode.NoContent) },
         )
         val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
         assertIs<Result.Ok<Unit>>(r)
-        assertEquals(3, history.size)
-        assertEquals("PATCH", history[1].method.value)
-        assertEquals("/drive/v3/files/F1", history[1].url.encodedPath)
-        // No leftover under the old name — a subsequent create() must not collide with it.
-        assertEquals("DELETE", history[2].method.value)
-        assertEquals("/drive/v3/files/F2", history[2].url.encodedPath)
+        // No leftover under the old name — a subsequent create() must not collide with it. The one read by name goes last.
+        assertEquals(listOf("PATCH /drive/v3/files/F2", "PATCH /drive/v3/files/F1"), history.drop(1).map { "${it.method.value} ${it.url.encodedPath}" })
         verify()
     }
 

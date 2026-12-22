@@ -19,6 +19,7 @@ import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_MAX_RETRIES
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_RETRY_BUDGET_MS
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudTransientException
 import works.merc.keryx.app.core.CloudStorageFullException
@@ -240,6 +241,8 @@ private suspend fun <C : Any, T> runWithCredential(
         // Never swallow coroutine cancellation (e.g. a debounced sync superseded by a newer
         // one) — rethrow so it unwinds silently instead of being mis-logged as a sync error.
         throw e
+    } catch (e: CloudDownloadTooLargeException) {
+        Result.Err(e)
     } catch (e: IOException) {
         // A dropped connection or a timeout (Ktor's request/connect timeouts and Darwin's request
         // errors are all IOExceptions): worth another try for a read.
@@ -501,9 +504,9 @@ interface CloudStorage {
      * being replaced, so clobbering it would be the data loss this call exists to prevent.
      * (Google Drive is name-addressed and permits duplicate names, so a destination collision is
      * not observable there; that asymmetry is harmless because the archive name carries a
-     * timestamp.)
+     * timestamp and an id. Should it hold several files named [from], every one is renamed: none is lost.)
      *
-     * Used to archive the cloud sync DB before recreating it (see `SyncRepository.resetCloudData`).
+     * Used to archive a pre-delta file too large to download (see `LegacyCloudFile.replaceOnReset`).
      */
     suspend fun rename(from: String, to: String): Result<Unit>
 

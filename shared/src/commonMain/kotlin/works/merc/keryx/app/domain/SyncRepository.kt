@@ -781,8 +781,12 @@ class SyncRepository(
                     return@withLock Result.Err(CloudStorageException("Reset stopped: the connection has changed"))
                 }
                 try {
-                    val result = untilTornDown { engine.reset(cloud) }
-                        ?: return@withLock Result.Err(CloudStorageException("Reset stopped: the connection is being torn down"))
+                    // A reset past its pointer write is carried through ([DeltaSync.reset]), so its outcome is told apart from
+                    // one stopped before it. Either way there is no connection left to show an error or a notification for.
+                    var carriedOut: Result<Unit>? = null
+                    val result = untilTornDown { engine.reset(cloud).also { carriedOut = it } }
+                        ?: return@withLock carriedOut
+                            ?: Result.Err(CloudStorageException("Reset stopped: the connection is being torn down"))
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
                     // A successful reset recorded last_synced_at, so "no sync for a day" no longer

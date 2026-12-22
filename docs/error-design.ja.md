@@ -182,7 +182,7 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 - 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
-  `CloudStorageFullException`: 空き容量不足、`CloudDataTooLargeException`: 端末が受け付ける大きさを超えた同期ファイル）、`CloudDataIncompatibleException`。
+  `CloudStorageFullException`: 空き容量不足、`CloudDataTooLargeException`: 端末が受け付ける大きさを超えた同期ファイル、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル。表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
   `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
 - `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に

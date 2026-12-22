@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -65,7 +66,7 @@ class CloudFileTransferTest {
         val client = HttpClient(MockEngine { respond(payload, HttpStatusCode.OK) }) { expectSuccess = false }
         val dest = tempFileWith(ByteArray(0), "keryx-dest-")
 
-        assertFailsWith<IllegalStateException> {
+        assertFailsWith<CloudDownloadTooLargeException> {
             client.get("https://example.invalid/x").writeBodyToFile(dest, (payload.size - 1).toLong())
         }
     }

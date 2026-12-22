@@ -1,6 +1,7 @@
 package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.CancellationException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
@@ -272,7 +273,8 @@ internal class LegacyCloudFile(
      * archived, so a version written in between is never discarded unarchived: a mismatch reads the
      * file again and starts over, at most [SYNC_MAX_RETRY] times, after which the reset fails
      * transiently. A download that fails (other than the file being gone) fails the reset the same way
-     * rather than replacing a file it could not archive, and so does a local failure preparing the
+     * rather than replacing a file it could not archive — but one larger than a device downloads is archived by renaming it
+     * ([renameAndPlaceStub]) —, and so does a local failure preparing the
      * stub ([prepareStub]). Each step is decided again from the cloud, so
      * a crash anywhere converges on the next reset (or, after the stub's upload, on the next sync's
      * legacy watch, which downloads the stub and records it).
@@ -295,6 +297,16 @@ internal class LegacyCloudFile(
                 val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
                     if (gone) return Result.Ok(Unit)
+                    if (failure.exception is CloudDownloadTooLargeException) {
+                        if (!stubReady) {
+                            prepareStub(stub, stubGz).valueOrElse { return it }
+                            stubReady = true
+                        }
+                        val placed = renameAndPlaceStub(cloud, stubGz).valueOrElse { return it }
+                        FileIO.delete(gz)
+                        if (placed) return Result.Ok(Unit)
+                        return@repeat
+                    }
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }
@@ -375,6 +387,30 @@ internal class LegacyCloudFile(
         Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))
     } finally {
         deleteDb(plain)
+    }
+
+    /**
+     * Archives `keryx.db.gz` by renaming it, whatever it holds by now, and creates the stub in its place. False when an
+     * older build has written the file again in between: it is then to be looked at anew.
+     */
+    private suspend fun renameAndPlaceStub(cloud: CloudStorage, stubGz: String): Result<Boolean> {
+        setPhase(SyncPhase.ARCHIVING)
+        val path = cloudBackupPath(clock.nowMillis(), newId())
+        testHook()?.invoke(SyncHookPoint.BEFORE_LEGACY_BACKUP, path)
+        cloud.rename(CLOUD_DB_GZ_PATH, path).valueOrElse {
+            Log.error(TAG, "Reset: archiving the pre-delta file, too large to download, failed: ${it.exception.message}")
+            return it
+        }
+        testHook()?.invoke(SyncHookPoint.BEFORE_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
+        return when (val written = cloud.create(CLOUD_DB_GZ_PATH, stubGz)) {
+            is Result.Ok -> {
+                testHook()?.invoke(SyncHookPoint.AFTER_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
+                db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, written.value.rev)
+                Log.info(TAG, "Reset: renamed the pre-delta file, too large to download, and placed the stub")
+                Result.Ok(true)
+            }
+            is Result.Err -> if (written.exception is SyncConflictException) Result.Ok(false) else written
+        }
     }
 
     /**

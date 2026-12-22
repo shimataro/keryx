@@ -427,9 +427,11 @@ class GoogleDriveStorage(
      */
     override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
         val files = listFilesByName(token, cloudFileName(from)).valueOrElse { return@withToken it }
-        val winner = files.minByOrNull { it.id } ?: return@withToken Result.Ok(Unit) // absent = done
-        renameById(token, winner.id, cloudFileName(to)).valueOrElse { return@withToken it }
-        deleteAll(token, files, keepId = winner.id)
+        // The file every device reads goes last: until then, a failure leaves the rename to be made again.
+        for (file in files.sortedByDescending { it.id }) {
+            renameById(token, file.id, cloudFileName(to)).valueOrElse { return@withToken it }
+        }
+        Result.Ok(Unit) // absent = done
     }
 
     /** Renames a file by its Drive ID via a metadata PATCH. 404 is treated as success (idempotent). */

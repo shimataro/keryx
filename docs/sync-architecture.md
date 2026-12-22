@@ -2856,14 +2856,17 @@ A reset is for the connection it was asked for: one that waited for the sync loc
 provider went on finds the connection changed once it holds the lock, and fails without touching the cloud, the shown
 sync error or the notification center. One already running is stopped by them ("Disconnect / switch"), but not from its
 pointer write on: they wait for it to finish the steps below, since the other devices of that storage would be left with an
-unusable `keryx.db.gz` and no device to replace it. That is one request unless the file has to be archived.
+unusable `keryx.db.gz` and no device to replace it. Such a reset then returns its own outcome, and only one stopped before its
+pointer write fails as stopped. That is one request unless the file has to be archived.
 
 Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
 use (corrupt, a full database failing validation, one whose content cannot be read) stops failing every sync:
 
 1. Absent → nothing to do. Its revision equals `ks_legacy_stub_rev` → nothing to do.
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
-   failure — the file is never replaced without having been archived.
+   failure — the file is never replaced without having been archived. One larger than a device downloads
+   (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to the name
+   of step 4, whatever it holds by then, and the stub is created in its place. A conflict (the file is there again) → back to step 1, as in step 4.
 3. The stub → record its revision as `ks_legacy_stub_rev`; done. Telling whether it is the stub reads the downloaded
    file. A local failure to read it — unpacking it or reading its SQLite header, or SQLite failing to open or read it
    for a reason other than finding it corrupt — fails the reset as a transient failure, archiving and replacing

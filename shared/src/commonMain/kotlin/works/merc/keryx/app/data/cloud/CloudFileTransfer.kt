@@ -24,6 +24,7 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CLOUD_TRANSFER_STALL_TIMEOUT_MS
 import works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS
 import works.merc.keryx.app.core.CLOUD_UPLOAD_STALL_TIMEOUT_MS
@@ -110,7 +111,7 @@ private fun isDataFile(path: String): Boolean = !path.endsWith(".json")
  * through in [IO_CHUNK_BYTES] pieces instead.
  *
  * @param destPath Filesystem path to write the body to.
- * @param maxBytes Upper bound on the written size. Throws before writing a chunk that would
+ * @param maxBytes Upper bound on the written size. Throws [CloudDownloadTooLargeException] before writing a chunk that would
  * cross it — a defense against an oversized (or incompressible-archive) cloud file exhausting
  * disk before any content validation runs.
  */
@@ -124,7 +125,7 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
             val bytes = packet.readByteArray()
             total += bytes.size
             if (total > maxBytes) {
-                error("Downloaded body exceeds the $maxBytes-byte limit")
+                throw CloudDownloadTooLargeException("Downloaded body exceeds the $maxBytes-byte limit")
             }
             sink.write(bytes)
         }

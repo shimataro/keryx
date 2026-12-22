@@ -12,6 +12,7 @@ import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudBackupForm
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_MAX_RETRY
@@ -873,11 +874,46 @@ class LegacyMigrationTest {
             leaving.join()
             resetting.join()
 
-            assertIs<CloudStorageException>(assertIs<Result.Err>(result, "the connection is gone").exception)
+            assertIs<Result.Ok<Unit>>(result, "the reset was carried out")
             assertNull(a.state(SYNC_STATE_KS_GENERATION))
             assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "at the pointer: $atPointer")
             b.syncOk()
             assertArchivedAndStubbed(cloud, corrupt, b)
+            devices.forEach { it.close() }
+            devices.clear()
+        }
+    }
+
+    /** Larger than a device downloads, the file cannot be read or copied: it is renamed instead, as it is. */
+    @Test
+    fun aResetArchivesAPreDeltaFileTooLargeToDownloadByRenamingIt() = slowTest {
+        for (rewritten in listOf(false, true)) {
+            val huge = byteArrayOf(1, 2, 3)
+            val (cloud, a, b) = migratedThenOverwritten(huge)
+            cloud.downloadHook = { name ->
+                if (name == CLOUD_DB_GZ_NAME && cloud.bytesOf(CLOUD_DB_GZ_PATH).contentEquals(huge)) {
+                    cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
+                }
+            }
+            assertIs<Result.Err>(b.repo.sync(), "precondition: it blocks every sync")
+            // An older build writes the file again right after the rename: it is archived like any other.
+            val again = byteArrayOf(4, 5)
+            var planted = false
+            a.repo.testHook = { point, _ ->
+                if (rewritten && point == SyncHookPoint.BEFORE_STUB_UPLOAD && !planted) {
+                    planted = true
+                    cloud.put(CLOUD_DB_GZ_PATH, again)
+                    now += 1_000
+                }
+            }
+
+            a.resetOk()
+
+            assertEquals(rewritten, planted)
+            assertArchivedAndStubbed(cloud, huge, a)
+            if (rewritten) assertArchivedAndStubbed(cloud, again, a)
+            b.syncOk()
+            assertArchivedAndStubbed(cloud, huge, a, b)
             devices.forEach { it.close() }
             devices.clear()
         }

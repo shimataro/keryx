@@ -191,7 +191,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left, and `CloudDataTooLargeException`: a sync file larger than a device accepts), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, and `CloudDataTooLargeException`: a sync file larger than a device accepts, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
