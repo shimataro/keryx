@@ -428,7 +428,8 @@ internal class LegacyCloudFile(
 
     /**
      * Whether a sync could merge the downloaded [gz], unpacking it to [plain] (deleted again), validating it as [absorb]
-     * does and migrating it as the merge does — a merge of nothing, which leaves the local data alone. A failure that is not the file's fault is a transient [CloudStorageException], as in [isStubFile].
+     * does and migrating it as the merge does — a merge of nothing, which leaves the local data alone. A failure that is
+     * not the file's fault is a transient [CloudStorageException], as in [isStubFile].
      */
     private suspend fun isMergeable(gz: String, plain: String): Result<Boolean> = try {
         val unpacked = try {

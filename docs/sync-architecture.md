@@ -2869,7 +2869,8 @@ use (corrupt, a full database failing validation, one whose content cannot be re
    (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to
    `keryx-YYYYMMDD-HHMMSS-N.db.gz.bak` (`N` random), if it still has the revision read → back to
    step 1 either way (Google Drive can hold several files of the name, and its lookups by name can go on showing the
-   renamed one, so from now on each file found is looked up by its id), where one small enough to download, and fit to be
+   renamed one, so from now on the files found are looked up by their ids, in the order a sync picks one,
+   until one still has the name), where one small enough to download, and fit to be
    migrated and merged, is now left as it is: it took the place of the renamed one, so an older build wrote it after a reset, and the next sync merges it. A rename may keep
    the file's modification time, which an archive's age goes by, so the name has the earlier builds' form, which no build deletes: it stays until removed by hand. No stub is created in its place: Google Drive's creation can
    delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use
