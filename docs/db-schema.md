@@ -163,7 +163,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   went from full text to excerpts), and the stored `summary` when the fetch has no body at all; the title, URL and the
   other columns are still taken. `search_text` stays with the body that is kept. This is the merge's own precedence: a
   device that replaced its `content` with a summary would hold a body no other device's merge accepts. Blank `content`
-  is stored as NULL.
+  is stored as NULL, and an Atom entry's `<summary>` is never taken for its content.
 - `content` is displayed in preference to `summary`. If both are NULL, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically.
 - `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toPlainText`). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
 - **An article is visible while it is not deleted or is starred**: `(deleted_at IS NULL OR is_starred = 1)`,
