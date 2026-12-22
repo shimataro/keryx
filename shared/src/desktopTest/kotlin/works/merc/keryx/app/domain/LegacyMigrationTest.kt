@@ -941,6 +941,60 @@ class LegacyMigrationTest {
         }
     }
 
+    /**
+     * Stopped right after that rename, a reset leaves nothing that blocks a sync, and no stub. What an older build writes
+     * there since is merged by a sync, but only archived by another reset: hence a sync first.
+     */
+    @Test
+    fun aResetStoppedAfterRenamingThePreDeltaFileIsFollowedByASyncNotByAnotherReset() = slowTest {
+        for (crash in listOf(true, false)) for ((rewritten, resetAgain) in listOf(false to false, true to false, true to true)) {
+            val case = "crash: $crash, rewritten: $rewritten, reset again: $resetAgain"
+            val huge = byteArrayOf(1, 2, 3)
+            val (cloud, a, b) = migratedThenOverwritten(huge)
+            cloud.downloadHook = { name ->
+                if (name == CLOUD_DB_GZ_NAME && cloud.bytesOf(name).contentEquals(huge)) {
+                    cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
+                }
+            }
+            var stopped = false
+            cloud.metadataHook = { path ->
+                if (!stopped && path == CLOUD_DB_GZ_PATH && PreDeltaFiles.backups(cloud).any { cloud.bytesOf(it).contentEquals(huge) }) {
+                    stopped = true
+                    if (crash) throw SimulatedCrash()
+                    cloud.queueMetadata(Result.Err(CloudStorageException("connection lost")))
+                }
+            }
+
+            if (crash) {
+                assertFailsWith<SimulatedCrash>(case) { a.repo.resetCloudData() }
+                a.restart()
+            } else {
+                assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.resetCloudData(), case).exception, case)
+            }
+            assertTrue(stopped, case)
+            assertNull(cloud.bytesOf(CLOUD_DB_GZ_PATH), case)
+            val again = PreDeltaFiles.database(PreDeltaFiles.feed("again"))
+            if (rewritten) cloud.put(CLOUD_DB_GZ_PATH, again)
+            now += 1_000
+
+            if (resetAgain) a.resetOk()
+            repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+
+            val merged = rewritten && !resetAgain
+            assertEquals(listOf(merged, merged), listOf(a, b).map { it.db.hasFeed("again") }, case)
+            if (rewritten) {
+                assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), case)
+            } else {
+                assertNull(cloud.bytesOf(CLOUD_DB_GZ_PATH), case)
+            }
+            val archived = PreDeltaFiles.backups(cloud).filter { cloud.bytesOf(it).contentEquals(again) }
+            assertEquals(if (resetAgain) listOf(CloudBackupForm.CURRENT) else emptyList(), archived.map { cloudBackupForm(it) }, case)
+            assertEquals(1, PreDeltaFiles.backups(cloud).count { cloud.bytesOf(it).contentEquals(huge) }, case)
+            devices.forEach { it.close() }
+            devices.clear()
+        }
+    }
+
     /** Two resets met the same file; the other one has renamed it, and an older build has written its database since. */
     @Test
     fun aResetLeavesAReadableFileThatReplacedTheOneTooLargeToTheNextSync() = slowTest {

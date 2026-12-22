@@ -2906,3 +2906,9 @@ recoverable by hand until a later sync deletes it once it is 30 days old (a rena
 cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
 next reset finishes the job (archiving again under its own name); after the upload but before its revision is
 recorded, the next sync's legacy watch downloads the stub and records it.
+
+A reset stopped, or failed, after renaming a file too large to download (step 2) is the exception: the renamed file no
+longer blocks a sync, so there is nothing for another reset to finish. **Sync first, and reset again only if that sync
+fails.** What an older build has written to `keryx.db.gz` since is merged by that sync, but not by another reset, which
+archives it unmerged like any other file: it then comes back only by hand, while the archive is kept, or when the device
+that wrote it syncs again after being updated.

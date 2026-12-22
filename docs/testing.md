@@ -577,7 +577,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   `keryx.db.gz` left absent; the file changing before the stub's revision-checked upload (archived again, then
   replaced), and changing every time (a transient failure after `SYNC_MAX_RETRY` attempts, the file left as written,
   finished by the next reset); a failed download failing the reset without replacing the file; and a crash before
-  the archive or before or after the stub's upload converging on the next reset or sync.
+  the archive or before or after the stub's upload converging on the next reset or sync. A reset that crashes or fails
+  right after renaming a file too large to download: the next sync succeeds, and merges what an older build wrote there
+  since, which another reset instead archives unmerged; the renamed file stays.
 - the bodies of hidden articles (`HiddenArticleBodySyncTest`): a body stays in the cloud for 30 days after the deletion and
   leaves with the first base after that; a device that joined after a deleted article's body had left
   the cloud gets it once the article is seen again, in every arrival order — a star unaware of the deletion, an older

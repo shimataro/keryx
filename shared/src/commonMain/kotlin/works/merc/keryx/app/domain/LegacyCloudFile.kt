@@ -231,8 +231,8 @@ internal class LegacyCloudFile(
                     is Found.Full -> found.file
                 }
             }
-            // Before the stub: once it is in place, no device looks for other files of the name any more. Before the archive too, which a
-            // sync failing here would otherwise upload again each time.
+            // Before the stub: once it is in place, no device looks for other files of the name any more. Before the
+            // archive too, which a sync failing here would otherwise upload again each time.
             if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
                 return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
             }
@@ -346,7 +346,9 @@ internal class LegacyCloudFile(
      * ([archiveByRenaming]), which leaves no file and no stub —, and so does a local failure preparing the
      * stub ([prepareStub]). Each step is decided again from the cloud, so
      * a crash anywhere converges on the next reset (or, after the stub's upload, on the next sync's
-     * legacy watch, which downloads the stub and records it).
+     * legacy watch, which downloads the stub and records it). Stopped or failed after [archiveByRenaming], though, it leaves
+     * nothing for the next reset to finish: a file an older build writes there since is merged by the next sync, while
+     * another reset would only archive it.
      */
     suspend fun replaceOnReset(cloud: CloudStorage): Result<Unit> {
         val n = downloads++
