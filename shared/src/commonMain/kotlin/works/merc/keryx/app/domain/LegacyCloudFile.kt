@@ -1,6 +1,8 @@
 package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.CancellationException
+import works.merc.keryx.app.core.map
+import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
@@ -20,6 +22,7 @@ import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.KEPT_BACKUP_NUMBER_MAX
 import works.merc.keryx.app.core.keptCloudBackupPath
 import works.merc.keryx.app.core.valueOrElse
+import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.DatabaseMerger
@@ -292,33 +295,23 @@ internal class LegacyCloudFile(
         val stubGz = "$stub.gz"
         var stubReady = false
         var metTooLarge = false
-        var renamedRev: String? = null
         try {
-            repeat(SYNC_MAX_RETRY) { attempt ->
+            repeat(SYNC_MAX_RETRY) {
                 setPhase(SyncPhase.ARCHIVING)
-                val meta = cloud.metadata(CLOUD_DB_GZ_PATH).valueOrElse {
+                val file = (if (metTooLarge) stillNamed(cloud) else currentByName(cloud)).valueOrElse {
                     Log.error(TAG, "Reset: metadata of the pre-delta file failed: ${it.exception.message}")
                     return it
                 } ?: return Result.Ok(Unit)
-                // The renamed file itself: Google Drive's lookup by name can still show it for a while.
-                if (meta.rev == stubRev() || meta.rev == renamedRev) return Result.Ok(Unit)
-                val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
+                if (file.rev == stubRev()) return Result.Ok(Unit)
+                val downloaded = cloud.downloadListed(file, gz).valueOrElse { failure ->
                     val tooLarge = failure.exception as? CloudDownloadTooLargeException
                     if (tooLarge != null) {
                         metTooLarge = true
-                        val rev = tooLarge.rev ?: meta.rev
-                        val renamed = archiveByRenaming(cloud, rev)
+                        val renamed = archiveByRenaming(cloud, tooLarge.rev ?: file.rev)
                         FileIO.delete(gz)
-                        when {
-                            renamed is Result.Ok -> renamedRev = rev
-                            (renamed as Result.Err).exception !is SyncConflictException -> return renamed
-                        }
+                        if (renamed is Result.Err && renamed.exception !is SyncConflictException) return renamed
                         // Look again: another file may be there by now, or have been there all along (Google Drive can
-                        // hold several of a name). After the last attempt, one still there fails the reset below.
-                        if (renamed is Result.Ok && attempt == SYNC_MAX_RETRY - 1) {
-                            val left = cloud.metadata(CLOUD_DB_GZ_PATH).valueOrElse { return it }
-                            if (left == null || left.rev == renamedRev) return Result.Ok(Unit)
-                        }
+                        // hold several of a name).
                         return@repeat
                     }
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
@@ -357,6 +350,8 @@ internal class LegacyCloudFile(
                 }
                 FileIO.delete(gz)
             }
+            // The last attempt may have renamed the last file too large to download; one still there fails the reset.
+            if (metTooLarge && stillNamed(cloud).valueOrElse { return it }.let { it == null || it.rev == stubRev() }) return Result.Ok(Unit)
             Log.warn(TAG, "Reset: placing the pre-delta stub failed after $SYNC_MAX_RETRY attempts (the file kept changing)")
             return Result.Err(CloudStorageException("Placing the pre-delta stub failed after $SYNC_MAX_RETRY retries"))
         } finally {
@@ -409,9 +404,31 @@ internal class LegacyCloudFile(
         deleteDb(plain)
     }
 
+    /** `keryx.db.gz` as a lookup by its name finds it, or `null`. */
+    private suspend fun currentByName(cloud: CloudStorage): Result<CloudFileEntry?> =
+        cloud.metadata(CLOUD_DB_GZ_PATH).map { meta -> meta?.let { CloudFileEntry(cloudFileName(CLOUD_DB_GZ_PATH), it.rev, size = 0) } }
+
     /**
-     * Whether a sync could merge the downloaded [gz], unpacking it to [plain] (deleted again) and validating it as [absorb]
-     * does. A failure that is not the file's fault is a transient [CloudStorageException], as in [isStubFile].
+     * A file that really is named `keryx.db.gz` now, or `null` when there is none — for after a rename, which Google
+     * Drive's lookups by name can miss for a while: they then still show the renamed file, and [currentByName], which
+     * finds one file only, may show it in place of another of the name. So every file found under the name, by the listing
+     * or that lookup, is looked up itself ([CloudStorage.metadataListed]), in the order a sync picks one (the lowest id,
+     * with which a Google Drive revision begins).
+     */
+    private suspend fun stillNamed(cloud: CloudStorage): Result<CloudFileEntry?> {
+        val byName = currentByName(cloud).valueOrElse { return it }
+        val name = cloudFileName(CLOUD_DB_GZ_PATH)
+        val listed = cloud.list(name).valueOrElse { return it }.filter { it.name == name }
+        for (entry in (listed + listOfNotNull(byName)).distinctBy { it.rev }.sortedBy { it.rev }) {
+            val current = cloud.metadataListed(entry).valueOrElse { return it }
+            if (current != null) return Result.Ok(entry.copy(rev = current.rev))
+        }
+        return Result.Ok(null)
+    }
+
+    /**
+     * Whether a sync could merge the downloaded [gz], unpacking it to [plain] (deleted again), validating it as [absorb]
+     * does and migrating it as the merge does — a merge of nothing, which leaves the local data alone. A failure that is not the file's fault is a transient [CloudStorageException], as in [isStubFile].
      */
     private suspend fun isMergeable(gz: String, plain: String): Result<Boolean> = try {
         val unpacked = try {
@@ -423,12 +440,18 @@ internal class LegacyCloudFile(
         val refused = if (unpacked) validate(plain) else null
         when {
             !unpacked -> Result.Ok(false)
-            refused == null -> Result.Ok(true)
+            refused == null -> {
+                DatabaseMerger.merge(localDbPath, plain, KeryxDatabase.Schema.version, mergeStatements = emptyList())
+                Result.Ok(true)
+            }
             refused.exception is CloudDataIncompatibleException || refused.exception is SchemaVersionException -> Result.Ok(false)
             else -> refused
         }
     } catch (e: CancellationException) {
         throw e
+    } catch (e: CloudDataIncompatibleException) {
+        Log.info(TAG, "Reset: the pre-delta file cannot be merged: ${e.message}")
+        Result.Ok(false)
     } catch (e: Exception) {
         Log.error(TAG, "Reset: reading the downloaded pre-delta file failed locally: ${e.message}")
         Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))

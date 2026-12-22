@@ -8,6 +8,8 @@ import kotlinx.coroutines.test.TestResult
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.data.cloud.GoogleDriveStorage
+import works.merc.keryx.app.data.cloud.DriveEmulator
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
@@ -972,6 +974,8 @@ class LegacyMigrationTest {
             byteArrayOf(4, 5),
             PreDeltaFiles.database(PreDeltaFiles.article("orphan", "nofeed")),
             PreDeltaFiles.database(PreDeltaFiles.feed("lf1"), userVersion = 7),
+            // Valid as it is, but its migration fails: the table it creates is already there.
+            PreDeltaFiles.database(PreDeltaFiles.feed("lf1"), "CREATE TABLE feed_fetch_state (feed_id TEXT)"),
         )
         for (unusable in unusableFiles) {
             val (cloud, a, b) = migratedThenOverwritten(byteArrayOf(1, 2, 3))
@@ -1022,6 +1026,26 @@ class LegacyMigrationTest {
             devices.forEach { it.close() }
             devices.clear()
         }
+    }
+
+    /** Google Drive's listing still shows the file renamed first, whose lower id hides the other one of the name. */
+    @Test
+    fun aResetOnGoogleDriveRenamesACopyThatALaggingListingHides() = slowTest {
+        val drive = DriveEmulator()
+        val limit = 1_000_000L
+        val storage = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }, maxDownloadBytes = limit)
+        val a = SyncDevice("a", storage, clock, backgroundScope, ids).also { devices += it }
+        a.db.insertFeed("f1")
+        a.syncOk()
+        val huge = List(2) { drive.put(CLOUD_DB_GZ_NAME, ByteArray(limit.toInt() + 1)) }
+        assertIs<CloudDownloadTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception, "precondition: they block every sync")
+
+        drive.renamesLag = true
+        a.resetOk()
+
+        assertTrue(huge.none { drive.files.getValue(it).name == CLOUD_DB_GZ_NAME })
+        drive.renamesLag = false
+        a.syncOk()
     }
 
     // ---- An older build reading the stub ----

@@ -541,7 +541,8 @@ interface CloudStorage {
     /**
      * Downloads the file [entry] names, as [download] does, for an [entry] taken from [list].
      *
-     * Only for files that are never replaced in place (the sync's content-named transport files):
+     * Only for files that are never replaced in place (the sync's content-named transport files), or whose later write is
+     * checked against the returned revision (`keryx.db.gz` in a reset):
      * a provider may return [entry]'s revision rather than the one it downloaded, and may use what
      * the listing already told it to skip a lookup — Google Drive downloads by the id its listing
      * carries instead of resolving the name again. The default simply downloads by name.
