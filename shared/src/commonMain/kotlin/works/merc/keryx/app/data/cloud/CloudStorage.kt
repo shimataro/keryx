@@ -561,6 +561,12 @@ interface CloudStorage {
         download("/${entry.name}", destPath)
 
     /**
+     * Whether [rev] and [other], both reported for files of one name, are revisions of the same file. Always so where a
+     * name holds one file; Google Drive, which permits several, compares the ids the revisions carry.
+     */
+    fun isSameFile(rev: String, other: String): Boolean = true
+
+    /**
      * [metadata] of the file [entry] names, for an [entry] whose `rev` this storage reported before (a listing, or
      * an earlier write): its current revision, or `null` when it no longer exists.
      *

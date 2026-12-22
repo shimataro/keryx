@@ -1053,28 +1053,89 @@ class LegacyMigrationTest {
     fun theMigrationTakesInEveryFileOfTheNameOnGoogleDrive() = slowTest {
         for (third in listOf(null, byteArrayOf(1, 2, 3), ByteArray(1_000_001))) {
             val drive = DriveEmulator()
-            fun driveDevice(label: String) = SyncDevice(
-                label, GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }, maxDownloadBytes = 1_000_000L),
-                clock, backgroundScope, ids,
-            ).also { devices += it }
             drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
             third?.let { drive.put(CLOUD_DB_GZ_NAME, it) }
-            drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
-            val a = driveDevice("a")
-            val b = driveDevice("b")
+            val two = PreDeltaFiles.database(PreDeltaFiles.feed("two"))
+            drive.put(CLOUD_DB_GZ_NAME, two)
+            val a = driveDevice("a", drive)
+            val b = driveDevice("b", drive)
 
             repeat(2) { listOf(a, b).forEach { it.syncOk() } }
 
             assertTrue(listOf(a, b).all { it.db.hasFeed("one") && it.db.hasFeed("two") })
             assertTrue(PreDeltaFiles.isStub(drive.files.values.single { it.name == CLOUD_DB_GZ_NAME }.content))
-            // One that cannot be taken in is kept, and does not hold up the sync.
-            if (third != null) {
-                val kept = drive.files.values.single { it.content.contentEquals(third) }.name
-                assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(kept))
-            }
+            // Each is kept, also one that cannot be taken in, which does not hold up the sync.
+            val kept = drive.files.values.filter { cloudBackupForm(it.name) == CloudBackupForm.LEGACY }.map { it.content }
+            assertEquals(listOfNotNull(third, two).map { it.toList() }, kept.map { it.toList() })
             devices.forEach { it.close() }
             devices.clear()
         }
+    }
+
+    private fun TestScope.driveDevice(label: String, drive: DriveEmulator, maxDownloadBytes: Long = 1_000_000L) = SyncDevice(
+        label, GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }, maxDownloadBytes = maxDownloadBytes),
+        clock, backgroundScope, ids,
+    ).also { devices += it }
+
+    /** The file a lookup by name finds is never renamed as another copy, even when an older build writes it meanwhile. */
+    @Test
+    fun aFileWrittenAgainWhileTheOthersAreTakenInKeepsItsNameAndIsMerged() = slowTest {
+        val drive = DriveEmulator()
+        val main = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        val a = driveDevice("a", drive)
+        var written = false
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_LEGACY_MERGE && !written) {
+                written = true
+                drive.files.getValue(main).apply {
+                    content = PreDeltaFiles.database(PreDeltaFiles.feed("three"))
+                    version++
+                }
+            }
+        }
+
+        a.syncOk()
+
+        assertTrue(written)
+        assertTrue(listOf("one", "two", "three").all { a.db.hasFeed(it) })
+        assertEquals(CLOUD_DB_GZ_NAME, drive.files.getValue(main).name)
+        assertTrue(PreDeltaFiles.isStub(drive.files.getValue(main).content))
+    }
+
+    @Test
+    fun aCopyThatCannotBeDownloadedNowFailsTheSyncBeforeAnythingIsArchived() = slowTest {
+        val drive = DriveEmulator()
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        val other = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        val a = driveDevice("a", drive)
+        drive.failMediaOf = { it == other }
+
+        repeat(2) { assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception) }
+
+        assertTrue(drive.files.values.none { cloudBackupForm(it.name) != null })
+        drive.failMediaOf = { false }
+        a.syncOk()
+        assertTrue(a.db.hasFeed("two"))
+    }
+
+    /** The stub must land on the unusable file although the lookup by name still shows the renamed one. */
+    @Test
+    fun aResetOnGoogleDriveReplacesAnUnusableCopyThatALaggingListingHides() = slowTest {
+        val drive = DriveEmulator()
+        val a = driveDevice("a", drive)
+        a.db.insertFeed("f1")
+        a.syncOk()
+        drive.put(CLOUD_DB_GZ_NAME, ByteArray(1_000_001))
+        val corrupt = drive.put(CLOUD_DB_GZ_NAME, byteArrayOf(4, 5))
+
+        drive.renamesLag = true
+        a.resetOk()
+
+        assertTrue(PreDeltaFiles.isStub(drive.files.getValue(corrupt).content))
+        assertEquals(1, drive.files.values.count { it.content.contentEquals(byteArrayOf(4, 5)) }, "archived once")
+        drive.renamesLag = false
+        a.syncOk()
     }
 
     // ---- An older build reading the stub ----

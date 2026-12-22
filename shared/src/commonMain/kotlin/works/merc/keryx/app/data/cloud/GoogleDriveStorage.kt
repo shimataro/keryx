@@ -150,6 +150,11 @@ class GoogleDriveStorage(
         return if (missing) downloadByName("/${entry.name}", destPath, onFound) else result
     }
 
+    override fun isSameFile(rev: String, other: String): Boolean {
+        val id = DriveFile.fromRev(rev)?.id
+        return id != null && id == DriveFile.fromRev(other)?.id
+    }
+
     /**
      * The current revision of the file [entry] names, read from the file itself by the id its `rev` carries
      * (`files.get`) rather than through [metadata]'s name lookup, which `files.list`'s listing lag can leave
@@ -211,7 +216,7 @@ class GoogleDriveStorage(
         expectedRev: String?,
     ): Result<CloudFileMeta> = withToken { token ->
         val name = cloudFileName(path)
-        val existing = findFile(token, name).valueOrElse { return@withToken it }
+        val existing = fileToReplace(token, name, expectedRev).valueOrElse { return@withToken it }
             ?: expectedRev?.let { expected ->
                 // The name query can miss a file a recent write created or listed (files.list lags behind writes).
                 // A revision-checked write never creates the file: it reads the file the expected rev names by its
@@ -231,6 +236,21 @@ class GoogleDriveStorage(
             }
             updateFile(token, existing.id, name, sourcePath)
         }
+    }
+
+    /**
+     * The file [upload] is to check [expectedRev] against and replace: the one [findFile] picks, except that a file other
+     * than the expected one is skipped when it does not have [name] any more. The name query can go on showing a file
+     * renamed a moment ago, whose lower id would then make every write to the file really of the name a conflict.
+     */
+    private suspend fun fileToReplace(token: String, name: String, expectedRev: String?): Result<DriveFile?> {
+        val shown = listFilesByName(token, name).valueOrElse { return it }.sortedBy { it.id }
+        val expectedId = expectedRev?.let(DriveFile::fromRev)?.id ?: return Result.Ok(shown.firstOrNull())
+        for (file in shown) {
+            if (file.id == expectedId) return Result.Ok(file)
+            getFileById(token, file.id, name).valueOrElse { return it }?.let { return Result.Ok(it) }
+        }
+        return Result.Ok(null)
     }
 
     /**

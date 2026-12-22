@@ -2798,11 +2798,12 @@ running this version that finds no pointer but a `keryx.db.gz`:
    `user_version` before it opens the local database — `migrateCloudIfOlder` on every platform.)
 
 **Other files of the name.** Google Drive can hold several files named `keryx.db.gz` (two older builds creating it at
-once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. Before step 4, a sync
-that found a full database therefore lists the name and takes in each other file the same way, with capture on, then
-renames it to an archive name (if it still has the revision read; otherwise the sync fails as a transient failure and
-the next one starts over). One that cannot be taken in — too large to download, or unusable — gets the earlier builds'
-form of name, which no build deletes, and does not fail the sync. A reset
+once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. Before step 3, a sync
+that found a full database therefore lists the name and takes in each other file (told apart by its id) the same way,
+with capture on, then renames it (if it still has the revision read; otherwise the sync fails as a transient failure and
+the next one starts over). It gets the earlier builds' form of name, which no build deletes: what was merged from it is
+not sent yet, and a renamed file's age is not reliable. One that cannot be taken in — too large to download, or
+unusable — is renamed the same way and does not fail the sync. A reset
 that puts the stub in place leaves the other files as they are: it merges nothing.
 
 The stub is recognized by content, not by name or size: `user_version` 1000 and no tables. A file of any other newer

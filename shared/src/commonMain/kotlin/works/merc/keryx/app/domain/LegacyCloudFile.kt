@@ -231,13 +231,14 @@ internal class LegacyCloudFile(
                     is Found.Full -> found.file
                 }
             }
+            // Before the stub: once it is in place, no device looks for other files of the name any more. Before the archive too, which a
+            // sync failing here would otherwise upload again each time.
+            if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
+                return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
+            }
             if (stubRev() == null) {
                 if (!bulkTransferAllowed()) return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
                 backup(cloud, current.gzPath).valueOrElse { return it }
-            }
-            // Before the stub: once it is in place, no device looks for other files of the name any more.
-            if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
-                return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
             }
             prepareStub(stub, stubGz).valueOrElse { return it }
             repeat(SYNC_MAX_RETRY) {
@@ -282,19 +283,20 @@ internal class LegacyCloudFile(
      * name finds only the lowest id. The device that wrote another one sends its data again when it next syncs, but it may
      * never do so.
      *
-     * A copy that no sync could take in (too large to download, or unusable) is renamed to a name that is never deleted
-     * automatically rather than failing the sync: nothing but this looks at it. A failure to look at, merge or rename a
+     * The file merged already ([mergedRev]'s, whatever its revision by now) is left to the stub's revision check: renamed,
+     * it could take a later write with it unmerged. The others get a name that is never deleted automatically: what was
+     * merged from one is not sent yet, and a renamed file's age is not reliable ([keptCloudBackupPath]).
+     *
+     * A copy that no sync could take in (too large to download, or unusable) does not fail the sync: nothing but this
+     * looks at it. A failure to look at, merge or rename a
      * copy is returned, and the next sync starts over (merging again changes nothing). `false` when [bulkTransferAllowed]
      * said no to a download.
      */
     private suspend fun absorbOtherCopies(cloud: CloudStorage, mergedRev: String, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
         val name = cloudFileName(CLOUD_DB_GZ_PATH)
         val listed = cloud.list(name).valueOrElse { return it }.filter { it.name == name }
-        // A single one is the file already merged, or a newer revision of it, which the stub's revision check meets.
-        if (listed.size < 2) return Result.Ok(true)
-        for (entry in listed) {
+        for (entry in listed.filterNot { cloud.isSameFile(it.rev, mergedRev) }) {
             val rev = cloud.metadataListed(entry).valueOrElse { return it }?.rev ?: continue
-            if (rev == mergedRev) continue
             if (!bulkTransferAllowed()) return Result.Ok(false)
             val takenIn = when (val found = absorb(cloud, entry.copy(rev = rev))) {
                 is Result.Ok -> when (val file = found.value) {
@@ -311,7 +313,7 @@ internal class LegacyCloudFile(
                 }
             }
             setPhase(SyncPhase.ARCHIVING)
-            val path = if (takenIn) cloudBackupPath(clock.nowMillis(), newId()) else keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
+            val path = keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
             val renamed = cloud.rename(CLOUD_DB_GZ_PATH, path, rev)
             if (renamed is Result.Err) {
                 Log.warn(TAG, "Sync: renaming another pre-delta file failed: ${renamed.exception.message}")

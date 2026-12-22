@@ -1039,14 +1039,15 @@ class GoogleDriveStorageTest {
             "tok",
             { respond(foundFile(id = "B", version = "1"), HttpStatusCode.OK) },
             { respond(foundFile(id = "A", version = "1"), HttpStatusCode.OK) },
+            // It really has the name: not a file the listing shows under its old one.
+            { respond("""{"id":"A","name":"${cloudFileName(CLOUD_DB_PATH)}","version":"1"}""", HttpStatusCode.OK) },
         )
         val recorded = assertNotNull((s.metadata(CLOUD_DB_PATH) as Result.Ok<CloudFileMeta?>).value)
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = recorded.rev)
         assertIs<Result.Err>(r)
         assertIs<SyncConflictException>(r.exception)
-        // Only the two lookups: nothing was written to the winner's file.
-        assertEquals(2, history.size)
-        assertEquals(listOf("GET", "GET"), history.map { it.method.value })
+        // Only lookups: nothing was written to the winner's file.
+        assertEquals(listOf("GET", "GET", "GET"), history.map { it.method.value })
         verify()
     }
 
