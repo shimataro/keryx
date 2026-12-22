@@ -1138,6 +1138,32 @@ class LegacyMigrationTest {
         a.syncOk()
     }
 
+    /** Another device took the file in and renamed it; this one, which had merged it, must not write its stub into it. */
+    @Test
+    fun aStubIsNotWrittenIntoAFileRenamedMeanwhileThatTheListingStillShows() = slowTest {
+        val drive = DriveEmulator()
+        val content = PreDeltaFiles.database(PreDeltaFiles.feed("one"))
+        val file = drive.put(CLOUD_DB_GZ_NAME, content)
+        val a = driveDevice("a", drive)
+        val other = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
+        var renamed = false
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_STUB_UPLOAD && !renamed) {
+                renamed = true
+                drive.renamesLag = true
+                assertIs<Result.Ok<Unit>>(other.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000-1.db.gz.bak", "$file:${drive.files.getValue(file).version}"))
+            }
+        }
+
+        a.repo.sync()
+
+        assertTrue(renamed)
+        assertContentEquals(content, drive.files.getValue(file).content)
+        drive.renamesLag = false
+        a.syncOk()
+        assertTrue(a.db.hasFeed("one"))
+    }
+
     // ---- An older build reading the stub ----
 
     @Test

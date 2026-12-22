@@ -217,15 +217,9 @@ class GoogleDriveStorage(
     ): Result<CloudFileMeta> = withToken { token ->
         val name = cloudFileName(path)
         val existing = fileToReplace(token, name, expectedRev).valueOrElse { return@withToken it }
-            ?: expectedRev?.let { expected ->
-                // The name query can miss a file a recent write created or listed (files.list lags behind writes).
-                // A revision-checked write never creates the file: it reads the file the expected rev names by its
-                // id, and a file gone, trashed or renamed is a conflict, as a missing file is for every provider.
-                val byId = DriveFile.fromRev(expected)?.let { file ->
-                    getFileById(token, file.id, name).valueOrElse { return@withToken it }
-                }
-                byId ?: return@withToken Result.Err(SyncConflictException())
-            }
+        // A revision-checked write never creates the file: one gone, trashed or renamed is a conflict, as a missing file is
+        // for every provider.
+        if (existing == null && expectedRev != null) return@withToken Result.Err(SyncConflictException())
         if (existing == null) {
             createFile(token, name, sourcePath).map { CloudFileMeta(it.rev) }
         } else {
@@ -239,18 +233,18 @@ class GoogleDriveStorage(
     }
 
     /**
-     * The file [upload] is to check [expectedRev] against and replace: the one [findFile] picks, except that a file other
-     * than the expected one is skipped when it does not have [name] any more. The name query can go on showing a file
-     * renamed a moment ago, whose lower id would then make every write to the file really of the name a conflict.
+     * The file [upload] is to check [expectedRev] against and replace: the one [findFile] picks, or without [expectedRev]
+     * just that. The name query can go on showing a file renamed a moment ago as it was, so with [expectedRev] no file is
+     * taken from it as shown: one of a lower id counts only if it still has [name], and the expected file itself is read by
+     * its id — renamed, it is an archive, which must not be written to. `null` when that file is gone or renamed.
      */
     private suspend fun fileToReplace(token: String, name: String, expectedRev: String?): Result<DriveFile?> {
         val shown = listFilesByName(token, name).valueOrElse { return it }.sortedBy { it.id }
         val expectedId = expectedRev?.let(DriveFile::fromRev)?.id ?: return Result.Ok(shown.firstOrNull())
-        for (file in shown) {
-            if (file.id == expectedId) return Result.Ok(file)
+        for (file in shown.filter { it.id < expectedId }) {
             getFileById(token, file.id, name).valueOrElse { return it }?.let { return Result.Ok(it) }
         }
-        return Result.Ok(null)
+        return getFileById(token, expectedId, name)
     }
 
     /**

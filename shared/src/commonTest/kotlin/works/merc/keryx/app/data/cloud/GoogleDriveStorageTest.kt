@@ -450,27 +450,29 @@ class GoogleDriveStorageTest {
         val (s, history, verify) = storage(
             "tok",
             { respond(foundFile(version = "r1"), HttpStatusCode.OK) },
+            { respond(fileById(), HttpStatusCode.OK) },
             { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
         )
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
         assertIs<Result.Ok<Unit>>(r)
-        assertEquals(2, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
-        assertEquals("PATCH", history[1].method.value)
-        assertEquals("/upload/drive/v3/files/F1", history[1].url.encodedPath)
+        assertEquals(
+            listOf("GET /drive/v3/files", "GET /drive/v3/files/F1", "PATCH /upload/drive/v3/files/F1"),
+            history.map { "${it.method.value} ${it.url.encodedPath}" },
+        )
         verify()
     }
 
     @Test
     fun uploadConflictWhenRevMismatch() = runTest {
-        val (s, history, verify) = storage("tok", { respond(foundFile(version = "r2"), HttpStatusCode.OK) })
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(foundFile(version = "r1"), HttpStatusCode.OK) }, // the listing lags behind the other device's write
+            { respond(fileById(version = "r2"), HttpStatusCode.OK) },
+        )
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
         assertIs<Result.Err>(r)
         assertIs<SyncConflictException>(r.exception)
-        assertEquals(1, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
+        assertEquals(listOf("GET /drive/v3/files", "GET /drive/v3/files/F1"), history.map { "${it.method.value} ${it.url.encodedPath}" })
         verify()
     }
 
