@@ -965,10 +965,40 @@ class LegacyMigrationTest {
         assertTrue(a.db.hasFeed("again") && b.db.hasFeed("again"))
     }
 
+    /** The same, but what replaced it cannot be merged: left in place, it would block every sync. */
+    @Test
+    fun aResetArchivesAnUnusableFileThatReplacedTheOneTooLarge() = slowTest {
+        val unusableFiles = listOf(
+            byteArrayOf(4, 5),
+            PreDeltaFiles.database(PreDeltaFiles.article("orphan", "nofeed")),
+            PreDeltaFiles.database(PreDeltaFiles.feed("lf1"), userVersion = 7),
+        )
+        for (unusable in unusableFiles) {
+            val (cloud, a, b) = migratedThenOverwritten(byteArrayOf(1, 2, 3))
+            var replaced = false
+            cloud.downloadHook = { name ->
+                if (name == CLOUD_DB_GZ_NAME && !replaced) {
+                    replaced = true
+                    cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
+                    cloud.put(CLOUD_DB_GZ_PATH, unusable)
+                    now += 1_000
+                }
+            }
+
+            a.resetOk()
+
+            assertTrue(replaced)
+            assertArchivedAndStubbed(cloud, unusable, a)
+            b.syncOk()
+            devices.forEach { it.close() }
+            devices.clear()
+        }
+    }
+
     /** Google Drive can hold several files of the name: with one renamed, the next one shows. */
     @Test
     fun aResetRenamesEveryFileTooLargeToDownload() = slowTest {
-        for (count in listOf(2, SYNC_MAX_RETRY)) {
+        for (count in listOf(2, SYNC_MAX_RETRY, SYNC_MAX_RETRY + 1)) {
             val huge = byteArrayOf(1, 2, 3)
             val (cloud, a, b) = migratedThenOverwritten(huge)
             var left = count - 1
@@ -982,6 +1012,8 @@ class LegacyMigrationTest {
                 }
             }
 
+            // One more than a reset looks at still blocks every sync: that reset must not pass for complete.
+            if (count > SYNC_MAX_RETRY) assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.resetCloudData()).exception)
             a.resetOk()
 
             assertEquals(count, PreDeltaFiles.backups(cloud).count { cloud.bytesOf(it).contentEquals(huge) })

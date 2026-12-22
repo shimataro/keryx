@@ -314,8 +314,11 @@ internal class LegacyCloudFile(
                             (renamed as Result.Err).exception !is SyncConflictException -> return renamed
                         }
                         // Look again: another file may be there by now, or have been there all along (Google Drive can
-                        // hold several of a name). After the last attempt, one still there is the next sync's or reset's.
-                        if (renamed is Result.Ok && attempt == SYNC_MAX_RETRY - 1) return renamed
+                        // hold several of a name). After the last attempt, one still there fails the reset below.
+                        if (renamed is Result.Ok && attempt == SYNC_MAX_RETRY - 1) {
+                            val left = cloud.metadata(CLOUD_DB_GZ_PATH).valueOrElse { return it }
+                            if (left == null || left.rev == renamedRev) return Result.Ok(Unit)
+                        }
                         return@repeat
                     }
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
@@ -323,13 +326,14 @@ internal class LegacyCloudFile(
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }
-                // It has taken the place of the one that was too large. What an older build writes after that one is renamed,
-                // by this reset or another device's, holds changes made after the reset: the next sync merges it.
-                if (metTooLarge) return Result.Ok(Unit)
                 if (isStubFile(gz, plain).valueOrElse { return it }) {
                     db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                     return Result.Ok(Unit)
                 }
+                // It has taken the place of the one that was too large. What an older build writes after that one is renamed,
+                // by this reset or another device's, holds changes made after the reset: the next sync merges it, unless
+                // it cannot, and then it is archived like any other.
+                if (metTooLarge && isMergeable(gz, plain).valueOrElse { return it }) return Result.Ok(Unit)
                 backup(cloud, gz).valueOrElse { return it }
                 if (!stubReady) {
                     prepareStub(stub, stubGz).valueOrElse { return it }
@@ -396,6 +400,33 @@ internal class LegacyCloudFile(
         testHook()?.invoke(SyncHookPoint.AFTER_UNPACK, CLOUD_DB_GZ_PATH)
         // A header that is not SQLite's, or content SQLite reports corrupt, is "not the stub"; failing to read [plain] throws.
         Result.Ok(hasSqliteHeader(plain) && TransportFiles.isLegacyStub(plain))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.error(TAG, "Reset: reading the downloaded pre-delta file failed locally: ${e.message}")
+        Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))
+    } finally {
+        deleteDb(plain)
+    }
+
+    /**
+     * Whether a sync could merge the downloaded [gz], unpacking it to [plain] (deleted again) and validating it as [absorb]
+     * does. A failure that is not the file's fault is a transient [CloudStorageException], as in [isStubFile].
+     */
+    private suspend fun isMergeable(gz: String, plain: String): Result<Boolean> = try {
+        val unpacked = try {
+            Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
+            hasSqliteHeader(plain)
+        } catch (e: GzipFormatException) {
+            false
+        }
+        val refused = if (unpacked) validate(plain) else null
+        when {
+            !unpacked -> Result.Ok(false)
+            refused == null -> Result.Ok(true)
+            refused.exception is CloudDataIncompatibleException || refused.exception is SchemaVersionException -> Result.Ok(false)
+            else -> refused
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
