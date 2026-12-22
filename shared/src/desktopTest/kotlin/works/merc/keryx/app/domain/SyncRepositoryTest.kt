@@ -2139,7 +2139,7 @@ class SyncRepositoryTest {
             leaving.join()
             reset.join()
 
-            assertIs<Result.Err>(result)
+            assertIs<CloudStorageException>(assertIs<Result.Err>(result).exception)
             assertEquals(before, old.names() to new.names(), "switched: $switched")
             assertNull(a.repo.lastSyncError.value)
             assertTrue(a.notificationCenter.items.value.isEmpty())
