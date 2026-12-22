@@ -2867,9 +2867,9 @@ use (corrupt, a full database failing validation, one whose content cannot be re
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
    failure — the file is never replaced without having been archived. One larger than a device downloads
    (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to
-   `keryx-YYYYMMDD-HHMMSS-N.db.gz.bak` (`N` random), if it still has the revision read, and the
-   reset is done. If it has another by then → back to step 1, where one small enough to download is now left as it is: it
-   took the place of the renamed one, so an older build wrote it after a reset, and the next sync merges it. A rename may keep
+   `keryx-YYYYMMDD-HHMMSS-N.db.gz.bak` (`N` random), if it still has the revision read → back to
+   step 1 either way (Google Drive can hold several files of the name), where one small enough to download is now left as
+   it is: it took the place of the renamed one, so an older build wrote it after a reset, and the next sync merges it. A rename may keep
    the file's modification time, which an archive's age goes by, so the name has the earlier builds' form, which no build deletes: it stays until removed by hand. No stub is created in its place: Google Drive's creation can
    delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use
    then writes a full database, which a later sync of any device takes in and replaces by the stub ("Migration"), once

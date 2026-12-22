@@ -421,6 +421,8 @@ class NextcloudStorageTest {
         val (s, history, verify) = storage(
             credentials,
             { respond("", HttpStatusCode.Created) },
+            // A missing source fails the If-Match first.
+            { respond("", HttpStatusCode.PreconditionFailed) },
             { respond("", HttpStatusCode.NotFound) },
         )
         assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\""))
@@ -436,7 +438,11 @@ class NextcloudStorageTest {
 
     @Test
     fun renameOfAChangedFileOrOntoAnExistingOneIsAConflict() = runTest {
-        val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.PreconditionFailed) })
+        val (s, _, verify) = storage(
+            credentials,
+            { respond("", HttpStatusCode.PreconditionFailed) },
+            { respond(multistatus("d", "\"e2\""), HttpStatusCode.MultiStatus) },
+        )
         val r = s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\"")
         assertIs<SyncConflictException>(assertIs<Result.Err>(r).exception)
         verify()

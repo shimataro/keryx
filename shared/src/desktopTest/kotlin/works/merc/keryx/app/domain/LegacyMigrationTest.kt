@@ -965,6 +965,33 @@ class LegacyMigrationTest {
         assertTrue(a.db.hasFeed("again") && b.db.hasFeed("again"))
     }
 
+    /** Google Drive can hold several files of the name: with one renamed, the next one shows. */
+    @Test
+    fun aResetRenamesEveryFileTooLargeToDownload() = slowTest {
+        for (count in listOf(2, SYNC_MAX_RETRY)) {
+            val huge = byteArrayOf(1, 2, 3)
+            val (cloud, a, b) = migratedThenOverwritten(huge)
+            var left = count - 1
+            cloud.downloadHook = { name ->
+                if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
+            }
+            cloud.metadataHook = { path ->
+                if (path == CLOUD_DB_GZ_PATH && cloud.bytesOf(path) == null && left > 0) {
+                    left--
+                    cloud.put(CLOUD_DB_GZ_PATH, huge)
+                }
+            }
+
+            a.resetOk()
+
+            assertEquals(count, PreDeltaFiles.backups(cloud).count { cloud.bytesOf(it).contentEquals(huge) })
+            assertNull(cloud.bytesOf(CLOUD_DB_GZ_PATH))
+            b.syncOk()
+            devices.forEach { it.close() }
+            devices.clear()
+        }
+    }
+
     // ---- An older build reading the stub ----
 
     @Test

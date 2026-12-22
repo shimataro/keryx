@@ -78,6 +78,7 @@ class GoogleDriveStorage(
     private val client: HttpClient,
     private val accessTokenProvider: suspend () -> Result<String?>,
     private val json: Json = Json { ignoreUnknownKeys = true },
+    private val maxDownloadBytes: Long = MAX_SYNC_DB_SIZE_BYTES,
 ) : CloudStorage {
 
     private val apiBase = "https://www.googleapis.com/drive/v3"
@@ -197,7 +198,7 @@ class GoogleDriveStorage(
             return mapError(response)
         }
         try {
-            response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
+            response.writeBodyToFile(destPath, maxDownloadBytes)
         } catch (e: CloudDownloadTooLargeException) {
             throw CloudDownloadTooLargeException(e.messageText, file.rev)
         }

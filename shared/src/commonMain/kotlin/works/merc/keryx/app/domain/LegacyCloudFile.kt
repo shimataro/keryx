@@ -292,32 +292,39 @@ internal class LegacyCloudFile(
         val stubGz = "$stub.gz"
         var stubReady = false
         var metTooLarge = false
+        var renamedRev: String? = null
         try {
-            repeat(SYNC_MAX_RETRY) {
+            repeat(SYNC_MAX_RETRY) { attempt ->
                 setPhase(SyncPhase.ARCHIVING)
                 val meta = cloud.metadata(CLOUD_DB_GZ_PATH).valueOrElse {
                     Log.error(TAG, "Reset: metadata of the pre-delta file failed: ${it.exception.message}")
                     return it
                 } ?: return Result.Ok(Unit)
-                if (meta.rev == stubRev()) return Result.Ok(Unit)
+                // The renamed file itself: Google Drive's lookup by name can still show it for a while.
+                if (meta.rev == stubRev() || meta.rev == renamedRev) return Result.Ok(Unit)
                 val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
                     val tooLarge = failure.exception as? CloudDownloadTooLargeException
                     if (tooLarge != null) {
                         metTooLarge = true
-                        val renamed = archiveByRenaming(cloud, tooLarge.rev ?: meta.rev)
+                        val rev = tooLarge.rev ?: meta.rev
+                        val renamed = archiveByRenaming(cloud, rev)
                         FileIO.delete(gz)
-                        // Another one is there by now: look at it.
-                        if ((renamed as? Result.Err)?.exception is SyncConflictException) return@repeat
-                        // Nothing is left to do after it: a file an older build writes from now on holds changes made
-                        // after the reset, which the next sync merges.
-                        return renamed
+                        when {
+                            renamed is Result.Ok -> renamedRev = rev
+                            (renamed as Result.Err).exception !is SyncConflictException -> return renamed
+                        }
+                        // Look again: another file may be there by now, or have been there all along (Google Drive can
+                        // hold several of a name). After the last attempt, one still there is the next sync's or reset's.
+                        if (renamed is Result.Ok && attempt == SYNC_MAX_RETRY - 1) return renamed
+                        return@repeat
                     }
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
                     if (gone) return Result.Ok(Unit)
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }
-                // It has taken the place of the one that was too large, another device's reset having renamed that: as above.
+                // It has taken the place of the one that was too large. What an older build writes after that one is renamed,
+                // by this reset or another device's, holds changes made after the reset: the next sync merges it.
                 if (metTooLarge) return Result.Ok(Unit)
                 if (isStubFile(gz, plain).valueOrElse { return it }) {
                     db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)

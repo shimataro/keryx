@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import io.ktor.http.HttpMethod
 import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
@@ -950,6 +951,17 @@ class GoogleDriveStorageTest {
         assertEquals(3, history.size)
         assertTrue(history.all { it.method.value == "GET" && it.url.encodedPath == "/drive/v3/files" })
         verify()
+    }
+
+    /** With several files of a name, the caller must learn which one the download met. */
+    @Test
+    fun aDownloadTooLargeTellsTheRevisionOfTheFileItMet() = runTest {
+        val client = HttpClient(
+            MockEngine { if (it.url.parameters["alt"] == "media") respond(ByteArray(10), HttpStatusCode.OK) else respond(foundFile(id = "F2", version = "7"), HttpStatusCode.OK) },
+        ) { expectSuccess = false }
+        val s = GoogleDriveStorage(client, accessTokenProvider = { Result.Ok("tok") }, maxDownloadBytes = 5)
+        val r = s.download(CLOUD_DB_PATH, downloadDestPath())
+        assertEquals("F2:7", assertIs<CloudDownloadTooLargeException>(assertIs<Result.Err>(r).exception).rev)
     }
 
     private fun fileNamed(name: String, version: String = "r1") =

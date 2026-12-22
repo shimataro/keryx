@@ -151,7 +151,7 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
         throw IOException("Download interrupted after $total bytes", cause)
     }
     // A server that encodes the body although asked not to ([fileDownload]) declares the encoded length. Some engines decode
-    // it, others hand it over as it came, so only more bytes than declared are plausible then.
+    // it (Darwin's then drops the declared length), others hand it over as it came; more bytes than declared are let pass.
     val encoding = headers[HttpHeaders.ContentEncoding]?.trim().orEmpty()
     val encoded = encoding.isNotEmpty() && !encoding.equals("identity", ignoreCase = true)
     val declared = contentLength()

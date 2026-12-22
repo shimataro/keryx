@@ -203,8 +203,9 @@ class NextcloudStorage(
     }
 
     /**
-     * Moves [from] onto [to] with `Overwrite: F`: a missing source counts as done (404). A source with another ETag than
-     * [rev], or an occupied destination, is a conflict (412), never an overwrite.
+     * Moves [from] onto [to] with `Overwrite: F`: a missing source counts as done. A source with another ETag than
+     * [rev], or an occupied destination, is a conflict (412), never an overwrite; so that a missing source, which the
+     * server answers with 412 to an `If-Match` too, is told apart, it is looked up then.
      */
     override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withCredentials { credentials ->
         val response = client.request(fileUrl(credentials, from)) {
@@ -214,7 +215,9 @@ class NextcloudStorage(
             header("Destination", fileUrl(credentials, to))
             header("Overwrite", "F")
         }
-        if (response.status.value in CONFLICT_STATUSES) Result.Err(SyncConflictException()) else response.okOrAbsentOr(PROVIDER_NAME)
+        if (response.status.value !in CONFLICT_STATUSES) return@withCredentials response.okOrAbsentOr(PROVIDER_NAME)
+        val source = client.request(fileUrl(credentials, from)) { propfind(credentials) }
+        if (source.status.value == 404) Result.Ok(Unit) else Result.Err(SyncConflictException())
     }
 
     /** Reads [path]'s ETag with a Depth-0 PROPFIND; `null` when the file (or `/Keryx`) does not exist. */
