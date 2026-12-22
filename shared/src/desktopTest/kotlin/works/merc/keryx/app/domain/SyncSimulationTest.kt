@@ -24,6 +24,7 @@ import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
@@ -911,7 +912,14 @@ class SyncSimulationTest {
             }
             in 50..69 -> liveArticles.randomOrNull(r)?.let { if (r.nextBoolean()) device.articles.markAsRead(it) else device.articles.markAsUnread(it) }
             in 70..86 -> liveArticles.randomOrNull(r)?.let { device.articles.setStarred(it, r.nextBoolean()) }
-            in 87..92 -> device.articles.deleteExpiredArticles(1)
+            in 87..92 -> {
+                device.articles.deleteExpiredArticles(1)
+                // Every other time as if made long ago, so that both kept and dropped bodies occur ([HiddenArticleSql]).
+                val now = device.clock.nowMillis()
+                if (now % 2 == 0L) {
+                    device.sync.driver.execute(null, "UPDATE articles SET deleted_at = deleted_at - $KS_HIDDEN_BODY_GRACE_MS WHERE deleted_at = $now", 0)
+                }
+            }
             else -> db.global_settingsQueries.upsert("read_timeout_seconds", (10 + r.nextInt(50)).toString(), device.clock.nowMillis())
         }
     }

@@ -1,27 +1,42 @@
 package works.merc.keryx.app.domain
 
+import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
 import works.merc.keryx.app.data.local.articleVisibleSql
 
 /**
  * The rules that keep the bodies of articles nobody can see out of the cloud, without a device missing one it needs — see
  * "Bodies of hidden articles" in `docs/sync-architecture.md`.
  *
- * - An article is **hidden** while it is deleted and not starred. Every file this device writes — a delta, a full send, a
- *   base — carries a hidden article as a light row: `content` and `summary` NULL ([strippedBody], [stripStatement]).
+ * - An article is **hidden** while it is deleted and not starred. Once it has been deleted for [KS_HIDDEN_BODY_GRACE_MS],
+ *   every file this device writes — a delta, a full send, a base — carries it as a light row: `content` and `summary` NULL
+ *   ([strippedBody], [stripStatement]). A file that would be too large with the younger ones is written without any
+ *   hidden body ([ALL]): waiting would leave this device unable to send.
  *   [SyncLww.ARTICLE_BODY] ranks a light row below any body, so it never takes a body away from a device that has one.
  * - An article is **exposed** when it is visible although a deletion was recorded for it: deleted but starred, or
  *   undeleted. Its body may be missing from every file in the cloud, so whoever has it sends it: a row written for an
  *   exposed article always carries its body ([DeltaExportSql]), and a merge that *makes* an article exposed on a device
  *   holding its body puts it in the outbox ([snapshotStatements], [resendStatements]).
  *
- * Neither rule looks at a clock. A device sends an exposed article once per change of its star or deletion a merge
- * brings, per body a fold of two rows brings to light, and per generation ([queueAllStatement]); receiving a body is none
+ * The time only decides how long a body stays, never whether it can come back: the second rule looks at no clock. A device
+ * sends an exposed article once per change of its star or deletion a merge brings, per body a fold of two rows brings to light, and per generation ([queueAllStatement]); receiving a body is none
  * of these, so devices never answer each other's sends.
  */
 internal object HiddenArticleSql {
 
     /** Whether the article row in [alias] is hidden. */
     fun hidden(alias: String = ""): String = "(NOT ${articleVisibleSql(alias)})"
+
+    /** The deletion time up to which a file created at [createdAt] leaves hidden bodies out. */
+    fun cutoff(createdAt: Long): Long = createdAt - KS_HIDDEN_BODY_GRACE_MS
+
+    /** As a cutoff: every hidden body is left out, whenever it was deleted. */
+    const val ALL: Long = Long.MAX_VALUE
+
+    /** Whether the article row in [alias] is hidden and was deleted by [cutoff], so that its body is left out. */
+    fun bodyLeftOut(cutoff: Long, alias: String = ""): String {
+        val p = if (alias.isEmpty()) "" else "$alias."
+        return "(${hidden(alias)} AND ${p}deleted_at <= $cutoff)"
+    }
 
     /** Whether the article row in [alias] is exposed: visible, with a deletion recorded. */
     fun exposed(alias: String = ""): String {
@@ -31,19 +46,20 @@ internal object HiddenArticleSql {
 
     private fun hasBody(alias: String): String = "($alias.content IS NOT NULL OR $alias.summary IS NOT NULL)"
 
-    /** The body column [column] of the article row in [alias] as a file carries it: NULL while it is hidden. */
-    fun strippedBody(column: String, alias: String = ""): String {
+    /** The body column [column] of the article row in [alias] as a file carries it: NULL once it is left out ([bodyLeftOut]). */
+    fun strippedBody(column: String, cutoff: Long, alias: String = ""): String {
         val p = if (alias.isEmpty()) "" else "$alias."
-        return "CASE WHEN ${hidden(alias)} THEN NULL ELSE $p$column END"
+        return "CASE WHEN ${bodyLeftOut(cutoff, alias)} THEN NULL ELSE $p$column END"
     }
 
     private const val STRIPPABLE = "(content IS NOT NULL OR summary IS NOT NULL)"
 
     /** How many rows [stripStatement] would change. */
-    val strippableCount: String = "SELECT COUNT(*) FROM main.articles WHERE ${hidden()} AND $STRIPPABLE"
+    fun strippableCount(cutoff: Long): String = "SELECT COUNT(*) FROM main.articles WHERE ${bodyLeftOut(cutoff)} AND $STRIPPABLE"
 
-    /** Drops the bodies of the hidden articles of a transport file (`main`): the last step of a new base. */
-    val stripStatement: String = "UPDATE main.articles SET content = NULL, summary = NULL WHERE ${hidden()} AND $STRIPPABLE"
+    /** Drops the bodies left out by [cutoff] from a transport file (`main`): the last step of a new base. */
+    fun stripStatement(cutoff: Long): String =
+        "UPDATE main.articles SET content = NULL, summary = NULL WHERE ${bodyLeftOut(cutoff)} AND $STRIPPABLE"
 
     /** `ks_exposed_candidate`: the canonical id of every article the merge may write. */
     private const val CANDIDATE = "ks_exposed_candidate"

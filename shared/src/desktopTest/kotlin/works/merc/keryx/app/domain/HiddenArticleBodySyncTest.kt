@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
@@ -48,10 +49,10 @@ class HiddenArticleBodySyncTest {
         ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, clock, Dispatchers.Unconfined).setStarred(id, starred)
     }
 
-    /** A cache cleanup of the article alone. */
-    private fun SyncDevice.delete(id: String = "x") {
+    /** A cache cleanup of the article alone, dated [age] ago: by default so long that its body leaves the cloud. */
+    private fun SyncDevice.delete(id: String = "x", age: Long = KS_HIDDEN_BODY_GRACE_MS) {
         now += 1_000
-        exec("UPDATE articles SET deleted_at = $now, deleted_updated_at = $now, updated_at = $now WHERE id = '$id'")
+        exec("UPDATE articles SET deleted_at = ${now - age}, deleted_updated_at = $now, updated_at = $now WHERE id = '$id'")
     }
 
     private fun SyncDevice.body(id: String = "x"): String? = db.articlesQueries.getById(id).executeAsOneOrNull()?.content
@@ -120,6 +121,32 @@ class HiddenArticleBodySyncTest {
         assertEquals(BODY, a.body())
         assertEquals(BODY, b.body())
         assertNull(n.body())
+    }
+
+    /** Within the 30 days a device that joins gets the body from the cloud, so it needs nobody to send it again. */
+    @Test
+    fun aRecentlyHiddenBodyStaysInTheCloudForADeviceThatJoins() = slowTest {
+        val (a, b) = holders()
+        a.delete(age = 0)
+        settle(listOf(a, b))
+        keepOnlyANewBase(a)
+        val n = device("new")
+        n.syncOk()
+        assertTrue(!n.shows())
+        assertEquals(BODY, n.body())
+        plantLightStar(b)
+        n.syncOk() // no holder syncs again
+        assertAllShow(listOf(n))
+    }
+
+    @Test
+    fun aHiddenBodyLeavesTheCloudWithTheFirstBaseMadeAfterThirtyDays() = slowTest {
+        val (a, b) = holders()
+        a.delete(age = 0)
+        settle(listOf(a, b))
+        now += KS_HIDDEN_BODY_GRACE_MS
+        joined(a)
+        assertEquals(BODY, a.body())
     }
 
     /** b stars the article without knowing a deleted it. The star is sent before or after b hears of the deletion. */

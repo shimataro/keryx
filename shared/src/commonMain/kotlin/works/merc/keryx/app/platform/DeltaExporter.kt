@@ -3,6 +3,7 @@ package works.merc.keryx.app.platform
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
 import works.merc.keryx.app.domain.DeltaExportSql
+import works.merc.keryx.app.domain.HiddenArticleSql
 import works.merc.keryx.app.domain.TransportChain
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFileName
@@ -51,26 +52,32 @@ object DeltaExporter {
      * carries a `seq > S` — it goes into the next delta. (In rollback-journal mode a writer instead
      * waits on `busy_timeout` until the export's read transaction ends.)
      *
+     * @param withoutHiddenBodies leaves out the body of every hidden article, however lately it was deleted, for a file
+     * that would be too large otherwise ([HiddenArticleSql.ALL]).
      * @return the delta, or `null` when the outbox is empty — then no file is left at [destPath].
      * @throws IllegalStateException when the result would hold a dangling reference (the local
      * database references a row it does not have) other than [DeltaExportSql.orphans], which are left out; nothing is
      * left at [destPath].
      */
-    fun exportDelta(localDbPath: String, destPath: String, meta: TransportMeta): DeltaExport? =
-        exportDelta(localDbPath, destPath, meta, afterHighWaterMark = {})
+    fun exportDelta(localDbPath: String, destPath: String, meta: TransportMeta, withoutHiddenBodies: Boolean = false): DeltaExport? =
+        exportDelta(localDbPath, destPath, meta, withoutHiddenBodies, afterHighWaterMark = {})
+
+    private fun bodyCutoff(meta: TransportMeta, withoutHiddenBodies: Boolean): Long =
+        if (withoutHiddenBodies) HiddenArticleSql.ALL else HiddenArticleSql.cutoff(meta.createdAt)
 
     /** [exportDelta], with a hook run inside the transaction right after `S` is read — for tests. */
     internal fun exportDelta(
         localDbPath: String,
         destPath: String,
         meta: TransportMeta,
+        withoutHiddenBodies: Boolean = false,
         afterHighWaterMark: () -> Unit,
     ): DeltaExport? {
         require(meta.kind == TransportFileKind.DELTA) { "An ordinary delta must be a delta" }
         return writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to localDbPath)) { connection ->
             val s = connection.highWaterMark() ?: return@writeTransportFile null
             afterHighWaterMark()
-            DeltaExportSql.deltaStatements(s).forEach(connection::exec)
+            DeltaExportSql.deltaStatements(s, bodyCutoff(meta, withoutHiddenBodies)).forEach(connection::exec)
             DeltaExport(s, finish(connection))
         }
     }
@@ -100,6 +107,7 @@ object DeltaExporter {
      * @param vector the `ks_vector` rows to write in the same transaction — a full send uploaded as a
      * base (the first device's, a reset's) covers its own delta `1` this way, its chain entry made by
      * [works.merc.keryx.app.domain.TransportChain.ownEntry]. Device ids must be sync ids, chains well-formed.
+     * @param withoutHiddenBodies as for [exportDelta].
      * @return the export, whose `S` is the copy's outbox high-water mark (`null` for an empty outbox:
      * a file is still written, since a full send covers every row, not only recorded changes).
      * @throws IllegalStateException when the result would hold a dangling reference; nothing is left
@@ -111,6 +119,7 @@ object DeltaExporter {
         meta: TransportMeta,
         exceptPath: String?,
         vector: List<VectorHead> = emptyList(),
+        withoutHiddenBodies: Boolean = false,
     ): FullExport {
         require(vector.all { TransportFileName.isSyncId(it.device) && it.seq >= 1 && TransportChain.isChain(it.chain) }) { "Malformed vector" }
         val attachments = buildList {
@@ -120,7 +129,7 @@ object DeltaExporter {
         return checkNotNull(
             writeTransportFile(destPath, meta, attachments) { connection ->
                 val s = connection.highWaterMark()
-                DeltaExportSql.fullStatements(withExcept = exceptPath != null).forEach(connection::exec)
+                DeltaExportSql.fullStatements(withExcept = exceptPath != null, bodyCutoff(meta, withoutHiddenBodies)).forEach(connection::exec)
                 for (head in vector) {
                     connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }

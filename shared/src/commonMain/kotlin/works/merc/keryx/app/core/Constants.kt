@@ -239,6 +239,13 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
+ * How long after its deletion the body of a deleted, unstarred article stays in the files this device writes: a device
+ * that joins meanwhile has it should the article be seen again. Counted from `articles.deleted_at` to the file's creation
+ * time, and not waited for where a file would otherwise be too large. See `HiddenArticleSql`.
+ */
+const val KS_HIDDEN_BODY_GRACE_MS = 30 * MILLIS_PER_DAY
+
+/**
  * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
  * pointed at by nothing and unmarked, a file of which is older than the pointer ("Orphaned generations" under "Stale
  * Generations and Archives" in `docs/sync-architecture.md`). A generation still being created has its pointer write

@@ -4137,13 +4137,27 @@ internal class DeltaSync(
         }
     }
 
-    private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> {
+    private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> =
+        sendFitting { withoutHiddenBodies -> sendDelta(cloud, generation, withoutHiddenBodies) }
+
+    /**
+     * [send], and once more without any hidden body ([HiddenArticleSql.ALL]) when its file is too large: the way out the
+     * user is told, a shorter retention, only just deleted the articles in the way.
+     */
+    private inline fun sendFitting(send: (withoutHiddenBodies: Boolean) -> Result<TransportFileName?>): Result<TransportFileName?> {
+        val sent = send(false)
+        if ((sent as? Result.Err)?.exception !is CloudDataTooLargeException) return sent
+        Log.warn(TAG, "Sync: building the file to send again without the bodies of deleted articles")
+        return send(true)
+    }
+
+    private suspend fun sendDelta(cloud: CloudStorage, generation: String, withoutHiddenBodies: Boolean): Result<TransportFileName?> {
         setPhase(SyncPhase.PREPARING)
         val plain = FileIO.join(tempDir, "ks-send.db")
         val n = lastSeq() + 1
         val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), n, clock.nowMillis())
         val export = try {
-            DeltaExporter.exportDelta(localDbPath, plain, meta)
+            DeltaExporter.exportDelta(localDbPath, plain, meta, withoutHiddenBodies)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -4177,25 +4191,39 @@ internal class DeltaSync(
         } else {
             emptyList()
         }
-        val export = try {
-            DeltaExporter.copyForFullSend(localDbPath, copy)
-            DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector = vector)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.error(TAG, "Building the full send failed", e)
-            deleteDbBestEffort(plain)
-            return Result.Err(CloudStorageException("Building the full send failed: ${e.message}"))
+        try {
+            try {
+                DeltaExporter.copyForFullSend(localDbPath, copy)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return fullSendFailed(e, plain)
+            }
+            return sendFitting { withoutHiddenBodies ->
+                val export = try {
+                    DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector, withoutHiddenBodies)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    return fullSendFailed(e, plain)
+                }
+                recordAndUpload(
+                    cloud, plain, meta, export.highWaterSeq, full = true,
+                    empty = !asBase && export.rowCounts.values.all { it == 0L },
+                )
+            }
         } finally {
-            // Best effort ([deleteDbBestEffort]), as the removal above: the full send's own outcome stands. The next
+            // Best effort ([deleteDbBestEffort]), as in [fullSendFailed]: the full send's own outcome stands. The next
             // copy and export delete what is left at their paths first ([DeltaExporter.copyForFullSend],
             // [TransportFiles.createEmpty]).
             deleteDbBestEffort(copy)
         }
-        return recordAndUpload(
-            cloud, plain, meta, export.highWaterSeq, full = true,
-            empty = !asBase && export.rowCounts.values.all { it == 0L },
-        )
+    }
+
+    private fun fullSendFailed(cause: Throwable, plain: String): Result.Err {
+        Log.error(TAG, "Building the full send failed", cause)
+        deleteDbBestEffort(plain)
+        return Result.Err(CloudStorageException("Building the full send failed: ${cause.message}"))
     }
 
     /**
@@ -4229,12 +4257,11 @@ internal class DeltaSync(
             deleteDbBestEffort(plain)
             return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
+        var coverage: BaseCoverage? = null
         val name = try {
             val hash = checkNotNull(ContentDigest.sha256File(plain)) { "The file to send cannot be read" }.lowercase()
             val name = meta.fileName(hash)
-            if (meta.kind == TransportFileKind.BASE) {
-                saveBases(loadBases().values + TransportFiles.readCoverage(plain, name))
-            }
+            if (meta.kind == TransportFileKind.BASE) coverage = TransportFiles.readCoverage(plain, name)
             Gzip.compressFile(plain, pending)
             name
         } catch (e: CancellationException) {
@@ -4255,6 +4282,8 @@ internal class DeltaSync(
             deleteBestEffort(pending)
             return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
+        // Only now: a base refused above is built again under another name, or not sent at all.
+        coverage?.let { saveBases(loadBases().values + it) }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
         setState(SYNC_STATE_KS_ATTEMPT, attempt.encode())
         setPhase(SyncPhase.UPLOADING)
@@ -4466,20 +4495,27 @@ internal class DeltaSync(
                 listing.deltaNames.associate { d -> d.fileName to (listing.seen(d) as? ServerSeen.Listed)?.modified },
                 listedHeads,
             )
-            // Not an error: the deltas and bases it would have replaced stay, so every device still receives everything.
-            fun tooLarge(bytes: Long): Boolean = (bytes > maxSendBytes).also {
-                if (it) {
-                    Log.warn(TAG, "Folding skipped: the new base is $bytes bytes, more than the $maxSendBytes a device accepts")
-                    tooLargeToFold = generation
-                }
+            fun fits(): Boolean {
+                if (fileSize(accumulator) > maxSendBytes) return false
+                Gzip.compressFile(accumulator, gz)
+                return fileSize(gz) <= maxSendBytes
             }
-            if (tooLarge(fileSize(accumulator))) return Result.Ok(null)
+            var fitting = fits()
+            if (!fitting) {
+                // As a send ([sendFitting]).
+                TransportFiles.dropHiddenBodies(accumulator, HiddenArticleSql.ALL)
+                fitting = fits()
+            }
+            // Not an error: the deltas and bases it would have replaced stay, so every device still receives everything.
+            if (!fitting) {
+                Log.warn(TAG, "Folding skipped: the new base is ${fileSize(accumulator)} bytes, more than the $maxSendBytes a device accepts")
+                tooLargeToFold = generation
+                return Result.Ok(null)
+            }
             val hash = checkNotNull(ContentDigest.sha256File(accumulator)) { "The new base cannot be read" }.lowercase()
             val name = meta.fileName(hash)
             val coverage = TransportFiles.readCoverage(accumulator, name)
-            Gzip.compressFile(accumulator, gz)
             val size = fileSize(gz)
-            if (tooLarge(size)) return Result.Ok(null)
             currentCoroutineContext().ensureActive()
             if (!compactionAllowed()) return Result.Ok(null)
             setPhase(SyncPhase.UPLOADING)

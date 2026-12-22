@@ -311,8 +311,7 @@ object TransportFiles {
      *   unlisted delta ([ServerSeen.Unlisted]);
      * - `ks_seen` keeps only the names the fold's listing showed, and the checkpoints only the heads of the bases it
      *   showed ([listedHeads]; `null` keeps them all);
-     * - the bodies of hidden articles are dropped ([HiddenArticleSql]) and, if there were any, the file is rewritten
-     *   without the space they took;
+     * - the bodies of articles hidden long enough before the base's creation time are dropped ([dropHiddenBodies]);
      * - tables a platform's connection adds to a file it opens for writing (requery's
      *   `android_metadata`) are dropped, as [DeltaExporter] does.
      *
@@ -331,15 +330,30 @@ object TransportFiles {
      * @param listedHeads every head (`ks_vector` row) of every base the fold's listing showed.
      */
     fun finalizeBase(path: String, serverModified: Map<String, Long?>, listedHeads: Set<VectorHead>? = null) {
-        val compacted = "$path.compact"
-        var stripped = false
+        var createdAt = 0L
         TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
             check(connection.userVersion() == TransportSchema.VERSION) { "The base is not a current transport file" }
             connection.transaction {
-                val createdAt = checkNotNull(connection.createdAt()) { "The base has no creation time" }
+                createdAt = checkNotNull(connection.createdAt()) { "The base has no creation time" }
                 writeState(connection, readState(connection, "main").finalize(createdAt, serverModified, listedHeads))
-                stripped = (connection.queryRows(HiddenArticleSql.strippableCount).firstOrNull()?.firstOrNull()?.toLongOrNull() ?: 0L) > 0L
-                if (stripped) connection.exec(HiddenArticleSql.stripStatement)
+            }
+        }
+        dropHiddenBodies(path, HiddenArticleSql.cutoff(createdAt))
+    }
+
+    /**
+     * Drops the bodies of the articles of the new base at [path] hidden since [cutoff] or before
+     * ([HiddenArticleSql.bodyLeftOut]; [HiddenArticleSql.ALL] for every hidden one) and, if there were any, rewrites the
+     * file without the space they took. The last write to the file, and [finalizeBase]'s last step; only a base that is
+     * still too large is given to it again.
+     */
+    fun dropHiddenBodies(path: String, cutoff: Long) {
+        val compacted = "$path.compact"
+        var stripped = false
+        TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
+            connection.transaction {
+                stripped = (connection.queryRows(HiddenArticleSql.strippableCount(cutoff)).firstOrNull()?.firstOrNull()?.toLongOrNull() ?: 0L) > 0L
+                if (stripped) connection.exec(HiddenArticleSql.stripStatement(cutoff))
                 DeltaExportSql.platformCleanupStatements.forEach(connection::exec)
             }
             // Into a new file, not in place: an in-place VACUUM builds its copy in memory on Android (SQLITE_TEMP_STORE).

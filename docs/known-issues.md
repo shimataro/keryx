@@ -1992,7 +1992,8 @@ of the deletion, or undeleted), and a device that never had its body.
 
 ### Symptom
 
-The cloud's files leave out the body of a deleted, unstarred article ("Bodies of hidden articles" in
+The cloud's files leave out the body of a deleted, unstarred article 30 days after its deletion, or at once where a file
+would otherwise be too large ("Bodies of hidden articles" in
 [sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)). Once it is seen again, the devices that have the body
 send it. If every one of them runs an earlier build, which does not, or never syncs again after the change arrives, a device that
 joined after the body had left the cloud shows the article with its title only. Its star, read state and link are right,

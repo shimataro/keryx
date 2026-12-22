@@ -49,7 +49,7 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   is dropped once there is `content`) — or an explicit fold rule (`RowFold`: the earliest `created_at`, an article's
   latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
   deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. The
-  body of an article that is deleted and not starred is such a deletion: it leaves the cloud's files, while the devices
+  body of an article that is deleted and not starred is such a deletion: it leaves the cloud's files, normally 30 days later, while the devices
   that have it keep it and send it again should the article be seen again ("Bodies of hidden articles"). Identity merges (feeds, articles, tags, folders) move
   children onto the surviving id instead of dropping them.
 - **Eventual consistency.** Sync guarantees eventual consistency, defined as three requirements that every change
@@ -783,7 +783,9 @@ An article that is deleted and not starred is shown nowhere (`articleVisibleSql`
 the cloud's data over time, until a full copy passed what a device accepts (`MAX_SYNC_DB_SIZE_BYTES`) and nobody could
 sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
 
-- **Left out.** A delta, a full send and a new base carry a hidden article as a light row, `content` and `summary` NULL.
+- **Left out.** Once a hidden article has been deleted for `KS_HIDDEN_BODY_GRACE_MS` (30 days: its `deleted_at` against the
+  file's creation time), a delta, a full send and a new base carry it as a light row, `content` and `summary` NULL. Until
+  then its body stays, so a device that joins has it should the article be seen again. A wrong clock only moves the day it goes.
   A full send compares its rows with the `EXCEPT` file in that form on both sides, so an earlier build's base that still
   holds the bodies makes nothing go out again. A base drops them once its inputs are folded (`TransportFiles.finalizeBase`), then
   is rewritten without the space they took, before it is hashed. Merging and folding themselves are unchanged. A light row
@@ -802,7 +804,7 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
   - once per generation (`ks_exposed_queued`), before a send, every exposed article with a body is queued: one that became
     exposed under an earlier build changes in no later merge. A pending full send carries them by itself.
 
-No clock and no age is involved: a device away for any time that then stars such an article makes the others, or itself,
+Sending again involves no clock and no age: a device away for any time that then stars such an article makes the others, or itself,
 send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
 holding the body sends it at most once per such change and once per generation. Between the star's arrival and the body's, a device that never
 had it shows the article without its body. An earlier build neither leaves bodies out nor sends them again; what that
@@ -810,8 +812,9 @@ leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-
 
 **Size limit.** A file to send larger than `MAX_SYNC_DB_SIZE_BYTES`, unpacked or packed, would be refused by every
 receiver, so it is not uploaded: the sync fails with `CloudDataTooLargeException`, the outbox stays, and receiving goes on
-working. A shorter retention period gets out of it: the next launch receives, cleans up (which does not need the send,
-"Sync Target Article Range"), and the bodies of what it deleted are no longer sent. A fold that comes out too large is not an error: it is
+working. Before that, a file that comes out too large is built once more without the body of any hidden article, the 30
+days not waited for; a fold is treated alike. So a shorter retention period gets out of it: the next launch receives, cleans up (which does not need the send,
+"Sync Target Article Range"), and the bodies of what it deleted are left out at once. A fold still too large is not an error: it is
 skipped and logged, not tried again until the app restarts, and the deltas it would have replaced keep serving. A cloud
 an earlier build already made too large is rebuilt small by a reset from an updated device.
 

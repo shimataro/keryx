@@ -1825,8 +1825,8 @@ class SyncRepositoryTest {
         a.repo.maxSendBytes = size - 1
         assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
 
-        // The cleanup deletes the article: its body is no longer part of what is sent.
-        a.driver.execute(null, "UPDATE articles SET deleted_at = 9, deleted_updated_at = 9 WHERE id = 'big'", 0)
+        // The cleanup deletes the article: its body is no longer part of what is sent, though deleted only now.
+        a.driver.execute(null, "UPDATE articles SET deleted_at = $now, deleted_updated_at = $now WHERE id = 'big'", 0)
         a.repo.maxSendBytes = 200_000
         a.syncOk()
         assertNull(a.repo.lastSyncError.value)
@@ -1884,6 +1884,56 @@ class SyncRepositoryTest {
         val bases = cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
         a.syncOk()
         assertTrue(cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE } > bases)
+    }
+
+    /** The 30 days a deleted article's body stays are not waited for where a file would be too large. */
+    @Test
+    fun theBodiesOfArticlesJustDeletedAreLeftOutOfAFileTooLargeWithThem() = runTest {
+        val cloud = FakeCloudStorage()
+        fun bodies(kind: TransportFileKind) = cloud.written.filter { TransportFileName.parse(it)?.kind == kind }
+            .sumOf { name -> cloud.bytesOf(name)?.let { SyncFiles.query(it, "SELECT id FROM articles WHERE content IS NOT NULL").size } ?: 0 }
+        // The first device's full send, as a base.
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.driver.execute(null, bigArticle("old", "fa", 300_000, deletedAt = now), 0)
+        a.repo.maxSendBytes = 200_000
+        a.syncOk()
+        assertEquals(0, bodies(TransportFileKind.BASE))
+        val known = SyncBaseCache.decode(a.state(SYNC_STATE_KS_BASES)).keys
+        assertTrue(known.isNotEmpty() && cloud.names().containsAll(known), "the refused base is not on record")
+
+        // A joining device's full send, and an ordinary delta.
+        val b = device("b", cloud)
+        b.db.insertFeed("fb", now = 2)
+        b.driver.execute(null, bigArticle("oldB", "fb", 300_000, deletedAt = now), 0)
+        b.repo.maxSendBytes = 200_000
+        b.syncOk()
+        b.driver.execute(null, bigArticle("oldB2", "fb", 300_000, deletedAt = now), 0)
+        b.syncOk()
+        assertTrue(b.outbox().isEmpty())
+        assertEquals(0, bodies(TransportFileKind.DELTA))
+        assertEquals(3, TransportFixtures.rows(b.file, "SELECT id FROM articles").size)
+    }
+
+    /** As above for a fold: each delta fits with the body it carries, their base only without them. */
+    @Test
+    fun aFoldTooLargeWithTheBodiesOfArticlesJustDeletedIsMadeWithoutThem() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        a.repo.maxSendBytes = 450_000
+        for (i in 1..2) {
+            a.driver.execute(null, bigArticle("big$i", "fa", 300_000, deletedAt = now), 0)
+            a.syncOk()
+        }
+        a.db.insertFeed("fa2", now = 3)
+        a.syncOk()
+        val base = cloud.written.last { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
+        assertEquals(
+            listOf(listOf("big1", null), listOf("big2", null)),
+            SyncFiles.query(checkNotNull(cloud.bytesOf(base)), "SELECT id, content FROM articles ORDER BY id"),
+        )
     }
 
     /** A cloud an earlier build made too large with bodies nobody sees is made small again by a reset. */

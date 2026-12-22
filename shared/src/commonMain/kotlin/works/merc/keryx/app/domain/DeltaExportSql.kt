@@ -107,15 +107,14 @@ object DeltaExportSql {
     /**
      * An ordinary delta up to the high-water mark [s]: the **current** row of every key with an
      * outbox entry `seq <= s`, then [closureStatements]. An article with no `heavy = 1` entry up to
-     * [s] is written as a light row, unless it is exposed, and a hidden one always is ([HiddenArticleSql]) — `content`
-     * and `summary` NULL, every other column (its
-     * `body_updated_at` included) as stored: [SyncLww.ARTICLE_BODY] ranks any body above none
+     * [s] is written as a light row, unless it is exposed, and one hidden since [bodyCutoff] or before always is
+     * ([HiddenArticleSql]) — `content` and `summary` NULL, every other column (its `body_updated_at` included) as stored: [SyncLww.ARTICLE_BODY] ranks any body above none
      * before comparing stamps, so a light row never replaces a body.
      *
      * A key whose row does not exist (never expected: synced rows are never physically deleted) is
      * simply not written.
      */
-    fun deltaStatements(s: Long): List<String> {
+    fun deltaStatements(s: Long, bodyCutoff: Long): List<String> {
         require(s >= 0) { "Negative high-water mark" }
         return buildList {
             for (name in listOf("folders", "feeds", "tags")) {
@@ -125,7 +124,7 @@ object DeltaExportSql {
                         "SELECT ${columns(spec)} FROM ${source(name)} WHERE id IN (${outboxKeys(name, s)})",
                 )
             }
-            add(deltaArticles(s))
+            add(deltaArticles(s, bodyCutoff))
             val feedTags = table("feed_tags")
             add(
                 "INSERT INTO main.feed_tags (${columns(feedTags)}) " +
@@ -157,12 +156,12 @@ object DeltaExportSql {
     } + ("INSERT OR IGNORE INTO main.$FEED_EDGES (a, b) " +
         "SELECT pk, pk2 FROM $SOURCE.sync_outbox WHERE tbl = '$FEED_EDGES' AND seq <= $s")
 
-    private fun deltaArticles(s: Long): String {
+    private fun deltaArticles(s: Long, bodyCutoff: Long): String {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
             when (it) {
                 in LIGHT_NULL_COLUMNS ->
-                    "CASE WHEN ${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.hidden("a")}) THEN a.$it ELSE NULL END AS $it"
+                    "CASE WHEN ${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.bodyLeftOut(bodyCutoff, "a")}) THEN a.$it ELSE NULL END AS $it"
                 else -> "a.$it"
             }
         }
@@ -175,16 +174,16 @@ object DeltaExportSql {
     }
 
     /**
-     * A full send: every synced row of the source, with bodies (but a hidden article's, [HiddenArticleSql]), then [closureStatements], then the
-     * identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
+     * A full send: every synced row of the source, with bodies (but those of articles hidden since [bodyCutoff] or before,
+     * [HiddenArticleSql]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
      * column to the [EXCEPT] file's, and an edge that file already carries, is left out (`EXCEPT`
      * compares NULLs as equal) — the receivers already get it from that file.
      */
-    fun fullStatements(withExcept: Boolean): List<String> = buildList {
+    fun fullStatements(withExcept: Boolean, bodyCutoff: Long): List<String> = buildList {
         for (spec in TransportSchema.SYNCED_TABLES) {
             // Both sides as this device writes them, so a base that still carries a hidden body changes nothing.
             val selected = spec.columnNames.joinToString(", ") {
-                if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "${HiddenArticleSql.strippedBody(it)} AS $it" else it
+                if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "${HiddenArticleSql.strippedBody(it, bodyCutoff)} AS $it" else it
             }
             val except = if (withExcept) " EXCEPT SELECT $selected FROM $EXCEPT.${spec.name}" else ""
             add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM ${source(spec.name)}$except")
