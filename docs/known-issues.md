@@ -592,7 +592,9 @@ the content, so two files with one name are the same file.
   had already checked against the file before the rename lands in the archive and replaces what it kept (a stub, say).
   The reverse holds too, on Dropbox as well, whose move takes no revision either: contents an older build writes into the
   same file between the reset's last look at it and the rename go into the archive, unmerged, and are recovered by hand;
-  so do those written into another file of the name while a migration renames it (see below).
+  so do those written into another file of the name while a migration renames it (see below). Such a file can be reached by
+  a late write as well: a stub another device had already checked against it replaces what the renamed file kept. That
+  device had merged what it checked, so only what an older build wrote after the check is lost, as in the case above.
   Archiving a copy instead would need room for a second file of over 1 GiB, and would miss what is written between the
   copy and the removal of the original. Another file of the same name, which two older builds creating it at once can leave,
   is taken in before the stub is placed ("Migration from the Pre-Delta Format"), but not one the listing does not show
