@@ -2797,6 +2797,14 @@ running this version that finds no pointer but a `keryx.db.gz`:
    it fails visibly instead of silently diverging. (Its `DatabaseMerger.merge` reads the downloaded file's
    `user_version` before it opens the local database — `migrateCloudIfOlder` on every platform.)
 
+**Other files of the name.** Google Drive can hold several files named `keryx.db.gz` (two older builds creating it at
+once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. Before step 4, a sync
+that found a full database therefore lists the name and takes in each other file the same way, with capture on, then
+renames it to an archive name (if it still has the revision read; otherwise the sync fails as a transient failure and
+the next one starts over). One that cannot be taken in — too large to download, or unusable — gets the earlier builds'
+form of name, which no build deletes, and does not fail the sync. A reset
+that puts the stub in place leaves the other files as they are: it merges nothing.
+
 The stub is recognized by content, not by name or size: `user_version` 1000 and no tables. A file of any other newer
 version — 1000 with tables in it included — is a `SchemaVersionException` like any too-new cloud file. A stub found
 with no pointer (the pointer removed by hand, say) means there is no pre-delta data: its revision is recorded and the

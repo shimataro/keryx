@@ -1048,6 +1048,35 @@ class LegacyMigrationTest {
         a.syncOk()
     }
 
+    /** Two older builds created the file at once and neither copy was deleted; their devices never sync again. */
+    @Test
+    fun theMigrationTakesInEveryFileOfTheNameOnGoogleDrive() = slowTest {
+        for (third in listOf(null, byteArrayOf(1, 2, 3), ByteArray(1_000_001))) {
+            val drive = DriveEmulator()
+            fun driveDevice(label: String) = SyncDevice(
+                label, GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") }, maxDownloadBytes = 1_000_000L),
+                clock, backgroundScope, ids,
+            ).also { devices += it }
+            drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+            third?.let { drive.put(CLOUD_DB_GZ_NAME, it) }
+            drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+            val a = driveDevice("a")
+            val b = driveDevice("b")
+
+            repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+
+            assertTrue(listOf(a, b).all { it.db.hasFeed("one") && it.db.hasFeed("two") })
+            assertTrue(PreDeltaFiles.isStub(drive.files.values.single { it.name == CLOUD_DB_GZ_NAME }.content))
+            // One that cannot be taken in is kept, and does not hold up the sync.
+            if (third != null) {
+                val kept = drive.files.values.single { it.content.contentEquals(third) }.name
+                assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(kept))
+            }
+            devices.forEach { it.close() }
+            devices.clear()
+        }
+    }
+
     // ---- An older build reading the stub ----
 
     @Test

@@ -101,9 +101,12 @@ internal class LegacyCloudFile(
      * joining device's full send covers them anyway). A stub's revision is recorded. A file failing
      * the gzip/header check is downloaded once more; failing again, it is corrupt.
      *
+     * With [copy], another file of the name (Google Drive can hold several) is absorbed instead; a stub found there is not
+     * recorded, since [stubRev] is the revision of the file a lookup by name finds.
+     *
      * The returned [Found.Full]'s file is the caller's to delete ([discard]).
      */
-    suspend fun absorb(cloud: CloudStorage): Result<Found> {
+    suspend fun absorb(cloud: CloudStorage, copy: CloudFileEntry? = null): Result<Found> {
         val n = downloads++
         val gz = FileIO.join(tempDir, "ks-legacy-$n.db.gz")
         val plain = FileIO.join(tempDir, "ks-legacy-$n.db")
@@ -112,9 +115,9 @@ internal class LegacyCloudFile(
             var problem = ""
             repeat(2) { attempt ->
                 setPhase(SyncPhase.DOWNLOADING)
-                val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
-                    val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
-                    if (gone) return Result.Ok(Found.Absent)
+                val downloaded = (if (copy == null) cloud.download(CLOUD_DB_GZ_PATH, gz) else cloud.downloadListed(copy, gz)).valueOrElse { failure ->
+                    val current = if (copy == null) cloud.metadata(CLOUD_DB_GZ_PATH) else cloud.metadataListed(copy)
+                    if (current is Result.Ok && current.value == null) return Result.Ok(Found.Absent)
                     Log.error(TAG, "Sync: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }
@@ -144,7 +147,7 @@ internal class LegacyCloudFile(
                         return Result.Err(CloudStorageException("Reading the pre-delta file failed: ${e.message}"))
                     }
                     if (stub) {
-                        db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
+                        if (copy == null) db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                         return Result.Ok(Found.Stub)
                     }
                     validate(plain)?.let { return it }
@@ -232,6 +235,10 @@ internal class LegacyCloudFile(
                 if (!bulkTransferAllowed()) return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
                 backup(cloud, current.gzPath).valueOrElse { return it }
             }
+            // Before the stub: once it is in place, no device looks for other files of the name any more.
+            if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
+                return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
+            }
             prepareStub(stub, stubGz).valueOrElse { return it }
             repeat(SYNC_MAX_RETRY) {
                 val target = checkNotNull(current)
@@ -267,6 +274,53 @@ internal class LegacyCloudFile(
             deleteDb(stub)
             FileIO.delete(stubGz)
         }
+    }
+
+    /**
+     * Takes in every file named `keryx.db.gz` other than the one of revision [mergedRev], and renames it out of the way.
+     * Google Drive can hold several (two older builds creating it at once, the loser's delete failing), while a lookup by
+     * name finds only the lowest id. The device that wrote another one sends its data again when it next syncs, but it may
+     * never do so.
+     *
+     * A copy that no sync could take in (too large to download, or unusable) is renamed to a name that is never deleted
+     * automatically rather than failing the sync: nothing but this looks at it. A failure to look at, merge or rename a
+     * copy is returned, and the next sync starts over (merging again changes nothing). `false` when [bulkTransferAllowed]
+     * said no to a download.
+     */
+    private suspend fun absorbOtherCopies(cloud: CloudStorage, mergedRev: String, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
+        val name = cloudFileName(CLOUD_DB_GZ_PATH)
+        val listed = cloud.list(name).valueOrElse { return it }.filter { it.name == name }
+        // A single one is the file already merged, or a newer revision of it, which the stub's revision check meets.
+        if (listed.size < 2) return Result.Ok(true)
+        for (entry in listed) {
+            val rev = cloud.metadataListed(entry).valueOrElse { return it }?.rev ?: continue
+            if (rev == mergedRev) continue
+            if (!bulkTransferAllowed()) return Result.Ok(false)
+            val takenIn = when (val found = absorb(cloud, entry.copy(rev = rev))) {
+                is Result.Ok -> when (val file = found.value) {
+                    Found.Absent -> continue
+                    Found.Stub -> true
+                    is Found.Full -> {
+                        discard(file.file)
+                        true
+                    }
+                }
+                is Result.Err -> when (found.exception) {
+                    is CloudDownloadTooLargeException, is CloudDataIncompatibleException -> false
+                    else -> return found
+                }
+            }
+            setPhase(SyncPhase.ARCHIVING)
+            val path = if (takenIn) cloudBackupPath(clock.nowMillis(), newId()) else keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
+            val renamed = cloud.rename(CLOUD_DB_GZ_PATH, path, rev)
+            if (renamed is Result.Err) {
+                Log.warn(TAG, "Sync: renaming another pre-delta file failed: ${renamed.exception.message}")
+                if (renamed.exception !is SyncConflictException) return renamed
+                return Result.Err(CloudStorageException("Another pre-delta file changed while it was taken in"))
+            }
+            Log.info(TAG, "Sync: renamed another pre-delta file (merged: $takenIn)")
+        }
+        return Result.Ok(true)
     }
 
     /**

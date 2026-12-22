@@ -592,7 +592,10 @@ the content, so two files with one name are the same file.
   The reverse holds too, on Dropbox as well, whose move takes no revision either: contents an older build writes into the
   same file between the reset's last look at it and the rename go into the archive, unmerged, and are recovered by hand.
   Archiving a copy instead would need room for a second file of over 1 GiB, and would miss what is written between the
-  copy and the removal of the original. This lasts only as long as
+  copy and the removal of the original. Another file of the same name, which two older builds creating it at once can leave,
+  is taken in before the stub is placed ("Migration from the Pre-Delta Format"), but not one the listing does not show
+  yet, nor one left where v0.30.0 had already placed the stub: what only that file holds reaches the others when the
+  device that wrote it syncs again, and otherwise stays in it, to be recovered by hand. This lasts only as long as
   builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
   This case is an exception to sync resting only on what every cloud storage offers ("Only what every cloud storage
   offers" under "Design Philosophy" in [sync-architecture.md](sync-architecture.md)): keeping that write needs the
