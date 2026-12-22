@@ -2733,7 +2733,9 @@ article. Tombstones are not physically reclaimed yet (future work).
 
 Since the deletion reaches every device, a device with a provider connected cleans up only once a sync of that startup
 has finished receiving (`DeltaSync`'s `onReceived`, counted in `SyncRepository.completedReceives`) without knowing of anything it missed — a gap
-in a device's deltas, a listed file already gone, no base seen: otherwise one that was off for
+in a device's deltas, a listed file already gone, no base seen, or, where the sync also left a generation, a file of
+that one not received (a failed receive or listing, a file awaiting an update, the same gaps; no base seen does not count
+where none is to be expected: no pointer ever named the generation, or it was retired 30 days ago or more): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. A cleanup made while no provider was connected is
 the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in

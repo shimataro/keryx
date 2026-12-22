@@ -1372,7 +1372,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val cloud = FakeCloudStorage()
         val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
         val c = setup.c
+        val receives = c.repo.completedReceives.value
         c.syncAsksForUpdate("the repair's sync")
+        assertEquals(receives, c.repo.completedReceives.value, "a file awaiting an update is not received")
         assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
         assertFalse(offeredAReset(c))
         val fresh = generationOf(cloud)

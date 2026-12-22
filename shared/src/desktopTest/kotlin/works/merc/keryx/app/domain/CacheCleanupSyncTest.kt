@@ -20,6 +20,8 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
 import works.merc.keryx.app.data.local.FtsSearch
@@ -37,6 +39,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The startup cache cleanup of a device that syncs ([runStartupMaintenance]): it judges articles only by a state that
@@ -261,6 +264,61 @@ class CacheCleanupSyncTest {
         assertEquals(now, b.lastCleanup())
     }
 
+    /**
+     * No pointer names b's generation, so b receives from it before leaving it for a new one, and that receive misses a
+     * file (a gap in a's deltas): neither a sync that then finishes nor one whose send fails counts as a full receive.
+     */
+    @Test
+    fun aReceiveBeforeLeavingAGenerationThatMissesAFileSkipsTheCleanup(): Unit = runBlocking {
+        for (sendFails in listOf(false, true)) {
+            cloud.files.clear()
+            val (a, b) = twoSyncedDevices()
+            val before = cloud.names()
+            now += 35 * MILLIS_PER_DAY
+            a.seeAllArticlesAgain()
+            a.syncNow()
+            a.sync.db.insertFeed("f2", now = now)
+            a.syncNow()
+            val last = cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.fileName !in before }.maxBy { it.number }.fileName
+            val missed = cloud.names().filter { it !in before && it != last }.toSet()
+            assertTrue(missed.isNotEmpty())
+            cloud.listingHides = { it in missed }
+            cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+            if (sendFails) repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("too large"))) }
+
+            b.start()
+
+            assertEquals(sendFails, b.sync.repo.lastSyncError.value != null)
+            assertEquals(ARTICLES, b.alive(), "send fails: $sendFails")
+            assertNull(b.lastCleanup())
+            cloud.clearQueues()
+            cloud.listingHides = { false }
+        }
+    }
+
+    /** The pointer names a retired generation, and the listing the self-repair receives from it by fails. */
+    @Test
+    fun aRepairThatCannotListTheGenerationItReplacesSkipsTheCleanup(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        a.syncNow()
+        val generation = checkNotNull(b.sync.state(SYNC_STATE_KS_GENERATION))
+        cloud.put(StaleCloudFiles.markerName(generation), "{}".encodeToByteArray())
+        cloud.queueList(cloud.list(""))
+        cloud.queueList(Result.Err(CloudStorageException("offline")))
+
+        b.start()
+
+        assertTrue(b.sync.state(SYNC_STATE_KS_GENERATION) != generation, "b was meant to replace the generation")
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+
+        b.start()
+        assertEquals(ARTICLES, b.alive(), "what a sent has arrived by now")
+        assertEquals(now, b.lastCleanup())
+    }
+
     @Test
     fun aSyncHeldBackForTheNetworkSkipsTheCleanup(): Unit = runBlocking {
         var network = AutoSyncScope.FULL
@@ -297,6 +355,13 @@ class CacheCleanupSyncTest {
         a.start()
 
         assertNotNull(a.sync.repo.lastSyncError.value, "the sync was meant to fail")
+        assertEquals(now, a.lastCleanup())
+
+        // From the second time on it leaves a generation of its own that no pointer ever named and that holds no base.
+        now += 2 * MILLIS_PER_DAY
+        a.start()
+
+        assertNotNull(a.sync.repo.lastSyncError.value, "the sync was meant to fail again")
         assertEquals(now, a.lastCleanup())
     }
 
