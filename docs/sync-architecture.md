@@ -432,9 +432,10 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 `<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
 the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
-is never read and is removed when this one is written), `ks_catch_up_queued` (the generation in which
+is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
 what an earlier build may have left unsent was queued once: the bodies of exposed articles, see "Bodies of hidden articles",
-and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_exposed_<article id>` (one per exposed article: the star,
+deletion and body this build last saw it with, see "Bodies of hidden articles"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -805,13 +806,17 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
     ("Receiving"), so an entry goes only if the cloud's row of the same id already carries that body and is exposed alike: files keep the
     rows of one article under several ids apart, and a hidden one loses its body. While capture is off (before joining)
     nothing is queued: the full send carries it.
-  - once per generation (`ks_catch_up_queued`), before a send, every exposed article with a body is queued: one that became
+  - once per generation and sync identity (`ks_catch_up_queued`), before a send, every exposed article with a body is queued: one that became
     exposed under an earlier build changes in no later merge. A pending full send, or the base of a new generation,
     carries them by itself.
+  - at the first sync after each start, before anything is merged, every exposed article with a body that is not in the state
+    noted for it (`ks_exposed_<article id>`): an earlier build, gone back to for a while, exposes articles without
+    sending their bodies, also in a generation this build had caught up in. Every merge and local fold notes what it
+    exposes in its own transaction, but not an article already exposed without a note, which is still to be queued.
 
 Sending again involves no clock and no age: a device away for any time that then stars such an article makes the others, or itself,
 send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
-holding the body sends it at most once per such change and once per generation. Between the star's arrival and the body's, a device that never
+holding the body sends it at most once per such change and once per generation, and once more after a restart if it was exposed outside a merge. Between the star's arrival and the body's, a device that never
 had it shows the article without its body. An earlier build neither leaves bodies out nor sends them again; what that
 leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-seen-again-is-missing-where-no-updated-device-has-it).
 

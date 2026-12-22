@@ -297,7 +297,7 @@
 書き込みが行われた予約と、そのポインタに `"created":true` が付いていたかどうかと、`"replaced"` に何が付いていたか
 （フィールドが無ければ `-`、`null`、または世代 ID）と、その形式（以前のビルドが作った記録には無い——形式 3）。書き込みの結果が分かるまで残し、応答が
 失われた作成も見つけられるように、見つからなければ同じポインタをその予約で送り直して確定させられるようにする。[sync-architecture.ja.md](sync-architecture.ja.md) の
-「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、露出した記事の本文と `ks_feed_edge` の辺を一度送信待ちに加えた世代。[sync-architecture.ja.md](sync-architecture.ja.md) の「見えない記事の本文」と「送信」参照）, `ks_bases`（JSON:
+「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_exposed_<記事 id>`（このビルドが最後に見た、露出した記事の状態）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、露出した記事の本文と `ks_feed_edge` の辺を一度送信待ちに加えた世代と端末 ID。`<世代>|<端末 ID>` の形。[sync-architecture.ja.md](sync-architecture.ja.md) の「見えない記事の本文」と「送信」参照）, `ks_bases`（JSON:
 この端末が自分の世代のベースについて知っていること）, `ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
 差分の名前ごとに、一覧で見えた最新のサーバー最終更新時刻。時刻なしで見えたことがあれば `null`。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「受信」の手順 6 参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な

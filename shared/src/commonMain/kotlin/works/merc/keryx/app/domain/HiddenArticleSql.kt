@@ -1,6 +1,7 @@
 package works.merc.keryx.app.domain
 
 import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
+import works.merc.keryx.app.core.SYNC_STATE_KS_EXPOSED_PREFIX
 import works.merc.keryx.app.data.local.articleVisibleSql
 
 /**
@@ -20,6 +21,10 @@ import works.merc.keryx.app.data.local.articleVisibleSql
  * The time only decides how long a body stays, never whether it can come back: the second rule looks at no clock. A device
  * sends an exposed article once per change of its star or deletion a merge brings, per body a fold of two rows brings to light, and per generation ([queueAllStatement]); receiving a body is none
  * of these, so devices never answer each other's sends.
+ *
+ * An earlier build run in between does none of this. So this build notes in `sync_state` every article it saw exposed, and
+ * in which state ([noteAllStatements], and every merge in its own transaction), and the first sync of each start queues
+ * those that are in another one ([queueUnnotedStatement]).
  */
 internal object HiddenArticleSql {
 
@@ -108,6 +113,10 @@ internal object HiddenArticleSql {
         return listOf(
             "UPDATE main.sync_outbox SET heavy = 1 WHERE tbl = 'articles' AND heavy = 0 AND EXISTS (" +
                 "SELECT 1 FROM main.articles a WHERE a.id = main.sync_outbox.pk AND ${exposed("a")} AND ${hasBody("a")})",
+            // Not one that was exposed before without being noted: an earlier build's work, to be queued by the next sync.
+            "INSERT OR REPLACE INTO main.sync_state (key, value) SELECT ${noteKey("a")}, ${noteValue("a")} " +
+                "FROM $CANDIDATE k JOIN main.articles a ON a.id = k.id WHERE ${exposed("a")} " +
+                "AND NOT EXISTS (SELECT 1 FROM $BEFORE b WHERE b.id = a.id AND NOT ${noted("b")})",
             "INSERT INTO main.sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 " +
                 "FROM $CANDIDATE k JOIN main.articles a ON a.id = k.id " +
                 "WHERE (SELECT enabled FROM main.sync_capture WHERE id = 1) = 1 AND ${exposed("a")} AND ${hasBody("a")} " +
@@ -133,4 +142,24 @@ internal object HiddenArticleSql {
     /** Queues every exposed article that has a body here; see `DeltaSync.queueCatchUpOnce`. */
     val queueAllStatement: String =
         "INSERT INTO sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 FROM articles a WHERE ${exposed("a")} AND ${hasBody("a")}"
+
+    /** [queueAllStatement] for the articles not noted in the state they are in. */
+    val queueUnnotedStatement: String = "$queueAllStatement AND NOT ${noted("a")}"
+
+    /** Notes every exposed article in the state it is in, and drops the notes of the others. */
+    val noteAllStatements: List<String> = listOf(
+        "DELETE FROM sync_state WHERE substr(key, 1, ${SYNC_STATE_KS_EXPOSED_PREFIX.length}) = '$SYNC_STATE_KS_EXPOSED_PREFIX'",
+        "INSERT INTO sync_state (key, value) SELECT ${noteKey("a")}, ${noteValue("a")} FROM articles a WHERE ${exposed("a")}",
+    )
+
+    private fun noteKey(alias: String): String = "'$SYNC_STATE_KS_EXPOSED_PREFIX' || $alias.id"
+
+    /** What a note holds of the article in [alias]: its star and deletion, and which body it has. */
+    private fun noteValue(alias: String): String = (
+        (STATE_COLUMNS + "body_updated_at").map { "$alias.$it" } + "length($alias.content)" + "length($alias.summary)"
+        ).joinToString(" || '|' || ") { "IFNULL($it, '')" }
+
+    /** Whether the exposed article in [alias] is noted in the state it is in. */
+    private fun noted(alias: String): String =
+        "EXISTS (SELECT 1 FROM main.sync_state n WHERE n.key = ${noteKey(alias)} AND n.value = ${noteValue(alias)})"
 }

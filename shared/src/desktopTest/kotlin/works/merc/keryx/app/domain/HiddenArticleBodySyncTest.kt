@@ -342,6 +342,67 @@ class HiddenArticleBodySyncTest {
         assertAllShow(listOf(a, n))
     }
 
+    /**
+     * The device with the body went back to an earlier build, which took in the star without sending the body, and is
+     * updated again: this build had caught up in this generation before, yet sends that body, and only once.
+     */
+    @Test
+    fun anArticleSeenAgainUnderAnEarlierBuildInBetweenIsSentAfterTheUpdate() = slowTest {
+        for (foldFirst in listOf(false, true)) {
+            val (a, b) = holders()
+            a.delete()
+            settle(listOf(a, b))
+            val n = joined(a)
+            plantLightStar(b)
+            n.syncOk()
+            assertNull(n.body(), "precondition: no holder synced since the star")
+            val stamp = TransportFixtures.rows(n.file, "SELECT starred_at, updated_at FROM articles WHERE id = 'x'").single().split("|")
+            a.asAnEarlierBuild("UPDATE articles SET is_starred = 1, starred_at = ${stamp[0]}, updated_at = ${stamp[1]} WHERE id = 'x'")
+            a.restart()
+            if (foldFirst) {
+                // A refresh's redirect folds the article's feed before the first sync, which must not hide what is unsent.
+                a.exec(TransportFixtures.feed("g", url = "https://other"))
+                a.db.transaction { FeedIdentitySql.mergeLocally(a.driver, "f", "g") }
+            }
+            settle(listOf(a, n))
+            assertAllShow(listOf(a, n))
+            assertRestartsSendNothing(listOf(a, n))
+            devices.forEach { it.close() }
+            devices.clear()
+            cloud.files.clear()
+        }
+    }
+
+    /** What this build itself received, starred or sent is not taken for an earlier build's work at the next start. */
+    @Test
+    fun aRestartSendsNoBodyAgain() = slowTest {
+        val (a, b) = holders()
+        a.delete()
+        settle(listOf(a, b))
+        val n = joined(a)
+        n.star(true)
+        settle(listOf(a, b, n))
+        assertAllShow(listOf(a, b, n))
+        // The star was made between two syncs, which only the next start can tell from an earlier build's.
+        n.restart()
+        settle(listOf(a, b, n))
+        assertRestartsSendNothing(listOf(a, b, n))
+    }
+
+    private suspend fun assertRestartsSendNothing(all: List<SyncDevice>) {
+        val written = cloud.written.size
+        all.forEach { it.restart() }
+        repeat(2) { all.forEach { it.syncOk() } }
+        assertEquals(written, cloud.written.size, "sent again: ${cloud.written.drop(written)}")
+    }
+
+    /** A change an earlier build merged: it records nothing to send. */
+    private fun SyncDevice.asAnEarlierBuild(sql: String) {
+        exec("UPDATE sync_capture SET enabled = 0")
+        exec(sql)
+        exec("UPDATE sync_capture SET enabled = 1")
+    }
+
     /** As above, but the starred row has a body too: an older one than the hidden row's, which no file carries. */
     @Test
     fun aFoldThatReplacesTheBodyOfAStarredRowByAHiddenOnesSendsIt() = slowTest {

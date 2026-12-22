@@ -2005,6 +2005,13 @@ class SyncRepositoryTest {
     /** An earlier build left such an identity out when it joined: it is sent once after the update. */
     @Test
     fun aFeedIdentityNeverSentByAnEarlierBuildIsSentOnce() = runTest {
+        // Never caught up in this generation; or caught up, and then joined again by an earlier build.
+        for (before in listOf("DELETE FROM sync_state WHERE key = 'ks_catch_up_queued'", "UPDATE sync_state SET value = substr(value, 1, instr(value, '|')) || 'the id before' WHERE key = 'ks_catch_up_queued'")) {
+            identityNeverSentIsSentOnce(before)
+        }
+    }
+
+    private suspend fun TestScope.identityNeverSentIsSentOnce(before: String) {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
@@ -2015,7 +2022,8 @@ class SyncRepositoryTest {
         a.driver.execute(null, "UPDATE sync_capture SET enabled = 0", 0)
         a.driver.execute(null, "INSERT INTO ks_feed_edge (a, b) VALUES ('fa', 'fb')", 0)
         a.driver.execute(null, "UPDATE sync_capture SET enabled = 1", 0)
-        a.driver.execute(null, "DELETE FROM sync_state WHERE key = 'ks_catch_up_queued'", 0)
+        assertEquals("${a.state(SYNC_STATE_KS_GENERATION)}|${a.deviceId()}", a.state("ks_catch_up_queued"))
+        a.driver.execute(null, before, 0)
 
         repeat(2) { listOf(a, b).forEach { it.syncOk() } }
         assertEquals(listOf("fa|fb"), b.feedEdges())

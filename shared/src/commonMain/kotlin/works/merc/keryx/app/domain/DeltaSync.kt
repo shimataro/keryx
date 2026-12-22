@@ -285,6 +285,9 @@ internal class DeltaSync(
      */
     private var missedBeforeLeaving = false
 
+    /** Whether [queueMissedByEarlierBuildOnce] has run since this start. */
+    private var checkedForEarlierBuild = false
+
     /** The pre-delta `keryx.db.gz`: the migration from it and the legacy watch. */
     private val legacy = LegacyCloudFile(
         db = db,
@@ -570,6 +573,7 @@ internal class DeltaSync(
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<SyncOutcome>? {
         setPhase(SyncPhase.CHECKING)
+        queueMissedByEarlierBuildOnce()
         val generation: String
         var joining = false
         // This device's generation it leaves in this attempt after receiving from it, with what that receive settled and
@@ -4232,14 +4236,40 @@ internal class DeltaSync(
      * receiver that has an edge records nothing. A full send carries all of it by itself.
      */
     private fun queueCatchUpOnce(generation: String) {
-        if (state(SYNC_STATE_KS_CATCH_UP_QUEUED) == generation) return
+        if (state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(generation)) return
         db.transaction {
             if (!sendIsFull()) {
                 driver.execute(null, HiddenArticleSql.queueAllStatement, 0)
                 driver.execute(null, "INSERT INTO sync_outbox (tbl, pk, pk2) SELECT 'feed_edges', a, b FROM ks_feed_edge", 0)
             }
-            setState(SYNC_STATE_KS_CATCH_UP_QUEUED, generation)
+            setCaughtUp(generation)
         }
+    }
+
+    /** What `ks_catch_up_queued` holds once this device has caught up in [generation]: not after an earlier build joined it again. */
+    private fun caughtUp(generation: String): String = "$generation|${state(SYNC_STATE_KS_DEVICE_ID)}"
+
+    private fun setCaughtUp(generation: String) {
+        setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
+        HiddenArticleSql.noteAllStatements.forEach { driver.execute(null, it, 0) }
+    }
+
+    /**
+     * Queues the bodies of the articles an earlier build, run since this one last caught up in this generation, exposed
+     * without sending them ([HiddenArticleSql.queueUnnotedStatement]). Once per start, since no other build runs while this
+     * one does, and before anything is merged. An article exposed here between two syncs is queued again, which costs one more send.
+     */
+    private fun queueMissedByEarlierBuildOnce() {
+        if (checkedForEarlierBuild) return
+        val generation = ownGeneration()
+        // Otherwise a full send or [queueCatchUpOnce] is due, which carry them all.
+        if (generation != null && !sendIsFull() && state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(generation)) {
+            db.transaction {
+                driver.execute(null, HiddenArticleSql.queueUnnotedStatement, 0)
+                HiddenArticleSql.noteAllStatements.forEach { driver.execute(null, it, 0) }
+            }
+        }
+        checkedForEarlierBuild = true
     }
 
     private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> =
@@ -4320,7 +4350,7 @@ internal class DeltaSync(
                 )
             }.onOk {
                 // A new generation's base: it carries all [queueCatchUpOnce] would queue.
-                if (asBase) setState(SYNC_STATE_KS_CATCH_UP_QUEUED, generation)
+                if (asBase) db.transaction { setCaughtUp(generation) }
             }
         } finally {
             // Best effort ([deleteDbBestEffort]), as in [fullSendFailed]: the full send's own outcome stands. The next
