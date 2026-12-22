@@ -77,11 +77,11 @@ class OneDriveStorage(
 
         // The download URL is pre-authenticated — do not attach the bearer token. The shared
         // client has followRedirects=false, so follow a single redirect (e.g. to a CDN) manually.
-        var content = client.get(downloadUrl)
+        var content = client.get(downloadUrl) { fileDownloadTimeout(path) }
         if (content.status.value in 300..399) {
             val location = content.headers["Location"]
                 ?: return@withToken Result.Err(CloudStorageException("Redirect without Location header"))
-            content = client.get(location)
+            content = client.get(location) { fileDownloadTimeout(path) }
         }
         if (!content.status.isSuccess()) {
             return@withToken mapError(content)
@@ -105,10 +105,12 @@ class OneDriveStorage(
         sourcePath: String,
         expectedRev: String?,
     ): Result<CloudFileMeta> = withToken { token ->
-        val response = client.put("${itemUrl(path)}:/content") {
-            bearerAuth(token)
-            if (expectedRev != null) header("If-Match", expectedRev)
-            setBody(FileUploadContent(sourcePath))
+        val response = uploadFile(path, FileUploadContent(sourcePath)) { body ->
+            client.put("${itemUrl(path)}:/content") {
+                bearerAuth(token)
+                if (expectedRev != null) header("If-Match", expectedRev)
+                body()
+            }
         }
         // If-Match no longer matches — another device wrote first.
         response.metaOrConflictOr(conflictStatus = 412)
@@ -125,10 +127,12 @@ class OneDriveStorage(
         // conflictBehavior=fail is Graph's native create-only: an existing file yields 409
         // instead of being overwritten, which we surface as a conflict so the caller falls back
         // to the merge path. encodedParameters keeps the "@"/"." literal (already URL-safe).
-        val response = client.put("${itemUrl(path)}:/content") {
-            bearerAuth(token)
-            url { encodedParameters.append("@microsoft.graph.conflictBehavior", "fail") }
-            setBody(FileUploadContent(sourcePath))
+        val response = uploadFile(path, FileUploadContent(sourcePath)) { body ->
+            client.put("${itemUrl(path)}:/content") {
+                bearerAuth(token)
+                url { encodedParameters.append("@microsoft.graph.conflictBehavior", "fail") }
+                body()
+            }
         }
         response.metaOrConflictOr(conflictStatus = 409)
     }

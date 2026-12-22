@@ -68,6 +68,7 @@ class DropboxStorage(
      */
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
         val response = client.post("$contentBase/2/files/download") {
+            fileDownloadTimeout(path)
             bearerAuth(token)
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
         }
@@ -159,10 +160,12 @@ class DropboxStorage(
             put("autorename", false)
             if (strictConflict) put("strict_conflict", true)
         }.toString()
-        return client.post("$contentBase/2/files/upload") {
-            bearerAuth(token)
-            header("Dropbox-API-Arg", arg)
-            setBody(FileUploadContent(sourcePath))
+        return uploadFile(path, FileUploadContent(sourcePath)) { body ->
+            client.post("$contentBase/2/files/upload") {
+                bearerAuth(token)
+                header("Dropbox-API-Arg", arg)
+                body()
+            }
         }
     }
 

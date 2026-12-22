@@ -1,5 +1,8 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
@@ -7,11 +10,94 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readRemaining
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.io.IOException
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
+import works.merc.keryx.app.core.CLOUD_TRANSFER_STALL_TIMEOUT_MS
+import works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS
 import works.merc.keryx.app.core.IO_CHUNK_BYTES
+
+/**
+ * Gives a request that receives the contents of [path] the time a sync data file may take: [CLOUD_TRANSFER_TIMEOUT_MS]
+ * in all, and [CLOUD_TRANSFER_STALL_TIMEOUT_MS] without any data. Every other request keeps the client's ordinary
+ * timeouts, and so do the contents of the pointer and of the markers (`.json`): they are tiny, and a pointer write must be
+ * over soon ([works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS]).
+ *
+ * @param totalMs Replaced by tests only, as [stallMs].
+ */
+internal fun HttpRequestBuilder.fileDownloadTimeout(
+    path: String,
+    totalMs: Long = CLOUD_TRANSFER_TIMEOUT_MS,
+    stallMs: Long = CLOUD_TRANSFER_STALL_TIMEOUT_MS,
+) {
+    if (!isDataFile(path)) return
+    timeout {
+        requestTimeoutMillis = totalMs
+        socketTimeoutMillis = stallMs
+    }
+}
+
+/**
+ * Runs [request], which sends [content] as the contents of [path], under the same limits as [fileDownloadTimeout]. The
+ * lambda it is given sets the body and the timeouts on the request.
+ *
+ * The stall is watched here, by what [content] could hand to the connection, rather than by the engine's socket timeout:
+ * CIO counts a socket it has *read* nothing from as idle, so an upload that keeps moving, during which the server has
+ * nothing to say, would be cut off by it. The wait for the response after the last byte counts as a stall too.
+ *
+ * @throws IOException When nothing moved for [stallMs].
+ */
+internal suspend fun <T> uploadFile(
+    path: String,
+    content: FileUploadContent,
+    totalMs: Long = CLOUD_TRANSFER_TIMEOUT_MS,
+    stallMs: Long = CLOUD_TRANSFER_STALL_TIMEOUT_MS,
+    request: suspend (body: HttpRequestBuilder.() -> Unit) -> T,
+): T {
+    if (!isDataFile(path)) return request { setBody(content) }
+    return coroutineScope {
+        val sending = async {
+            request {
+                timeout {
+                    requestTimeoutMillis = totalMs
+                    // Not left unset: OkHttp's own default (10 s) would cut off a server slow to answer a large upload.
+                    socketTimeoutMillis = totalMs
+                }
+                setBody(content)
+            }
+        }
+        var stalled = false
+        // By the real clock, whatever the caller's dispatcher: it times a real connection.
+        val watcher = launch(Dispatchers.Default) {
+            while (withTimeoutOrNull(stallMs) { content.moved.receive() } != null) Unit
+            stalled = true
+            sending.cancel()
+        }
+        try {
+            sending.await()
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (!stalled) throw e
+            throw IOException("Upload stalled: nothing moved for $stallMs ms")
+        } finally {
+            watcher.cancel()
+        }
+    }
+}
+
+/** Whether [path] names a file of sync data (a delta, a base, a pre-delta database) rather than a pointer or marker. */
+private fun isDataFile(path: String): Boolean = !path.endsWith(".json")
 
 /**
  * Streams this response's body into the file at [destPath], replacing any existing file.
@@ -66,6 +152,9 @@ internal class FileUploadContent(
         SystemFileSystem.metadataOrNull(Path(sourcePath))?.size
             ?.let { it + prefix.size + suffix.size }
 
+    /** Signalled whenever the connection took some of the body; see [uploadFile]. */
+    val moved = Channel<Unit>(Channel.CONFLATED)
+
     override suspend fun writeTo(channel: ByteWriteChannel) {
         if (prefix.isNotEmpty()) channel.writeFully(prefix)
         SystemFileSystem.source(Path(sourcePath)).buffered().use { source ->
@@ -74,6 +163,7 @@ internal class FileUploadContent(
                 val read = source.readAtMostTo(buffer, 0, buffer.size)
                 if (read <= 0) break
                 channel.writeFully(buffer, 0, read)
+                moved.trySend(Unit)
             }
         }
         if (suffix.isNotEmpty()) channel.writeFully(suffix)

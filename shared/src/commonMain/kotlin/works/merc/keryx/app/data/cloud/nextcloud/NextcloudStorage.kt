@@ -46,6 +46,8 @@ import works.merc.keryx.app.data.cloud.okOrAbsentOr
 import works.merc.keryx.app.data.cloud.ageByServerClock
 import works.merc.keryx.app.data.cloud.parseServerTime
 import works.merc.keryx.app.data.cloud.withCloudCredential
+import works.merc.keryx.app.data.cloud.fileDownloadTimeout
+import works.merc.keryx.app.data.cloud.uploadFile
 import works.merc.keryx.app.data.cloud.writeBodyToFile
 import kotlin.uuid.Uuid
 
@@ -107,7 +109,10 @@ class NextcloudStorage(
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withCredentials(retryTransient = true) { credentials ->
         // `prepareGet` + `execute` streams the body: a plain `get` would read the whole file into
         // memory before `writeBodyToFile` copies it to disk.
-        client.prepareGet(fileUrl(credentials, path)) { authorize(credentials) }.execute { response ->
+        client.prepareGet(fileUrl(credentials, path)) {
+            fileDownloadTimeout(path)
+            authorize(credentials)
+        }.execute { response ->
             when (response.status.value) {
                 404 -> Result.Err(CloudStorageException("File not found: ${cloudFileName(path)}"))
                 200 -> {
@@ -127,12 +132,14 @@ class NextcloudStorage(
 
     override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> =
         withCredentials { credentials ->
-            val response = client.request(fileUrl(credentials, path)) {
-                method = HttpMethod.Put
-                authorize(credentials)
-                // Passed through untouched: the server compares it with the stored ETag byte for byte.
-                if (expectedRev != null) header(HttpHeaders.IfMatch, expectedRev)
-                setBody(FileUploadContent(sourcePath))
+            val response = uploadFile(path, FileUploadContent(sourcePath)) { body ->
+                client.request(fileUrl(credentials, path)) {
+                    method = HttpMethod.Put
+                    authorize(credentials)
+                    // Passed through untouched: the server compares it with the stored ETag byte for byte.
+                    if (expectedRev != null) header(HttpHeaders.IfMatch, expectedRev)
+                    body()
+                }
             }
             // 412: the ETag no longer matches (another device wrote first). A 423 (another write holds
             // the file's lock right now) wrote nothing and is a storage error.
@@ -159,10 +166,12 @@ class NextcloudStorage(
         // One cleanup guard over both the PUT and the MOVE: a failure or cancellation anywhere
         // between them deletes the temporary file (bounded, and even while cancelled) and rethrows.
         try {
-            val put = client.request(tempUrl) {
-                method = HttpMethod.Put
-                authorize(credentials)
-                setBody(FileUploadContent(sourcePath))
+            val put = uploadFile(path, FileUploadContent(sourcePath)) { body ->
+                client.request(tempUrl) {
+                    method = HttpMethod.Put
+                    authorize(credentials)
+                    body()
+                }
             }
             if (!put.status.isSuccess()) {
                 deleteQuietly(credentials, tempUrl)

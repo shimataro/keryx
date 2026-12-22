@@ -175,7 +175,7 @@ const val CLOUD_TRANSIENT_MAX_RETRIES = 2
  * admitted retry runs under the HTTP client's ordinary timeouts, since a large download that failed
  * quickly needs its full time to succeed on the retry. So the retries make a failing read report —
  * and release the sync's mutex — at most about this long later than a single attempt could
- * (`REQUEST_TIMEOUT_MS`), and no read waits out a timeout more than once.
+ * (`REQUEST_TIMEOUT_MS`, or `CLOUD_TRANSFER_TIMEOUT_MS` for a sync data file), and no read waits out a timeout more than once.
  */
 const val CLOUD_TRANSIENT_RETRY_BUDGET_MS = 10_000L
 
@@ -241,8 +241,8 @@ const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
  * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
  * pointed at by nothing and unmarked, a file of which is older than the pointer ("Orphaned generations" under "Stale
  * Generations and Archives" in `docs/sync-architecture.md`). A generation still being created has its pointer write
- * revision-checked right after its check, within one request's time; this wait, far longer than any request
- * ([REQUEST_TIMEOUT_MS]), lets such a write land first, so a sync never receives from or marks a generation that is
+ * revision-checked right after its check, within one request's time; this wait, far longer than a pointer write may
+ * take ([REQUEST_TIMEOUT_MS]: the pointer never gets [CLOUD_TRANSFER_TIMEOUT_MS]), lets such a write land first, so a sync never receives from or marks a generation that is
  * about to become current. Only delays when an orphan's changes reach the other devices: its files stay until a device
  * that received them marks it.
  */
@@ -335,6 +335,19 @@ const val FAVICON_RETRY_INTERVAL_MS = MILLIS_PER_DAY
 
 /** HTTP request timeout for the shared client (distinct from [CONNECTION_TIMEOUT_MS], the connect phase). */
 const val REQUEST_TIMEOUT_MS = 60_000L
+
+/**
+ * The most time one transfer of a sync data file (a delta, a base, the pre-delta database) may take, instead of
+ * [REQUEST_TIMEOUT_MS]: such a file can be hundreds of megabytes, and a transfer cut off on a slow line would be cut off
+ * again by every later sync. Bounded all the same, so that a server trickling bytes cannot hold the sync for good.
+ */
+const val CLOUD_TRANSFER_TIMEOUT_MS = 60 * 60 * 1000L
+
+/**
+ * How long a transfer under [CLOUD_TRANSFER_TIMEOUT_MS] may pass no data at all — for an upload, the wait for the answer
+ * after its last byte included — before it counts as stuck.
+ */
+const val CLOUD_TRANSFER_STALL_TIMEOUT_MS = 60_000L
 
 /**
  * Per-chunk socket timeout for an in-app update download

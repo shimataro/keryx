@@ -1,11 +1,16 @@
 package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -138,6 +143,9 @@ class SyncRepository(
 ) : SyncScheduler {
 
     private val mutex = Mutex()
+
+    /** How many [clearSyncFailureState] calls want [mutex] or hold it; see [untilTornDown]. */
+    private val teardowns = MutableStateFlow(0)
     private val _completedReceives = MutableStateFlow(0)
     private val _syncPhase = MutableStateFlow(SyncPhase.IDLE)
 
@@ -368,17 +376,51 @@ class SyncRepository(
      *
      * Runs under [mutex], the same lock [sync] holds: without it, a sync already past its commit
      * could re-write the bookkeeping *after* this cleared it, handing the next connection the old
-     * provider's identity and cursors — or turn recording back on while local-only.
+     * provider's identity and cursors — or turn recording back on while local-only. A sync or reset
+     * holding it, or queued for it ahead of this call, is stopped rather than waited out
+     * ([untilTornDown]): one transfer may take [works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS].
      */
     suspend fun clearSyncFailureState() {
-        mutex.withLock {
-            _lastSyncError.value = null
-            _lastSyncAuthFailed.value = false
-            _autoSyncSuspended.value = false
-            _completedReceives.value = 0
-            engine.clearConnectionState()
+        teardowns.update { it + 1 }
+        try {
+            mutex.withLock {
+                _lastSyncError.value = null
+                _lastSyncAuthFailed.value = false
+                _autoSyncSuspended.value = false
+                _completedReceives.value = 0
+                engine.clearConnectionState()
+            }
+        } finally {
+            teardowns.update { it - 1 }
         }
         clearNetworkDeferral()
+    }
+
+    /**
+     * Runs [block], a sync's or reset's work under [mutex], and returns its value — or `null` once the connection is
+     * being torn down ([teardowns]), having cancelled it (or not started it). The caller itself is not cancelled. A
+     * cancelled sync leaves only what any interrupted one may, and the teardown clears its bookkeeping next.
+     */
+    private suspend fun <T : Any> untilTornDown(block: suspend () -> T): T? = coroutineScope {
+        val work = async(start = CoroutineStart.LAZY) { block() }
+        var tornDown = false
+        // Level-triggered, so a teardown that began before this one started is seen too.
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            teardowns.first { it > 0 }
+            tornDown = true
+            work.cancel()
+        }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            // The caller's own cancellation, or a failure of [block] cancelling this scope, goes on as itself.
+            currentCoroutineContext().ensureActive()
+            if (!tornDown) throw e
+            Log.info(TAG, "Sync stopped: the connection is being torn down")
+            null
+        } finally {
+            watcher.cancel()
+        }
     }
 
     /** Whether anything is waiting to be sent — see [unsyncedChanges]. */
@@ -495,7 +537,8 @@ class SyncRepository(
                 val hadUnsyncedChanges = unsyncedChanges.getAndUpdate { false }
                 var completed = false
                 try {
-                    val outcome = syncLocked(bulkTransferAllowed)
+                    // Stopped by a disconnect, which clears whatever this sync would have reported.
+                    val outcome = untilTornDown { syncLocked(bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer did reach the cloud: as far as errors go it
@@ -686,7 +729,8 @@ class SyncRepository(
         return activityCenter.trackSync {
             mutex.withLock {
                 try {
-                    val result = engine.reset(cloud)
+                    val result = untilTornDown { engine.reset(cloud) }
+                        ?: return@withLock Result.Err(CloudStorageException("Reset stopped: the connection is being torn down"))
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
                     // A successful reset recorded last_synced_at, so "no sync for a day" no longer

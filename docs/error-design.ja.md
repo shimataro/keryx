@@ -227,12 +227,19 @@ sealed class KeryxException(message: String) : Exception(message) {
     あとの待ち時間の合計が `CLOUD_TRANSIENT_RETRY_BUDGET_MS`（10 秒。接続タイムアウトと同じ）に収まる間だけ。やり直しが
     役に立つのはすぐに起きる失敗だけなので、10 秒の接続タイムアウトや 60 秒のリクエストタイムアウトに達した試行はやり直さない。
     始まったやり直しは通常のタイムアウトに従う（やり直した大きなダウンロードが完了できるように）ので、失敗する読み取りが
-    報告されて同期の mutex を手放すまで、60 秒ではなく約 70 秒かかることがある。流量制限の待ち時間はこの上限に数えない。
+    報告されて同期の mutex を手放すまで、1 回の試行より約 10 秒長くかかることがある。流量制限の待ち時間はこの上限に数えない。
     **書き込み**はこの方法ではやり直さない。タイムアウトや 5xx になった書き込みは、サーバーですでに実行されているかもしれず、
     やり直すと自分の書き込みを別の端末の書き込みと取り違えるおそれがある（rev 付きのポインター書き込みなら、自分の新しい rev を
     見てしまう）。書き込みのやり直しは次の同期に任せる。読み取りが諦めたとき、および書き込みでは、失敗は素の
     `CloudStorageException` になる（印の `CloudTransientException` は `data/cloud` の外に出ない）。流量制限のやり直しとは
     回数を別に数える。
+  - **転送にかけてよい時間（全プロバイダー共通）**（`data/cloud/CloudFileTransfer.kt`）: 60 秒のリクエストタイムアウトは、
+    同期データのファイル（差分、ベース、差分同期以前のデータベース）の中身を運ぶリクエストを除く、すべてのリクエストに
+    適用する。これらのファイルは数百 MB になりうるので、データが動いている限り `CLOUD_TRANSFER_TIMEOUT_MS`（1 時間）まで
+    かけてよく、`CLOUD_TRANSFER_STALL_TIMEOUT_MS`（60 秒）の間まったく動かなければ打ち切る。ダウンロードの停滞はエンジンの
+    ソケットタイムアウトで（`fileDownloadTimeout`）、アップロードの停滞は接続が受け取ったバイトで（`uploadFile`）見張る。
+    CIO は何も*読めない*ソケットを無通信とみなすので、動いているアップロードまで打ち切ってしまうためである。ポインタと
+    マーカー（`.json`）は 60 秒のまま: ポインタの書き込みは早く終わらなければならない（`KS_ORPHAN_SETTLE_MS`）。
   - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
     文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
     して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の

@@ -228,12 +228,19 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     attempts and the waits after them stays within `CLOUD_TRANSIENT_RETRY_BUDGET_MS` (10 s, the connect timeout).
     Retrying pays off only for a failure that comes quickly, so an attempt that ran into the 10 s connect or 60 s request
     timeout is not retried; a started retry runs under the normal timeouts (so a retried large download can finish), so a
-    failing read can take about 70 s instead of 60 s before it is reported and releases the sync's mutex. Rate-limit
+    failing read can take about 10 s longer than a single attempt could before it is reported and releases the sync's mutex. Rate-limit
     waits do not count towards the budget. A **write** is never retried this way: one that timed out or got a 5xx may
     already have been carried out, and running it again could mistake the device's own write for another device's (a
     revision-checked pointer write would see its own new revision); its retry is the next sync's. Once a read gives up,
     or for a write, the failure is a plain `CloudStorageException` (the marker `CloudTransientException` never leaves
     `data/cloud`). Rate-limit and transient retries are counted separately.
+  - **How long a transfer may take, every provider** (`data/cloud/CloudFileTransfer.kt`): the 60 s request timeout holds
+    for every request except those that carry the contents of a sync data file (a delta, a base, a pre-delta database),
+    which can be hundreds of megabytes. Those may take up to `CLOUD_TRANSFER_TIMEOUT_MS` (1 h) as long as data keeps
+    moving, and are given up after `CLOUD_TRANSFER_STALL_TIMEOUT_MS` (60 s) without any. A download's stall is the
+    engine's socket timeout (`fileDownloadTimeout`); an upload's is watched by the bytes the connection takes
+    (`uploadFile`), since CIO counts a socket nothing is *read* from as idle and would cut off an upload that is moving.
+    The pointer and the markers (`.json`) keep the 60 s: a pointer write must be over soon (`KS_ORPHAN_SETTLE_MS`).
   - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
     message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
     as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive

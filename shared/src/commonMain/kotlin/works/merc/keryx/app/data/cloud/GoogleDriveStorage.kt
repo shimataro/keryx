@@ -119,7 +119,7 @@ class GoogleDriveStorage(
             onFound(file.rev)
             // The rev came from the name lookup above, which is the same read this download is
             // already based on — no extra request to learn what was just fetched.
-            saveMedia(getMedia(token, file.id), destPath, file)
+            saveMedia(getMedia(token, file.id, path), destPath, file)
         }
 
     /**
@@ -135,7 +135,7 @@ class GoogleDriveStorage(
         val file = DriveFile.fromRev(entry.rev) ?: return downloadByName("/${entry.name}", destPath, onFound)
         var missing = false
         val result = withToken(retryTransient = true) { token ->
-            val response = getMedia(token, file.id)
+            val response = getMedia(token, file.id, "/${entry.name}")
             if (response.status.value == 404) {
                 missing = true
                 return@withToken Result.Err(CloudStorageException("File not found: ${entry.name}"))
@@ -176,9 +176,10 @@ class GoogleDriveStorage(
         return parseDriveFile(obj)
     }
 
-    /** Requests the contents of the file [id]. */
-    private suspend fun getMedia(token: String, id: String): HttpResponse =
+    /** Requests the contents of the file [id], a copy of [path]. */
+    private suspend fun getMedia(token: String, id: String, path: String): HttpResponse =
         client.get("$apiBase/files/$id") {
+            fileDownloadTimeout(path)
             bearerAuth(token)
             url { parameters.append("alt", "media") }
         }
@@ -216,7 +217,7 @@ class GoogleDriveStorage(
             if (expectedRev != null && existing.rev != expectedRev) {
                 return@withToken Result.Err(SyncConflictException())
             }
-            updateFile(token, existing.id, sourcePath)
+            updateFile(token, existing.id, name, sourcePath)
         }
     }
 
@@ -573,34 +574,37 @@ class GoogleDriveStorage(
         }.encodeToByteArray()
         val closing = "\r\n--$boundary--\r\n".encodeToByteArray()
 
-        return client.post("$uploadBase/files") {
-            bearerAuth(token)
-            url {
-                parameters.append("uploadType", "multipart")
-                parameters.append("fields", "id,version")
+        // The envelope is streamed around the file rather than concatenated with it: building
+        // `opening + data + closing` would hold the whole database on the heap twice over.
+        val content = FileUploadContent(
+            sourcePath = sourcePath,
+            contentType = ContentType("multipart", "related").withParameter("boundary", boundary),
+            prefix = opening,
+            suffix = closing,
+        )
+        return uploadFile(name, content) { body ->
+            client.post("$uploadBase/files") {
+                bearerAuth(token)
+                url {
+                    parameters.append("uploadType", "multipart")
+                    parameters.append("fields", "id,version")
+                }
+                body()
             }
-            // The envelope is streamed around the file rather than concatenated with it: building
-            // `opening + data + closing` would hold the whole database on the heap twice over.
-            setBody(
-                FileUploadContent(
-                    sourcePath = sourcePath,
-                    contentType = ContentType("multipart", "related").withParameter("boundary", boundary),
-                    prefix = opening,
-                    suffix = closing,
-                )
-            )
         }
     }
 
     /** Overwrites the file's content with a simple media upload. Returns the resulting rev. */
-    private suspend fun updateFile(token: String, fileId: String, sourcePath: String): Result<CloudFileMeta> {
-        val response = client.patch("$uploadBase/files/$fileId") {
-            bearerAuth(token)
-            url {
-                parameters.append("uploadType", "media")
-                parameters.append("fields", "id,version")
+    private suspend fun updateFile(token: String, fileId: String, name: String, sourcePath: String): Result<CloudFileMeta> {
+        val response = uploadFile(name, FileUploadContent(sourcePath)) { body ->
+            client.patch("$uploadBase/files/$fileId") {
+                bearerAuth(token)
+                url {
+                    parameters.append("uploadType", "media")
+                    parameters.append("fields", "id,version")
+                }
+                body()
             }
-            setBody(FileUploadContent(sourcePath))
         }
         if (!response.status.isSuccess()) {
             return mapError(response)

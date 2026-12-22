@@ -31,7 +31,7 @@ class CloudConnectionService(
      * ([SettingsRepository.completeSetup]).
      *
      * A new authorization never inherits the previous connection's sync state
-     * ([SyncRepository.clearSyncFailureState], which waits out a sync in flight). [tearDown] clears it
+     * ([SyncRepository.clearSyncFailureState], which stops a sync in flight). [tearDown] clears it
      * too, but a teardown that never finished (the process ended after the tokens were deleted), or a
      * connect with no teardown before it, would otherwise leave `ks_generation` and `ks_last_seq >= 1`
      * behind: the first sync against the new provider's empty folder would then just create a pointer
@@ -60,7 +60,7 @@ class CloudConnectionService(
     /**
      * Disconnects [type] and clears everything a subsequent connect must not inherit: its stored
      * tokens (revoked first), the sync failure state and per-provider sync markers (see
-     * [SyncRepository.clearSyncFailureState] — which waits out a sync in flight, since it takes the
+     * [SyncRepository.clearSyncFailureState] — which stops a sync in flight, since it takes the
      * sync's own lock), and the persisted provider selection.
      *
      * Runs to completion even if the caller is cancelled (a UI scope closing while this waits for the

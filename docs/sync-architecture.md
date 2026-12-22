@@ -1475,7 +1475,8 @@ again" in [known-issues.md](known-issues.md).
   Archives"). A sync that finds no pointer while it has a generation of its
   own instead records that generation as lost — retired by a receipt marker after a send — and creates a new one as the first device does ("Never pointed at again" there),
   and its sync then goes on — the pre-delta file's archive and stub included.
-- **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
+- **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex — a sync or reset holding it, or queued for
+  it, is stopped first rather than waited out, since one transfer may take an hour; its caller is not cancelled): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
   and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files
   ("Receiving"), which holds the user's data. `ks_search_pending` and `ks_search_awaiting_body` stay — they belong to the local search index.

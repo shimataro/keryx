@@ -526,7 +526,7 @@ class CloudSyncController(
      * Disconnects the connected provider ([actionTarget]). [disconnecting] covers this whole call, because
      * [tearDownConnection] calls [SyncRepository.clearSyncFailureState], which takes the same
      * mutex a running sync holds (see "Skipping Unchanged Transfers" in sync-architecture.md) — so
-     * disconnecting while a sync is in flight waits it out. Without a state to show for that wait,
+     * disconnecting while a sync is in flight waits until it has stopped. Without a state to show for that wait,
      * the row would look exactly as stuck as the bug this whole feature exists to fix.
      */
     fun disconnect() {

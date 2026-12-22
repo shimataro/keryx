@@ -1770,6 +1770,88 @@ class SyncRepositoryTest {
         assertFalse(b.repo.lastSyncAuthFailed.value)
     }
 
+    /** A transfer may take an hour: a disconnect stops the sync running it, and one queued behind it, without waiting. */
+    @Test
+    fun aDisconnectStopsTheSyncsInsteadOfWaitingForTheirTransfers() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.db.insertFeed("fb", now = 2)
+        cloud.downloadGate = CompletableDeferred() // never completed
+        val results = mutableListOf<Result<Unit>>()
+        val syncing = List(2) { launch { results += b.repo.sync() } }
+        runCurrent()
+        val downloads = cloud.downloadCount
+
+        b.repo.clearSyncFailureState()
+
+        runCurrent()
+        assertTrue(syncing.all { it.isCompleted && !it.isCancelled }, "the callers go on")
+        assertEquals(List(2) { Result.Ok(Unit) }, results.toList())
+        assertEquals(downloads, cloud.downloadCount, "the queued sync did not start a transfer of its own")
+        assertEquals(0L, b.capture().enabled)
+        assertNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        assertNull(b.repo.lastSyncError.value)
+        assertEquals(SyncPhase.IDLE, b.repo.syncPhase.value)
+
+        // Connected again, the change that sync was to send still reaches the others.
+        cloud.downloadGate = null
+        b.syncOk()
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fb"))
+        assertTrue(b.db.hasFeed("fa"))
+    }
+
+    @Test
+    fun aDisconnectStopsAnUploadAndAReset() = runTest {
+        for (reset in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val a = device("a", cloud)
+            a.syncOk()
+            a.db.insertFeed("fa", now = 1)
+            val reached = CompletableDeferred<Unit>()
+            a.repo.testHook = { point, _ ->
+                if (point == SyncHookPoint.AFTER_SEND_UPLOAD) {
+                    reached.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                }
+            }
+            var result: Result<Unit>? = null
+            val running = launch { result = if (reset) a.repo.resetCloudData() else a.repo.sync() }
+            reached.await()
+
+            a.repo.clearSyncFailureState()
+            running.join()
+
+            assertFalse(running.isCancelled)
+            assertEquals(!reset, result is Result.Ok, "a reset that did not finish is no success")
+            assertNull(a.repo.lastSyncError.value)
+            a.repo.testHook = null
+            a.syncOk()
+            val b = device("b", cloud)
+            b.syncOk()
+            assertTrue(b.db.hasFeed("fa"), "reset: $reset")
+        }
+    }
+
+    @Test
+    fun aFailureOrCancellationOfTheSyncItselfIsNotTakenForADisconnect() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        cloud.downloadHook = null
+        cloud.metadataHook = { error("a bug") }
+        assertEquals("a bug", assertFailsWith<IllegalStateException> { a.repo.sync() }.message)
+        cloud.metadataHook = { CompletableDeferred<Unit>().await() }
+        val syncing = launch { a.repo.sync() }
+        runCurrent()
+        syncing.cancelAndJoin()
+        assertTrue(syncing.isCancelled)
+        cloud.metadataHook = null
+        a.syncOk()
+    }
+
     @Test
     fun aDeviceReconnectingAfterADisconnectJoinsAfresh() = runTest {
         val cloud = FakeCloudStorage()

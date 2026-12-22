@@ -8,6 +8,7 @@ import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -63,13 +64,16 @@ private class AuthFailingCloudStorage : CloudStorage {
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = fail()
 }
 
-/** A [CloudStorage] whose first call suspends until [gate] completes, holding the sync's lock meanwhile. */
+/**
+ * A [CloudStorage] whose first call suspends until [gate] completes, holding the sync's lock meanwhile even once the
+ * teardown stops the sync — as a merge that cannot be cancelled halfway does.
+ */
 private class GatedCloudStorage(private val delegate: CloudStorage) : CloudStorage by delegate {
     val gate = CompletableDeferred<Unit>()
     val entered = CompletableDeferred<Unit>()
     private suspend fun hold() {
         entered.complete(Unit)
-        gate.await()
+        withContext(NonCancellable) { gate.await() }
     }
     override suspend fun authenticate(): Result<Unit> { hold(); return delegate.authenticate() }
     override suspend fun metadata(path: String): Result<CloudFileMeta?> { hold(); return delegate.metadata(path) }
