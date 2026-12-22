@@ -2007,3 +2007,66 @@ that has it syncs with an updated build, or if the feed still carries the articl
 
 Bodies stored in the cloud apart from the rows (one file per article or per batch, fetched on demand), so that keeping
 one costs nothing to the devices that do not need it — a new transport format.
+
+## Sync: a feed subscribed at another feed's former URL is merged with it
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — the merge cannot tell a reused URL from a shared one. Needs a feed that moved by a permanent redirect,
+a different feed served later at the URL it left, and a device that has not yet received the move when it meets the second one.
+
+### Symptom
+
+Two unrelated feeds become one row on every device. It keeps the URL, title and folder of whichever version is newer; the articles
+of both end up in it, with their read and star state and tags. From then on only that one URL is refreshed, so the other
+feed's new articles stop arriving, and subscribing to it again under its old id leads back to the merged row.
+
+### Diagnosis
+
+Feed `a` moves from X to Y on device 1. Another feed is then served at X, and device 1 or a third device subscribes to it as
+`b`. Device 2 still holds `a@X`. When it merges a file with `b@X`, two ids hold one URL at once, which is exactly what makes a feed
+identity edge (`FeedIdentitySql.recordUrlEdges`; a fold does the same, `ReduceSql.feedUrlEdges`). That `a` had already left X
+is not known there yet. The edge set only grows, so the merge is never undone once the move arrives.
+
+### Ruled out
+
+- **Dropping the edge once the move arrives.** An edge another device has acted on cannot be taken back without the
+  result depending on arrival order, which breaks convergence.
+- **Not merging on a shared URL.** `feeds.url` is `UNIQUE`, and the same feed under two ids is the common case.
+
+### What a real fix would need
+
+Synced evidence of when a feed held which URL (a stamped URL history per feed), so that a collision counts only when both
+held the URL at the same time — a transport format change and a redesign of feed identity discovery, as in
+"Sync: a feed identity collision no device observes leaves two feeds".
+
+## Cloud sync: a sync file larger than a provider takes in one upload cannot be sent
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a compressed sync file above the provider's limit for a single upload request.
+
+### Symptom
+
+The sync fails with the ordinary storage error on every attempt, or a fold is given up every time and the deltas pile up.
+Nothing is lost: the unsent changes stay in the outbox and receiving goes on, but this device's changes do not reach the others.
+
+### Diagnosis
+
+Every provider's upload is one request. Keryx refuses a file only above its own limit (`MAX_SYNC_DB_SIZE_BYTES`), while the
+providers' documented limits for such a request are lower:
+
+| Provider | Request | Documented limit |
+| --- | --- | --- |
+| OneDrive | `PUT …:/content` | 250 MB |
+| Google Drive | `uploadType=multipart` / `media` | 5 MB |
+| Dropbox | `files/upload` | not confirmed |
+
+How far Google Drive accepts more than it documents has not been measured. The limits apply to the compressed file. Leaving out the bodies of hidden articles
+([sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)) keeps the files smaller, and a shorter retention period makes them
+smaller still.
+
+### What a real fix would need
+
+Uploading in parts through each provider's upload session (OneDrive's `createUploadSession`, Google Drive's resumable upload,
+Dropbox's `upload_session`), keeping the write guards (revision check, create-only) that a single request gives today.
