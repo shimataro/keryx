@@ -159,7 +159,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-<into>-<hash>-v4-received.json             ← receipt marker: the files of <gen> — an orphaned generation, or one this device left after receiving from it or moved from — named in its body ({"files":[…]}, <hash> its hash) were received and sent into <into> ("Orphaned generations")
 /ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
-/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
+/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build, or a file renamed by a reset (kept)
 ```
 
 - `<gen>` is the current **generation**, named by the pointer. A cloud-data reset starts a new generation; files of
@@ -955,7 +955,7 @@ A sync deletes only what this build — or a later one — has marked as never t
 `KS_STALE_GENERATION_GRACE_MS` (30 days) old by the cloud storage's clock (`domain/StaleCloudFiles`,
 `domain/StaleGenerationCollector`); until then it stays recoverable by hand. What earlier builds left — generations
 with no marker, archives named `keryx-YYYYMMDD-HHMMSS(-N).db.gz.bak` — stays for good: they were made under the
-promise that nothing is deleted.
+promise that nothing is deleted. So does a file this build renamed to that form ("Resetting (Archiving) Cloud Data").
 
 - **Retirement marker.** An empty file `ks-<gen>-v4-retired.json`, or `ks-<gen>-<new>-v4-retired.json` when a reset replaced
   `<gen>` by `<new>` (written with `create`; one already there is fine — but only once `metadata` finds it after the
@@ -2865,8 +2865,10 @@ use (corrupt, a full database failing validation, one whose content cannot be re
 1. Absent → nothing to do. Its revision equals `ks_legacy_stub_rev` → nothing to do.
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
    failure — the file is never replaced without having been archived. One larger than a device downloads
-   (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to the name
-   of step 4, whatever it holds by then → back to step 1. No stub is created in its place: Google Drive's creation can
+   (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to
+   `keryx-YYYYMMDD-HHMMSS-N.db.gz.bak` (`N` random), whatever it holds by then → back to step 1; after the last of the
+   attempts of step 4 the reset is done. A rename may keep the file's modification time, which an archive's age goes by,
+   so the name has the earlier builds' form, which no build deletes: it stays until removed by hand. No stub is created in its place: Google Drive's creation can
    delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use then
    writes a full database, which the next sync of any device takes in and replaces by the stub ("Migration").
 3. The stub → record its revision as `ks_legacy_stub_rev`; done. Telling whether it is the stub reads the downloaded
@@ -2880,7 +2882,7 @@ use (corrupt, a full database failing validation, one whose content cannot be re
    in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
 
 Nothing in it is merged: a reset replaces the cloud data by this device's state, and the archive keeps the file
-recoverable by hand until a later sync deletes it once it is 30 days old. Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
+recoverable by hand until a later sync deletes it once it is 30 days old (a renamed one stays). Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
 cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
 next reset finishes the job (archiving again under its own name); after the upload but before its revision is
 recorded, the next sync's legacy watch downloads the stub and records it.

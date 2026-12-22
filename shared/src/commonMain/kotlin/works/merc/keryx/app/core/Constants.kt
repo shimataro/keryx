@@ -96,7 +96,8 @@ const val CLOUD_DB_BACKUP_SUFFIX = ".db.gz.bak"
 /**
  * Prefix of the archives earlier versions made (`/keryx-20260811-103000.db.gz.bak`, the same
  * [CLOUD_DB_BACKUP_SUFFIX]). Those versions promised to keep them, so they are recognized only to be
- * told apart from this version's, and never deleted.
+ * told apart from this version's, and never deleted. This version writes the form for a file it renames
+ * (`keptCloudBackupPath`), whose age cannot be relied on.
  */
 const val CLOUD_DB_LEGACY_BACKUP_PREFIX = "/keryx-"
 

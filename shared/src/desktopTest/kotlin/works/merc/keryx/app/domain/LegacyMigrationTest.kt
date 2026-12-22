@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.TestResult
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudBackupForm
@@ -896,6 +897,9 @@ class LegacyMigrationTest {
                 }
             }
             assertIs<Result.Err>(b.repo.sync(), "precondition: it blocks every sync")
+            // Last written long ago, which a rename does not change: the archive must not go by that age.
+            val before = cloud.serverClock
+            cloud.serverClock = { before() + KS_STALE_GENERATION_GRACE_MS + 1 }
             // An older build writes the file again right after the rename: the reset looks at that one too.
             val again = byteArrayOf(4, 5)
             var planted = false
@@ -915,6 +919,7 @@ class LegacyMigrationTest {
             if (rewritten) assertArchivedAndStubbed(cloud, again, a) else assertNull(cloud.bytesOf(CLOUD_DB_GZ_PATH))
             b.syncOk()
             a.syncOk()
+            assertTrue(PreDeltaFiles.backups(cloud).any { cloud.bytesOf(it).contentEquals(huge) }, "the only copy is kept")
 
             // An older build that still writes its whole database there is taken in and stopped by the stub, as ever.
             cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("old")))
@@ -925,6 +930,25 @@ class LegacyMigrationTest {
             devices.forEach { it.close() }
             devices.clear()
         }
+    }
+
+    /** Each rename archived the file, so nothing of the reset is left undone however often the file comes back. */
+    @Test
+    fun aResetSucceedsWhenEveryAttemptRenamesAFileTooLargeToDownload() = slowTest {
+        val huge = byteArrayOf(1, 2, 3)
+        val (cloud, a, _) = migratedThenOverwritten(huge)
+        cloud.downloadHook = { name ->
+            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
+        }
+        cloud.metadataHook = { path ->
+            if (path == CLOUD_DB_GZ_PATH && cloud.bytesOf(CLOUD_DB_GZ_PATH) == null && PreDeltaFiles.backups(cloud).isNotEmpty()) {
+                cloud.put(CLOUD_DB_GZ_PATH, huge)
+            }
+        }
+
+        a.resetOk()
+
+        assertEquals(SYNC_MAX_RETRY, PreDeltaFiles.backups(cloud).count { cloud.bytesOf(it).contentEquals(huge) })
     }
 
     // ---- An older build reading the stub ----

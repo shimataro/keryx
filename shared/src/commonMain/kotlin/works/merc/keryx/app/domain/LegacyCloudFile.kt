@@ -17,6 +17,8 @@ import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onOk
 import works.merc.keryx.app.core.onErr
+import works.merc.keryx.app.core.KEPT_BACKUP_NUMBER_MAX
+import works.merc.keryx.app.core.keptCloudBackupPath
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -27,6 +29,7 @@ import works.merc.keryx.app.platform.GzipFormatException
 import works.merc.keryx.app.platform.TransportFiles
 import works.merc.keryx.app.platform.TransportValidation
 import works.merc.keryx.app.platform.ValidationTarget
+import kotlin.random.Random
 
 /**
  * The pre-delta `keryx.db.gz` — "Migration from the Pre-Delta Format" and the legacy watch of step 1
@@ -289,7 +292,7 @@ internal class LegacyCloudFile(
         val stubGz = "$stub.gz"
         var stubReady = false
         try {
-            repeat(SYNC_MAX_RETRY) {
+            repeat(SYNC_MAX_RETRY) { attempt ->
                 setPhase(SyncPhase.ARCHIVING)
                 val meta = cloud.metadata(CLOUD_DB_GZ_PATH).valueOrElse {
                     Log.error(TAG, "Reset: metadata of the pre-delta file failed: ${it.exception.message}")
@@ -302,7 +305,10 @@ internal class LegacyCloudFile(
                     if (failure.exception is CloudDownloadTooLargeException) {
                         archiveByRenaming(cloud).valueOrElse { return it }
                         FileIO.delete(gz)
-                        return@repeat // Nothing is left to do, unless an older build has written the file again.
+                        // Nothing is left to do, unless an older build has written the file again; after the last
+                        // attempt, that one is left to the next sync.
+                        if (attempt == SYNC_MAX_RETRY - 1) return Result.Ok(Unit)
+                        return@repeat
                     }
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
@@ -390,11 +396,11 @@ internal class LegacyCloudFile(
      * Archives `keryx.db.gz` by renaming it, whatever it holds by now. No stub is created in its place: a file an older
      * build writes at that moment must be archived or merged first, while on Google Drive a creation can delete it as a
      * duplicate. Should an older build still be in use, the file it writes is taken in, and replaced by the stub, by the
-     * next sync of any device ([finish]).
+     * next sync of any device ([finish]). The archive is never deleted automatically ([keptCloudBackupPath]).
      */
     private suspend fun archiveByRenaming(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.ARCHIVING)
-        val path = cloudBackupPath(clock.nowMillis(), newId())
+        val path = keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
         testHook()?.invoke(SyncHookPoint.BEFORE_LEGACY_BACKUP, path)
         return cloud.rename(CLOUD_DB_GZ_PATH, path)
             .onOk { Log.info(TAG, "Reset: renamed the pre-delta file, too large to download") }

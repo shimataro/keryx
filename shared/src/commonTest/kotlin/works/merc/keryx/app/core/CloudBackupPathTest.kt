@@ -51,6 +51,17 @@ class CloudBackupPathTest {
         assertFalse(path.substringAfterLast('/') == CLOUD_DB_PATH.substringAfterLast('/'))
     }
 
+    @Test
+    fun keptBackupPathHasTheFormThatIsNeverDeleted() {
+        assertEquals("/keryx-20260811-103000-7.db.gz.bak", keptCloudBackupPath(1_786_444_200_000L, 7))
+        for (n in listOf(1, KEPT_BACKUP_NUMBER_MAX)) {
+            val name = keptCloudBackupPath(0L, n).removePrefix("/")
+            assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(name), name)
+            assertTrue(isKeryxSyncFileName(name))
+        }
+        for (n in listOf(0, KEPT_BACKUP_NUMBER_MAX + 1)) assertFailsWith<IllegalArgumentException> { keptCloudBackupPath(0L, n) }
+    }
+
     // ---- cloudBackupForm ----
 
     @Test

@@ -55,7 +55,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   that storage (not necessarily the first one: the deletion can be held over, on a mobile data connection for example). It can stay, to be removed by hand, in some cases, such as when no device syncs there any more (every device
   disconnected, say), a reset could not tell which earlier data it replaced (its sync pointer was unreadable), or the
   cloud storage does not report how long ago its files were last changed in a form Keryx can read (so Keryx cannot
-  tell how old the data is); what a reset or migration made
+  tell how old the data is), or an earlier-format sync file was too large for Keryx to download (a reset then only renames it); what a reset or migration made
   by an earlier version left is never deleted. See "Stale
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
 - Sync targets: subscription list, folders, read state, stars, tag structure, article body, global
