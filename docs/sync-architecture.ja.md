@@ -137,7 +137,8 @@
   レスポンスボディをそのままディスクへ、`upload` / `create` はファイルをそのまま送信へストリームする——ので、
   ピークメモリは転送 1 本あたり 64KB バッファ数個分の固定量である（同時に走る転送は最大で
   `KS_DOWNLOAD_CONCURRENCY` 本。「受信」参照）。共通のストリーミングヘルパーは
-  `data/cloud/CloudFileTransfer.kt`（`kotlinx-io` 実装、`commonMain`）にある。
+  `data/cloud/CloudFileTransfer.kt`（`kotlinx-io` 実装、`commonMain`）にある。途中で終わったボディ——接続が切れた、または
+  レスポンスの `Content-Length` より短い——は一時的な失敗であり、短いファイルとして扱うことは決してない。
 
 ## クラウド上のファイル構成
 

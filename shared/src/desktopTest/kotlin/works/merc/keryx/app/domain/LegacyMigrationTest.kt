@@ -889,11 +889,13 @@ class LegacyMigrationTest {
     @Test
     fun aResetArchivesAPreDeltaFileTooLargeToDownloadByRenamingIt() = slowTest {
         for (rewritten in listOf(false, true)) {
+            // The provider may tell which file the download met, when it holds several of the name.
+            val downloadedRev = if (rewritten) "met-by-the-download" else null
             val huge = byteArrayOf(1, 2, 3)
             val (cloud, a, b) = migratedThenOverwritten(huge)
             cloud.downloadHook = { name ->
                 if (name == CLOUD_DB_GZ_NAME && cloud.bytesOf(CLOUD_DB_GZ_PATH).contentEquals(huge)) {
-                    cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
+                    cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large", downloadedRev)))
                 }
             }
             assertIs<Result.Err>(b.repo.sync(), "precondition: it blocks every sync")
@@ -911,7 +913,9 @@ class LegacyMigrationTest {
                 }
             }
 
+            val seenRev: String = assertNotNull(cloud.files[CLOUD_DB_GZ_NAME]).rev
             a.resetOk()
+            assertEquals<List<String?>>(listOf(downloadedRev ?: seenRev), cloud.renamedRevs)
             if (rewritten && !planted) cloud.put(CLOUD_DB_GZ_PATH, again)
             cloud.metadataHook = null
 

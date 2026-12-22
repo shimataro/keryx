@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import io.ktor.client.request.prepareGet
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
@@ -195,7 +196,11 @@ class GoogleDriveStorage(
         if (!response.status.isSuccess()) {
             return mapError(response)
         }
-        response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
+        try {
+            response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
+        } catch (e: CloudDownloadTooLargeException) {
+            throw CloudDownloadTooLargeException(e.messageText, file.rev)
+        }
         return Result.Ok(CloudFileMeta(file.rev))
     }
 

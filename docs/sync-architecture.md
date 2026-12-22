@@ -142,7 +142,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   streams the response body straight to disk, `upload`/`create` stream the file straight onto the wire — so peak
   memory is a fixed handful of 64 KB buffers per transfer in flight (at most `KS_DOWNLOAD_CONCURRENCY` of them
   at once, see "Receiving"). The shared streaming helpers live in `data/cloud/CloudFileTransfer.kt`
-  (on `kotlinx-io`, in `commonMain`).
+  (on `kotlinx-io`, in `commonMain`). A body that ends early — the connection failed, or fewer bytes came than the
+  response's `Content-Length` — is a transient failure, never a shorter file.
 
 ## Cloud File Structure
 

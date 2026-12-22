@@ -1,5 +1,11 @@
 package works.merc.keryx.app.data.cloud
 
+import kotlinx.io.IOException
+import io.ktor.utils.io.writeFully
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.http.headersOf
+import io.ktor.http.HttpHeaders
+import io.ktor.client.request.prepareGet
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -68,6 +74,46 @@ class CloudFileTransferTest {
 
         assertFailsWith<CloudDownloadTooLargeException> {
             client.get("https://example.invalid/x").writeBodyToFile(dest, (payload.size - 1).toLong())
+        }
+    }
+
+    /** Fewer bytes than the response declared: a connection that closes early may end the body without an error. */
+    @Test
+    fun aBodyShorterThanDeclaredIsAnError() = runTest {
+        val dest = tempFileWith(ByteArray(0), "keryx-dest-")
+        val client = HttpClient(
+            MockEngine { respond(ByteReadChannel(ByteArray(100)), HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "200")) },
+        ) { expectSuccess = false }
+
+        assertFailsWith<IOException> { client.prepareGet("https://example.invalid/x").execute { it.writeBodyToFile(dest, 1_000) } }
+    }
+
+    /** An encoded body is decoded on the way, so the length declared for it says nothing about what is written. */
+    @Test
+    fun anEncodedBodyIsNotHeldToItsDeclaredLength() = runTest {
+        val dest = tempFileWith(ByteArray(0), "keryx-dest-")
+        val headers = headersOf(HttpHeaders.ContentLength to listOf("20"), HttpHeaders.ContentEncoding to listOf("gzip"))
+        val client = HttpClient(MockEngine { respond(ByteReadChannel(ByteArray(100)), HttpStatusCode.OK, headers) }) { expectSuccess = false }
+
+        client.prepareGet("https://example.invalid/x").execute { it.writeBodyToFile(dest, 1_000) }
+
+        assertEquals(100, FileIO.readBytes(dest)?.size)
+    }
+
+    /** The connection fails while nothing is being read (a chunk is being written to disk, say). */
+    @Test
+    fun aConnectionThatFailsBetweenTwoReadsIsAnError() = runTest {
+        val dest = tempFileWith(ByteArray(0), "keryx-dest-")
+        val body = ByteChannel()
+        val client = HttpClient(MockEngine { respond(body, HttpStatusCode.OK) }) { expectSuccess = false }
+
+        assertFailsWith<IOException> {
+            client.prepareGet("https://example.invalid/x").execute { response ->
+                body.writeFully(ByteArray(10))
+                body.flush()
+                body.close(IOException("connection reset"))
+                response.writeBodyToFile(dest, 1_000)
+            }
         }
     }
 

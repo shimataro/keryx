@@ -302,7 +302,8 @@ internal class LegacyCloudFile(
                 val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
                     // Nothing is left to do after it: a file an older build writes from now on holds changes made after
                     // the reset, which the next sync merges.
-                    if (failure.exception is CloudDownloadTooLargeException) return archiveByRenaming(cloud, meta.rev)
+                    val tooLarge = failure.exception as? CloudDownloadTooLargeException
+                    if (tooLarge != null) return archiveByRenaming(cloud, tooLarge.rev ?: meta.rev)
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
                     if (gone) return Result.Ok(Unit)
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")

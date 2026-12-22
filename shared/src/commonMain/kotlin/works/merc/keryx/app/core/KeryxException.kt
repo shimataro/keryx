@@ -50,8 +50,10 @@ class CloudStorageFullException(message: String) : CloudStorageException(message
 /**
  * A cloud file is larger than this device downloads (`MAX_SYNC_DB_SIZE_BYTES`). To the user an ordinary storage error; told
  * apart so a reset can archive such a pre-delta file without downloading it (`domain/LegacyCloudFile`).
+ *
+ * @property rev The revision of the file being downloaded, where the provider can tell it from others of its name.
  */
-class CloudDownloadTooLargeException(message: String) : CloudStorageException(message)
+class CloudDownloadTooLargeException(message: String, val rev: String? = null) : CloudStorageException(message)
 
 /**
  * This device's articles make a sync file larger than any device accepts (`MAX_SYNC_DB_SIZE_BYTES`), so it was not sent.

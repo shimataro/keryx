@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.http.contentLength
+import io.ktor.http.HttpHeaders
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.setBody
@@ -115,6 +117,8 @@ private fun isDataFile(path: String): Boolean = !path.endsWith(".json")
  * @param maxBytes Upper bound on the written size. Throws [CloudDownloadTooLargeException] before writing a chunk that would
  * cross it — a defense against an oversized (or incompressible-archive) cloud file exhausting
  * disk before any content validation runs.
+ * @throws IOException When the body ended early: the connection failed, or fewer bytes came than the response declared.
+ * Neither ends the loop below with an error of its own, and a file cut short must never be taken for the cloud's.
  */
 internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Long) {
     val channel = bodyAsChannel()
@@ -131,6 +135,14 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
             sink.write(bytes)
         }
     }
+    // A channel closed by a failure between two reads just reads as ended.
+    channel.closedCause?.let { cause ->
+        currentCoroutineContext().ensureActive()
+        throw IOException("Download interrupted after $total bytes", cause)
+    }
+    // An encoded body is decoded on the way, so its declared length is another one.
+    val declared = contentLength().takeIf { headers[HttpHeaders.ContentEncoding] == null }
+    if (declared != null && declared != total) throw IOException("Download ended after $total of $declared bytes")
 }
 
 /**

@@ -356,7 +356,11 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(Unit)
     }
 
+    /** The revision each [rename] was told the caller had read. */
+    val renamedRevs = mutableListOf<String?>()
+
     override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> {
+        renamedRevs += rev
         val f = files.remove(base(from)) ?: return Result.Ok(Unit)
         if (files.containsKey(base(to))) {
             files[base(from)] = f
