@@ -388,8 +388,12 @@ class SyncRepository(
      * provider's identity and cursors — or turn recording back on while local-only. A sync or reset
      * holding it, or queued for it ahead of this call, is stopped rather than waited out
      * ([untilTornDown]): one transfer may take [works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS].
+     *
+     * @param change What the disconnect or connect changes of the connection itself (its credentials, the selected
+     * provider), run under the same lock once everything is cleared: no sync runs beside it, so none meets credentials
+     * that are half gone, or starts with one account's and goes on with another's.
      */
-    suspend fun clearSyncFailureState() {
+    suspend fun clearSyncFailureState(change: suspend () -> Unit = {}) {
         teardowns.update { it + 1 }
         try {
             mutex.withLock {
@@ -398,6 +402,7 @@ class SyncRepository(
                 _autoSyncSuspended.value = false
                 _completedReceives.value = 0
                 engine.clearConnectionState()
+                change()
             }
         } finally {
             teardowns.update { it - 1 }

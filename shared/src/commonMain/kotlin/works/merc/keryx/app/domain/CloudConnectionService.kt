@@ -51,26 +51,29 @@ class CloudConnectionService(
      */
     suspend fun completeConnect(type: CloudStorageType, credentials: CloudCredentials) {
         val replaced = CloudStorageType.fromId(settingsRepository.getLocalSettings().cloudStorageType)?.takeIf { it != type }
-        if (replaced != null) tearDown(replaced) else syncRepository.clearSyncFailureState()
-        cloudSession.saveCredentials(type, credentials)
-        settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = type.id) }
-        settingsRepository.completeSetup()
+        if (replaced != null) tearDown(replaced)
+        syncRepository.clearSyncFailureState {
+            cloudSession.saveCredentials(type, credentials)
+            settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = type.id) }
+            settingsRepository.completeSetup()
+        }
     }
 
     /**
      * Disconnects [type] and clears everything a subsequent connect must not inherit: its stored
      * tokens (revoked first), the sync failure state and per-provider sync markers (see
      * [SyncRepository.clearSyncFailureState] — which stops a sync in flight, since it takes the
-     * sync's own lock), and the persisted provider selection.
+     * sync's own lock), and the persisted provider selection. The sync is stopped first: one that met the
+     * missing credentials would tell the user to sign in again.
      *
      * Runs to completion even if the caller is cancelled (a UI scope closing while this waits for the
-     * sync lock): stopped after the tokens are gone, it would leave capture on with no provider to send
-     * to, the old provider still selected, and the old generation's markers in place. The only
+     * sync lock): stopped halfway, it would leave the old provider selected with its tokens gone. The only
      * network call, the revoke, is bounded by the HTTP timeouts.
      */
     suspend fun tearDown(type: CloudStorageType) = withContext(NonCancellable) {
-        cloudSession.disconnect(type)
-        syncRepository.clearSyncFailureState()
-        settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = null) }
+        syncRepository.clearSyncFailureState {
+            cloudSession.disconnect(type)
+            settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = null) }
+        }
     }
 }

@@ -7,6 +7,8 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -26,11 +28,15 @@ import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
+import works.merc.keryx.app.data.cloud.TokenClearOutcome
+import works.merc.keryx.app.data.cloud.TokenSaveOutcome
+import works.merc.keryx.app.data.cloud.TokenStorage
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.data.local.LocalSettingsStore
@@ -103,7 +109,7 @@ class CloudConnectionServiceTest {
     private fun settingsRepository(database: KeryxDatabase = db): SettingsRepository =
         SettingsRepository(database, LocalSettingsStore(dirOverride = dir), SyncScheduler {}, Clock { 0L }, writeDispatcher = Dispatchers.Unconfined)
 
-    private fun syncRepository(cloud: CloudStorage?): SyncRepository = SyncRepository(
+    private fun syncRepository(cloud: CloudStorage?, notifications: NotificationCenter = NotificationCenter()): SyncRepository = SyncRepository(
         driver = driver,
         db = db,
         ftsManager = FtsManager(driver),
@@ -111,7 +117,7 @@ class CloudConnectionServiceTest {
         clock = Clock { 0L },
         scope = syncScope,
         activityCenter = ActivityCenter(),
-        notificationCenter = NotificationCenter(),
+        notificationCenter = notifications,
         localDbPath = "unused",
         tempDir = "unused",
     )
@@ -281,10 +287,10 @@ class CloudConnectionServiceTest {
         withContext(Dispatchers.Default) { withTimeout(5_000) { cloud.entered.await() } }
 
         val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val teardown = teardownScope.launch { service.tearDown(CloudStorageType.DROPBOX) }
-        // The teardown deletes the tokens first, then waits for the lock the parked sync holds.
-        withContext(Dispatchers.Default) { withTimeout(5_000) { while (tokenStorage.load().valueOrNull != null) delay(1) } }
+        // Undispatched: it has reached the lock the parked sync holds once this returns.
+        val teardown = teardownScope.launch(start = CoroutineStart.UNDISPATCHED) { service.tearDown(CloudStorageType.DROPBOX) }
         teardown.cancel()
+        assertNotNull(tokenStorage.load().valueOrNull, "the credentials stay until the sync has stopped")
         assertFalse(teardown.isCompleted, "the teardown cannot finish while the sync holds the lock")
 
         cloud.gate.complete(Unit)
@@ -301,5 +307,77 @@ class CloudConnectionServiceTest {
         assertEquals(0L, db.sync_bookkeepingQueries.captureState().executeAsOne().enabled)
         assertNull(settings.getLocalSettings().cloudStorageType)
         assertNull(session.connectedType())
+    }
+
+    /** A sync still running must not meet the missing credentials: it would tell the user to sign in again. */
+    @Test
+    fun tearDownStopsTheSyncBeforeItRemovesTheCredentials() = runTest {
+        val tokenStorage = FakeTokenStorage(OAuthTokens("AT", "RT"))
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
+        val settings = settingsRepository()
+        val entered = CompletableDeferred<Unit>()
+        val cloud = object : CloudStorage by FakeCloudStorage() {
+            override suspend fun metadata(path: String): Result<CloudFileMeta?> {
+                entered.complete(Unit)
+                while (tokenStorage.load().valueOrNull != null) delay(1)
+                return Result.Err(CloudAuthException("no credentials"))
+            }
+        }
+        val notifications = NotificationCenter()
+        val sync = syncRepository(cloud, notifications)
+        val running = CoroutineScope(Dispatchers.Default).async { sync.sync() }
+        withContext(Dispatchers.Default) { withTimeout(5_000) { entered.await() } }
+        // Gives a sync still running all the time it needs to meet the missing credentials.
+        val storage = object : TokenStorage by tokenStorage {
+            override fun clear(): TokenClearOutcome = tokenStorage.clear().also {
+                val until = System.nanoTime() + 5_000_000_000
+                while (!running.isCompleted && System.nanoTime() < until) Thread.sleep(1)
+            }
+        }
+        val client = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        val session = singleProviderCloudSession(
+            client = client, tokenStorage = storage, authManager = DropboxAuthManager(client, clock = Clock { 0L }),
+            selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
+        )
+
+        CloudConnectionService(session, settings, sync).tearDown(CloudStorageType.DROPBOX)
+
+        assertIs<Result.Ok<Unit>>(running.await())
+        assertEquals(emptyList<Any>(), notifications.items.value)
+        assertEquals(Result.Ok(null), tokenStorage.load())
+    }
+
+    /** A sync that starts while a new authorization is being stored waits for it, rather than starting with the old one. */
+    @Test
+    fun aSyncStartedWhileTheNewCredentialsAreStoredWaitsForThem() = runTest {
+        val stored = FakeTokenStorage(OAuthTokens("OLD", "RT"))
+        LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
+        val settings = settingsRepository()
+        val seen = mutableListOf<String?>()
+        val cloud = object : CloudStorage by FakeCloudStorage() {
+            override suspend fun metadata(path: String): Result<CloudFileMeta?> {
+                seen += (stored.load().valueOrNull as? OAuthTokens)?.accessToken
+                return Result.Err(CloudAuthException("enough"))
+            }
+        }
+        val sync = syncRepository(cloud)
+        var during: Deferred<Result<Unit>>? = null
+        val storage = object : TokenStorage by stored {
+            override fun save(credentials: CloudCredentials): TokenSaveOutcome {
+                during = syncScope.async { sync.sync() } // runs as far as it can before this returns
+                return stored.save(credentials)
+            }
+        }
+        val client = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        val session = singleProviderCloudSession(
+            client = client, tokenStorage = storage, authManager = DropboxAuthManager(client, clock = Clock { 0L }),
+            selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
+        )
+
+        CloudConnectionService(session, settings, sync).completeConnect(CloudStorageType.DROPBOX, OAuthTokens("NEW", "RT"))
+        assertNotNull(during).await()
+        sync.sync()
+
+        assertEquals(setOf<String?>("NEW"), seen.toSet())
     }
 }

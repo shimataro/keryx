@@ -26,6 +26,7 @@ import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
 import works.merc.keryx.app.core.CLOUD_TRANSFER_STALL_TIMEOUT_MS
 import works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS
+import works.merc.keryx.app.core.CLOUD_UPLOAD_STALL_TIMEOUT_MS
 import works.merc.keryx.app.core.IO_CHUNK_BYTES
 
 /**
@@ -49,12 +50,13 @@ internal fun HttpRequestBuilder.fileDownloadTimeout(
 }
 
 /**
- * Runs [request], which sends [content] as the contents of [path], under the same limits as [fileDownloadTimeout]. The
- * lambda it is given sets the body and the timeouts on the request.
+ * Runs [request], which sends [content] as the contents of [path], with the time [fileDownloadTimeout] gives, but
+ * [CLOUD_UPLOAD_STALL_TIMEOUT_MS] without progress. The lambda it is given sets the body and the timeouts on the request.
  *
  * The stall is watched here, by what [content] could hand to the connection, rather than by the engine's socket timeout:
  * CIO counts a socket it has *read* nothing from as idle, so an upload that keeps moving, during which the server has
- * nothing to say, would be cut off by it. The wait for the response after the last byte counts as a stall too.
+ * nothing to say, would be cut off by it. What the connection took may still sit in buffers on its way out, which is why the
+ * limit is the longer one. The wait for the response after the last byte counts as a stall too.
  *
  * @throws IOException When nothing moved for [stallMs].
  */
@@ -62,7 +64,7 @@ internal suspend fun <T> uploadFile(
     path: String,
     content: FileUploadContent,
     totalMs: Long = CLOUD_TRANSFER_TIMEOUT_MS,
-    stallMs: Long = CLOUD_TRANSFER_STALL_TIMEOUT_MS,
+    stallMs: Long = CLOUD_UPLOAD_STALL_TIMEOUT_MS,
     request: suspend (body: HttpRequestBuilder.() -> Unit) -> T,
 ): T {
     if (!isDataFile(path)) return request { setBody(content) }
@@ -152,7 +154,7 @@ internal class FileUploadContent(
         SystemFileSystem.metadataOrNull(Path(sourcePath))?.size
             ?.let { it + prefix.size + suffix.size }
 
-    /** Signalled whenever the connection took some of the body; see [uploadFile]. */
+    /** Signalled whenever the connection took some of the body, into its buffers at least; see [uploadFile]. */
     val moved = Channel<Unit>(Channel.CONFLATED)
 
     override suspend fun writeTo(channel: ByteWriteChannel) {

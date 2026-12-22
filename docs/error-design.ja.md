@@ -236,7 +236,9 @@ sealed class KeryxException(message: String) : Exception(message) {
   - **転送にかけてよい時間（全プロバイダー共通）**（`data/cloud/CloudFileTransfer.kt`）: 60 秒のリクエストタイムアウトは、
     同期データのファイル（差分、ベース、差分同期以前のデータベース）の中身を運ぶリクエストを除く、すべてのリクエストに
     適用する。これらのファイルは数百 MB になりうるので、データが動いている限り `CLOUD_TRANSFER_TIMEOUT_MS`（1 時間）まで
-    かけてよく、`CLOUD_TRANSFER_STALL_TIMEOUT_MS`（60 秒）の間まったく動かなければ打ち切る。ダウンロードの停滞はエンジンの
+    かけてよい。まったく動かなければ、ダウンロードは `CLOUD_TRANSFER_STALL_TIMEOUT_MS`（60 秒）、アップロードは
+    `CLOUD_UPLOAD_STALL_TIMEOUT_MS`（5 分）で打ち切る: 接続が受け取ったバイトは、遅い上り回線ではバッファに数分とどまりうる
+    ためである。ダウンロードの停滞はエンジンの
     ソケットタイムアウトで（`fileDownloadTimeout`）、アップロードの停滞は接続が受け取ったバイトで（`uploadFile`）見張る。
     CIO は何も*読めない*ソケットを無通信とみなすので、動いているアップロードまで打ち切ってしまうためである。ポインタと
     マーカー（`.json`）は 60 秒のまま: ポインタの書き込みは早く終わらなければならない（`KS_ORPHAN_SETTLE_MS`）。

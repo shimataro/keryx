@@ -345,10 +345,17 @@ const val REQUEST_TIMEOUT_MS = 60_000L
 const val CLOUD_TRANSFER_TIMEOUT_MS = 60 * 60 * 1000L
 
 /**
- * How long a transfer under [CLOUD_TRANSFER_TIMEOUT_MS] may pass no data at all — for an upload, the wait for the answer
- * after its last byte included — before it counts as stuck.
+ * How long a download under [CLOUD_TRANSFER_TIMEOUT_MS] may receive no data at all before it counts as stuck.
  */
 const val CLOUD_TRANSFER_STALL_TIMEOUT_MS = 60_000L
+
+/**
+ * How long an upload under [CLOUD_TRANSFER_TIMEOUT_MS] may hand no data to the connection — the wait for the answer after
+ * its last byte included — before it counts as stuck. Longer than a download's, because the connection takes data in
+ * bursts: the HTTP client and the system hold a few megabytes that are still on their way out while nothing more is taken,
+ * which on a slow uplink alone takes minutes (4 MB at 14 KB/s in this time).
+ */
+const val CLOUD_UPLOAD_STALL_TIMEOUT_MS = 5 * 60 * 1000L
 
 /**
  * Per-chunk socket timeout for an in-app update download
@@ -477,18 +484,18 @@ const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
 const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
 
 /**
+ * The generation in which this device has queued the bodies of its exposed articles once (`HiddenArticleSql`): those that
+ * became exposed under an earlier build, which did not send them.
+ */
+const val SYNC_STATE_KS_EXPOSED_QUEUED = "ks_exposed_queued"
+
+/**
  * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing
  * once that clock was set. Never read here, and removed when [SYNC_STATE_KS_RECEIVED_SERVER_AT] is written.
  */
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
-/**
- * The generation in which this device has queued the bodies of its exposed articles once (`HiddenArticleSql`): those that
- * became exposed under an earlier build, which did not send them.
- */
-const val SYNC_STATE_KS_EXPOSED_QUEUED = "ks_exposed_queued"
-
 const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**

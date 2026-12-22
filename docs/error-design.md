@@ -237,7 +237,8 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
   - **How long a transfer may take, every provider** (`data/cloud/CloudFileTransfer.kt`): the 60 s request timeout holds
     for every request except those that carry the contents of a sync data file (a delta, a base, a pre-delta database),
     which can be hundreds of megabytes. Those may take up to `CLOUD_TRANSFER_TIMEOUT_MS` (1 h) as long as data keeps
-    moving, and are given up after `CLOUD_TRANSFER_STALL_TIMEOUT_MS` (60 s) without any. A download's stall is the
+    moving. A download is given up after `CLOUD_TRANSFER_STALL_TIMEOUT_MS` (60 s) without any, an upload after
+    `CLOUD_UPLOAD_STALL_TIMEOUT_MS` (5 min): what the connection took can sit in buffers for minutes on a slow uplink. A download's stall is the
     engine's socket timeout (`fileDownloadTimeout`); an upload's is watched by the bytes the connection takes
     (`uploadFile`), since CIO counts a socket nothing is *read* from as idle and would cut off an upload that is moving.
     The pointer and the markers (`.json`) keep the 60 s: a pointer write must be over soon (`KS_ORPHAN_SETTLE_MS`).
