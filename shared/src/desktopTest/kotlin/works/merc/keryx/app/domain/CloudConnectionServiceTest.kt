@@ -344,23 +344,21 @@ class CloudConnectionServiceTest {
         LocalSettingsStore(dirOverride = dir).save(LocalSettings(cloudStorageType = "dropbox"))
         val settings = settingsRepository()
         val entered = CompletableDeferred<Unit>()
+        val cleared = CompletableDeferred<Unit>()
         val cloud = object : CloudStorage by FakeCloudStorage() {
             override suspend fun metadata(path: String): Result<CloudFileMeta?> {
                 entered.complete(Unit)
-                while (tokenStorage.load().valueOrNull != null) delay(1)
+                cleared.await()
                 return Result.Err(CloudAuthException("no credentials"))
             }
         }
         val notifications = NotificationCenter()
         val sync = syncRepository(cloud, notifications)
-        val running = CoroutineScope(Dispatchers.Default).async { sync.sync() }
-        withContext(Dispatchers.Default) { withTimeout(5_000) { entered.await() } }
-        // Gives a sync still running all the time it needs to meet the missing credentials.
+        val running = syncScope.async { sync.sync() } // Unconfined: runs up to the gate, and on as soon as it opens.
+        assertTrue(entered.isCompleted)
+        // A sync still running meets the missing credentials, and ends, before this returns.
         val storage = object : TokenStorage by tokenStorage {
-            override fun clear(): TokenClearOutcome = tokenStorage.clear().also {
-                val until = System.nanoTime() + 5_000_000_000
-                while (!running.isCompleted && System.nanoTime() < until) Thread.sleep(1)
-            }
+            override fun clear(): TokenClearOutcome = tokenStorage.clear().also { cleared.complete(Unit) }
         }
         val client = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
         val session = singleProviderCloudSession(

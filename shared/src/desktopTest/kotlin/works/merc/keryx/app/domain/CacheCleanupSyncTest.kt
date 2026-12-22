@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -34,8 +35,6 @@ import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.singleProviderCloudSession
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -544,16 +543,11 @@ class CacheCleanupSyncTest {
         now += 35 * MILLIS_PER_DAY
         var aliveAtTheSwitch: Int? = null
         var switch: Job? = null
-        val entered = CountDownLatch(1)
         b.atCleanup = {
-            switch = scope.launch(Dispatchers.IO) {
-                b.sync.repo.clearSyncFailureState {
-                    aliveAtTheSwitch = b.alive()
-                    entered.countDown()
-                }
+            // Undispatched: once this returns, the switch has either gone through or waits for the connection.
+            switch = scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                b.sync.repo.clearSyncFailureState { aliveAtTheSwitch = b.alive() }
             }
-            // Long enough for a switch that nothing holds back; one that waits makes this time out.
-            entered.await(2, TimeUnit.SECONDS)
         }
 
         b.start()
