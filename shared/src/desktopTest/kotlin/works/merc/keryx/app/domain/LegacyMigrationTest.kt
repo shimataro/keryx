@@ -1103,6 +1103,34 @@ class LegacyMigrationTest {
         assertTrue(PreDeltaFiles.isStub(drive.files.getValue(main).content))
     }
 
+    /** The listing shows a file with a lower id only by the time of the stub: the one merged first is another copy then. */
+    @Test
+    fun aFileMergedFirstIsTakenInAgainWhenAnotherOneTakesItsPlace() = slowTest {
+        val drive = DriveEmulator()
+        val low = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("low")))
+        val first = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        drive.hideIdFromListings(low, 1_000)
+        val a = driveDevice("a", drive)
+        var written = false
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_STUB_UPLOAD && !written) {
+                written = true
+                drive.hideIdFromListings(low, 0)
+                drive.files.getValue(first).apply {
+                    content = PreDeltaFiles.database(PreDeltaFiles.feed("newer"))
+                    version++
+                }
+            }
+        }
+
+        a.syncOk()
+
+        assertTrue(written)
+        assertTrue(listOf("low", "one", "newer").all { a.db.hasFeed(it) })
+        assertTrue(PreDeltaFiles.isStub(drive.files.getValue(low).content))
+        assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(drive.files.getValue(first).name))
+    }
+
     @Test
     fun aCopyThatCannotBeDownloadedNowFailsTheSyncBeforeAnythingIsArchived() = slowTest {
         val drive = DriveEmulator()

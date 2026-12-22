@@ -265,6 +265,11 @@ internal class LegacyCloudFile(
                             Found.Absent, Found.Stub -> return Result.Ok(SyncOutcome.Completed)
                             is Found.Full -> found.file
                         }
+                        // Another file may be the one found by name now, which makes the one merged before another copy,
+                        // perhaps written again since.
+                        if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
+                            return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
+                        }
                     }
                 }
             }

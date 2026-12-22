@@ -2792,6 +2792,7 @@ running this version that finds no pointer but a `keryx.db.gz`:
    - Revision mismatch → download and validate it. A stub (another device got there first) → record its revision;
      done. A full database (an older build wrote) → merge it **with capture on** (no `sync_merging`), so every row
      it actually changes enters the outbox and reaches every device as a delta; then retry step 4.
+     The other files of the name are taken in again before that (see below): another one may be found by name now.
    - Success → record the revision as `ks_legacy_stub_rev`.
 5. An older build that reads the stub raises `SchemaVersionException` ("update the app") before writing anything:
    it fails visibly instead of silently diverging. (Its `DatabaseMerger.merge` reads the downloaded file's
