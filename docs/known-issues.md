@@ -585,7 +585,12 @@ the content, so two files with one name are the same file.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
-  replacement land in the same window, that one write of the older build is lost. This lasts only as long as
+  replacement land in the same window, that one write of the older build is lost. The window also reaches a file a
+  reset renamed because it was too large to download ("Resetting (Archiving) Cloud Data" in
+  [sync-architecture.md](sync-architecture.md)): Drive writes by file id, so a write another device or an older build
+  had already checked against the file before the rename lands in the archive and replaces what it kept (a stub, say).
+  Archiving a copy instead would need room for a second file of over 1 GiB, and would miss what is written between the
+  copy and the removal of the original. This lasts only as long as
   builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
   This case is an exception to sync resting only on what every cloud storage offers ("Only what every cloud storage
   offers" under "Design Philosophy" in [sync-architecture.md](sync-architecture.md)): keeping that write needs the

@@ -81,11 +81,14 @@ class CloudFileTransferTest {
     @Test
     fun aBodyShorterThanDeclaredIsAnError() = runTest {
         val dest = tempFileWith(ByteArray(0), "keryx-dest-")
-        val client = HttpClient(
-            MockEngine { respond(ByteReadChannel(ByteArray(100)), HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "200")) },
-        ) { expectSuccess = false }
+        val length = HttpHeaders.ContentLength to listOf("200")
+        for (headers in listOf(headersOf(length), headersOf(length, HttpHeaders.ContentEncoding to listOf("identity")))) {
+            val client = HttpClient(MockEngine { respond(ByteReadChannel(ByteArray(100)), HttpStatusCode.OK, headers) }) { expectSuccess = false }
 
-        assertFailsWith<IOException> { client.prepareGet("https://example.invalid/x").execute { it.writeBodyToFile(dest, 1_000) } }
+            assertFailsWith<IOException>("$headers") {
+                client.prepareGet("https://example.invalid/x").execute { it.writeBodyToFile(dest, 1_000) }
+            }
+        }
     }
 
     /** An encoded body is decoded on the way, so the length declared for it says nothing about what is written. */

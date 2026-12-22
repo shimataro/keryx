@@ -140,8 +140,9 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
         currentCoroutineContext().ensureActive()
         throw IOException("Download interrupted after $total bytes", cause)
     }
-    // An encoded body is decoded on the way, so its declared length is another one.
-    val declared = contentLength().takeIf { headers[HttpHeaders.ContentEncoding] == null }
+    // An encoded body is decoded on the way, so its declared length is another one ("identity" is no encoding).
+    val encoding = headers[HttpHeaders.ContentEncoding]?.trim().orEmpty()
+    val declared = contentLength().takeIf { encoding.isEmpty() || encoding.equals("identity", ignoreCase = true) }
     if (declared != null && declared != total) throw IOException("Download ended after $total of $declared bytes")
 }
 
