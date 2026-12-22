@@ -457,7 +457,8 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 受信を終えたときだけ行う（`SyncRepository.completedReceives`。その後の送信の成否は問わない。保留・停止された同期は
 数えない）。保持期間より長く使われていなかった端末には古い `cached_at` と、場合によっては古い `cache_retention_days`
 しかなく、それで判断すると、ほかの端末にはまだ見えている記事をすべての端末から削除してしまうためである。見送ったときは
-`lastCacheCleanupAt` を変えず、次の起動でやり直す。未接続なら常に行う。削除したときは、既読状態と同じく遅延同期を
+`lastCacheCleanupAt` を変えず、次の起動でやり直す。この確認から削除までの間は接続を変えられない
+（`SyncRepository.withConnectionHeld`）ので、ある接続で受信したことを根拠に、別の接続のもとで削除することはない。未接続なら常に行う。削除したときは、既読状態と同じく遅延同期を
 要求する。
 
 キャッシュ削除は `cached_at`（その記事がフィード内に最後に見えた時刻）で判断する。同期が `cached_at` の変化を

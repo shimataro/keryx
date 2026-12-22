@@ -64,14 +64,15 @@ class CloudConnectionService(
      * tokens (revoked first), the sync failure state and per-provider sync markers (see
      * [SyncRepository.clearSyncFailureState] — which stops a sync in flight, since it takes the
      * sync's own lock), and the persisted provider selection. The sync is stopped first: one that met the
-     * missing credentials would tell the user to sign in again.
+     * missing credentials would tell the user to sign in again. When that state cannot be cleared, the tokens and the
+     * selection are removed all the same before the failure is thrown; [completeConnect] clears what was left.
      *
      * Runs to completion even if the caller is cancelled (a UI scope closing while this waits for the
      * sync lock): stopped halfway, it would leave the old provider selected with its tokens gone. The only
      * network call, the revoke, is bounded by the HTTP timeouts.
      */
     suspend fun tearDown(type: CloudStorageType) = withContext(NonCancellable) {
-        syncRepository.clearSyncFailureState {
+        syncRepository.clearSyncFailureState(changeEvenIfNotCleared = true) {
             cloudSession.disconnect(type)
             settingsRepository.mutateLocalSettings { it.copy(cloudStorageType = null) }
         }

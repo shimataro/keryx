@@ -85,9 +85,16 @@ internal fun connectionBeforeCycle(koin: Koin): ConnectionBeforeCycle {
  * [cleanUpArticleCacheIfDue], unless a provider is or was connected and no receive has completed since [before]: this
  * device's articles may then look expired only because it has not heard from the others. A skipped cleanup records
  * nothing, so the next startup tries again.
+ *
+ * The connection is held until the articles are deleted: switched in between, a receive over the old one would allow
+ * deletions the new one's devices get, before anything was received from them.
  */
 internal suspend fun cleanUpArticleCacheAfterCycle(koin: Koin, before: ConnectionBeforeCycle) {
     val syncRepository = koin.get<SyncRepository>()
+    syncRepository.withConnectionHeld { cleanUpArticleCacheIfReceived(koin, syncRepository, before) }
+}
+
+private fun cleanUpArticleCacheIfReceived(koin: Koin, syncRepository: SyncRepository, before: ConnectionBeforeCycle) {
     val received = syncRepository.completedReceives.value > before.completedReceives
     if ((before.connected || syncRepository.isConnected()) && !received) {
         Log.info(LOG_TAG, "Cache cleanup skipped: no sync has received the cloud's changes since startup")
@@ -101,7 +108,7 @@ internal suspend fun cleanUpArticleCacheAfterCycle(koin: Koin, before: Connectio
  * Soft-deletes expired cached articles once per day (gated on [works.merc.keryx.app.data.local.db.LocalSettings.lastCacheCleanupAt],
  * mirroring [maybeRebuildFtsIndex]'s own 24h gate), or, with [evenIfRecent], however recent the last cleanup is.
  */
-internal suspend fun cleanUpArticleCacheIfDue(koin: Koin, evenIfRecent: Boolean = false) {
+internal fun cleanUpArticleCacheIfDue(koin: Koin, evenIfRecent: Boolean = false) {
     val settingsRepository = koin.get<SettingsRepository>()
     val now = koin.get<Clock>().nowMillis()
     val last = settingsRepository.getLocalSettings().lastCacheCleanupAt

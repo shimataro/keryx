@@ -445,7 +445,9 @@ that startup finished receiving (`SyncRepository.completedReceives`; whether its
 and a deferred or suspended sync does not count). A device that was off for longer than the retention period holds
 only old `cached_at` values and perhaps an old `cache_retention_days`; judged by those, articles the other devices
 still see would be deleted everywhere. A skipped cleanup leaves `lastCacheCleanupAt` alone and is tried again at the
-next startup. With no provider connected it always runs. A deletion requests a deferred sync, like reading state.
+next startup. The connection cannot be changed between that check and the deletion
+(`SyncRepository.withConnectionHeld`), so what was received over one connection never allows a deletion under another.
+With no provider connected it always runs. A deletion requests a deferred sync, like reading state.
 
 Cleanup decides by `cached_at` (the last time the article was seen in its feed). Sync carries a `cached_at` change
 only when its day changes, so a device that does not refresh a feed itself can see another device's `cached_at` up to

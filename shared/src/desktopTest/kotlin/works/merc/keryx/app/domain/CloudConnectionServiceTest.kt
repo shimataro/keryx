@@ -51,6 +51,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -131,6 +132,33 @@ class CloudConnectionServiceTest {
             // Mirrors production: the selected provider is whatever local settings say.
             selectedType = { CloudStorageType.fromId(settings.getLocalSettings().cloudStorageType) },
         )
+    }
+
+    /**
+     * The sync bookkeeping cannot be cleared (a full disk, say): a disconnect still removes the credentials and the
+     * selection, and reports the failure, while a connect saves nothing, since its first sync would go on from the old state.
+     */
+    @Test
+    fun aFailureToClearTheSyncStateStopsAConnectButNotADisconnect() = runTest {
+        val tokenStorage = FakeTokenStorage(OAuthTokens("old", "RT"))
+        val settings = settingsRepository()
+        settings.mutateLocalSettings { it.copy(cloudStorageType = CloudStorageType.DROPBOX.id) }
+        val service = CloudConnectionService(cloudSession(tokenStorage, settings), settings, syncRepository(null))
+        db.sync_stateQueries.upsert(SYNC_STATE_KS_GENERATION, "g")
+        driver.execute(null, "CREATE TRIGGER fail_clear BEFORE DELETE ON sync_state BEGIN SELECT RAISE(ABORT, 'disk full'); END", 0)
+
+        assertFails { service.completeConnect(CloudStorageType.DROPBOX, OAuthTokens("new", "RT")) }
+        assertEquals(Result.Ok(OAuthTokens("old", "RT")), tokenStorage.load())
+
+        assertFails { service.tearDown(CloudStorageType.DROPBOX) }
+        assertEquals(Result.Ok(null), tokenStorage.load())
+        assertNull(settings.getLocalSettings().cloudStorageType)
+
+        // Connecting again clears what the disconnect could not.
+        driver.execute(null, "DROP TRIGGER fail_clear", 0)
+        service.completeConnect(CloudStorageType.DROPBOX, OAuthTokens("new", "RT"))
+        assertNull(db.sync_stateQueries.get(SYNC_STATE_KS_GENERATION).executeAsOneOrNull())
+        assertEquals(CloudStorageType.DROPBOX.id, settings.getLocalSettings().cloudStorageType)
     }
 
     @Test

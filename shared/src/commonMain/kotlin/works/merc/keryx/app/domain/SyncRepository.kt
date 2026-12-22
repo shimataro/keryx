@@ -151,6 +151,9 @@ class SyncRepository(
 
     /** How many times [clearSyncFailureState] has changed the connection; written under [mutex]. See [resetCloudData]. */
     private val connectionChanges = MutableStateFlow(0)
+
+    /** Held, inside [mutex], while the connection changes; see [withConnectionHeld]. */
+    private val connectionMutex = Mutex()
     private val _completedReceives = MutableStateFlow(0)
     private val _syncPhase = MutableStateFlow(SyncPhase.IDLE)
 
@@ -335,6 +338,13 @@ class SyncRepository(
      */
     val completedReceives: StateFlow<Int> = _completedReceives
 
+    /**
+     * Runs [block] while the connection cannot change ([clearSyncFailureState] waits for it), so what it reads of the
+     * connection ([isConnected], [completedReceives]) still holds when it acts on it. A sync may run beside it. [block]
+     * must be short, and must not change the connection itself.
+     */
+    suspend fun <T> withConnectionHeld(block: () -> T): T = connectionMutex.withLock { block() }
+
     /** Whether a cloud provider is connected now. */
     fun isConnected(): Boolean = cloudProvider() != null
 
@@ -395,21 +405,32 @@ class SyncRepository(
      * @param change What the disconnect or connect changes of the connection itself (its credentials, the selected
      * provider), run under the same lock once everything is cleared: no sync runs beside it, so none meets credentials
      * that are half gone, or starts with one account's and goes on with another's.
+     * @param changeEvenIfNotCleared whether [change] runs even when clearing the bookkeeping failed (a full disk), whose
+     * failure is thrown afterwards. For a disconnect: the credentials must not stay usable because of it, and the next
+     * connect clears the bookkeeping before it goes on. A connect must not go on with what is left of the old one.
      */
-    suspend fun clearSyncFailureState(change: suspend () -> Unit = {}) {
+    suspend fun clearSyncFailureState(changeEvenIfNotCleared: Boolean = false, change: suspend () -> Unit = {}) {
         teardowns.update { it + 1 }
         try {
             mutex.withLock {
-                _lastSyncError.value = null
-                _lastSyncAuthFailed.value = false
-                _autoSyncSuspended.value = false
-                _completedReceives.value = 0
-                try {
-                    engine.clearConnectionState()
-                    change()
-                } finally {
-                    // Also when it failed or was cancelled halfway: the connection may be another one by now.
-                    connectionChanges.update { it + 1 }
+                connectionMutex.withLock {
+                    _lastSyncError.value = null
+                    _lastSyncAuthFailed.value = false
+                    _autoSyncSuspended.value = false
+                    _completedReceives.value = 0
+                    try {
+                        var changed = false
+                        try {
+                            engine.clearConnectionState()
+                            changed = true
+                            change()
+                        } finally {
+                            if (!changed && changeEvenIfNotCleared) change()
+                        }
+                    } finally {
+                        // Also when it failed or was cancelled halfway: the connection may be another one by now.
+                        connectionChanges.update { it + 1 }
+                    }
                 }
             }
         } finally {

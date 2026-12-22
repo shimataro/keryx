@@ -7,9 +7,11 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
@@ -32,6 +34,8 @@ import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.singleProviderCloudSession
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -88,6 +92,9 @@ class CacheCleanupSyncTest {
             devices += this
         }
 
+        /** Runs once when the cleanup, already found to be allowed, reads the time it goes by. */
+        var atCleanup: (() -> Unit)? = null
+
         /** The largest file this device sends, once started, in place of the real limit. */
         var maxSendBytes: Long? = null
 
@@ -115,7 +122,7 @@ class CacheCleanupSyncTest {
             val koin = koinApplication {
                 modules(
                     module {
-                        single<Clock> { clock }
+                        single<Clock> { Clock { atCleanup?.also { atCleanup = null }?.invoke(); now } }
                         single { settings }
                         single { articles }
                         single { sync.repo }
@@ -525,6 +532,35 @@ class CacheCleanupSyncTest {
             assertEquals(ARTICLES, b.alive(), "connected at start: $connectedAtStart")
             assertNull(b.lastCleanup())
         }
+    }
+
+    /**
+     * The connection is switched right after the cleanup was found to be allowed by what was received over the old one:
+     * the switch waits until the cleanup is done, so no article is deleted under a connection nothing was received over.
+     */
+    @Test
+    fun aConnectionCannotChangeWhileTheCleanupItAllowedIsRunning(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        var aliveAtTheSwitch: Int? = null
+        var switch: Job? = null
+        val entered = CountDownLatch(1)
+        b.atCleanup = {
+            switch = scope.launch(Dispatchers.IO) {
+                b.sync.repo.clearSyncFailureState {
+                    aliveAtTheSwitch = b.alive()
+                    entered.countDown()
+                }
+            }
+            // Long enough for a switch that nothing holds back; one that waits makes this time out.
+            entered.await(2, TimeUnit.SECONDS)
+        }
+
+        b.start()
+        assertNotNull(switch, "the cleanup was meant to run").join()
+
+        assertEquals(PROTECTED, b.alive())
+        assertEquals(PROTECTED, aliveAtTheSwitch, "the switch went ahead of the cleanup")
     }
 
     @Test

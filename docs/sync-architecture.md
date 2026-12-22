@@ -1545,7 +1545,9 @@ again" in [known-issues.md](known-issues.md).
   merged, so a new generation's files are ranked against the same value this device sends.
   The teardown runs to completion even if its caller is cancelled (`CloudConnectionService.tearDown`, under
   `NonCancellable`), and a new authorization clears the same state again before its credentials are saved
-  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. Choosing
+  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. Should
+  clearing it fail (a full disk, say), a disconnect still deletes the credentials and the selection, then reports the
+  failure, while a connect stops there and saves nothing. Choosing
   another provider while one is selected asks for confirmation first, also while the selected one is not shown as
   connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A

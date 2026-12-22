@@ -1427,6 +1427,8 @@ feeds については、`folder_id` / `folder_updated_at` を feeds のトリガ
   接続解除の処理は、呼び出し元がキャンセルされても最後まで実行する（`CloudConnectionService.tearDown`、
   `NonCancellable` の内側）。さらに、新しい認可では認証情報を保存する前に同じ状態をもう一度消す
   （`CloudConnectionService.completeConnect`）。新しい接続が前の接続の同期状態を引き継ぐことはない。
+  この状態を消せなかったとき（ディスクの空きがないなど）も、接続解除は認証情報と選択を消してから失敗を伝える。
+  接続のほうはそこで止まり、何も保存しない。
   プロバイダーが選択されている間に別のプロバイダーを選ぶと、先に確認を求める。選択中のプロバイダーの認証情報が一時的に
   「ない」と読まれ、接続中と表示されていない間も同じ（`CloudSyncController.connectionReplacedBy`）。さらに安全策として、
   `completeConnect` は、その時点で別のプロバイダーがまだ選択されていれば、新しい認証情報を保存する前にその接続を解除する。
