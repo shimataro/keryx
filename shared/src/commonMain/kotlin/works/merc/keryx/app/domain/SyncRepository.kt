@@ -148,6 +148,9 @@ class SyncRepository(
 
     /** How many [clearSyncFailureState] calls want [mutex] or hold it; see [untilTornDown]. */
     private val teardowns = MutableStateFlow(0)
+
+    /** How many times [clearSyncFailureState] has changed the connection; written under [mutex]. See [resetCloudData]. */
+    private val connectionChanges = MutableStateFlow(0)
     private val _completedReceives = MutableStateFlow(0)
     private val _syncPhase = MutableStateFlow(SyncPhase.IDLE)
 
@@ -401,8 +404,13 @@ class SyncRepository(
                 _lastSyncAuthFailed.value = false
                 _autoSyncSuspended.value = false
                 _completedReceives.value = 0
-                engine.clearConnectionState()
-                change()
+                try {
+                    engine.clearConnectionState()
+                    change()
+                } finally {
+                    // Also when it failed or was cancelled halfway: the connection may be another one by now.
+                    connectionChanges.update { it + 1 }
+                }
             }
         } finally {
             teardowns.update { it - 1 }
@@ -735,13 +743,22 @@ class SyncRepository(
      * the stub (corrupt, a full database) is then archived as a `.bak` and replaced by the stub, so it
      * no longer blocks syncing.
      *
+     * A reset that waited for the lock while the connection was removed or replaced does nothing and fails: it was asked for
+     * the connection there was, so it must not discard the data of the one there is now.
+     *
      * @return A successful result when the new generation is in place; otherwise the failure.
      */
     suspend fun resetCloudData(): Result<Unit> {
+        // Read before the provider: a change between the two reads then stops the reset too.
+        val changesBefore = connectionChanges.value
         val cloud = cloudProvider() ?: return Result.Ok(Unit)
         // Gate and failure text written inside the lock, same reason as in sync().
         return activityCenter.trackSync {
             mutex.withLock {
+                if (connectionChanges.value != changesBefore) {
+                    Log.info(TAG, "Reset stopped: the connection it was asked for has changed")
+                    return@withLock Result.Err(CloudStorageException("Reset stopped: the connection has changed"))
+                }
                 try {
                     val result = untilTornDown { engine.reset(cloud) }
                         ?: return@withLock Result.Err(CloudStorageException("Reset stopped: the connection is being torn down"))

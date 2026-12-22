@@ -423,6 +423,10 @@ internal class SyncDevice(
     @Volatile
     var connected = true
 
+    /** What the connected provider is instead of [cloud], once set. */
+    @Volatile
+    var cloudOverride: (() -> CloudStorage?)? = null
+
     init {
         if (existingDbFile == null) {
             val (f, d, database) = fileDb()
@@ -446,7 +450,7 @@ internal class SyncDevice(
             driver = driver,
             db = db,
             ftsManager = fts,
-            cloudProvider = { cloud.takeIf { connected } },
+            cloudProvider = { cloudOverride.let { if (it != null) it() else cloud.takeIf { connected } } },
             clock = clock,
             scope = scope,
             activityCenter = activityCenter,

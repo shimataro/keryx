@@ -2829,6 +2829,10 @@ generation instead, once its write is known to have won, and the pointer carries
 receives from its own generation before rejoining. Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.
 
+A reset is for the connection it was asked for: one that waited for the sync lock while a disconnect or a switch of
+provider went on finds the connection changed once it holds the lock, and fails without touching the cloud, the shown
+sync error or the notification center.
+
 Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
 use (corrupt, a full database failing validation, one whose content cannot be read) stops failing every sync:
 

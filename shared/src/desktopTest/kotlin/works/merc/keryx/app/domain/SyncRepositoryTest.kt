@@ -2104,6 +2104,48 @@ class SyncRepositoryTest {
         }
     }
 
+    /**
+     * A reset asked for while a disconnect or a switch holds the lock (it revokes the credentials over the network) was
+     * meant for the connection that is going: it touches neither that one nor the one that took its place.
+     */
+    @Test
+    fun aResetAskedForDuringADisconnectOrASwitchDoesNothing() = runTest {
+        for (switched in listOf(false, true)) {
+            val old = FakeCloudStorage()
+            val new = FakeCloudStorage()
+            val a = device("a", old)
+            a.db.insertFeed("fa", now = 1)
+            a.syncOk()
+            device("b", new).syncOk()
+            val before = old.names() to new.names()
+            var current: CloudStorage? = old
+            a.cloudOverride = { current }
+            val holding = CompletableDeferred<Unit>()
+            val goOn = CompletableDeferred<Unit>()
+            val leaving = launch {
+                a.repo.clearSyncFailureState {
+                    holding.complete(Unit)
+                    goOn.await()
+                    current = new.takeIf { switched }
+                }
+            }
+            holding.await()
+            var result: Result<Unit>? = null
+            val reset = launch { result = a.repo.resetCloudData() }
+            runCurrent()
+            assertNull(result, "the reset was meant to wait")
+
+            goOn.complete(Unit)
+            leaving.join()
+            reset.join()
+
+            assertIs<Result.Err>(result)
+            assertEquals(before, old.names() to new.names(), "switched: $switched")
+            assertNull(a.repo.lastSyncError.value)
+            assertTrue(a.notificationCenter.items.value.isEmpty())
+        }
+    }
+
     @Test
     fun aFailureOrCancellationOfTheSyncItselfIsNotTakenForADisconnect() = runTest {
         val cloud = FakeCloudStorage()
