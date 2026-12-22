@@ -107,7 +107,8 @@ object DeltaExportSql {
     /**
      * An ordinary delta up to the high-water mark [s]: the **current** row of every key with an
      * outbox entry `seq <= s`, then [closureStatements]. An article with no `heavy = 1` entry up to
-     * [s] is written as a light row — `content` and `summary` NULL, every other column (its
+     * [s] is written as a light row, unless it is exposed, and a hidden one always is ([HiddenArticleSql]) — `content`
+     * and `summary` NULL, every other column (its
      * `body_updated_at` included) as stored: [SyncLww.ARTICLE_BODY] ranks any body above none
      * before comparing stamps, so a light row never replaces a body.
      *
@@ -160,7 +161,8 @@ object DeltaExportSql {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
             when (it) {
-                in LIGHT_NULL_COLUMNS -> "CASE WHEN k.heavy = 1 THEN a.$it ELSE NULL END AS $it"
+                in LIGHT_NULL_COLUMNS ->
+                    "CASE WHEN ${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.hidden("a")}) THEN a.$it ELSE NULL END AS $it"
                 else -> "a.$it"
             }
         }
@@ -173,15 +175,19 @@ object DeltaExportSql {
     }
 
     /**
-     * A full send: every synced row of the source, with bodies, then [closureStatements], then the
+     * A full send: every synced row of the source, with bodies (but a hidden article's, [HiddenArticleSql]), then [closureStatements], then the
      * identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
      * column to the [EXCEPT] file's, and an edge that file already carries, is left out (`EXCEPT`
      * compares NULLs as equal) — the receivers already get it from that file.
      */
     fun fullStatements(withExcept: Boolean): List<String> = buildList {
         for (spec in TransportSchema.SYNCED_TABLES) {
-            val except = if (withExcept) " EXCEPT SELECT ${columns(spec)} FROM $EXCEPT.${spec.name}" else ""
-            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}$except")
+            // Both sides as this device writes them, so a base that still carries a hidden body changes nothing.
+            val selected = spec.columnNames.joinToString(", ") {
+                if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "${HiddenArticleSql.strippedBody(it)} AS $it" else it
+            }
+            val except = if (withExcept) " EXCEPT SELECT $selected FROM $EXCEPT.${spec.name}" else ""
+            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM ${source(spec.name)}$except")
         }
         addAll(closureStatements)
         addAll(edgeStatements(withExcept))

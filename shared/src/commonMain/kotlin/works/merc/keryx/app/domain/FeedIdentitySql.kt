@@ -527,18 +527,21 @@ internal object FeedIdentitySql {
      * after [V2IdentitySql], so tag ids are already canonical when the feeds' links move.
      */
     fun statements(preDelta: Boolean): List<String> =
-        recordUrlEdges + canonical + cloudFeedFold(preDelta) + articleCanonical(cloud = true) + cloudArticleFold + mainRekey
+        recordUrlEdges + canonical + cloudFeedFold(preDelta) + articleCanonical(cloud = true) + cloudArticleFold +
+            // Read back by MergeSql.transport; a pre-delta merge runs with capture on, which queues what it changes itself.
+            (if (preDelta) emptyList() else HiddenArticleSql.snapshotStatements(cloud = true)) + mainRekey
 
     /**
      * The main-only identity step, for a database with no cloud file attached: the canonical ids from
      * the edges main holds, and main re-keyed onto them. Wrapped in `sync_merging`, so, as in a delta
-     * merge, the re-key itself records nothing in the outbox — every device that holds the same edges
-     * reaches the same rows — while a newly added edge is still recorded (`ks_capture_feed_edge_insert`
+     * merge, the re-key itself records nothing in the outbox (but an article it exposes, [HiddenArticleSql]) — every
+     * device that holds the same edges reaches the same rows — while a newly added edge is still recorded (`ks_capture_feed_edge_insert`
      * has no `sync_merging` guard), which is what brings the other devices to the same merge.
      */
     val localStatements: List<String> =
         listOf("INSERT INTO main.sync_merging (flag) VALUES (1)") +
-            canonical + articleCanonical(cloud = false) + mainRekey +
+            canonical + articleCanonical(cloud = false) + HiddenArticleSql.snapshotStatements(cloud = false) + mainRekey +
+            HiddenArticleSql.resendStatements(cloud = false) +
             listOf("DELETE FROM main.sync_merging")
 
     /**

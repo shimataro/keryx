@@ -463,7 +463,8 @@ object MergeSql {
      * collisions recorded as edges, then the same three parts for feeds and articles), folders, feeds,
      * the folder merge and the other three `mergeFeed*`, tags,
      * articles (with the `ks_search_pending` / `ks_search_awaiting_body` registrations around it),
-     * feed_tags, global_settings, and finally main's own rows' identity edges again.
+     * feed_tags, global_settings, main's own rows' identity edges again, and finally — for a transport file — the articles
+     * the merge exposed are queued with their bodies ([HiddenArticleSql.resendStatements]).
      */
     private fun statements(preDelta: Boolean): List<String> =
         recordCloudRowEdges + recordMainRowEdges + V2IdentitySql.statements + FeedIdentitySql.statements(preDelta) +
@@ -471,7 +472,7 @@ object MergeSql {
             feeds, mergeFeedFolder(preDelta), mergeFeedSortOrder, mergeFeedCustomTitle, mergeFeedDeletedAt,
         ) + tags + listOf(
             registerChangedBodies, registerAwaitingBodies, articles, registerNewBodies, feedTags, globalSettings,
-        ) + recordMainRowEdges
+        ) + recordMainRowEdges + (if (preDelta) emptyList() else HiddenArticleSql.resendStatements(cloud = true))
 
     /**
      * The merge statements for a pre-delta database migrated to the current local schema

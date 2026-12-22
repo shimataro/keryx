@@ -934,9 +934,11 @@ class SyncSimulationTest {
 
     private fun checkOracle(sim: Sim, device: Device, seed: Int) {
         val current = groups(device).associate { (key, stamp, value) -> key to (stamp to value) }
+        val hiddenBodies = TransportFixtures.rows(device.sync.file, "SELECT id FROM articles WHERE NOT $VISIBLE").mapTo(mutableSetOf()) { "article $it body" }
         // A feed's folder group is its raw assignment (ks_feed_folder_raw), compared exactly: the newest
         // write survives whatever happened to the folder since.
         for ((key, expected) in sim.oracle) {
+            if (key in hiddenBodies) continue
             val actual = current[key]
             val got = actual?.let { (it.first ?: -1L) to it.second }
             assertEquals(expected, got, "seed $seed: ${device.sync.label}: $key lost its newest write")
@@ -1085,7 +1087,11 @@ class SyncSimulationTest {
                 "SELECT ft.feed_id, ft.tag_id FROM feed_tags ft JOIN tags t ON t.id = ft.tag_id " +
                     "WHERE ft.deleted_at IS NULL AND t.deleted_at IS NULL",
             ),
-            "articles" to rows("SELECT id, feed_id, guid, title, content, summary, is_read, is_starred, deleted_at IS NULL FROM articles"),
+            // A hidden article's body group is each device's own: files leave its body out (HiddenArticleSql).
+            "articles" to rows(
+                "SELECT id, feed_id, guid, ${listOf("title", "content", "summary").joinToString { "CASE WHEN $VISIBLE THEN $it END" }}, " +
+                    "is_read, is_starred, deleted_at IS NULL FROM articles",
+            ),
             "global_settings" to rows("SELECT key, value FROM global_settings"),
             "search" to device.articles.search("Body", ArticleFilter.All).map { it.article.id }.sorted(),
         )
@@ -1118,6 +1124,7 @@ class SyncSimulationTest {
 
     private companion object {
         const val COLUMNS = 10
+        const val VISIBLE = "(deleted_at IS NULL OR is_starred = 1)"
 
         /** The most columns a [groups] query reads. */
         const val GROUP_COLUMNS = 18

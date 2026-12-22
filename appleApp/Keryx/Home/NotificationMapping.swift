@@ -59,6 +59,7 @@ func errorKindMessage(_ kind: ErrorKind) -> String {
     case .cloudDataIncompatible: return L("error_cloud_data_incompatible")
     case .cloudStorage: return L("error_cloud_storage")
     case .cloudStorageFull: return L("error_cloud_storage_full")
+    case .cloudDataTooLarge: return L("error_cloud_data_too_large")
     case .syncConflict: return L("error_sync_conflict")
     case .schemaVersion: return L("error_schema_version")
     case .update: return L("error_update")

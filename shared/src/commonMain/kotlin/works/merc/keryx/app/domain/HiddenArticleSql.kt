@@ -1,0 +1,95 @@
+package works.merc.keryx.app.domain
+
+import works.merc.keryx.app.data.local.articleVisibleSql
+
+/**
+ * The rules that keep the bodies of articles nobody can see out of the cloud, without a device missing one it needs — see
+ * "Bodies of hidden articles" in `docs/sync-architecture.md`.
+ *
+ * - An article is **hidden** while it is deleted and not starred. Every file this device writes — a delta, a full send, a
+ *   base — carries a hidden article as a light row: `content` and `summary` NULL ([strippedBody], [stripStatement]).
+ *   [SyncLww.ARTICLE_BODY] ranks a light row below any body, so it never takes a body away from a device that has one.
+ * - An article is **exposed** when it is visible although a deletion was recorded for it: deleted but starred, or
+ *   undeleted. Its body may be missing from every file in the cloud, so whoever has it sends it: a row written for an
+ *   exposed article always carries its body ([DeltaExportSql]), and a merge that *makes* an article exposed on a device
+ *   holding its body puts it in the outbox ([snapshotStatements], [resendStatements]).
+ *
+ * Neither rule looks at a clock. A device sends an exposed article once per change of its star or deletion a merge
+ * brings; receiving the body changes neither, so devices never answer each other's sends.
+ */
+internal object HiddenArticleSql {
+
+    /** Whether the article row in [alias] is hidden. */
+    fun hidden(alias: String = ""): String = "(NOT ${articleVisibleSql(alias)})"
+
+    /** Whether the article row in [alias] is exposed: visible, with a deletion recorded. */
+    fun exposed(alias: String = ""): String {
+        val p = if (alias.isEmpty()) "" else "$alias."
+        return "(${articleVisibleSql(alias)} AND (${p}deleted_at IS NOT NULL OR ${p}deleted_updated_at IS NOT NULL))"
+    }
+
+    private fun hasBody(alias: String): String = "($alias.content IS NOT NULL OR $alias.summary IS NOT NULL)"
+
+    /** The body column [column] of the article row in [alias] as a file carries it: NULL while it is hidden. */
+    fun strippedBody(column: String, alias: String = ""): String {
+        val p = if (alias.isEmpty()) "" else "$alias."
+        return "CASE WHEN ${hidden(alias)} THEN NULL ELSE $p$column END"
+    }
+
+    private const val STRIPPABLE = "(content IS NOT NULL OR summary IS NOT NULL)"
+
+    /** How many rows [stripStatement] would change. */
+    val strippableCount: String = "SELECT COUNT(*) FROM main.articles WHERE ${hidden()} AND $STRIPPABLE"
+
+    /** Drops the bodies of the hidden articles of a transport file (`main`): the last step of a new base. */
+    val stripStatement: String = "UPDATE main.articles SET content = NULL, summary = NULL WHERE ${hidden()} AND $STRIPPABLE"
+
+    /** `ks_exposed_candidate`: the canonical id of every article the merge may write. */
+    private const val CANDIDATE = "ks_exposed_candidate"
+
+    /** `ks_exposed_before`: those main held exposed before the merge, with what made them so. */
+    private const val BEFORE = "ks_exposed_before"
+
+    /**
+     * Run once the canonical article ids are known and before main is written under them: notes which of the articles the
+     * merge may touch — [cloud]'s, and those the identity step folds — main already holds exposed, and in which state.
+     */
+    fun snapshotStatements(cloud: Boolean): List<String> = buildList {
+        add("CREATE TEMP TABLE IF NOT EXISTS $CANDIDATE (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        add("DELETE FROM $CANDIDATE")
+        if (cloud) add("INSERT OR IGNORE INTO $CANDIDATE (id) SELECT c.id FROM ${FeedIdentitySql.cloudArticles} c")
+        add("INSERT OR IGNORE INTO $CANDIDATE (id) SELECT canonical_id FROM ${FeedIdentitySql.ARTICLE_CANON}")
+        add(
+            "CREATE TEMP TABLE IF NOT EXISTS $BEFORE (id TEXT NOT NULL PRIMARY KEY, is_starred INTEGER, " +
+                "deleted_at INTEGER, deleted_updated_at INTEGER, has_body INTEGER) WITHOUT ROWID",
+        )
+        add("DELETE FROM $BEFORE")
+        add(
+            "INSERT INTO $BEFORE (id, is_starred, deleted_at, deleted_updated_at, has_body) " +
+                "SELECT a.id, a.is_starred, a.deleted_at, a.deleted_updated_at, ${hasBody("a")} " +
+                "FROM $CANDIDATE k JOIN main.articles a ON a.id = k.id WHERE ${exposed("a")}",
+        )
+    }
+
+    /**
+     * Run once main's articles are written: queues, body included, every article of [snapshotStatements] that is exposed
+     * now and was not in the same state before — or was, but without a body, which only an alias folded into it (rather
+     * than [cloud]'s row) can have supplied. An entry already queued for an exposed article becomes one with a body, so
+     * [OutboxPruneSql], run after this, drops it only when the cloud's file carries that body. Nothing is queued while
+     * capture is off (the full send of the join carries every exposed body) or for an article without a body here.
+     */
+    fun resendStatements(cloud: Boolean): List<String> {
+        val bodyFromCloud =
+            if (cloud) " OR EXISTS (SELECT 1 FROM ${FeedIdentitySql.cloudArticles} c WHERE c.id = a.id AND ${hasBody("c")})" else ""
+        return listOf(
+            "UPDATE main.sync_outbox SET heavy = 1 WHERE tbl = 'articles' AND heavy = 0 AND EXISTS (" +
+                "SELECT 1 FROM main.articles a WHERE a.id = main.sync_outbox.pk AND ${exposed("a")} AND ${hasBody("a")})",
+            "INSERT INTO main.sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 " +
+                "FROM $CANDIDATE k JOIN main.articles a ON a.id = k.id " +
+                "WHERE (SELECT enabled FROM main.sync_capture WHERE id = 1) = 1 AND ${exposed("a")} AND ${hasBody("a")} " +
+                "AND NOT EXISTS (SELECT 1 FROM $BEFORE b WHERE b.id = a.id AND b.is_starred IS a.is_starred " +
+                "AND b.deleted_at IS a.deleted_at AND b.deleted_updated_at IS a.deleted_updated_at " +
+                "AND (b.has_body = 1$bodyFromCloud))",
+        )
+    }
+}

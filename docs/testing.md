@@ -578,6 +578,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   replaced), and changing every time (a transient failure after `SYNC_MAX_RETRY` attempts, the file left as written,
   finished by the next reset); a failed download failing the reset without replacing the file; and a crash before
   the archive or before or after the stub's upload converging on the next reset or sync.
+- the bodies of hidden articles (`HiddenArticleBodySyncTest`): a device that joined after a deleted article's body had left
+  the cloud gets it once the article is seen again, in every arrival order — a star unaware of the deletion, an older
+  build's star sent without the body, an undelete, a fold of a starred and a hidden row, a star received from a left generation —
+  and each device sends it at most once
 - the multi-device simulation (`SyncSimulationTest`): three devices with their own databases share one
   `FakeCloudStorage` whose listing lags, repeats names and shows deleted files; seeded random operations (subscribing
   and unsubscribing through `FeedRepository` over a `MockEngine` feed, renaming, folders, tags, read/unread, star/unstar,

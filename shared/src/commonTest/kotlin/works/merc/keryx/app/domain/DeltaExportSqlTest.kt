@@ -35,8 +35,9 @@ class DeltaExportSqlTest {
     @Test
     fun aDeltaWithholdsTheBodyOfAnArticleWithoutAHeavyEntry() {
         val articles = delta.single { it.startsWith("INSERT INTO main.articles") }
-        assertTrue("CASE WHEN k.heavy = 1 THEN a.content ELSE NULL END AS content" in articles, articles)
-        assertTrue("CASE WHEN k.heavy = 1 THEN a.summary ELSE NULL END AS summary" in articles, articles)
+        val carried = "${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.hidden("a")})"
+        assertTrue("CASE WHEN $carried THEN a.content ELSE NULL END AS content" in articles, articles)
+        assertTrue("CASE WHEN $carried THEN a.summary ELSE NULL END AS summary" in articles, articles)
         assertTrue("MAX(heavy) AS heavy" in articles && "GROUP BY pk" in articles, articles)
         // Every other column, the body's stamp included, is copied as stored.
         assertTrue("a.body_updated_at" in articles, articles)

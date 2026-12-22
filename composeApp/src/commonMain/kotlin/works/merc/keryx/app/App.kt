@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import org.koin.compose.koinInject
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudStorageAvailability
+import works.merc.keryx.app.core.SETTINGS_TAB_DATA
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.presentation.settings.OpmlTransferController
 import works.merc.keryx.app.presentation.settings.PreferencesController
@@ -29,7 +30,6 @@ import works.merc.keryx.app.ui.navigation.SettingsOpenRequests
 import works.merc.keryx.app.ui.navigation.rememberNavigator
 import works.merc.keryx.app.ui.settings.AboutDialog
 import works.merc.keryx.app.ui.settings.NotificationPermissionDialog
-import works.merc.keryx.app.ui.settings.SETTINGS_TAB_DATA
 import works.merc.keryx.app.ui.settings.SettingsDialog
 import works.merc.keryx.app.ui.settings.rememberNotificationPermissionPrompt
 import works.merc.keryx.app.ui.setup.SetupScreen

@@ -19,6 +19,7 @@ import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
@@ -260,6 +261,19 @@ internal class DeltaSync(
 ) {
     /** Called at each [SyncHookPoint] with the file name concerned; for tests only. */
     var testHook: (suspend (SyncHookPoint, String) -> Unit)? = null
+
+    /**
+     * The largest file this device sends, unpacked and packed: what every device still accepts ([Gzip.decompressFile], a
+     * storage's download). For tests to lower.
+     */
+    var maxSendBytes: Long = MAX_SYNC_DB_SIZE_BYTES
+
+    /**
+     * The generation whose fold came out larger than [maxSendBytes] in this process: not folded again until the app
+     * restarts (which is also when its cache cleanup can make it smaller), rather than downloading and folding every
+     * input again at each sync.
+     */
+    private var tooLargeToFold: String? = null
 
     /** The pre-delta `keryx.db.gz`: the migration from it and the legacy watch. */
     private val legacy = LegacyCloudFile(
@@ -4099,6 +4113,8 @@ internal class DeltaSync(
         }
     }
 
+    private fun fileSize(path: String): Long = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
+
     private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> {
         setPhase(SyncPhase.PREPARING)
         val plain = FileIO.join(tempDir, "ks-send.db")
@@ -4186,6 +4202,11 @@ internal class DeltaSync(
             return Result.Ok(null)
         }
         val pending = pendingPath(meta.number)
+        if (fileSize(plain) > maxSendBytes) {
+            Log.error(TAG, "Sync: the file to send is ${fileSize(plain)} bytes, more than the $maxSendBytes a device accepts")
+            deleteDbBestEffort(plain)
+            return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
+        }
         val name = try {
             val hash = checkNotNull(ContentDigest.sha256File(plain)) { "The file to send cannot be read" }.lowercase()
             val name = meta.fileName(hash)
@@ -4206,6 +4227,11 @@ internal class DeltaSync(
             // overwrites it, or the next sync's sweep removes it ([sweepPendingFiles]); the next export deletes what
             // is left at [plain] first ([TransportFiles.createEmpty]).
             deleteDbBestEffort(plain)
+        }
+        if (fileSize(pending) > maxSendBytes) {
+            Log.error(TAG, "Sync: the packed file to send is ${fileSize(pending)} bytes, more than the $maxSendBytes a device accepts")
+            deleteBestEffort(pending)
+            return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
         setState(SYNC_STATE_KS_ATTEMPT, attempt.encode())
@@ -4324,7 +4350,7 @@ internal class DeltaSync(
             return pendingSize >= KS_COMPACT_MAX_DELTA_RATIO * largestBase
         }
 
-        if (thresholdMet(listedKnown())) {
+        if (tooLargeToFold != generation && thresholdMet(listedKnown())) {
             // Bases this device has never looked at may already cover those deltas.
             for (name in listing.bases.keys.filter { it.fileName !in cache }.sortedBy { it.fileName }) {
                 currentCoroutineContext().ensureActive()
@@ -4418,11 +4444,20 @@ internal class DeltaSync(
                 listing.deltaNames.associate { d -> d.fileName to (listing.seen(d) as? ServerSeen.Listed)?.modified },
                 listedHeads,
             )
+            // Not an error: the deltas and bases it would have replaced stay, so every device still receives everything.
+            fun tooLarge(bytes: Long): Boolean = (bytes > maxSendBytes).also {
+                if (it) {
+                    Log.warn(TAG, "Folding skipped: the new base is $bytes bytes, more than the $maxSendBytes a device accepts")
+                    tooLargeToFold = generation
+                }
+            }
+            if (tooLarge(fileSize(accumulator))) return Result.Ok(null)
             val hash = checkNotNull(ContentDigest.sha256File(accumulator)) { "The new base cannot be read" }.lowercase()
             val name = meta.fileName(hash)
             val coverage = TransportFiles.readCoverage(accumulator, name)
             Gzip.compressFile(accumulator, gz)
-            val size = SystemFileSystem.metadataOrNull(Path(gz))?.size ?: 0L
+            val size = fileSize(gz)
+            if (tooLarge(size)) return Result.Ok(null)
             currentCoroutineContext().ensureActive()
             if (!compactionAllowed()) return Result.Ok(null)
             setPhase(SyncPhase.UPLOADING)
@@ -4442,6 +4477,7 @@ internal class DeltaSync(
             // Best effort ([deleteDbBestEffort]): the fold's own outcome stands. The next fold's creation deletes what
             // is left at [accumulator] first ([TransportFiles.createEmpty]), and its compression overwrites [gz].
             deleteDbBestEffort(accumulator)
+            deleteDbBestEffort("$accumulator.compact")
             deleteBestEffort(gz)
         }
     }

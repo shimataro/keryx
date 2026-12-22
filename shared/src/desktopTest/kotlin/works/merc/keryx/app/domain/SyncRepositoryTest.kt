@@ -14,6 +14,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.SETTINGS_TAB_DATA
+import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.AppNotificationLevel
@@ -1788,6 +1790,113 @@ class SyncRepositoryTest {
         assertTrue(b.db.hasFeed("fa") && b.db.hasFeed("fa2"))
         assertNull(b.db.articlesQueries.getById("orphan").executeAsOneOrNull())
         assertNotNull(a.db.articlesQueries.getById("orphan").executeAsOneOrNull(), "kept where it is")
+    }
+
+    // ---- Files too large for a device to accept ----
+
+    private fun bigArticle(id: String, feed: String, bytes: Int, deletedAt: Long? = null) =
+        TransportFixtures.article(id, feed, content = "x".repeat(bytes), deletedAt = deletedAt, deletedUpdatedAt = deletedAt)
+
+    /** Exactly the limit is sent; a byte more is not, nothing is lost, and shortening the retention gets out of it. */
+    @Test
+    fun aSendLargerThanTheLimitIsRefusedUntilTheArticlesAreCleanedUp() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        a.driver.execute(null, bigArticle("big", "fa", 300_000), 0)
+        var size = 0L
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_RECORD) size = File(a.tempDir, "ks-send.db").length()
+        }
+        a.repo.maxSendBytes = 100_000
+        val before = cloud.names()
+        val refused = assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertTrue(refused.message.orEmpty().contains("100000"))
+        assertEquals(ErrorKind.CLOUD_DATA_TOO_LARGE, a.repo.lastSyncError.value)
+        assertEquals(
+            AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_DATA),
+            a.notificationCenter.items.value.single { it.text == NotificationText.SyncFailed(ErrorKind.CLOUD_DATA_TOO_LARGE) }.action,
+        )
+        assertEquals(before, cloud.names(), "nothing was uploaded")
+        assertTrue(a.outbox().isNotEmpty(), "the change is still to be sent")
+        assertFalse(a.repo.autoSyncSuspended.value)
+
+        a.repo.maxSendBytes = size - 1
+        assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+
+        // The cleanup deletes the article: its body is no longer part of what is sent.
+        a.driver.execute(null, "UPDATE articles SET deleted_at = 9, deleted_updated_at = 9 WHERE id = 'big'", 0)
+        a.repo.maxSendBytes = 200_000
+        a.syncOk()
+        assertNull(a.repo.lastSyncError.value)
+        assertTrue(a.outbox().isEmpty())
+    }
+
+    @Test
+    fun aSendOfExactlyTheLimitGoesOut() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        a.driver.execute(null, bigArticle("big", "fa", 300_000), 0)
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_RECORD) a.repo.maxSendBytes = File(a.tempDir, "ks-send.db").length()
+        }
+        a.syncOk()
+        assertTrue(a.outbox().isEmpty())
+    }
+
+    /** A base nobody could take is not made, and the deltas it would have replaced keep reaching every device. */
+    @Test
+    fun aFoldLargerThanTheLimitIsSkippedAndTheDeltasStillArrive() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        // Each send fits, their fold does not.
+        a.repo.maxSendBytes = 450_000
+        for (i in 1..2) {
+            a.driver.execute(null, bigArticle("big$i", "fa", 300_000), 0)
+            a.syncOk()
+        }
+        val written = cloud.written.mapNotNull(TransportFileName::parse)
+        val largest = written.filter { it.kind == TransportFileKind.BASE }.mapNotNull { cloud.bytesOf(it.fileName) }
+            .maxOf { SyncFiles.query(it, "SELECT COUNT(*) FROM articles WHERE content IS NOT NULL").single().single()!!.toInt() }
+        assertTrue(largest < 2, "no base holds both articles")
+
+        // It is not tried again at every sync: the inputs would be downloaded and folded for nothing.
+        a.db.insertFeed("fa2", now = 3)
+        var prepared = 0
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_BASE_UPLOAD) prepared++ }
+        a.syncOk()
+        assertEquals(0, prepared)
+
+        val b = device("b", cloud)
+        b.repo.maxSendBytes = 450_000
+        b.syncOk()
+        assertTrue(b.db.hasFeed("fa2"))
+        for (i in 1..2) assertNotNull(b.db.articlesQueries.getById("big$i").executeAsOne().content)
+
+        // After a restart it is tried again; within the limit now, it succeeds.
+        a.restart()
+        a.db.insertFeed("fa3", now = 4)
+        val bases = cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
+        a.syncOk()
+        assertTrue(cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE } > bases)
+    }
+
+    /** A cloud an earlier build made too large with bodies nobody sees is made small again by a reset. */
+    @Test
+    fun aResetLeavesTheBodiesOfHiddenArticlesBehind() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.driver.execute(null, bigArticle("old", "fa", 300_000, deletedAt = 5), 0)
+        a.syncOk()
+        a.repo.maxSendBytes = 200_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertNotNull(a.db.articlesQueries.getById("old").executeAsOne().content, "the device keeps its own")
     }
 
     /** A transfer may take an hour: a disconnect stops the sync running it, and one queued behind it, without waiting. */

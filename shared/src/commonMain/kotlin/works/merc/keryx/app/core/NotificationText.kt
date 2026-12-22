@@ -87,6 +87,7 @@ enum class ErrorKind {
     CLOUD_DATA_INCOMPATIBLE,
     CLOUD_STORAGE,
     CLOUD_STORAGE_FULL,
+    CLOUD_DATA_TOO_LARGE,
     SYNC_CONFLICT,
     SCHEMA_VERSION,
     UPDATE,
@@ -106,6 +107,7 @@ val KeryxException.errorKind: ErrorKind
         is CloudAuthException -> ErrorKind.CLOUD_AUTH
         is CloudDataIncompatibleException -> ErrorKind.CLOUD_DATA_INCOMPATIBLE
         is CloudStorageFullException -> ErrorKind.CLOUD_STORAGE_FULL
+        is CloudDataTooLargeException -> ErrorKind.CLOUD_DATA_TOO_LARGE
         is CloudStorageException -> ErrorKind.CLOUD_STORAGE
         is SyncConflictException -> ErrorKind.SYNC_CONFLICT
         is SchemaVersionException -> ErrorKind.SCHEMA_VERSION
@@ -132,4 +134,5 @@ private val SYNC_ERROR_KINDS = setOf(
     ErrorKind.SYNC_CONFLICT,
     ErrorKind.CLOUD_STORAGE,
     ErrorKind.CLOUD_STORAGE_FULL,
+    ErrorKind.CLOUD_DATA_TOO_LARGE,
 )

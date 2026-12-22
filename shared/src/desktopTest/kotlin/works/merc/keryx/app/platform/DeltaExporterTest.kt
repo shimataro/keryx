@@ -260,6 +260,55 @@ class DeltaExporterTest {
         assertEquals(listOf<String?>("a1", "a2", "orphan"), ids(full, "articles"))
     }
 
+    private val visibilityRows = arrayOf(
+        feed("f1"),
+        article("hidden", "f1", content = "c", deletedAt = 200, deletedUpdatedAt = 200),
+        article("starred", "f1", content = "c", isStarred = 1, starredAt = 150, deletedAt = 200, deletedUpdatedAt = 200),
+        article("undeleted", "f1", summary = "s", deletedUpdatedAt = 200),
+        article("plain", "f1", content = "c"),
+    )
+
+    private fun bodies(file: String): List<String> = TransportFixtures.rows(File(file), "SELECT id, content, summary FROM articles ORDER BY id")
+
+    @Test
+    fun aDeltaLeavesOutAHiddenBodyAndAlwaysCarriesAnExposedOne() {
+        val local = TransportFixtures.localDb(*visibilityRows)
+        // Only light entries: read changes.
+        exec(local, "UPDATE sync_capture SET enabled = 1", "UPDATE articles SET is_read = 1, read_at = 300")
+        val light = newPath()
+        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, light, meta()))
+        assertEquals(listOf("hidden|null|null", "plain|null|null", "starred|c|null", "undeleted|null|s"), bodies(light))
+
+        exec(local, "UPDATE articles SET title = 'new', body_updated_at = 400")
+        val heavy = newPath()
+        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, heavy, meta()))
+        assertEquals(listOf("hidden|null|null", "plain|c|null", "starred|c|null", "undeleted|null|s"), bodies(heavy))
+    }
+
+    @Test
+    fun aFullSendLeavesOutHiddenBodiesAndNothingElse() {
+        val local = TransportFixtures.localDb(*visibilityRows)
+        val copy = newPath("ks-copy-")
+        DeltaExporter.copyForFullSend(local.absolutePath, copy)
+        val full = newPath()
+        DeltaExporter.exportFull(copy, full, meta(), exceptPath = null)
+        assertEquals(listOf("hidden|null|null", "plain|c|null", "starred|c|null", "undeleted|null|s"), bodies(full))
+
+        // Nothing differs from a base without the hidden body, nor from an earlier build's base that still carries it.
+        val earlier = newPath()
+        DeltaExporter.exportFull(copy, earlier, meta(), exceptPath = null)
+        exec(File(earlier), "UPDATE articles SET content = 'c' WHERE id = 'hidden'")
+        for (base in listOf(full, earlier)) {
+            val rest = newPath()
+            assertEquals(0L, DeltaExporter.exportFull(copy, rest, meta(), exceptPath = base).rowCounts["articles"], base)
+        }
+        // A base that has a starred article without its body gets it.
+        exec(File(full), "UPDATE articles SET content = NULL WHERE id = 'starred'")
+        val rest = newPath()
+        DeltaExporter.exportFull(copy, rest, meta(), exceptPath = full)
+        assertEquals(listOf("starred|c|null"), bodies(rest))
+    }
+
     @Test
     fun aFullSendCarriesEveryRowWithItsBodyAndTheCopysHighWaterMark() {
         val local = capturingDb(*seedRows)

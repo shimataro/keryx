@@ -1982,3 +1982,28 @@ while disconnected would leave a device used without a cloud growing without bou
 
 A tombstone made by a cleanup carrying the `cached_at` it was judged by, and a merge rule by which a later `cached_at`
 on another device undoes it — a change to the transport format and the deletion group's rule.
+
+## Sync: the body of an article seen again is missing where no updated device has it
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs an article that a cache cleanup deleted and that is then seen again (starred by a device that did not know
+of the deletion, or undeleted), and a device that never had its body.
+
+### Symptom
+
+The cloud's files leave out the body of a deleted, unstarred article ("Bodies of hidden articles" in
+[sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)). Once it is seen again, the devices that have the body
+send it. If every one of them runs an earlier build, which does not, or never syncs again after the change arrives, a device that
+joined after the body had left the cloud shows the article with its title only. Its star, read state and link are right,
+and the devices that have the body keep it.
+
+### Why it is not closed
+
+Keeping those bodies in the cloud is what made its data grow until no device could sync. The body reaches the device as soon as one
+that has it syncs with an updated build, or if the feed still carries the article when that device refreshes it.
+
+### What a real fix would need
+
+Bodies stored in the cloud apart from the rows (one file per article or per batch, fetched on demand), so that keeping
+one costs nothing to the devices that do not need it — a new transport format.

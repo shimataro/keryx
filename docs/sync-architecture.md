@@ -48,7 +48,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   or an article body's precedence of `content` (a version with `content` beats one with only a `summary`, and `summary`
   is dropped once there is `content`) — or an explicit fold rule (`RowFold`: the earliest `created_at`, an article's
   latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
-  deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. Identity merges (feeds, articles, tags, folders) move
+  deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. The
+  body of an article that is deleted and not starred is such a deletion: it leaves the cloud's files, while the devices
+  that have it keep it and send it again should the article be seen again ("Bodies of hidden articles"). Identity merges (feeds, articles, tags, folders) move
   children onto the surviving id instead of dropping them.
 - **Eventual consistency.** Sync guarantees eventual consistency, defined as three requirements that every change
   to sync must keep together. A change that cannot keep one of them needs the user's approval and an entry in
@@ -773,6 +775,41 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
 
 Wherever this is interrupted, nothing is lost or doubled: unsent changes are still in the outbox, and a file that
 did reach the cloud is re-sent under the same name before the commit (step 0 of the flow).
+
+### Bodies of hidden articles
+
+An article that is deleted and not starred is shown nowhere (`articleVisibleSql`), yet its body would make up most of
+the cloud's data over time, until a full copy passed what a device accepts (`MAX_SYNC_DB_SIZE_BYTES`) and nobody could
+sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
+
+- **Left out.** A delta, a full send and a new base carry a hidden article as a light row, `content` and `summary` NULL.
+  A full send compares its rows with the `EXCEPT` file in that form on both sides, so an earlier build's base that still
+  holds the bodies makes nothing go out again. A base drops them once its inputs are folded (`TransportFiles.finalizeBase`), then
+  is rewritten without the space they took, before it is hashed. Merging and folding themselves are unchanged. A light row
+  ranks below any body, so a device that has the body keeps it; nothing is removed locally.
+- **Sent again.** An article is *exposed* when it is visible although a deletion was recorded for it: deleted but
+  starred, or undeleted. The files may lack its body, so whoever has it sends it:
+  - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
+    undelete;
+  - a merge that makes an article exposed, or changes the star or deletion of one that already was, queues it with its body if this device has
+    one. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
+    starred and a hidden row folded into one article count too; the same holds for a local fold (a refresh's redirect).
+    Entries already queued for an exposed article become `heavy`. All this precedes the dropping of redundant entries
+    ("Receiving"), so an entry goes only if the cloud's row already carries that body. While capture is off (before joining)
+    nothing is queued: the full send carries it.
+
+No clock and no age is involved: a device away for any time that then stars such an article makes the others, or itself,
+send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
+holding the body sends it at most once per such change. Between the star's arrival and the body's, a device that never
+had it shows the article without its body. An earlier build neither leaves bodies out nor sends them again; what that
+leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-seen-again-is-missing-where-no-updated-device-has-it).
+
+**Size limit.** A file to send larger than `MAX_SYNC_DB_SIZE_BYTES`, unpacked or packed, would be refused by every
+receiver, so it is not uploaded: the sync fails with `CloudDataTooLargeException`, the outbox stays, and receiving goes on
+working. A shorter retention period gets out of it: the next launch receives, cleans up (which does not need the send,
+"Sync Target Article Range"), and the bodies of what it deleted are no longer sent. A fold that comes out too large is not an error: it is
+skipped and logged, not tried again until the app restarts, and the deltas it would have replaced keep serving. A cloud
+an earlier build already made too large is rebuilt small by a reset from an updated device.
 
 ### Bases and Garbage Collection
 
@@ -2676,7 +2713,7 @@ A refresh failure is classified the same way: a transient token-endpoint failure
 ## Sync Target Article Range
 
 Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`)
-rather than physically removing them. The tombstones travel as light rows and propagate via the merge
+rather than physically removing them. The tombstones travel as light rows ("Bodies of hidden articles") and propagate via the merge
 (the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
 article. Tombstones are not physically reclaimed yet (future work).
 

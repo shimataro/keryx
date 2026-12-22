@@ -410,6 +410,7 @@
     <string name="error_cloud_auth">クラウドストレージの認証に失敗しました</string>
     <string name="error_cloud_storage">同期に失敗しました。後でもう一度お試しください</string>
     <string name="error_cloud_storage_full">クラウドストレージの空き容量が足りません。空きを作ってから、もう一度同期してください</string>
+    <string name="error_cloud_data_too_large">記事が多すぎて同期できません。設定の「データ」で「記事のキャッシュ保持期間」を短くしてから、アプリを再起動してください</string>
     <string name="error_sync_conflict">同期の競合が解決できませんでした</string>
     <string name="error_schema_version">クラウドの同期データが非対応のバージョンです。アプリを更新するか、クラウドの同期データを削除してください。</string>
     <string name="error_cloud_data_incompatible">クラウドの同期データが壊れているか、非対応の形式です。リセットするまで自動同期は停止します。同期データをリセットして作り直してください（元のデータは約 30 日間退避されます）。</string>

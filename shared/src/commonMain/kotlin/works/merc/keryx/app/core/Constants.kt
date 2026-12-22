@@ -13,6 +13,7 @@ const val LOCAL_SETTINGS_FILE_NAME = "local_settings.json"
  * `SettingsNavigation.swift` maps from.
  */
 const val SETTINGS_TAB_CLOUD_SYNC = "cloud_sync"
+const val SETTINGS_TAB_DATA = "data"
 const val SETTINGS_TAB_UPDATES = "updates"
 
 /**

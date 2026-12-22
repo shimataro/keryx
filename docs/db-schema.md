@@ -438,7 +438,7 @@ the previous settings, or no file if there was none.
 
 ## Cache Cleanup
 
-Based on `cache_retention_days`, runs in the background at startup if 24+ hours have passed since the last cleanup. Starred articles and the latest 10 articles per feed are preserved regardless of retention period (a starred article that another device's cleanup deleted stays visible all the same, see `articles` above). If `null` (unlimited), cleanup is skipped. Cleanup **soft-deletes** (stamps `articles.deleted_at` / `deleted_updated_at`) rather than physically removing rows, so the deletion propagates via the sync merge instead of being resurrected from the cloud. Physical reclamation of old tombstones is future work.
+Based on `cache_retention_days`, runs in the background at startup if 24+ hours have passed since the last cleanup. Starred articles and the latest 10 articles per feed are preserved regardless of retention period (a starred article that another device's cleanup deleted stays visible all the same, see `articles` above). If `null` (unlimited), cleanup is skipped. Cleanup **soft-deletes** (stamps `articles.deleted_at` / `deleted_updated_at`) rather than physically removing rows, so the deletion propagates via the sync merge instead of being resurrected from the cloud. Physical reclamation of old tombstones is future work. The body of a deleted, unstarred article stays in the local row but is left out of every file sent to the cloud ("Bodies of hidden articles" in [sync-architecture.md](sync-architecture.md)).
 
 Cleanup runs **after** the startup sync and feed refresh, and while a cloud provider is connected only if a sync of
 that startup finished receiving (`SyncRepository.completedReceives`; whether its send then succeeded does not matter,
