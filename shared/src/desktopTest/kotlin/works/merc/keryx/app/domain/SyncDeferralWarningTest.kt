@@ -1,5 +1,8 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
@@ -241,6 +244,21 @@ class SyncDeferralWarningTest {
         assertTrue(assertFails { a.repo.clearSyncFailureState(changeEvenIfNotCleared = true) }.message.orEmpty().contains("disk full"))
         assertFalse(a.repo.syncDeferredForNetwork.value)
         a.assertNoWarning()
+    }
+
+    /** A sync of the new connection that is deferred while the connection changes keeps its deferral. */
+    @Test
+    fun aDeferralRaisedWhileTheConnectionChangesIsNotDroppedWithTheOldOne() = slowTest {
+        val net = neverOnMetered()
+        val a = synced(net)
+        net.set(METERED)
+        coroutineScope {
+            a.repo.clearSyncFailureState {
+                // Runs on the spot until it is deferred, or until it waits for the change to end.
+                launch(Dispatchers.Unconfined) { a.automatic() }
+            }
+        }
+        assertTrue(a.repo.syncDeferredForNetwork.value)
     }
 
     /** A successful reset records `last_synced_at` as a completed sync does, so the warning goes. */

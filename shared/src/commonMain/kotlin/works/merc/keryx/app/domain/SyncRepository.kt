@@ -411,7 +411,6 @@ class SyncRepository(
      */
     suspend fun clearSyncFailureState(changeEvenIfNotCleared: Boolean = false, change: suspend () -> Unit = {}) {
         teardowns.update { it + 1 }
-        var changed = false
         try {
             mutex.withLock {
                 connectionMutex.withLock {
@@ -423,14 +422,10 @@ class SyncRepository(
                         try {
                             engine.clearConnectionState()
                         } catch (e: Throwable) {
-                            if (changeEvenIfNotCleared) {
-                                changed = true
-                                change()
-                            }
+                            if (changeEvenIfNotCleared) changeDroppingDeferral(change)
                             throw e
                         }
-                        changed = true
-                        change()
+                        changeDroppingDeferral(change)
                     } finally {
                         // Also when it failed or was cancelled halfway: the connection may be another one by now.
                         connectionChanges.update { it + 1 }
@@ -439,8 +434,22 @@ class SyncRepository(
             }
         } finally {
             teardowns.update { it - 1 }
-            // Also when it failed: what waits for the network was the old connection's. Not when nothing changed.
-            if (changed) withContext(NonCancellable) { clearNetworkDeferral() }
+        }
+    }
+
+    /**
+     * Runs [change] and drops the old connection's network deferral, as one step under [deferralMutex]: a sync that
+     * wants to defer meanwhile waits, and then either finds no connection or records its deferral for the new one, which
+     * is thus never dropped with the old one's.
+     */
+    private suspend fun changeDroppingDeferral(change: suspend () -> Unit) {
+        // Not cancellable: a cancelled disconnect still makes its change.
+        withContext(NonCancellable) { deferralMutex.lock() }
+        try {
+            change()
+        } finally {
+            dropDeferral()
+            deferralMutex.unlock()
         }
     }
 
@@ -700,13 +709,18 @@ class SyncRepository(
     private suspend fun clearNetworkDeferral(onlyIfGeneration: Int? = null) {
         deferralMutex.withLock {
             if (onlyIfGeneration != null && onlyIfGeneration != deferralGeneration) return
-            _syncDeferredForNetwork.value = false
-            requiredScope.value = AutoSyncScope.NO_BULK_TRANSFER
-            receiveDeferralPending = false
-            deferredSyncWaiter?.cancel()
-            deferredSyncWaiter = null
-            withdrawDeferralWarning()
+            dropDeferral()
         }
+    }
+
+    /** [clearNetworkDeferral]'s work; must be called while holding [deferralMutex]. */
+    private fun dropDeferral() {
+        _syncDeferredForNetwork.value = false
+        requiredScope.value = AutoSyncScope.NO_BULK_TRANSFER
+        receiveDeferralPending = false
+        deferredSyncWaiter?.cancel()
+        deferredSyncWaiter = null
+        withdrawDeferralWarning()
     }
 
     /**
