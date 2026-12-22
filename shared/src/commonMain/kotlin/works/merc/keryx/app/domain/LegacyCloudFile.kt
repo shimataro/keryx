@@ -292,7 +292,7 @@ internal class LegacyCloudFile(
         val stubGz = "$stub.gz"
         var stubReady = false
         try {
-            repeat(SYNC_MAX_RETRY) { attempt ->
+            repeat(SYNC_MAX_RETRY) {
                 setPhase(SyncPhase.ARCHIVING)
                 val meta = cloud.metadata(CLOUD_DB_GZ_PATH).valueOrElse {
                     Log.error(TAG, "Reset: metadata of the pre-delta file failed: ${it.exception.message}")
@@ -300,16 +300,11 @@ internal class LegacyCloudFile(
                 } ?: return Result.Ok(Unit)
                 if (meta.rev == stubRev()) return Result.Ok(Unit)
                 val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
+                    // Nothing is left to do after it: a file an older build writes from now on holds changes made after
+                    // the reset, which the next sync merges.
+                    if (failure.exception is CloudDownloadTooLargeException) return archiveByRenaming(cloud, meta.rev)
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
                     if (gone) return Result.Ok(Unit)
-                    if (failure.exception is CloudDownloadTooLargeException) {
-                        archiveByRenaming(cloud, meta.rev).valueOrElse { return it }
-                        FileIO.delete(gz)
-                        // Nothing is left to do, unless an older build has written the file again; after the last
-                        // attempt, that one is left to the next sync.
-                        if (attempt == SYNC_MAX_RETRY - 1) return Result.Ok(Unit)
-                        return@repeat
-                    }
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }

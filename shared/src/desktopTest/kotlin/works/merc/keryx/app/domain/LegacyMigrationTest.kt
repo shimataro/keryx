@@ -900,8 +900,8 @@ class LegacyMigrationTest {
             // Last written long ago, which a rename does not change: the archive must not go by that age.
             val before = cloud.serverClock
             cloud.serverClock = { before() + KS_STALE_GENERATION_GRACE_MS + 1 }
-            // An older build writes the file again right after the rename: the reset looks at that one too.
-            val again = byteArrayOf(4, 5)
+            // An older build writes the file again right after the rename: its changes are merged, not archived.
+            val again = PreDeltaFiles.database(PreDeltaFiles.feed("again"))
             var planted = false
             cloud.metadataHook = { path ->
                 if (rewritten && !planted && path == CLOUD_DB_GZ_PATH && PreDeltaFiles.backups(cloud).any { cloud.bytesOf(it).contentEquals(huge) }) {
@@ -912,13 +912,13 @@ class LegacyMigrationTest {
             }
 
             a.resetOk()
+            if (rewritten && !planted) cloud.put(CLOUD_DB_GZ_PATH, again)
             cloud.metadataHook = null
 
-            assertEquals(rewritten, planted)
             assertTrue(PreDeltaFiles.backups(cloud).any { cloud.bytesOf(it).contentEquals(huge) })
-            if (rewritten) assertArchivedAndStubbed(cloud, again, a) else assertNull(cloud.bytesOf(CLOUD_DB_GZ_PATH))
-            b.syncOk()
-            a.syncOk()
+            assertContentEquals(if (rewritten) again else null, cloud.bytesOf(CLOUD_DB_GZ_PATH))
+            repeat(2) { listOf(b, a).forEach { it.syncOk() } }
+            assertEquals(rewritten, a.db.hasFeed("again") && b.db.hasFeed("again"))
             assertTrue(PreDeltaFiles.backups(cloud).any { cloud.bytesOf(it).contentEquals(huge) }, "the only copy is kept")
 
             // An older build that still writes its whole database there is taken in and stopped by the stub, as ever.
@@ -930,25 +930,6 @@ class LegacyMigrationTest {
             devices.forEach { it.close() }
             devices.clear()
         }
-    }
-
-    /** Each rename archived the file, so nothing of the reset is left undone however often the file comes back. */
-    @Test
-    fun aResetSucceedsWhenEveryAttemptRenamesAFileTooLargeToDownload() = slowTest {
-        val huge = byteArrayOf(1, 2, 3)
-        val (cloud, a, _) = migratedThenOverwritten(huge)
-        cloud.downloadHook = { name ->
-            if (name == CLOUD_DB_GZ_NAME) cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large")))
-        }
-        cloud.metadataHook = { path ->
-            if (path == CLOUD_DB_GZ_PATH && cloud.bytesOf(CLOUD_DB_GZ_PATH) == null && PreDeltaFiles.backups(cloud).isNotEmpty()) {
-                cloud.put(CLOUD_DB_GZ_PATH, huge)
-            }
-        }
-
-        a.resetOk()
-
-        assertEquals(SYNC_MAX_RETRY, PreDeltaFiles.backups(cloud).count { cloud.bytesOf(it).contentEquals(huge) })
     }
 
     // ---- An older build reading the stub ----
