@@ -146,6 +146,11 @@ New tests are placed at the same relative path as the code under test.
   synchronization the test is about. Confirm the test fails without the fix — a race test that passes
   either way covers nothing. A window too narrow to occur "in practice" still gets this test (see
   "Error handling and race conditions" in `.claude/CLAUDE.md`).
+- **A test of a `snapshotFlow` outside a composition changes the state inside `Snapshot.withMutableSnapshot { … }`**, which
+  notifies on the calling thread before it returns. A plain write followed by `Snapshot.sendApplyNotifications()` is
+  flaky: once any Compose UI test has run in the same JVM, Compose's `GlobalSnapshotManager` also sends the notifications
+  of every write, from the UI thread, and when it takes the change first, the test's own call returns before the flow has
+  been told. It then fails only in a full run, never alone (`ReaderNeighbourHoldTest`'s `applyState`).
 - A test that drives concurrent DB writes with real `Thread`s needs `fileDb()`, not `inMemoryDb()` — the latter pins every caller to one shared JDBC connection with no synchronization of its own, so two real threads can corrupt SQLDelight's transaction bookkeeping.
 - **Article visibility.** Whether an article is shown is `(deleted_at IS NULL OR is_starred = 1)` (see "articles"
   in [db-schema.md](db-schema.md)), and every check of it goes through the shared rule: the `articles.sq` queries spell

@@ -78,9 +78,15 @@ class ReaderNeighbourHoldTest {
     private fun doc(article: String) = "<html><head></head><body>FULL-$article</body></html>"
     private fun header(article: String) = "<html><head></head><body>HEADER-$article</body></html>"
 
-    /** Lets snapshot-state changes reach the waits' snapshotFlow, then runs what they resume. */
-    private fun TestScope.applyState() {
-        Snapshot.sendApplyNotifications()
+    /**
+     * Makes [change] to snapshot state, lets it reach the waits' snapshotFlow, then runs what it resumes.
+     *
+     * The change is made in a snapshot of its own, which notifies on this thread before it returns. A plain write followed
+     * by `Snapshot.sendApplyNotifications()` does not: once a Compose UI test has run in this JVM, the UI thread sends the
+     * notifications of every write as well, and when it takes this one first, that call returns before it is delivered.
+     */
+    private fun TestScope.applyState(change: () -> Unit = {}) {
+        Snapshot.withMutableSnapshot(change)
         runCurrent()
     }
 
@@ -103,8 +109,7 @@ class ReaderNeighbourHoldTest {
 
         // The header of the page on screen paints: its full document goes, then it settles.
         onScreen.pusher.headerFinished(assertNotNull(onScreen.pusher.headerToken(onScreen.pusher.generation)))
-        onScreen.settleIfDone(settlement, doc("a"))
-        applyState()
+        applyState { onScreen.settleIfDone(settlement, doc("a")) }
 
         assertTrue(wait.isCompleted)
         assertEquals(
@@ -125,8 +130,7 @@ class ReaderNeighbourHoldTest {
 
         val notice = "<html><head></head><body>NO-CONTENT</body></html>"
         onScreen.request(notice, "a", headerHtml = null, settlement)
-        onScreen.settleIfDone(settlement, notice)
-        applyState()
+        applyState { onScreen.settleIfDone(settlement, notice) }
 
         assertTrue(settlement.settled)
         assertTrue(wait.isCompleted)
@@ -144,8 +148,7 @@ class ReaderNeighbourHoldTest {
 
         // The header shown while the body loads is pushed directly, but it is not the document.
         onScreen.request(header("a"), "a", headerHtml = null, settlement)
-        onScreen.settleIfDone(settlement, header("a"), bodyPending = true)
-        applyState()
+        applyState { onScreen.settleIfDone(settlement, header("a"), bodyPending = true) }
         assertFalse(settlement.settled)
 
         advanceTimeBy(READER_NEIGHBOUR_HOLD_TIMEOUT_MS - 1)
@@ -167,8 +170,7 @@ class ReaderNeighbourHoldTest {
         applyState()
         assertFalse(wait.isCompleted)
 
-        neighbour.onScreen.value = true
-        applyState()
+        applyState { neighbour.onScreen.value = true }
 
         assertTrue(wait.isCompleted)
         assertEquals(listOf("next:<body>HEADER-b</body>", "next:<body>FULL-b</body>"), log)
@@ -208,12 +210,10 @@ class ReaderNeighbourHoldTest {
         val wait = with(neighbour) { awaitRelease { current } }
 
         current = ReaderOnScreenSettlement()
-        earlier.settle()
-        applyState()
+        applyState { earlier.settle() }
         assertFalse(wait.isCompleted)
 
-        current.settle()
-        applyState()
+        applyState { current.settle() }
         assertTrue(wait.isCompleted)
         assertEquals("next:<body>FULL-b</body>", log.last())
     }
@@ -253,8 +253,7 @@ class ReaderNeighbourHoldTest {
         }
         applyState()
 
-        current.settle()
-        applyState()
+        applyState { current.settle() }
 
         assertTrue(wait.isCompleted)
         assertEquals(listOf("next:<body>HEADER-b</body>", "next:<body>FULL-b</body>", "selection changed"), log)
@@ -308,8 +307,7 @@ class ReaderNeighbourHoldTest {
         applyState()
         assertEquals("new:<body>HEADER-b</body>", log.last())
 
-        settlement.settle()
-        applyState()
+        applyState { settlement.settle() }
         assertTrue(newWait.isCompleted)
         assertEquals("new:<body>FULL-b</body>", log.last())
         assertFalse(log.any { it == "old:<body>FULL-b</body>" })

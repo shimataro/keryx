@@ -169,6 +169,11 @@
   同期機構そのものを置き換えてはならない。修正なしでテストが失敗することを確認する —— 修正の有無にかかわらず通るレースのテストは何も
   カバーしていない。「現実には起きない」ほど狭い窓でも、このテストを書く（`.claude/CLAUDE.md` の「Error handling and race
   conditions」を参照）。
+- **Compose の画面を作らずに `snapshotFlow` を試すテストは、`Snapshot.withMutableSnapshot { … }` の中で状態を変える。** この方法
+  では、戻る前に呼び出したスレッドで通知が届く。普通に書き換えてから `Snapshot.sendApplyNotifications()` を呼ぶと不安定に
+  なる: 同じ JVM で Compose の画面テストが一度でも動くと、それ以後は Compose の `GlobalSnapshotManager` も、書き換えの
+  たびに UI スレッドから通知を送る。そちらが先に変更を受け取ると、テスト側の呼び出しは、フローに知らせが届く前に戻って
+  しまう。失敗するのは全体を実行したときだけで、単独では失敗しない（`ReaderNeighbourHoldTest` の `applyState`）。
 - 実スレッドで DB への並行書き込みを行うテストは `inMemoryDb()` ではなく `fileDb()` を使うこと —— 前者は全呼び出し元を、同期機構を持たない 1 本の共有 JDBC コネクションに固定するため、実スレッド 2 本で SQLDelight のトランザクション管理そのものが壊れ得る。
 - **記事の表示判定。** 記事を表示するかは `(deleted_at IS NULL OR is_starred = 1)` で決まり（[db-schema.ja.md](db-schema.ja.md)
   の「articles」参照）、その判定はすべて共通の規則を通す: `articles.sq` のクエリはこの条件をそのまま書き、Kotlin の
