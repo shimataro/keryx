@@ -257,7 +257,7 @@ class DropboxStorage(
      * @return A successful result when the file is moved or the source is already absent;
      * otherwise, a mapped storage error (including an occupied destination).
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
+    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
         // move_v2 with autorename=false is a plain rename: it never silently creates "(1)"
         // copies, so an occupied destination surfaces as a conflict instead of being papered over.
         val response = postJson(

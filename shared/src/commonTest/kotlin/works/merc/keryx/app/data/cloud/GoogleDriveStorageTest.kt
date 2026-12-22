@@ -996,6 +996,19 @@ class GoogleDriveStorageTest {
         verify()
     }
 
+    /** The lookup by name can lag; the file the caller has read is renamed all the same. */
+    @Test
+    fun renameReachesTheFileReadBeforeWhenTheLookupMissesIt() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(notFound, HttpStatusCode.OK) },
+            { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
+        )
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
+        assertEquals("PATCH /drive/v3/files/F1", history.last().let { "${it.method.value} ${it.url.encodedPath}" })
+        verify()
+    }
+
     @Test
     fun revDiffersForTwoFilesWithTheSameVersion() = runTest {
         // Drive's version is per file: two files can carry the same one. A device whose lookup

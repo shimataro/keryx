@@ -356,7 +356,7 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(Unit)
     }
 
-    override suspend fun rename(from: String, to: String): Result<Unit> {
+    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> {
         val f = files.remove(base(from)) ?: return Result.Ok(Unit)
         if (files.containsKey(base(to))) {
             files[base(from)] = f

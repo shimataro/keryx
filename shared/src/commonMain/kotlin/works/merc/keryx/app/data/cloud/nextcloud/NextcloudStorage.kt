@@ -206,7 +206,7 @@ class NextcloudStorage(
      * Moves [from] onto [to] with `Overwrite: F`: a missing source counts as done (404), and an
      * occupied destination (412) is a storage error, never an overwrite.
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withCredentials { credentials ->
+    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withCredentials { credentials ->
         client.request(fileUrl(credentials, from)) {
             method = MOVE
             authorize(credentials)

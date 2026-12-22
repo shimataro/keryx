@@ -415,21 +415,20 @@ class GoogleDriveStorage(
     /**
      * Renames every app-data file matching [from]'s basename to [to]'s basename.
      *
-     * Drive is name-addressed and tolerates duplicates, so — as with [delete] — all matches are
-     * handled: the deterministic winner (lowest id, see [findFile]) is renamed and the rest are
-     * deleted, leaving no leftover under the old name that a subsequent [create] would collide
-     * with.
+     * Drive is name-addressed and tolerates duplicates, so all matches are renamed; none is deleted.
      *
      * @param from The sync path whose basename identifies the file(s) to rename.
      * @param to The sync path whose basename becomes the new name.
-     * @return `Result.Ok` when the rename (and any duplicate cleanup) succeeds or no file matched;
-     * otherwise, the first lookup, rename, or cleanup error.
+     * @param rev The revision of a file the caller has read under [from]: renamed by its id even when the lookup, which can
+     * lag, does not list it.
+     * @return `Result.Ok` when every rename succeeds or there is no file; otherwise, the first lookup or rename error.
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
-        val files = listFilesByName(token, cloudFileName(from)).valueOrElse { return@withToken it }
+    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
+        val listed = listFilesByName(token, cloudFileName(from)).valueOrElse { return@withToken it }.map { it.id }
+        val ids = (listed + listOfNotNull(rev?.let(DriveFile::fromRev)?.id)).distinct()
         // The file every device reads goes last: until then, a failure leaves the rename to be made again.
-        for (file in files.sortedByDescending { it.id }) {
-            renameById(token, file.id, cloudFileName(to)).valueOrElse { return@withToken it }
+        for (id in ids.sortedDescending()) {
+            renameById(token, id, cloudFileName(to)).valueOrElse { return@withToken it }
         }
         Result.Ok(Unit) // absent = done
     }

@@ -303,7 +303,7 @@ internal class LegacyCloudFile(
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
                     if (gone) return Result.Ok(Unit)
                     if (failure.exception is CloudDownloadTooLargeException) {
-                        archiveByRenaming(cloud).valueOrElse { return it }
+                        archiveByRenaming(cloud, meta.rev).valueOrElse { return it }
                         FileIO.delete(gz)
                         // Nothing is left to do, unless an older build has written the file again; after the last
                         // attempt, that one is left to the next sync.
@@ -395,14 +395,15 @@ internal class LegacyCloudFile(
     /**
      * Archives `keryx.db.gz` by renaming it, whatever it holds by now. No stub is created in its place: a file an older
      * build writes at that moment must be archived or merged first, while on Google Drive a creation can delete it as a
-     * duplicate. Should an older build still be in use, the file it writes is taken in, and replaced by the stub, by the
-     * next sync of any device ([finish]). The archive is never deleted automatically ([keptCloudBackupPath]).
+     * duplicate. Should an older build still be in use, the file it writes is taken in, and replaced by the stub, by a
+     * later sync of any device ([finish]) — unless it is too large as well, which again takes a reset. [rev] is the
+     * revision read of the file. The archive is never deleted automatically ([keptCloudBackupPath]).
      */
-    private suspend fun archiveByRenaming(cloud: CloudStorage): Result<Unit> {
+    private suspend fun archiveByRenaming(cloud: CloudStorage, rev: String): Result<Unit> {
         setPhase(SyncPhase.ARCHIVING)
         val path = keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
         testHook()?.invoke(SyncHookPoint.BEFORE_LEGACY_BACKUP, path)
-        return cloud.rename(CLOUD_DB_GZ_PATH, path)
+        return cloud.rename(CLOUD_DB_GZ_PATH, path, rev)
             .onOk { Log.info(TAG, "Reset: renamed the pre-delta file, too large to download") }
             .onErr { Log.error(TAG, "Reset: archiving the pre-delta file, too large to download, failed: ${it.message}") }
     }

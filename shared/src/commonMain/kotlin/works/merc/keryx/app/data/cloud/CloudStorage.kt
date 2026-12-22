@@ -506,9 +506,13 @@ interface CloudStorage {
      * not observable there; that asymmetry is harmless because the archive name carries a
      * timestamp and an id. Should it hold several files named [from], every one is renamed: none is lost.)
      *
+     * @param rev The revision of [from] the caller has read, if any. On Google Drive, whose lookup by name can miss an
+     * existing file, the file it names is renamed even when the lookup does not show it, so that success means it is no
+     * longer under [from]; the other providers address the file by its path and need no such help.
+     *
      * Used to archive a pre-delta file too large to download (see `LegacyCloudFile.replaceOnReset`).
      */
-    suspend fun rename(from: String, to: String): Result<Unit>
+    suspend fun rename(from: String, to: String, rev: String? = null): Result<Unit>
 
     /**
      * Fetches [path]'s revision without its contents, or `null` when the file does not exist.

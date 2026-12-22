@@ -159,7 +159,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-<into>-<hash>-v4-received.json             ← receipt marker: the files of <gen> — an orphaned generation, or one this device left after receiving from it or moved from — named in its body ({"files":[…]}, <hash> its hash) were received and sent into <into> ("Orphaned generations")
 /ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
-/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build, or a file renamed by a reset (kept)
+/keryx-YYYYMMDD-HHMMSS[-N].db.gz.bak                 ← archive made by an earlier build, or a file renamed by a reset (kept)
 ```
 
 - `<gen>` is the current **generation**, named by the pointer. A cloud-data reset starts a new generation; files of
@@ -2869,8 +2869,10 @@ use (corrupt, a full database failing validation, one whose content cannot be re
    `keryx-YYYYMMDD-HHMMSS-N.db.gz.bak` (`N` random), whatever it holds by then → back to step 1; after the last of the
    attempts of step 4 the reset is done. A rename may keep the file's modification time, which an archive's age goes by,
    so the name has the earlier builds' form, which no build deletes: it stays until removed by hand. No stub is created in its place: Google Drive's creation can
-   delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use then
-   writes a full database, which the next sync of any device takes in and replaces by the stub ("Migration").
+   delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use
+   then writes a full database, which a later sync of any device takes in and replaces by the stub ("Migration"), once
+   the network policy allows the transfer. One too large to download as well fails the syncs again and takes another
+   reset; until that build is updated, nothing stops it from writing the file.
 3. The stub → record its revision as `ks_legacy_stub_rev`; done. Telling whether it is the stub reads the downloaded
    file. A local failure to read it — unpacking it or reading its SQLite header, or SQLite failing to open or read it
    for a reason other than finding it corrupt — fails the reset as a transient failure, archiving and replacing

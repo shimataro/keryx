@@ -177,7 +177,7 @@ class OneDriveStorage(
      * @return A successful result when the item is renamed or already absent; otherwise, the
      * mapped storage error (including an occupied destination).
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
+    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
         val response = client.patch(itemUrl(from)) {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
