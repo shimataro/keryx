@@ -621,11 +621,9 @@ internal class DeltaSync(
                 val fresh = newId()
                 join(fresh, pointerRev = null, leaving = leaving)
                 sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse {
-                    // Nothing else to receive: no pointer names any sync data, and what this device's own generation
-                    // held is merged (unless that receive missed something). Not reported when the send succeeds: the
-                    // pointer may still be lost to another device, whose data the next attempt receives.
-                    if (!missedBeforeLeaving) onReceived()
-                    return it
+                    // Nothing else to receive in a current generation: no pointer names one. Not done when the send
+                    // succeeds: the pointer may still be lost to another device, whose data the next attempt receives.
+                    return receiveAfterFailedReplacement(cloud, it, bulkTransferAllowed)
                 }
                 when (val created = createPointer(cloud, fresh)) {
                     // Another device created the pointer first: the next read sees its generation
@@ -791,10 +789,10 @@ internal class DeltaSync(
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
             // Not after a receive that knows it missed something, here or in a generation left: the cache cleanup would
             // judge articles without it. The send below does not wait for it.
-            if (receivedAll && !missedBeforeLeaving && needsUpdate == null && receivedAllTrailing(listing)) onReceived()
+            if (receivedAll && !missedBeforeLeaving && needsUpdate == null && receivedAllTrailing(cloud, listing)) onReceived()
             queueCatchUpOnce(generation)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
-            val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
+            val sent = send(cloud, generation, exceptPath).valueOrElse { return it.orUpdateFirst(needsUpdate) }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
             // is left at the path first ([TransportFiles.createEmpty]).
             exceptPath?.let(::deleteDbBestEffort)
@@ -1108,22 +1106,56 @@ internal class DeltaSync(
     }
 
     /**
-     * Whether this device has received every file [listing] shows of each generation it still receives from, and awaits no
-     * other. A file found unusable counts as received: it is recorded as seen, and nothing would ever change that.
+     * Receives from the generations this device left ([receiveTrailing]) after a sync that replaced its generation failed
+     * with [failure], and counts the sync as having received everything ([onReceived]) if nothing is missed. The failed
+     * send must not hold that receive up: a send may keep failing because there is too much to send, which only a cache
+     * cleanup changes, and the cleanup must not judge articles without what those files hold. What it merges is in the
+     * full send of the next attempt. Best effort ([receiveTrailing]). Returns the failure to end the sync with.
      */
-    private fun receivedAllTrailing(listing: Listing): Boolean {
-        if (listing.trailing.isEmpty()) return true
-        val record = trailingRecordFull()
-        return listing.trailing.all { (left, files) -> record.holdsAllOf(left, files) }
+    private suspend fun receiveAfterFailedReplacement(
+        cloud: CloudStorage,
+        failure: Result.Err,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result.Err {
+        if (trailingRecord().isEmpty()) {
+            if (!missedBeforeLeaving) onReceived()
+            return failure
+        }
+        val generation = checkNotNull(ownGeneration()) { "No generation" }
+        val listing = list(cloud, generation).valueOrElse { return failure }
+        val needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
+        if (!missedBeforeLeaving && needsUpdate == null && receivedAllTrailing(cloud, listing)) onReceived()
+        return failure.orUpdateFirst(needsUpdate)
     }
 
     /**
-     * Whether this record says that every listed file of the generation [left] ([files]) is seen, and that no unlisted one
-     * is still awaited. True when the record no longer names [left]: its receive has ended.
+     * This failure, or [needsUpdate] in place of too much to send: a file awaiting an update keeps the cache cleanup from
+     * running, so shortening the retention period would not help before the app is updated.
      */
-    private fun TrailingReceiveRecord.Record.holdsAllOf(left: String, files: TrailingFiles): Boolean {
-        val seenOfLeft = seen[left] ?: return true
-        return files.names.all { it in seenOfLeft } && pending[left].isNullOrEmpty() && known[left].isNullOrEmpty()
+    private fun Result.Err.orUpdateFirst(needsUpdate: SchemaVersionException?): Result.Err =
+        if (needsUpdate != null && exception is CloudDataTooLargeException) Result.Err(needsUpdate) else this
+
+    /**
+     * Whether this device has received every file [listing] shows of each generation it still receives from, and no other
+     * file it knows of there is left: one the listing does not show is asked after by its recorded copies, as
+     * [endTrailingIfDone] does, but whether or not the generation's files may go yet. A file found unusable counts as
+     * received: it is recorded as seen, and nothing would ever change that.
+     */
+    private suspend fun receivedAllTrailing(cloud: CloudStorage, listing: Listing): Boolean {
+        val record = trailingRecordFull()
+        // The listed files first: no lookup is made while one of them is still to be received.
+        if (listing.trailing.any { (left, files) -> record.seen[left]?.containsAll(files.names) == false }) return false
+        for (left in listing.trailing.keys) {
+            for ((fileName, revs) in record.known[left].orEmpty()) {
+                val lookup = lookUpCopies(cloud, fileName, revs, "of left generation $left")
+                if (lookup is CopyLookup.Present) recordLookup(left, fileName, lookup)
+                if (lookup != CopyLookup.Gone) return false
+            }
+            for ((fileName, file) in record.pending[left].orEmpty()) {
+                if (pendingFileGone(cloud, left, fileName, file) != CopyLookup.Gone) return false
+            }
+        }
+        return true
     }
 
     /**
@@ -1778,13 +1810,12 @@ internal class DeltaSync(
             retireAfterReceive = markAfterReceive,
             liveGenerations = setOfNotNull(read.generation),
         ).valueOrElse {
-            // All the pointer's generation held is merged (unless that receive missed something), whatever became of the replacement's send.
-            if (!missedBeforeLeaving) onReceived()
-            return it
+            return receiveAfterFailedReplacement(cloud, it, bulkTransferAllowed)
         }
         return when (replaced) {
             Replaced.Won -> {
-                if (!missedBeforeLeaving) onReceived()
+                // Nothing was received from the generations left earlier: the next sync tells whether anything is missed.
+                if (!missedBeforeLeaving && (trailingRecord().keys - generation).isEmpty()) onReceived()
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
@@ -3254,7 +3285,10 @@ internal class DeltaSync(
             }
             val record = trailingRecordFull()
             val seen = record.seen[left] ?: continue
-            if (!record.holdsAllOf(left, files)) continue
+            val complete = files.names.all { it in seen } &&
+                record.pending[left].isNullOrEmpty() &&
+                record.known[left].isNullOrEmpty()
+            if (!complete) continue
             if (!pointerChecked) {
                 val current = cloud.metadata(SYNC_POINTER_PATH)
                 if (current !is Result.Ok || current.value?.rev == null || current.value?.rev != knownPointerRev()) {

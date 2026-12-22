@@ -2094,33 +2094,30 @@ make every sync try to send again with nothing to send.
 
 A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
 
-## Sync: a device whose full send keeps failing can clean up without a left generation's files
+## Sync: a device with too much to send cannot clean up while a retired generation is damaged
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. Needs a device that left its generation because its pointer was gone or named a retired one, did not receive
-all of that generation, and whose full send into the new one keeps failing. It can delete articles on every device.
+**Status**: open. Needs all of: a pointer naming a retired generation, a file of that generation unusable or gone for good, a
+device whose full send is too large, and no other device that can replace the generation. Nothing is lost; the device cannot send.
 
 ### Symptom
 
-The startup cache cleanup of that device judges articles without what the unreceived files hold, such as another device having seen
-them in their feed since or a longer retention period, and deletes some the other devices still see. Once a send works, the
-deletion reaches them. Starred articles and the latest 10 per feed are never deleted.
+Shortening the retention period and restarting the app, as the error asks, changes nothing: no cleanup runs.
 
 ### Diagnosis
 
-A sync that leaves a generation and misses some of its files does not count as having received everything, so it permits no cleanup
-("Sync Target Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). The next sync, though,
-finds no pointer (or the same retired one) again, leaves the generation of the failed send, which holds nothing, and fails at the
-same full send. That is before the receive from generations left earlier, so the unreceived files are neither
-received nor looked at, and that sync counts.
+The full send that would replace the retired generation fails, so the pointer keeps naming it and every sync receives from it anew
+before leaving it. That receive finds the same damage each time, so no sync counts as having received everything
+("Sync Target Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). A gap in a
+device's deltas looks the same whether a listing lags or the file is gone for good, so counting the sync could
+delete articles the other devices still see.
 
-### Ruled out
+### Workaround
 
-- **Not counting such a sync while the record names an unreceived file.** Nothing would ever receive that file while the send
-  fails, and a send that fails because there is too much to send needs the cleanup to become smaller: the device could never sync again.
+Disconnect from the cloud storage, restart the app (a device that is not connected cleans up without a sync) and connect again.
+Doing so accepts what "Sync: a cache cleanup made while disconnected deletes articles on every device" above describes.
 
 ### What a real fix would need
 
-Receiving from the generations left earlier before the full send, or after it has failed, in the two paths that replace a
-generation, and counting the sync by what that receive leaves: a change to the order of the sync's steps.
+Evidence that tells a file gone for good from one a listing does not show yet, kept in the cloud storage.

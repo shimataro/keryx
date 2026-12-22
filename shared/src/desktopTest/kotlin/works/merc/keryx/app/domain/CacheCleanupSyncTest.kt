@@ -323,6 +323,48 @@ class CacheCleanupSyncTest {
         assertEquals(now, b.lastCleanup())
     }
 
+    /**
+     * b leaves a generation without having received one of a's deltas, and its full send into the new one fails, startup
+     * after startup. The delta is received all the same, after the failed send, and nothing is cleaned up before.
+     */
+    @Test
+    fun aDeviceThatCannotSendReceivesFromAGenerationItLeftBeforeCleaningUp(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        val before = cloud.names()
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        a.syncNow()
+        val late = (cloud.names() - before).single { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+        // The one after it is listed all along, so b knows that something is missing; a base holding both is not.
+        a.sync.db.insertFeed("f2", now = now)
+        a.syncNow()
+        val bases = cloud.names().filter { it !in before && TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        repeat(100) { cloud.queueCreate(Result.Err(CloudStorageException("too large"))) }
+        val failing: suspend (String) -> Unit = { if (it == late || it in bases) cloud.queueDownload(Result.Err(CloudStorageException("offline"))) }
+        // The first startup's listings do not show the delta; the second one's do, but its download fails.
+        cloud.listingHides = { it == late || it in bases }
+        b.start()
+        assertEquals(ARTICLES, b.alive(), "first startup")
+        assertNull(b.lastCleanup(), "first startup")
+        cloud.listingHides = { false }
+        cloud.downloadHook = failing
+        now += 2 * MILLIS_PER_DAY
+
+        b.start()
+
+        assertEquals(ErrorKind.CLOUD_STORAGE, b.sync.repo.lastSyncError.value, "the send was meant to fail")
+        assertEquals(ARTICLES, b.alive(), "second startup")
+        assertNull(b.lastCleanup())
+
+        cloud.downloadHook = null
+        b.start()
+
+        assertEquals(ErrorKind.CLOUD_STORAGE, b.sync.repo.lastSyncError.value, "the send was meant to fail")
+        assertEquals(ARTICLES, b.alive(), "what a sent has arrived by now")
+        assertEquals(now, b.lastCleanup())
+    }
+
     /** The pointer names a retired generation, and the listing the self-repair receives from it by fails. */
     @Test
     fun aRepairThatCannotListTheGenerationItReplacesSkipsTheCleanup(): Unit = runBlocking {

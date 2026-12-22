@@ -1415,6 +1415,72 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * c, in g2, still receives from the retired g1, and its record holds a file of g1 that no listing shows. Once every
+     * copy of it is gone there is nothing left to receive, though g1's files may not go for weeks.
+     */
+    @Test
+    fun aKnownFileOfALeftGenerationHoldsBackTheReceiveOnlyWhileItIsThere() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, asKnown = true)
+        val c = setup.c
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(setup.g2).encodeToByteArray())
+        val receives = c.repo.completedReceives.value
+        c.syncOk()
+        assertEquals(setup.g2, c.generation())
+        assertEquals(receives, c.repo.completedReceives.value, "the file is still there")
+
+        cloud.files.remove(setup.withRev)
+        now += 60_000
+        c.syncOk()
+        assertTrue(setup.g1 in trailing(c), "g1's files may not go yet")
+        assertEquals(receives + 1, c.repo.completedReceives.value)
+    }
+
+    /** A self-repair does not receive from the generations left earlier, so the next sync tells whether anything is missed. */
+    @Test
+    fun aSelfRepairDoesNotCountWhileAGenerationLeftEarlierIsNotLookedAt() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val g2 = generationOf(cloud)
+        cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+        cloud.put(StaleCloudFiles.markerName(g2), "{}".encodeToByteArray())
+        val receives = a.repo.completedReceives.value
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g2, generationOf(cloud), "a repaired g2")
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertEquals(receives, a.repo.completedReceives.value)
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"))
+        assertEquals(receives + 1, a.repo.completedReceives.value)
+    }
+
+    /**
+     * A file awaiting an update keeps the cache cleanup from running, which a device with too much to send needs: it is
+     * asked to update first, whether or not it had to leave its generation in the same sync.
+     */
+    @Test
+    fun aFileAwaitingAnUpdateIsReportedBeforeTooMuchToSend() = runTest {
+        for (pointerGone in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val (a, _, _) = leftGenerationWithANewerFile(cloud)
+            a.db.insertFeed("faNew", now = 5)
+            if (pointerGone) cloud.files.remove(pointerName)
+            a.repo.maxSendBytes = 1
+            val receives = a.repo.completedReceives.value
+            now += 60_000
+            a.syncAsksForUpdate("pointer gone: $pointerGone")
+            assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value)
+            assertEquals(receives, a.repo.completedReceives.value)
+        }
+    }
+
+    /**
      * A file of the rejoined g1 the record held as a known copy — never met as a newer transport schema — comes back as a
      * known copy, and the self-repair's sync completes without asking for an update.
      */

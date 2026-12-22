@@ -2739,8 +2739,11 @@ where none is to be expected: no pointer ever named the generation, or it was re
 to be received from any generation left earlier (a failed download, a base held back on a metered network, a file awaiting an
 update; one found unusable is not waited for): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
-after it succeeds, so a device that cannot send can still clean up (what this leaves open is in
-[known-issues.md](known-issues.md#sync-a-device-whose-full-send-keeps-failing-can-clean-up-without-a-left-generations-files)). A cleanup made while no provider was connected is
+after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
+to receive from the generations left before it ends, and a sync with too much to send that also met a file awaiting an update
+asks for the update, which has to come first (what this leaves open is in
+[known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)). A
+self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
 the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in
 [known-issues.md](known-issues.md#sync-a-cache-cleanup-made-while-disconnected-deletes-articles-on-every-device)).
 
