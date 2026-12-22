@@ -2908,7 +2908,10 @@ next reset finishes the job (archiving again under its own name); after the uplo
 recorded, the next sync's legacy watch downloads the stub and records it.
 
 A reset stopped, or failed, after renaming a file too large to download (step 2) is the exception: the renamed file no
-longer blocks a sync, so there is nothing for another reset to finish. **Sync first, and reset again only if that sync
-fails.** What an older build has written to `keryx.db.gz` since is merged by that sync, but not by another reset, which
+longer blocks a sync, so there is nothing for another reset to finish. **Sync instead of resetting again.** What an older
+build has written to `keryx.db.gz` since is merged by that sync, but not by another reset, which
 archives it unmerged like any other file: it then comes back only by hand, while the archive is kept, or when the device
-that wrote it syncs again after being updated.
+that wrote it syncs again after being updated. If the sync fails, try it again later: a lost connection or an unavailable
+storage passes, and says nothing about the file. Reset again only when no sync can take the file in: the app reports the
+cloud data as unusable and offers the reset (`CloudDataIncompatibleException`), or the log shows that the file is again
+too large to download (`CloudDownloadTooLargeException`, which the app shows as an ordinary sync error, at every sync).
