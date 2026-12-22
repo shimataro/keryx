@@ -83,9 +83,9 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.pointTo(g1)
 
         now += 60_000
-        val receives = a.repo.completedReceives.value
+        val receives = a.repo.completedReceives.value.count
         a.syncOk()
-        assertTrue(a.repo.completedReceives.value > receives, "a repair counts as a completed receive")
+        assertTrue(a.repo.completedReceives.value.count > receives, "a repair counts as a completed receive")
         val fresh = generationOf(cloud)
         assertTrue(fresh != g1 && fresh != g2, "a new generation: $fresh")
         assertEquals(fresh, a.generation())

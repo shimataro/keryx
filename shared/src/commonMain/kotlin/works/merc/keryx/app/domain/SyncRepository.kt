@@ -154,7 +154,7 @@ class SyncRepository(
 
     /** Held, inside [mutex], while the connection changes; see [withConnectionHeld]. */
     private val connectionMutex = Mutex()
-    private val _completedReceives = MutableStateFlow(0)
+    private val _completedReceives = MutableStateFlow(CompletedReceives(connection = 0, count = 0))
     private val _syncPhase = MutableStateFlow(SyncPhase.IDLE)
 
     private val engine = DeltaSync(
@@ -170,7 +170,7 @@ class SyncRepository(
         compactionAllowed = { compactionAllowedFlow().first() },
         setPhase = { _syncPhase.value = it },
         publishIdRemaps = publishIdRemaps,
-        onReceived = { _completedReceives.update { it + 1 } },
+        onReceived = { _completedReceives.update { it.copy(count = it.count + 1) } },
     )
 
     /** Interrupts or observes a sync at a [SyncHookPoint]; for tests only. */
@@ -332,11 +332,11 @@ class SyncRepository(
 
     /**
      * How many syncs of the current connection have finished receiving in this process: grows once a sync has merged
-     * everything the cloud held for this device, whether or not its send then succeeds; back to 0 when the connection
-     * is torn down. [sync]'s result cannot tell this — a suspended or deferred sync returns [Result.Ok] too. For
+     * everything the cloud held for this device, whether or not its send then succeeds; back to 0, under a new
+     * [CompletedReceives.connection], when the connection is torn down. [sync]'s result cannot tell this — a suspended or deferred sync returns [Result.Ok] too. For
      * [cleanUpArticleCacheAfterCycle], which must not judge articles by a state older than the cloud's.
      */
-    val completedReceives: StateFlow<Int> = _completedReceives
+    val completedReceives: StateFlow<CompletedReceives> = _completedReceives
 
     /**
      * Runs [block] while the connection cannot change ([clearSyncFailureState] waits for it), so what it reads of the
@@ -417,7 +417,7 @@ class SyncRepository(
                     _lastSyncError.value = null
                     _lastSyncAuthFailed.value = false
                     _autoSyncSuspended.value = false
-                    _completedReceives.value = 0
+                    _completedReceives.update { CompletedReceives(it.connection + 1, count = 0) }
                     try {
                         try {
                             engine.clearConnectionState()
@@ -894,4 +894,11 @@ class SyncRepository(
     private companion object {
         const val TAG = "Sync"
     }
+}
+
+/** [SyncRepository.completedReceives]: [count] receives have finished over the [connection]th connection of this process. */
+data class CompletedReceives(val connection: Int, val count: Int) {
+    /** Whether a receive has finished over this connection since [earlier], which may be an earlier connection's. */
+    fun anySince(earlier: CompletedReceives): Boolean =
+        count > (if (connection == earlier.connection) earlier.count else 0)
 }

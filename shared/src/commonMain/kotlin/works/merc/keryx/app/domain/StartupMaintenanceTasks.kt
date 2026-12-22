@@ -74,7 +74,7 @@ suspend fun runStartupMaintenance(koin: Koin) {
 }
 
 /** What [cleanUpArticleCacheAfterCycle] compares with: the state before the startup cycle. */
-internal class ConnectionBeforeCycle(val connected: Boolean, val completedReceives: Int)
+internal class ConnectionBeforeCycle(val connected: Boolean, val completedReceives: CompletedReceives)
 
 internal fun connectionBeforeCycle(koin: Koin): ConnectionBeforeCycle {
     val syncRepository = koin.get<SyncRepository>()
@@ -82,7 +82,7 @@ internal fun connectionBeforeCycle(koin: Koin): ConnectionBeforeCycle {
 }
 
 /**
- * [cleanUpArticleCacheIfDue], unless a provider is or was connected and no receive has completed since [before]: this
+ * [cleanUpArticleCacheIfDue], unless a provider is or was connected and no receive over the current connection has completed since [before]: this
  * device's articles may then look expired only because it has not heard from the others. A skipped cleanup records
  * nothing, so the next startup tries again.
  *
@@ -95,7 +95,7 @@ internal suspend fun cleanUpArticleCacheAfterCycle(koin: Koin, before: Connectio
 }
 
 private fun cleanUpArticleCacheIfReceived(koin: Koin, syncRepository: SyncRepository, before: ConnectionBeforeCycle) {
-    val received = syncRepository.completedReceives.value > before.completedReceives
+    val received = syncRepository.completedReceives.value.anySince(before.completedReceives)
     if ((before.connected || syncRepository.isConnected()) && !received) {
         Log.info(LOG_TAG, "Cache cleanup skipped: no sync has received the cloud's changes since startup")
         return

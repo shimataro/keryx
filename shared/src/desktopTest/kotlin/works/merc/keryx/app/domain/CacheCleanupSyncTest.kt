@@ -97,9 +97,12 @@ class CacheCleanupSyncTest {
         /** The largest file this device sends, once started, in place of the real limit. */
         var maxSendBytes: Long? = null
 
-        /** One launch of the app: a new process over the same database. */
-        suspend fun start() {
-            sync.restart()
+        /**
+         * One launch of the app: a new process over the same database, or, without [newProcess], one in the process still
+         * there (on Android, one that a background refresh, which syncs too, had started).
+         */
+        suspend fun start(newProcess: Boolean = true) {
+            if (newProcess) sync.restart()
             maxSendBytes?.let { sync.repo.maxSendBytes = it }
             val articles = ArticleRepository(sync.db, FtsSearch(sync.driver), SyncScheduler { scheduled++ }, clock, Dispatchers.Unconfined)
             val feeds = FeedRepository(
@@ -560,9 +563,37 @@ class CacheCleanupSyncTest {
     @Test
     fun aReceiveFromAnEarlierConnectionDoesNotCount(): Unit = runBlocking {
         val (_, b) = twoSyncedDevices()
-        assertEquals(1, b.sync.repo.completedReceives.value)
+        assertEquals(1, b.sync.repo.completedReceives.value.count)
         b.sync.repo.clearSyncFailureState()
-        assertEquals(0, b.sync.repo.completedReceives.value)
+        assertEquals(0, b.sync.repo.completedReceives.value.count)
+    }
+
+    /** The one receive over the new connection is no more than the old one had made before the cycle. */
+    @Test
+    fun aReceiveOverAConnectionMadeDuringTheCycleAllowsTheCleanup(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        assertEquals(1, b.sync.repo.completedReceives.value.count, "precondition: received before this startup")
+        failTheNextListings()
+        var switched = false
+        b.feedResponse = {
+            if (!switched) {
+                switched = true
+                cloud.clearQueues()
+                runBlocking {
+                    b.sync.repo.clearSyncFailureState()
+                    b.syncNow()
+                }
+            }
+            "" to HttpStatusCode.InternalServerError
+        }
+
+        b.start(newProcess = false)
+
+        assertTrue(switched)
+        assertEquals(1, b.sync.repo.completedReceives.value.count)
+        assertNotNull(b.lastCleanup())
+        assertEquals(PROTECTED, b.alive())
     }
 
     @Test
