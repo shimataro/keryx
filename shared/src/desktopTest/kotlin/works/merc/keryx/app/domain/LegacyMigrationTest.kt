@@ -889,13 +889,15 @@ class LegacyMigrationTest {
     @Test
     fun aResetArchivesAPreDeltaFileTooLargeToDownloadByRenamingIt() = slowTest {
         for (rewritten in listOf(false, true)) {
-            // The provider may tell which file the download met, when it holds several of the name.
-            val downloadedRev = if (rewritten) "met-by-the-download" else null
+            // The provider may tell which file the download met; it has changed by the time of the rename.
+            var downloadedRev = if (rewritten) "met-by-the-download" else null
+            var resetting = false
             val huge = byteArrayOf(1, 2, 3)
             val (cloud, a, b) = migratedThenOverwritten(huge)
             cloud.downloadHook = { name ->
                 if (name == CLOUD_DB_GZ_NAME && cloud.bytesOf(CLOUD_DB_GZ_PATH).contentEquals(huge)) {
                     cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large", downloadedRev)))
+                    if (resetting) downloadedRev = null
                 }
             }
             assertIs<Result.Err>(b.repo.sync(), "precondition: it blocks every sync")
@@ -914,8 +916,9 @@ class LegacyMigrationTest {
             }
 
             val seenRev: String = assertNotNull(cloud.files[CLOUD_DB_GZ_NAME]).rev
+            resetting = true
             a.resetOk()
-            assertEquals<List<String?>>(listOf(downloadedRev ?: seenRev), cloud.renamedRevs)
+            assertEquals(listOfNotNull("met-by-the-download".takeIf { rewritten }, seenRev), cloud.renamedRevs)
             if (rewritten && !planted) cloud.put(CLOUD_DB_GZ_PATH, again)
             cloud.metadataHook = null
 
@@ -934,6 +937,32 @@ class LegacyMigrationTest {
             devices.forEach { it.close() }
             devices.clear()
         }
+    }
+
+    /** Two resets met the same file; the other one has renamed it, and an older build has written its database since. */
+    @Test
+    fun aResetLeavesAReadableFileThatReplacedTheOneTooLargeToTheNextSync() = slowTest {
+        val huge = byteArrayOf(1, 2, 3)
+        val (cloud, a, b) = migratedThenOverwritten(huge)
+        val again = PreDeltaFiles.database(PreDeltaFiles.feed("again"))
+        var replaced = false
+        cloud.downloadHook = { name ->
+            if (name == CLOUD_DB_GZ_NAME && !replaced) {
+                replaced = true
+                val rev = assertNotNull(cloud.files[CLOUD_DB_GZ_NAME]).rev
+                cloud.queueDownload(Result.Err(CloudDownloadTooLargeException("too large", rev)))
+                assertIs<Result.Ok<Unit>>(cloud.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000-1.db.gz.bak", rev))
+                cloud.put(CLOUD_DB_GZ_PATH, again)
+                now += 1_000
+            }
+        }
+
+        a.resetOk()
+
+        assertTrue(replaced)
+        assertContentEquals(again, cloud.bytesOf(CLOUD_DB_GZ_PATH))
+        repeat(2) { listOf(b, a).forEach { it.syncOk() } }
+        assertTrue(a.db.hasFeed("again") && b.db.hasFeed("again"))
     }
 
     // ---- An older build reading the stub ----

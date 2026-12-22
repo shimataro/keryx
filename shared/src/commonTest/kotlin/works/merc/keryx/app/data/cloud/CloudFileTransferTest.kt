@@ -82,7 +82,7 @@ class CloudFileTransferTest {
     fun aBodyShorterThanDeclaredIsAnError() = runTest {
         val dest = tempFileWith(ByteArray(0), "keryx-dest-")
         val length = HttpHeaders.ContentLength to listOf("200")
-        for (headers in listOf(headersOf(length), headersOf(length, HttpHeaders.ContentEncoding to listOf("identity")))) {
+        for (headers in listOf(headersOf(length)) + listOf("identity", "gzip").map { headersOf(length, HttpHeaders.ContentEncoding to listOf(it)) }) {
             val client = HttpClient(MockEngine { respond(ByteReadChannel(ByteArray(100)), HttpStatusCode.OK, headers) }) { expectSuccess = false }
 
             assertFailsWith<IOException>("$headers") {
@@ -91,9 +91,9 @@ class CloudFileTransferTest {
         }
     }
 
-    /** An encoded body is decoded on the way, so the length declared for it says nothing about what is written. */
+    /** An engine may decode an encoded body, which then has more bytes than were declared. */
     @Test
-    fun anEncodedBodyIsNotHeldToItsDeclaredLength() = runTest {
+    fun anEncodedBodyMayBeLongerThanDeclared() = runTest {
         val dest = tempFileWith(ByteArray(0), "keryx-dest-")
         val headers = headersOf(HttpHeaders.ContentLength to listOf("20"), HttpHeaders.ContentEncoding to listOf("gzip"))
         val client = HttpClient(MockEngine { respond(ByteReadChannel(ByteArray(100)), HttpStatusCode.OK, headers) }) { expectSuccess = false }

@@ -300,10 +300,10 @@ class GoogleDriveStorageTest {
     fun aRenameRefusedForAnyOtherReasonIsStillAnAuthFailure() = runTest {
         val (s, history, verify) = storage(
             "tok",
-            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond(fileNamed(cloudFileName(CLOUD_DB_PATH)), HttpStatusCode.OK) },
             { respond(driveError("insufficientPermissions"), HttpStatusCode.Forbidden) },
         )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1")
         assertIs<Result.Err>(r)
         assertIs<CloudAuthException>(r.exception)
         assertEquals(2, history.size, "not retried")
@@ -952,75 +952,45 @@ class GoogleDriveStorageTest {
         verify()
     }
 
+    private fun fileNamed(name: String, version: String = "r1") =
+        """{"id":"F1","name":"$name","version":"$version"}"""
+
     @Test
-    fun renamePatchesFileMetadataNotContent() = runTest {
+    fun renamePatchesTheMetadataOfTheFileReadByItsId() = runTest {
         val (s, history, verify) = storage(
             "tok",
-            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond(fileNamed(cloudFileName(CLOUD_DB_PATH)), HttpStatusCode.OK) },
             { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
         )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
-        assertEquals(2, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
-        // The metadata endpoint ($apiBase), not the upload endpoint ($uploadBase) that
-        // updateFile() uses to replace content.
-        assertEquals("PATCH", history[1].method.value)
-        assertEquals("/drive/v3/files/F1", history[1].url.encodedPath)
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
+        // The metadata endpoint ($apiBase), not the upload endpoint ($uploadBase) that updateFile() uses to replace content.
+        assertEquals(listOf("GET /drive/v3/files/F1", "PATCH /drive/v3/files/F1"), history.map { "${it.method.value} ${it.url.encodedPath}" })
         val body = (history[1].body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
         assertEquals("""{"name":"keryx-20260811-103000.db.bak"}""", body)
         verify()
     }
 
+    /** Gone, or archived by another device: nothing is left to rename, and an archive keeps its name. */
     @Test
-    fun renameOnAnAbsentFileSucceedsWithoutAPatch() = runTest {
-        val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) })
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
+    fun renameOfAFileGoneOrArchivedByNowSucceedsWithoutAPatch() = runTest {
+        val answers = listOf<MockRequestHandler>(
+            { respondError(HttpStatusCode.NotFound) },
+            { respond(fileNamed("keryx-20260811-102900-1.db.gz.bak"), HttpStatusCode.OK) },
+        )
+        for (answer in answers) {
+            val (s, history, verify) = storage("tok", answer)
+            assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
+            assertEquals(1, history.size)
+            verify()
+        }
+    }
+
+    @Test
+    fun renameOfAFileChangedByNowIsAConflictWithoutAPatch() = runTest {
+        val (s, history, verify) = storage("tok", { respond(fileNamed(cloudFileName(CLOUD_DB_PATH), version = "r2"), HttpStatusCode.OK) })
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1")
+        assertIs<SyncConflictException>(assertIs<Result.Err>(r).exception)
         assertEquals(1, history.size)
-        verify()
-    }
-
-    @Test
-    fun renameRenamesDuplicatesTooAndDeletesNothing() = runTest {
-        val (s, history, verify) = storage(
-            "tok",
-            { respond("""{"files":[{"id":"F1","version":"r1"},{"id":"F2","version":"r2"}]}""", HttpStatusCode.OK) },
-            { respond("""{"id":"F2","version":"r3"}""", HttpStatusCode.OK) },
-            { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
-        )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
-        // No leftover under the old name — a subsequent create() must not collide with it. The one read by name goes last.
-        assertEquals(listOf("PATCH /drive/v3/files/F2", "PATCH /drive/v3/files/F1"), history.drop(1).map { "${it.method.value} ${it.url.encodedPath}" })
-        verify()
-    }
-
-    /** The lookup by name can lag; the file the caller has read is renamed all the same. */
-    @Test
-    fun renameReachesTheFileReadBeforeWhenTheLookupMissesIt() = runTest {
-        val (s, history, verify) = storage(
-            "tok",
-            { respond(notFound, HttpStatusCode.OK) },
-            { respond("""{"id":"F1","name":"${cloudFileName(CLOUD_DB_PATH)}","version":"r1"}""", HttpStatusCode.OK) },
-            { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
-        )
-        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
-        assertEquals("PATCH /drive/v3/files/F1", history.last().let { "${it.method.value} ${it.url.encodedPath}" })
-        verify()
-    }
-
-    /** Another device has archived the file the caller read: its archive keeps its name. */
-    @Test
-    fun renameLeavesAFileReadBeforeThatHasAnotherNameByNow() = runTest {
-        val (s, history, verify) = storage(
-            "tok",
-            { respond(notFound, HttpStatusCode.OK) },
-            { respond("""{"id":"F1","name":"keryx-20260811-102900-1.db.gz.bak","version":"r2"}""", HttpStatusCode.OK) },
-        )
-        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
-        assertTrue(history.none { it.method == HttpMethod.Patch })
         verify()
     }
 

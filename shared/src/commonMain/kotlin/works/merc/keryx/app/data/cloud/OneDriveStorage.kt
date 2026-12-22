@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.SyncConflictException
 import io.ktor.client.request.prepareGet
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
@@ -95,7 +96,7 @@ class OneDriveStorage(
      * plain `get` would read the whole file into memory first.
      */
     private suspend fun <T> getContent(url: String, path: String, block: suspend (HttpResponse) -> T): T =
-        client.prepareGet(url) { fileDownloadTimeout(path) }.execute(block)
+        client.prepareGet(url) { fileDownload(path) }.execute(block)
 
     /**
      * Streams a successful contents [response] to [destPath], or maps a failed one. [eTag] came from the item metadata
@@ -191,15 +192,19 @@ class OneDriveStorage(
      *
      * @param from The current path of the item within the app folder.
      * @param to The path whose basename becomes the item's new name.
+     * @param rev The `eTag` of the item to rename; a conflict when it has another one.
      * @return A successful result when the item is renamed or already absent; otherwise, the
      * mapped storage error (including an occupied destination).
      */
-    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withToken { token ->
         val response = client.patch(itemUrl(from)) {
             bearerAuth(token)
+            header("If-Match", rev)
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("name", cloudFileName(to)) }.toString())
         }
+        // Another file, or other contents, at the path by now.
+        if (response.status.value == 412) return@withToken Result.Err(SyncConflictException())
         // Already absent counts as renamed — rename is idempotent.
         response.okOrAbsentOr(PROVIDER_NAME)
     }

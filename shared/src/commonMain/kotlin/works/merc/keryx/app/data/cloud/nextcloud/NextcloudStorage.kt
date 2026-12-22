@@ -46,7 +46,7 @@ import works.merc.keryx.app.data.cloud.okOrAbsentOr
 import works.merc.keryx.app.data.cloud.ageByServerClock
 import works.merc.keryx.app.data.cloud.parseServerTime
 import works.merc.keryx.app.data.cloud.withCloudCredential
-import works.merc.keryx.app.data.cloud.fileDownloadTimeout
+import works.merc.keryx.app.data.cloud.fileDownload
 import works.merc.keryx.app.data.cloud.uploadFile
 import works.merc.keryx.app.data.cloud.writeBodyToFile
 import kotlin.uuid.Uuid
@@ -110,7 +110,7 @@ class NextcloudStorage(
         // `prepareGet` + `execute` streams the body: a plain `get` would read the whole file into
         // memory before `writeBodyToFile` copies it to disk.
         client.prepareGet(fileUrl(credentials, path)) {
-            fileDownloadTimeout(path)
+            fileDownload(path)
             authorize(credentials)
         }.execute { response ->
             when (response.status.value) {
@@ -203,16 +203,18 @@ class NextcloudStorage(
     }
 
     /**
-     * Moves [from] onto [to] with `Overwrite: F`: a missing source counts as done (404), and an
-     * occupied destination (412) is a storage error, never an overwrite.
+     * Moves [from] onto [to] with `Overwrite: F`: a missing source counts as done (404). A source with another ETag than
+     * [rev], or an occupied destination, is a conflict (412), never an overwrite.
      */
-    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withCredentials { credentials ->
-        client.request(fileUrl(credentials, from)) {
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withCredentials { credentials ->
+        val response = client.request(fileUrl(credentials, from)) {
             method = MOVE
             authorize(credentials)
+            header(HttpHeaders.IfMatch, rev)
             header("Destination", fileUrl(credentials, to))
             header("Overwrite", "F")
-        }.okOrAbsentOr(PROVIDER_NAME)
+        }
+        if (response.status.value in CONFLICT_STATUSES) Result.Err(SyncConflictException()) else response.okOrAbsentOr(PROVIDER_NAME)
     }
 
     /** Reads [path]'s ETag with a Depth-0 PROPFIND; `null` when the file (or `/Keryx`) does not exist. */

@@ -357,10 +357,11 @@ internal class FakeCloudStorage : CloudStorage {
     }
 
     /** The revision each [rename] was told the caller had read. */
-    val renamedRevs = mutableListOf<String?>()
+    val renamedRevs = mutableListOf<String>()
 
-    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> {
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> {
         renamedRevs += rev
+        if (files[base(from)]?.let { it.rev != rev } == true) return Result.Err(SyncConflictException())
         val f = files.remove(base(from)) ?: return Result.Ok(Unit)
         if (files.containsKey(base(to))) {
             files[base(from)] = f

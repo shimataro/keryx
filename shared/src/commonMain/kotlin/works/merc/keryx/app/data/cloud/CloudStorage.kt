@@ -499,20 +499,19 @@ interface CloudStorage {
      * Idempotent on a missing source: succeeds with [Result.Ok] when [from] does not exist, so a
      * caller archiving a file it may or may not have can treat the archive as done either way.
      *
-     * Never overwrites [to]: an existing destination fails with
-     * [works.merc.keryx.app.core.CloudStorageException]. The archive is the only copy of the data
-     * being replaced, so clobbering it would be the data loss this call exists to prevent.
-     * (Google Drive is name-addressed and permits duplicate names, so a destination collision is
-     * not observable there; that asymmetry is harmless because the archive name carries a
-     * timestamp and an id. Should it hold several files named [from], every one is renamed: none is lost.)
+     * Renames only the file read as [rev], and only while it still has that revision: when [from] holds another file or
+     * other contents by now, nothing is renamed and the result is a [works.merc.keryx.app.core.SyncConflictException], so
+     * the caller looks again. OneDrive and Nextcloud check it with the rename (`If-Match`); Dropbox and Google Drive have no
+     * such check, so there the revision is read first and the file then renamed by its id, which never reaches another
+     * file that has taken the name in between, only a change of the same file's contents.
      *
-     * @param rev The revision of [from] the caller has read, if any. On Google Drive, whose lookup by name can miss an
-     * existing file, the file it names is renamed even when the lookup does not show it, so that success means it is no
-     * longer under [from]; the other providers address the file by its path and need no such help.
+     * Never overwrites [to]: an existing destination is an error. The archive is the only copy of the data being replaced,
+     * so clobbering it would be the data loss this call exists to prevent. (Google Drive permits duplicate names, so a
+     * destination collision is not observable there; harmless, since the archive name carries a timestamp and a number.)
      *
      * Used to archive a pre-delta file too large to download (see `LegacyCloudFile.replaceOnReset`).
      */
-    suspend fun rename(from: String, to: String, rev: String? = null): Result<Unit>
+    suspend fun rename(from: String, to: String, rev: String): Result<Unit>
 
     /**
      * Fetches [path]'s revision without its contents, or `null` when the file does not exist.

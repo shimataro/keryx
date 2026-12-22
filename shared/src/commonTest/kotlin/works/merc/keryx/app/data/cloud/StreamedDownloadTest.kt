@@ -48,6 +48,7 @@ class StreamedDownloadTest {
                     MockEngine {
                         val call = calls++
                         if (call < before.size) return@MockEngine respond(before[call], HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                        assertEquals("identity", it.headers[HttpHeaders.AcceptEncoding], "the stored bytes are asked for")
                         val body = bodies.writer {
                             channel.writeFully(ByteArray(PART))
                             channel.flush()

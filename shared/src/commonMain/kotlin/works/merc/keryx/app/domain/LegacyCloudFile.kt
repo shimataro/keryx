@@ -291,6 +291,7 @@ internal class LegacyCloudFile(
         val stub = FileIO.join(tempDir, "ks-legacy-stub.db")
         val stubGz = "$stub.gz"
         var stubReady = false
+        var metTooLarge = false
         try {
             repeat(SYNC_MAX_RETRY) {
                 setPhase(SyncPhase.ARCHIVING)
@@ -300,15 +301,24 @@ internal class LegacyCloudFile(
                 } ?: return Result.Ok(Unit)
                 if (meta.rev == stubRev()) return Result.Ok(Unit)
                 val downloaded = cloud.download(CLOUD_DB_GZ_PATH, gz).valueOrElse { failure ->
-                    // Nothing is left to do after it: a file an older build writes from now on holds changes made after
-                    // the reset, which the next sync merges.
                     val tooLarge = failure.exception as? CloudDownloadTooLargeException
-                    if (tooLarge != null) return archiveByRenaming(cloud, tooLarge.rev ?: meta.rev)
+                    if (tooLarge != null) {
+                        metTooLarge = true
+                        val renamed = archiveByRenaming(cloud, tooLarge.rev ?: meta.rev)
+                        FileIO.delete(gz)
+                        // Another one is there by now: look at it.
+                        if ((renamed as? Result.Err)?.exception is SyncConflictException) return@repeat
+                        // Nothing is left to do after it: a file an older build writes from now on holds changes made
+                        // after the reset, which the next sync merges.
+                        return renamed
+                    }
                     val gone = cloud.metadata(CLOUD_DB_GZ_PATH).let { it is Result.Ok && it.value == null }
                     if (gone) return Result.Ok(Unit)
                     Log.error(TAG, "Reset: download of the pre-delta file failed: ${failure.exception.message}")
                     return failure
                 }
+                // It has taken the place of the one that was too large, another device's reset having renamed that: as above.
+                if (metTooLarge) return Result.Ok(Unit)
                 if (isStubFile(gz, plain).valueOrElse { return it }) {
                     db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                     return Result.Ok(Unit)

@@ -71,7 +71,7 @@ class DropboxStorage(
         // `preparePost` + `execute` streams the body: a plain `post` would read the whole file into memory before
         // `writeBodyToFile` copies it to disk and checks its size.
         client.preparePost("$contentBase/2/files/download") {
-            fileDownloadTimeout(path)
+            fileDownload(path)
             bearerAuth(token)
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
         }.execute { response -> saveDownload(response, destPath) }
@@ -261,17 +261,25 @@ class DropboxStorage(
      *
      * @param from The current Dropbox path.
      * @param to The destination Dropbox path.
+     * @param rev The revision of the file to move; a conflict when the path holds another one.
      * @return A successful result when the file is moved or the source is already absent;
      * otherwise, a mapped storage error (including an occupied destination).
      */
-    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withToken { token ->
+        // Moved by its id, so that another file at the path by then is left alone.
+        val found = postJson(token, "$apiBase/2/files/get_metadata", buildJsonObject { put("path", from) })
+        if (found.status.value == 409) return@withToken found.okIfConflictBodyContains("path/not_found", absent = Unit)
+        if (!found.status.isSuccess()) return@withToken mapError(found)
+        val body = found.bodyAsText()
+        val id = json.topLevelString(body, "id") ?: return@withToken Result.Err(CloudStorageException("Missing id in metadata"))
+        if (json.topLevelString(body, "rev") != rev) return@withToken Result.Err(SyncConflictException())
         // move_v2 with autorename=false is a plain rename: it never silently creates "(1)"
         // copies, so an occupied destination surfaces as a conflict instead of being papered over.
         val response = postJson(
             token,
             "$apiBase/2/files/move_v2",
             buildJsonObject {
-                put("from_path", from)
+                put("from_path", id)
                 put("to_path", to)
                 put("autorename", false)
             },

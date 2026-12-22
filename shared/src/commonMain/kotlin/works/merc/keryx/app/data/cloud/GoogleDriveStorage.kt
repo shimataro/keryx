@@ -186,7 +186,7 @@ class GoogleDriveStorage(
      */
     private suspend fun <T> getMedia(token: String, id: String, path: String, block: suspend (HttpResponse) -> T): T =
         client.prepareGet("$apiBase/files/$id") {
-            fileDownloadTimeout(path)
+            fileDownload(path)
             bearerAuth(token)
             url { parameters.append("alt", "media") }
         }.execute(block)
@@ -424,27 +424,19 @@ class GoogleDriveStorage(
     }
 
     /**
-     * Renames every app-data file matching [from]'s basename to [to]'s basename.
+     * Renames the app-data file read as [rev] to [to]'s basename, by its id, so neither the lag of the lookup by name nor
+     * another file of the name matters. Others of the name stay, for the caller to find.
      *
-     * Drive is name-addressed and tolerates duplicates, so all matches are renamed; none is deleted.
-     *
-     * @param from The sync path whose basename identifies the file(s) to rename.
+     * @param from The sync path whose basename the file must still have; otherwise it is archived already, which is success.
      * @param to The sync path whose basename becomes the new name.
-     * @param rev The revision of a file the caller has read under [from]: renamed by its id even when the lookup, which can
-     * lag, does not list it.
-     * @return `Result.Ok` when every rename succeeds or there is no file; otherwise, the first lookup or rename error.
+     * @param rev The revision read; a conflict when the file has another one by now.
      */
-    override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
-        val listed = listFilesByName(token, cloudFileName(from)).valueOrElse { return@withToken it }.map { it.id }
-        // One the lookup misses is renamed only while it still has the name: another device may have archived it.
-        val read = rev?.let(DriveFile::fromRev)?.id?.takeIf { it !in listed }
-        val unlisted = read?.let { id -> getFileById(token, id, cloudFileName(from)).valueOrElse { return@withToken it } }?.id
-        val ids = listed + listOfNotNull(unlisted)
-        // The file every device reads goes last: until then, a failure leaves the rename to be made again.
-        for (id in ids.sortedDescending()) {
-            renameById(token, id, cloudFileName(to)).valueOrElse { return@withToken it }
-        }
-        Result.Ok(Unit) // absent = done
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withToken { token ->
+        val read = DriveFile.fromRev(rev) ?: return@withToken Result.Err(CloudStorageException("Not a Google Drive revision"))
+        val file = getFileById(token, read.id, cloudFileName(from)).valueOrElse { return@withToken it }
+            ?: return@withToken Result.Ok(Unit) // absent = done
+        if (file.rev != rev) return@withToken Result.Err(SyncConflictException())
+        renameById(token, file.id, cloudFileName(to))
     }
 
     /** Renames a file by its Drive ID via a metadata PATCH. 404 is treated as success (idempotent). */

@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.client.request.header
 import io.ktor.http.contentLength
 import io.ktor.http.HttpHeaders
 import io.ktor.client.plugins.timeout
@@ -31,6 +32,15 @@ import works.merc.keryx.app.core.CLOUD_TRANSFER_STALL_TIMEOUT_MS
 import works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS
 import works.merc.keryx.app.core.CLOUD_UPLOAD_STALL_TIMEOUT_MS
 import works.merc.keryx.app.core.IO_CHUNK_BYTES
+
+/**
+ * Sets up a request that receives the contents of [path]: with the time [fileDownloadTimeout] gives, and asking for the
+ * bytes as they are stored, so that [writeBodyToFile] can check their number.
+ */
+internal fun HttpRequestBuilder.fileDownload(path: String) {
+    header(HttpHeaders.AcceptEncoding, "identity")
+    fileDownloadTimeout(path)
+}
 
 /**
  * Gives a request that receives the contents of [path] the time a sync data file may take: [CLOUD_TRANSFER_TIMEOUT_MS]
@@ -140,10 +150,12 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
         currentCoroutineContext().ensureActive()
         throw IOException("Download interrupted after $total bytes", cause)
     }
-    // An encoded body is decoded on the way, so its declared length is another one ("identity" is no encoding).
+    // A server that encodes the body although asked not to ([fileDownload]) declares the encoded length. Some engines decode
+    // it, others hand it over as it came, so only more bytes than declared are plausible then.
     val encoding = headers[HttpHeaders.ContentEncoding]?.trim().orEmpty()
-    val declared = contentLength().takeIf { encoding.isEmpty() || encoding.equals("identity", ignoreCase = true) }
-    if (declared != null && declared != total) throw IOException("Download ended after $total of $declared bytes")
+    val encoded = encoding.isNotEmpty() && !encoding.equals("identity", ignoreCase = true)
+    val declared = contentLength()
+    if (declared != null && (total < declared || (total > declared && !encoded))) throw IOException("Download ended after $total of $declared bytes")
 }
 
 /**

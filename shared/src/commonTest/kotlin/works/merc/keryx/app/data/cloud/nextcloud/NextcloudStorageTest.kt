@@ -423,23 +423,22 @@ class NextcloudStorageTest {
             { respond("", HttpStatusCode.Created) },
             { respond("", HttpStatusCode.NotFound) },
         )
-        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak"))
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\""))
         val request = history[0]
         assertEquals("MOVE", request.method.value)
         assertEquals(dbUrl, request.url.toString())
         assertEquals("$base/Keryx/keryx-20260811-103000.db.gz.bak", request.header("Destination"))
         assertEquals("F", request.header("Overwrite"))
-        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak"))
+        assertEquals("\"e1\"", request.header("If-Match"))
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\""))
         verify()
     }
 
     @Test
-    fun renameOntoAnExistingFileIsAStorageError() = runTest {
-        // A storage error (not a conflict) is what makes archiveCloudDb fall back to a delete.
+    fun renameOfAChangedFileOrOntoAnExistingOneIsAConflict() = runTest {
         val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.PreconditionFailed) })
-        val r = s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak")
-        assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
+        val r = s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\"")
+        assertIs<SyncConflictException>(assertIs<Result.Err>(r).exception)
         verify()
     }
 
