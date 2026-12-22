@@ -16,16 +16,18 @@ import works.merc.keryx.app.domain.VectorHead
  * @property highWaterSeq `S`: every outbox entry `seq <= S` is covered by the file (and may be
  * deleted once it is committed); every later write carries a greater `seq`.
  * @property rowCounts rows written per synced table (and per identity edge table, filled in a delta only with the edges recorded in the outbox).
+ * @property leftOut the rows left out as [DeltaExportSql.orphans].
  */
-data class DeltaExport(val highWaterSeq: Long, val rowCounts: Map<String, Long>)
+data class DeltaExport(val highWaterSeq: Long, val rowCounts: Map<String, Long>, val leftOut: List<DeltaExportSql.LeftOut> = emptyList())
 
 /**
  * A full send written by [DeltaExporter.exportFull].
  *
  * @property highWaterSeq `S` of the copy it was built from, or `null` when the copy's outbox was empty.
  * @property rowCounts rows written per synced table and per identity edge table.
+ * @property leftOut the rows left out as [DeltaExportSql.orphans].
  */
-data class FullExport(val highWaterSeq: Long?, val rowCounts: Map<String, Long>)
+data class FullExport(val highWaterSeq: Long?, val rowCounts: Map<String, Long>, val leftOut: List<DeltaExportSql.LeftOut> = emptyList())
 
 /**
  * Builds the transport files this device sends — see "Sending" in `docs/sync-architecture.md`.
@@ -78,7 +80,8 @@ object DeltaExporter {
             val s = connection.highWaterMark() ?: return@writeTransportFile null
             afterHighWaterMark()
             DeltaExportSql.deltaStatements(s, bodyCutoff(meta, withoutHiddenBodies)).forEach(connection::exec)
-            DeltaExport(s, finish(connection))
+            val leftOut = removeOrphans(connection)
+            DeltaExport(s, finish(connection), leftOut)
         }
     }
 
@@ -133,7 +136,8 @@ object DeltaExporter {
                 for (head in vector) {
                     connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }
-                FullExport(s, finish(connection))
+                val leftOut = removeOrphans(connection)
+                FullExport(s, finish(connection), leftOut)
             },
         )
     }
@@ -175,15 +179,18 @@ object DeltaExporter {
         }
     }
 
-    /** Leaving out orphans, closure check, platform cleanup and row counts — the last steps inside the transaction. */
-    private fun finish(connection: TransportConnection): Map<String, Long> {
-        for (orphan in DeltaExportSql.orphans) {
-            val count = connection.queryRows("SELECT COUNT(*) FROM main.${orphan.table} WHERE ${orphan.where}")
-                .firstOrNull()?.firstOrNull()?.toLongOrNull() ?: 0L
-            if (count == 0L) continue
-            Log.warn(TAG, "Left out of the export: $count ${orphan.description}")
+    /** Leaves out the [DeltaExportSql.orphans], and returns them. */
+    private fun removeOrphans(connection: TransportConnection): List<DeltaExportSql.LeftOut> =
+        DeltaExportSql.orphans.flatMap { orphan ->
+            val rows = connection.queryRows(orphan.keyQuery)
+            if (rows.isEmpty()) return@flatMap emptyList()
+            Log.warn(TAG, "Left out of the export: ${rows.size} ${orphan.description}")
             connection.exec("DELETE FROM main.${orphan.table} WHERE ${orphan.where}")
+            rows.map { DeltaExportSql.LeftOut(orphan.table, checkNotNull(it[0]), checkNotNull(it[1])) }
         }
+
+    /** Closure check, platform cleanup and row counts — the last steps inside the transaction. */
+    private fun finish(connection: TransportConnection): Map<String, Long> {
         for (check in DeltaExportSql.closureChecks) {
             check(connection.queryRows(check.query).isEmpty()) {
                 "The exported file would hold a dangling reference (${check.description})"

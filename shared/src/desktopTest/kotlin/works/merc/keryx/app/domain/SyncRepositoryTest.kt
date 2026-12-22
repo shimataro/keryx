@@ -1792,6 +1792,42 @@ class SyncRepositoryTest {
         assertNotNull(a.db.articlesQueries.getById("orphan").executeAsOneOrNull(), "kept where it is")
     }
 
+    /** What was left out for want of its feed or tag goes out once that arrives, whichever send left it out. */
+    @Test
+    fun anOrphanIsSentOnceWhatItNeedsArrives() = runTest {
+        for (joined in listOf(false, true)) {
+            for (sameUrl in listOf(false, true)) {
+                val cloud = FakeCloudStorage()
+                val a = device("a", cloud)
+                val b = device("b", cloud)
+                b.syncOk()
+                a.db.insertFeed("fa", now = 1)
+                if (joined) a.syncOk()
+                a.driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+                a.driver.execute(null, TransportFixtures.article("orphan", "late", guid = "g", content = "x"), 0)
+                a.driver.execute(null, "INSERT INTO feed_tags (feed_id, tag_id, updated_at) VALUES ('late', 't', 1)", 0)
+                a.driver.execute(null, "PRAGMA foreign_keys = ON", 0)
+                a.syncOk()
+                assertTrue(a.outbox().isEmpty())
+
+                // Under a url of a's own feed, the late feed and what belongs to it move to another id as they arrive.
+                val url = if (sameUrl) a.db.feedsQueries.getById("fa").executeAsOne().url else "https://late"
+                b.driver.execute(null, TransportFixtures.feed("late", url = url), 0)
+                b.driver.execute(null, TransportFixtures.tag("t", "T"), 0)
+                repeat(3) { listOf(b, a).forEach { it.syncOk() } }
+
+                val label = "joined: $joined, same url: $sameUrl"
+                for (d in listOf(a, b)) {
+                    assertEquals(listOf("x"), TransportFixtures.rows(d.file, "SELECT content FROM articles WHERE guid = 'g'"), "$label, ${d.label}")
+                    assertEquals(1, TransportFixtures.rows(d.file, "SELECT 1 FROM feed_tags WHERE tag_id = 't'").size, "$label, ${d.label}")
+                }
+                val written = cloud.written.size
+                repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+                assertEquals(written, cloud.written.size, "$label: nothing more to send")
+            }
+        }
+    }
+
     // ---- Files too large for a device to accept ----
 
     private fun bigArticle(id: String, feed: String, bytes: Int, deletedAt: Long? = null) =

@@ -434,7 +434,8 @@ the write until its outcome is known — see step 1), `ks_received_server_at` (t
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
 is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
 what an earlier build may have left unsent was queued once: the bodies of exposed articles, see "Bodies of hidden articles",
-and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_exposed_<article id>` (one per exposed article: the star,
+and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
+`ks_exposed_<article id>` (one per exposed article: the star,
 deletion and body this build last saw it with, see "Bodies of hidden articles"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
@@ -763,8 +764,10 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    - **Orphans are left out, in both.** An article whose feed, or a `feed_tags` row whose feed or tag, this device
      itself does not hold is not written, and their number is logged. Foreign keys rule such rows out, but one written
      while they were not enforced cannot be excluded, and failing the export for it would stop this device's sends for good.
-     The row stays in the local database (the app shows it nowhere) and counts as sent; should its feed or tag arrive
-     later, the next full send carries it. Any other dangling reference still fails the export.
+     The row stays in the local database (the app shows it nowhere) and counts as sent, but `ks_left_out` keeps it, recorded
+     no later than its outbox entry goes: before each send, a recorded row whose feed and tag are here by then is queued. An
+     article is found by its id or guid, and for a tag assignment all of them are queued, since the feed or tag that arrived may
+     have moved the row to another id. Any other dangling reference still fails the export.
 2. **Record before uploading**: the file is named by the hash of the exporter's own output (never opened for writing
    again — on Android that would add `android_metadata` and change its bytes), written compressed to the app's data
    directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full)` is recorded. A file with no

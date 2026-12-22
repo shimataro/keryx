@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
+import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDataTooLargeException
@@ -33,21 +35,22 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_MAX_RETRY
+import works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT
 import works.merc.keryx.app.core.SYNC_POINTER_FORMAT_EARLIER
-import works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_MAX_BYTES
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_CATCH_UP_QUEUED
-import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
-import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
+import works.merc.keryx.app.core.SYNC_STATE_KS_LEFT_OUT
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
+import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
@@ -795,6 +798,7 @@ internal class DeltaSync(
             // judge articles without it. The send below does not wait for it.
             if (receivedAll && !missedBeforeLeaving && needsUpdate == null && receivedAllTrailing(cloud, listing)) onReceived()
             queueCatchUpOnce(generation)
+            queueLeftOut()
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it.orUpdateFirst(needsUpdate) }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
@@ -4246,6 +4250,51 @@ internal class DeltaSync(
         }
     }
 
+    /** Adds [rows], left out of a file, to `ks_left_out`, inside the transaction that records the file. */
+    private fun recordLeftOut(rows: List<DeltaExportSql.LeftOut>) {
+        if (rows.isNotEmpty()) setState(SYNC_STATE_KS_LEFT_OUT, Json.encodeToString((leftOut() + rows).distinct()))
+    }
+
+    private fun leftOut(): List<DeltaExportSql.LeftOut> =
+        state(SYNC_STATE_KS_LEFT_OUT)?.let { Json.decodeFromString<List<DeltaExportSql.LeftOut>>(it) }.orEmpty()
+
+    /**
+     * Queues the rows earlier sends left out ([DeltaExportSql.orphans]) whose feed and tag are here now: they arrive by any
+     * route (a merge, a new subscription), and change nothing in the row itself, so no capture trigger queues it.
+     */
+    private fun queueLeftOut() {
+        if (state(SYNC_STATE_KS_LEFT_OUT) == null) return
+        db.transaction {
+            val still = DeltaExportSql.orphans.flatMapTo(mutableSetOf()) { orphan ->
+                driver.executeQuery(
+                    null, orphan.keyQuery,
+                    { cursor ->
+                        QueryResult.Value(
+                            buildList {
+                                while (cursor.next().value) {
+                                    add(DeltaExportSql.LeftOut(orphan.table, checkNotNull(cursor.getString(0)), checkNotNull(cursor.getString(1))))
+                                }
+                            },
+                        )
+                    },
+                    0,
+                ).value
+            }
+            val (waiting, back) = leftOut().partition { it in still }
+            back.forEach { row ->
+                driver.execute(null, row.queueStatement, 2) {
+                    bindString(0, row.first)
+                    bindString(1, row.second)
+                }
+            }
+            if (waiting.isEmpty()) {
+                deleteState(SYNC_STATE_KS_LEFT_OUT)
+            } else {
+                setState(SYNC_STATE_KS_LEFT_OUT, Json.encodeToString(waiting))
+            }
+        }
+    }
+
     /** What `ks_catch_up_queued` holds once this device has caught up in [generation]: not after an earlier build joined it again. */
     private fun caughtUp(generation: String): String = "$generation|${state(SYNC_STATE_KS_DEVICE_ID)}"
 
@@ -4302,7 +4351,10 @@ internal class DeltaSync(
             deleteDbBestEffort(plain)
             return Result.Err(CloudStorageException("Building the delta failed: ${e.message}"))
         } ?: return Result.Ok(null)
-        return recordAndUpload(cloud, plain, meta, export.highWaterSeq, full = false, empty = export.rowCounts.values.all { it == 0L })
+        return recordAndUpload(
+            cloud, plain, meta, export.highWaterSeq, full = false,
+            empty = export.rowCounts.values.all { it == 0L }, leftOut = export.leftOut,
+        )
     }
 
     /**
@@ -4345,6 +4397,7 @@ internal class DeltaSync(
                 recordAndUpload(
                     cloud, plain, meta, export.highWaterSeq, full = true,
                     empty = !asBase && export.rowCounts.values.all { it == 0L },
+                    leftOut = export.leftOut,
                     // The upload may take an hour, or be killed: the copy of the whole database does not stay for it.
                     onReady = { deleteDbBestEffort(copy) },
                 )
@@ -4372,6 +4425,7 @@ internal class DeltaSync(
      * and record `ks_attempt`, upload, commit. A file with no rows is not uploaded: what it covered is
      * committed at once.
      *
+     * @param leftOut what the file leaves out ([recordLeftOut]), recorded no later than its outbox entries go.
      * @param onReady run once nothing can ask for the file to be built again, before the upload.
      */
     private suspend fun recordAndUpload(
@@ -4381,6 +4435,7 @@ internal class DeltaSync(
         highWaterSeq: Long?,
         full: Boolean,
         empty: Boolean,
+        leftOut: List<DeltaExportSql.LeftOut>,
         onReady: () -> Unit = {},
     ): Result<TransportFileName?> {
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
@@ -4391,6 +4446,7 @@ internal class DeltaSync(
             db.transaction {
                 highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
                 if (full) db.sync_bookkeepingQueries.clearFullPending()
+                recordLeftOut(leftOut)
             }
             return Result.Ok(null)
         }
@@ -4429,7 +4485,10 @@ internal class DeltaSync(
         // Only now: a base refused above is built again under another name, or not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
-        setState(SYNC_STATE_KS_ATTEMPT, attempt.encode())
+        db.transaction {
+            setState(SYNC_STATE_KS_ATTEMPT, attempt.encode())
+            recordLeftOut(leftOut)
+        }
         setPhase(SyncPhase.UPLOADING)
         uploadAndCommit(cloud, attempt, pending).valueOrElse { return it }
         return Result.Ok(name)

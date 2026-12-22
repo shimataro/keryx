@@ -1,5 +1,7 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.serialization.Serializable
+
 /**
  * The SQL [works.merc.keryx.app.platform.DeltaExporter] runs to build a delta or a full send — see
  * "Sending" in `docs/sync-architecture.md`.
@@ -264,22 +266,40 @@ object DeltaExportSql {
 
     /**
      * Rows of the transport file (as a `DELETE` or `SELECT` tail) that reference a feed or tag neither it nor the source
-     * holds, once [closureStatements] have run: [description] for the log.
+     * holds, once [closureStatements] have run: [description] for the log, [key] the two columns a [LeftOut] names it by.
      */
-    data class Orphans(val table: String, val where: String, val description: String)
+    data class Orphans(val table: String, val where: String, val description: String, val key: String) {
+        /** The [LeftOut] keys of these rows in `main`. */
+        val keyQuery: String get() = "SELECT $key FROM main.$table WHERE $where"
+    }
+
+    /**
+     * A row left out as one of the [orphans]: an article by its id and guid (the id changes should its feed turn out to be
+     * another one), a `feed_tags` row by its feed and tag.
+     */
+    @Serializable
+    data class LeftOut(val table: String, val first: String, val second: String) {
+        /** Queues the row, now that it is an orphan no more: under whatever id it has now, so every tag assignment is queued for one. */
+        val queueStatement: String
+            get() = when (table) {
+                "articles" -> "INSERT INTO sync_outbox (tbl, pk, heavy) SELECT 'articles', id, 1 FROM articles WHERE id = ? OR guid = ?"
+                else -> "INSERT INTO sync_outbox (tbl, pk, pk2) SELECT 'feed_tags', feed_id, tag_id FROM feed_tags WHERE ? IS NOT NULL AND ? IS NOT NULL"
+            }
+    }
 
     /**
      * What is left out of every file rather than failing its export. Such a row can only have been written while foreign
      * keys were not enforced, shows nowhere in the app, and would be refused by every receiver — but failing the export
-     * for it would stop this device's sends for good. It stays in the local database, and a full send made once its feed
-     * or tag is here again carries it. Any other dangling reference still fails the export ([closureChecks]).
+     * for it would stop this device's sends for good. It stays in the local database, and is sent once its feed or tag is
+     * here (`DeltaSync.queueLeftOut`). Any other dangling reference still fails the export ([closureChecks]).
      */
     val orphans: List<Orphans> = listOf(
-        Orphans("articles", "feed_id NOT IN (SELECT id FROM main.feeds)", "articles without their feed"),
+        Orphans("articles", "feed_id NOT IN (SELECT id FROM main.feeds)", "articles without their feed", "id, guid"),
         Orphans(
             "feed_tags",
             "feed_id NOT IN (SELECT id FROM main.feeds) OR tag_id NOT IN (SELECT id FROM main.tags)",
             "tag assignments without their feed or tag",
+            "feed_id, tag_id",
         ),
     )
 
