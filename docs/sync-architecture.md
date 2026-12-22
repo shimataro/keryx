@@ -432,7 +432,8 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 `<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
 the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
-is never read and is removed when this one is written), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+is never read and is removed when this one is written), `ks_exposed_queued` (the generation in which the bodies of exposed
+articles were queued once — see "Bodies of hidden articles"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -791,16 +792,19 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
   starred, or undeleted. The files may lack its body, so whoever has it sends it:
   - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
     undelete;
-  - a merge that makes an article exposed, or changes the star or deletion of one that already was, queues it with its body if this device has
-    one. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
+  - a merge that makes an article exposed, or changes the star (its time included) or deletion of one that already was,
+    queues it with its body if this device has one; so does one that gives an exposed article a body neither it nor the
+    cloud's row had, which a hidden row folded into it supplied. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
     starred and a hidden row folded into one article count too; the same holds for a local fold (a refresh's redirect).
     Entries already queued for an exposed article become `heavy`. All this precedes the dropping of redundant entries
     ("Receiving"), so an entry goes only if the cloud's row already carries that body. While capture is off (before joining)
     nothing is queued: the full send carries it.
+  - once per generation (`ks_exposed_queued`), before a send, every exposed article with a body is queued: one that became
+    exposed under an earlier build changes in no later merge. A pending full send carries them by itself.
 
 No clock and no age is involved: a device away for any time that then stars such an article makes the others, or itself,
 send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
-holding the body sends it at most once per such change. Between the star's arrival and the body's, a device that never
+holding the body sends it at most once per such change and once per generation. Between the star's arrival and the body's, a device that never
 had it shows the article without its body. An earlier build neither leaves bodies out nor sends them again; what that
 leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-seen-again-is-missing-where-no-updated-device-has-it).
 

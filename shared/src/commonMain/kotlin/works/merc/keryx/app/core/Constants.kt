@@ -483,6 +483,12 @@ const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
+/**
+ * The generation in which this device has queued the bodies of its exposed articles once (`HiddenArticleSql`): those that
+ * became exposed under an earlier build, which did not send them.
+ */
+const val SYNC_STATE_KS_EXPOSED_QUEUED = "ks_exposed_queued"
+
 const val SYNC_STATE_KS_BASES = "ks_bases"
 
 /**

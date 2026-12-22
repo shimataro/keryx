@@ -15,7 +15,8 @@ import works.merc.keryx.app.data.local.articleVisibleSql
  *   holding its body puts it in the outbox ([snapshotStatements], [resendStatements]).
  *
  * Neither rule looks at a clock. A device sends an exposed article once per change of its star or deletion a merge
- * brings; receiving the body changes neither, so devices never answer each other's sends.
+ * brings, per body a fold of two rows brings to light, and per generation ([queueAllStatement]); receiving a body is none
+ * of these, so devices never answer each other's sends.
  */
 internal object HiddenArticleSql {
 
@@ -47,8 +48,16 @@ internal object HiddenArticleSql {
     /** `ks_exposed_candidate`: the canonical id of every article the merge may write. */
     private const val CANDIDATE = "ks_exposed_candidate"
 
-    /** `ks_exposed_before`: those main held exposed before the merge, with what made them so. */
+    /** `ks_exposed_before`: those main held exposed before the merge, with what made them so and their body. */
     private const val BEFORE = "ks_exposed_before"
+
+    /** What makes an article exposed. `starred_at` too: an unstar and a new star received at once leave the rest as it was. */
+    private val STATE_COLUMNS = listOf("is_starred", "starred_at", "deleted_at", "deleted_updated_at")
+
+    /** An article's body group ([SyncLww.ARTICLE_BODY]), less the keys. */
+    private val BODY_COLUMNS = listOf("content", "summary", "title", "url", "author", "published_at", "thumbnail_url", "body_updated_at")
+
+    private val COMPARED = STATE_COLUMNS + BODY_COLUMNS
 
     /**
      * Run once the canonical article ids are known and before main is written under them: notes which of the articles the
@@ -59,37 +68,41 @@ internal object HiddenArticleSql {
         add("DELETE FROM $CANDIDATE")
         if (cloud) add("INSERT OR IGNORE INTO $CANDIDATE (id) SELECT c.id FROM ${FeedIdentitySql.cloudArticles} c")
         add("INSERT OR IGNORE INTO $CANDIDATE (id) SELECT canonical_id FROM ${FeedIdentitySql.ARTICLE_CANON}")
-        add(
-            "CREATE TEMP TABLE IF NOT EXISTS $BEFORE (id TEXT NOT NULL PRIMARY KEY, is_starred INTEGER, " +
-                "deleted_at INTEGER, deleted_updated_at INTEGER, has_body INTEGER) WITHOUT ROWID",
-        )
+        add("CREATE TEMP TABLE IF NOT EXISTS $BEFORE (id TEXT NOT NULL PRIMARY KEY, ${COMPARED.joinToString(", ")}) WITHOUT ROWID")
         add("DELETE FROM $BEFORE")
         add(
-            "INSERT INTO $BEFORE (id, is_starred, deleted_at, deleted_updated_at, has_body) " +
-                "SELECT a.id, a.is_starred, a.deleted_at, a.deleted_updated_at, ${hasBody("a")} " +
+            "INSERT INTO $BEFORE (id, ${COMPARED.joinToString(", ")}) SELECT a.id, ${COMPARED.joinToString(", ") { "a.$it" }} " +
                 "FROM $CANDIDATE k JOIN main.articles a ON a.id = k.id WHERE ${exposed("a")}",
         )
     }
 
     /**
      * Run once main's articles are written: queues, body included, every article of [snapshotStatements] that is exposed
-     * now and was not in the same state before — or was, but without a body, which only an alias folded into it (rather
-     * than [cloud]'s row) can have supplied. An entry already queued for an exposed article becomes one with a body, so
-     * [OutboxPruneSql], run after this, drops it only when the cloud's file carries that body. Nothing is queued while
-     * capture is off (the full send of the join carries every exposed body) or for an article without a body here.
+     * now, unless its star and deletion are as they were and its body is the one it had before or the one [cloud]'s row
+     * brought — any other body came from an alias folded into it, hidden until now, and may be in no file. An entry
+     * already queued for an exposed article becomes one with a body, so [OutboxPruneSql], run after this, drops it only
+     * when the cloud's file carries that body. Nothing is queued while capture is off (the full send of the join carries
+     * every exposed body) or for an article without a body here.
      */
     fun resendStatements(cloud: Boolean): List<String> {
-        val bodyFromCloud =
-            if (cloud) " OR EXISTS (SELECT 1 FROM ${FeedIdentitySql.cloudArticles} c WHERE c.id = a.id AND ${hasBody("c")})" else ""
+        val sameState = STATE_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
+        val sameAsBefore = BODY_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
+        // A row in the cloud may still carry a summary beside its content, which main never stores.
+        val sameAsCloud = BODY_COLUMNS.joinToString(" AND ") {
+            if (it == "summary") "(CASE WHEN c.content IS NULL THEN c.summary END) IS a.summary" else "c.$it IS a.$it"
+        }
+        val fromCloud = if (cloud) " OR EXISTS (SELECT 1 FROM ${FeedIdentitySql.cloudArticles} c WHERE c.id = a.id AND $sameAsCloud)" else ""
         return listOf(
             "UPDATE main.sync_outbox SET heavy = 1 WHERE tbl = 'articles' AND heavy = 0 AND EXISTS (" +
                 "SELECT 1 FROM main.articles a WHERE a.id = main.sync_outbox.pk AND ${exposed("a")} AND ${hasBody("a")})",
             "INSERT INTO main.sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 " +
                 "FROM $CANDIDATE k JOIN main.articles a ON a.id = k.id " +
                 "WHERE (SELECT enabled FROM main.sync_capture WHERE id = 1) = 1 AND ${exposed("a")} AND ${hasBody("a")} " +
-                "AND NOT EXISTS (SELECT 1 FROM $BEFORE b WHERE b.id = a.id AND b.is_starred IS a.is_starred " +
-                "AND b.deleted_at IS a.deleted_at AND b.deleted_updated_at IS a.deleted_updated_at " +
-                "AND (b.has_body = 1$bodyFromCloud))",
+                "AND NOT EXISTS (SELECT 1 FROM $BEFORE b WHERE b.id = a.id AND $sameState AND (($sameAsBefore)$fromCloud))",
         )
     }
+
+    /** Queues every exposed article that has a body here; see `DeltaSync.queueExposedOnce`. */
+    val queueAllStatement: String =
+        "INSERT INTO sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 FROM articles a WHERE ${exposed("a")} AND ${hasBody("a")}"
 }

@@ -45,6 +45,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_EXPOSED_QUEUED
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
@@ -775,6 +776,7 @@ internal class DeltaSync(
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
             // Not after a receive that knows it missed something: the cache cleanup would judge articles without it.
             if (receivedAll) onReceived()
+            queueExposedOnce(generation)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
@@ -4121,6 +4123,19 @@ internal class DeltaSync(
     }
 
     private fun fileSize(path: String): Long = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
+
+    /**
+     * Once per generation, queues every exposed article with its body ([HiddenArticleSql.queueAllStatement]): one that
+     * became exposed under an earlier build changes in no later merge, so nothing else would send its body. A full send
+     * carries them all by itself.
+     */
+    private fun queueExposedOnce(generation: String) {
+        if (state(SYNC_STATE_KS_EXPOSED_QUEUED) == generation) return
+        db.transaction {
+            if (!sendIsFull()) driver.execute(null, HiddenArticleSql.queueAllStatement, 0)
+            setState(SYNC_STATE_KS_EXPOSED_QUEUED, generation)
+        }
+    }
 
     private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> {
         setPhase(SyncPhase.PREPARING)

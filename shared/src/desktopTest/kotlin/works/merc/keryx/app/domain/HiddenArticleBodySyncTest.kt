@@ -282,9 +282,63 @@ class HiddenArticleBodySyncTest {
         assertAllShow(listOf(a, n))
     }
 
+    /** Unstarred and starred again while a was away: as before to a, but the body left the cloud in between. */
+    @Test
+    fun anUnstarAndANewStarReceivedAtOnceBringTheBody() = slowTest {
+        val (a, b, c) = holders(3)
+        a.star(true)
+        settle(listOf(a, b, c))
+        b.delete()
+        settle(listOf(a, b, c))
+        plantLightStar(c, starred = 0)
+        b.syncOk()
+        assertTrue(!b.shows(), "the article was meant to be hidden")
+        val n = joined(b)
+        plantLightStar(b)
+        settle(listOf(a, n))
+        assertAllShow(listOf(a, n))
+    }
+
+    /** The article was seen again under an earlier build, which did not send its body; no later merge changes it. */
+    @Test
+    fun anArticleSeenAgainBeforeTheUpdateIsSentOnceAfterIt() = slowTest {
+        val (a, b) = holders()
+        a.delete()
+        settle(listOf(a, b))
+        val n = joined(a)
+        a.star(true)
+        a.exec("DELETE FROM sync_outbox")
+        a.exec("DELETE FROM sync_state WHERE key = 'ks_exposed_queued'")
+        val stamp = TransportFixtures.rows(a.file, "SELECT starred_at, updated_at FROM articles WHERE id = 'x'").single().split("|")
+        plantLightStar(b, starredAt = stamp[0].toLong(), updatedAt = stamp[1].toLong())
+        settle(listOf(a, n))
+        assertAllShow(listOf(a, n))
+    }
+
+    /** As above, but the starred row has a body too: an older one than the hidden row's, which no file carries. */
+    @Test
+    fun aFoldThatReplacesTheBodyOfAStarredRowByAHiddenOnesSendsIt() = slowTest {
+        val a = device("a")
+        a.exec(TransportFixtures.feed("f1", url = "https://one"))
+        a.exec(TransportFixtures.feed("f2", url = "https://two"))
+        a.exec(TransportFixtures.article("x", "f1", guid = "g", content = "older", bodyAt = 50, isStarred = 1, starredAt = 100, deletedAt = 90, deletedUpdatedAt = 90))
+        a.exec(TransportFixtures.article("y", "f2", guid = "g", content = BODY, bodyAt = 60, deletedAt = 90, deletedUpdatedAt = 90))
+        a.syncOk()
+        val n = device("new")
+        n.syncOk()
+        assertEquals("older", n.body("x"))
+        assertNull(n.body("y"))
+        n.db.transaction { FeedIdentitySql.mergeLocally(n.driver, "f1", "f2") }
+        settle(listOf(n, a))
+        for (d in listOf(a, n)) {
+            assertEquals(listOf("x|$BODY"), TransportFixtures.rows(d.file, "SELECT id, content FROM articles"), d.label)
+        }
+    }
+
     /** What an earlier build sends for a star: a row without a body. As [b]'s next delta, unless told otherwise. */
     private fun plantLightStar(
         b: SyncDevice,
+        starred: Long = 1,
         starredAt: Long = ++now,
         updatedAt: Long = 100,
         generation: String = generationOf(cloud),
@@ -295,7 +349,7 @@ class HiddenArticleBodySyncTest {
             generation, checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID)), seq,
             feedRow("f"),
             TransportFixtures.article(
-                "x", "f", isStarred = 1, starredAt = starredAt, updatedAt = updatedAt, bodyAt = 100,
+                "x", "f", isStarred = starred, starredAt = starredAt, updatedAt = updatedAt, bodyAt = 100,
                 deletedAt = deleted[0], deletedUpdatedAt = deleted[1],
             ),
         )
