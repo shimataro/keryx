@@ -818,9 +818,13 @@ leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-
 **Size limit.** A file to send larger than `MAX_SYNC_DB_SIZE_BYTES`, unpacked or packed, would be refused by every
 receiver, so it is not uploaded: the sync fails with `CloudDataTooLargeException`, the outbox stays, and receiving goes on
 working. Before that, a file that comes out too large is built once more without the body of any hidden article, the 30
-days not waited for; a fold is treated alike. So a shorter retention period gets out of it: the next launch receives, cleans up (which does not need the send,
+days not waited for; a fold is treated alike. So a shorter retention period usually gets out of it: the next launch receives, cleans up (which does not need the send,
 "Sync Target Article Range", nor 24 hours since the last cleanup), and the bodies of what it deleted are left out at once.
-A cleanup keeps starred articles, so where those are what is too large, unstarring some comes first. A fold still too large is not an error: it is
+That cleanup needs a sync that received everything, which one rare case rules out
+([known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)).
+A cleanup deletes only articles older than the retention period, and never a starred one or a feed's latest 10. So where starred
+ones are what is too large, unstarring some comes first (it helps only with those the other two rules let go), and where the
+latest 10 of every feed (unsubscribed ones included) are too large by themselves, no cleanup is enough. A fold still too large is not an error: it is
 skipped and logged, not tried again until the app restarts, and the deltas it would have replaced keep serving. A cloud
 an earlier build already made too large is rebuilt small by a reset from an updated device.
 
