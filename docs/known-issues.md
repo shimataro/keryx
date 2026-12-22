@@ -2070,3 +2070,25 @@ smaller still.
 
 Uploading in parts through each provider's upload session (OneDrive's `createUploadSession`, Google Drive's resumable upload,
 Dropbox's `upload_session`), keeping the write guards (revision check, create-only) that a single request gives today.
+
+## Sync: a change to a row whose feed or tag was missing is not sent when it arrives
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs an article or a tag link in the local database whose feed or tag does not exist there, which foreign keys
+rule out; only a row written while they were not enforced, by an early desktop version, could be one. None has been observed.
+
+### Symptom
+
+Such a row is left out of what the device sends (step 1 of "Sending" in [sync-architecture.md](sync-architecture.md)) and counts as sent.
+Should another device's change later bring the missing feed or tag, the article or tag link appears on this device only,
+until it makes a full send (when it joins again, or after a reset).
+
+### Why it is not closed
+
+Before, the row failed every export, which kept all of the device's changes from being sent. Keeping its outbox entry instead would
+make every sync try to send again with nothing to send.
+
+### What a real fix would need
+
+A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
