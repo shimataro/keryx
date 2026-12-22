@@ -1805,7 +1805,7 @@ class SyncRepositoryTest {
                 if (joined) a.syncOk()
                 a.driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
                 a.driver.execute(null, TransportFixtures.article("orphan", "late", guid = "g", content = "x"), 0)
-                a.driver.execute(null, "INSERT INTO feed_tags (feed_id, tag_id, updated_at) VALUES ('late', 't', 1)", 0)
+                for (tag in listOf("t", "u")) a.driver.execute(null, TransportFixtures.feedTag("late", tag), 0)
                 a.driver.execute(null, "PRAGMA foreign_keys = ON", 0)
                 a.syncOk()
                 assertTrue(a.outbox().isEmpty())
@@ -1813,8 +1813,14 @@ class SyncRepositoryTest {
                 // Under a url of a's own feed, the late feed and what belongs to it move to another id as they arrive.
                 val url = if (sameUrl) a.db.feedsQueries.getById("fa").executeAsOne().url else "https://late"
                 b.driver.execute(null, TransportFixtures.feed("late", url = url), 0)
-                b.driver.execute(null, TransportFixtures.tag("t", "T"), 0)
-                repeat(3) { listOf(b, a).forEach { it.syncOk() } }
+                for (tag in listOf("t", "u")) b.driver.execute(null, TransportFixtures.tag(tag, tag), 0)
+                b.syncOk()
+                var queued = 0
+                a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_RECORD) queued = TransportFixtures.rows(a.file, "SELECT 1 FROM sync_outbox WHERE tbl = 'feed_tags'").size }
+                a.syncOk()
+                a.repo.testHook = null
+                assertEquals(2, queued, "each tag assignment once")
+                repeat(2) { listOf(b, a).forEach { it.syncOk() } }
 
                 val label = "joined: $joined, same url: $sameUrl"
                 for (d in listOf(a, b)) {

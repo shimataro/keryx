@@ -4281,7 +4281,8 @@ internal class DeltaSync(
                 ).value
             }
             val (waiting, back) = leftOut().partition { it in still }
-            back.forEach { row ->
+            // One tag assignment stands for all ([DeltaExportSql.LeftOut.queueStatement]).
+            back.distinctBy { if (it.table == "articles") it else it.table }.forEach { row ->
                 driver.execute(null, row.queueStatement, 2) {
                     bindString(0, row.first)
                     bindString(1, row.second)

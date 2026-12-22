@@ -279,7 +279,10 @@ object DeltaExportSql {
      */
     @Serializable
     data class LeftOut(val table: String, val first: String, val second: String) {
-        /** Queues the row, now that it is an orphan no more: under whatever id it has now, so every tag assignment is queued for one. */
+        /**
+         * Queues the row, now that it is an orphan no more: under whatever id it has now, so every tag assignment is queued,
+         * which one run does for all of them.
+         */
         val queueStatement: String
             get() = when (table) {
                 "articles" -> "INSERT INTO sync_outbox (tbl, pk, heavy) SELECT 'articles', id, 1 FROM articles WHERE id = ? OR guid = ?"
