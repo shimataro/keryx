@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.CancellationException
 import org.koin.core.Koin
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.SystemClock
@@ -92,18 +93,19 @@ internal suspend fun cleanUpArticleCacheAfterCycle(koin: Koin, before: Connectio
         Log.info(LOG_TAG, "Cache cleanup skipped: no sync has received the cloud's changes since startup")
         return
     }
-    cleanUpArticleCacheIfDue(koin)
+    // A cleanup is what gets a device out of this error, and its message asks for a restart to run one.
+    cleanUpArticleCacheIfDue(koin, evenIfRecent = syncRepository.lastSyncError.value == ErrorKind.CLOUD_DATA_TOO_LARGE)
 }
 
 /**
  * Soft-deletes expired cached articles once per day (gated on [works.merc.keryx.app.data.local.db.LocalSettings.lastCacheCleanupAt],
- * mirroring [maybeRebuildFtsIndex]'s own 24h gate).
+ * mirroring [maybeRebuildFtsIndex]'s own 24h gate), or, with [evenIfRecent], however recent the last cleanup is.
  */
-internal suspend fun cleanUpArticleCacheIfDue(koin: Koin) {
+internal suspend fun cleanUpArticleCacheIfDue(koin: Koin, evenIfRecent: Boolean = false) {
     val settingsRepository = koin.get<SettingsRepository>()
     val now = koin.get<Clock>().nowMillis()
     val last = settingsRepository.getLocalSettings().lastCacheCleanupAt
-    if (last != null && now - last < MILLIS_PER_DAY) return
+    if (!evenIfRecent && last != null && now - last < MILLIS_PER_DAY) return
     val days = settingsRepository.getCacheRetentionDays()
     koin.get<ArticleRepository>().deleteExpiredArticles(days)
     settingsRepository.mutateLocalSettings { it.copy(lastCacheCleanupAt = now) }

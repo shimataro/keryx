@@ -402,7 +402,7 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
 | `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |
-| `CloudDataTooLargeException`（送るファイルが `MAX_SYNC_DB_SIZE_BYTES` を超える） | ✅\*\*（保持期間を短くし、次の起動の掃除で小さくなるまで失敗し続ける。その間も受信はでき、未送信の変更は outbox に残る） | ✅ |
+| `CloudDataTooLargeException`（送るファイルが `MAX_SYNC_DB_SIZE_BYTES` を超える） | ✅\*\*（保持期間を短くするか記事のスターを外し、次の起動の掃除で小さくなるまで失敗し続ける。その間も受信はでき、未送信の変更は outbox に残る） | ✅ |
 | `SyncConflictException` | ✅（内部） | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException`（破損/非互換なクラウドDB／制約違反データ） | ❌（リセットまたは手動同期の成功まで**自動**同期そのものが抑制される — `SyncTrigger.AUTOMATIC` ゲート。[sync-architecture.ja.md](sync-architecture.ja.md)「自動同期の抑制」参照） | ✅ |

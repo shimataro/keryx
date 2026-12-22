@@ -385,7 +385,7 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
 | `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
-| `CloudDataTooLargeException` (the file to send is larger than `MAX_SYNC_DB_SIZE_BYTES`) | ✅\*\* (keeps failing until a shorter retention period and the next launch's cleanup make it smaller; receiving goes on, and the unsent changes stay in the outbox) | ✅ |
+| `CloudDataTooLargeException` (the file to send is larger than `MAX_SYNC_DB_SIZE_BYTES`) | ✅\*\* (keeps failing until a shorter retention period (or unstarring articles) and the next launch's cleanup make it smaller; receiving goes on, and the unsent changes stay in the outbox) | ✅ |
 | `SyncConflictException` | ✅ (internal) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |
