@@ -1555,8 +1555,8 @@ again" in [known-issues.md](known-issues.md).
   The teardown runs to completion even if its caller is cancelled (`CloudConnectionService.tearDown`, under
   `NonCancellable`), and a new authorization clears the same state again before its credentials are saved
   (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. Should
-  clearing it fail (a full disk, say), a disconnect still deletes the credentials and the selection, then reports the
-  failure, while a connect stops there and saves nothing. Choosing
+  clearing it fail (a full disk, say), a disconnect still deletes the credentials and the selection, and drops a sync
+  waiting for the network with its warning, then reports the failure, while a connect stops there and saves nothing. Choosing
   another provider while one is selected asks for confirmation first, also while the selected one is not shown as
   connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
@@ -2866,7 +2866,9 @@ use (corrupt, a full database failing validation, one whose content cannot be re
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
    failure — the file is never replaced without having been archived. One larger than a device downloads
    (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to the name
-   of step 4, whatever it holds by then, and the stub is created in its place. A conflict (the file is there again) → back to step 1, as in step 4.
+   of step 4, whatever it holds by then → back to step 1. No stub is created in its place: Google Drive's creation can
+   delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use then
+   writes a full database, which the next sync of any device takes in and replaces by the stub ("Migration").
 3. The stub → record its revision as `ks_legacy_stub_rev`; done. Telling whether it is the stub reads the downloaded
    file. A local failure to read it — unpacking it or reading its SQLite header, or SQLite failing to open or read it
    for a reason other than finding it corrupt — fails the reset as a transient failure, archiving and replacing
