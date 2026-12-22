@@ -1535,7 +1535,8 @@ again" in [known-issues.md](known-issues.md).
   own instead records that generation as lost — retired by a receipt marker after a send — and creates a new one as the first device does ("Never pointed at again" there),
   and its sync then goes on — the pre-delta file's archive and stub included.
 - **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex — a sync or reset holding it, or queued for
-  it, is stopped first rather than waited out, since one transfer may take an hour; its caller is not cancelled; the credentials
+  it, is stopped first rather than waited out, since one transfer may take an hour — except a reset that is already writing its
+  pointer, "Resetting (Archiving) Cloud Data"; its caller is not cancelled; the credentials
   and the selected provider change under the same lock, once the sync has stopped, so no sync meets them half changed): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
   and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files
@@ -2845,7 +2846,9 @@ sync and rejoins with its own full send, so data that only another device held c
 
 A reset is for the connection it was asked for: one that waited for the sync lock while a disconnect or a switch of
 provider went on finds the connection changed once it holds the lock, and fails without touching the cloud, the shown
-sync error or the notification center.
+sync error or the notification center. One already running is stopped by them ("Disconnect / switch"), but not from its
+pointer write on: they wait for it to finish the steps below, since the other devices of that storage would be left with an
+unusable `keryx.db.gz` and no device to replace it. That is one request unless the file has to be archived.
 
 Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
 use (corrupt, a full database failing validation, one whose content cannot be read) stops failing every sync:

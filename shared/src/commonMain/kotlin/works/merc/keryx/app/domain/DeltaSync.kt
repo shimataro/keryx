@@ -2090,6 +2090,7 @@ internal class DeltaSync(
             replaceGeneration(
                 cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named, leaving = leaving, discarded = carried,
                 liveGenerations = setOfNotNull(readGeneration, replaced, own),
+                finishOnWin = { legacy.replaceOnReset(cloud) },
             )
         } else {
             // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
@@ -2098,11 +2099,13 @@ internal class DeltaSync(
             // named it, else none — so a device in any other generation (one this device never saw) receives from it
             // before leaving it.
             val named = retire?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
-            replaceGeneration(cloud, expectedRev = null, retire = retire, named = named, leaving = leaving, confirmOnWin = false)
+            replaceGeneration(
+                cloud, expectedRev = null, retire = retire, named = named, leaving = leaving, confirmOnWin = false,
+                finishOnWin = { legacy.replaceOnReset(cloud) },
+            )
         }
         return when (written.valueOrElse { return it }) {
             Replaced.Won -> {
-                legacy.replaceOnReset(cloud).valueOrElse { return it }
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)
             }
@@ -2146,6 +2149,10 @@ internal class DeltaSync(
      * taken as lost without looking the pointer up, even though a storage can answer one having written nothing: that is
      * safe, since the sync that follows reads the pointer again and, finding none, creates one as a first device does,
      * from this device's state.
+     *
+     * With [finishOnWin], what must follow a won write is done here, and from that write on nothing can be cancelled: a
+     * disconnect stopping a reset in between ([SyncRepository.clearSyncFailureState]) would leave the other devices with
+     * what only the rest of it removes, and nobody left to do it. Its failure is returned.
      */
     private suspend fun replaceGeneration(
         cloud: CloudStorage,
@@ -2157,6 +2164,7 @@ internal class DeltaSync(
         discarded: List<SyncPointer.Discard> = emptyList(),
         retireAfterReceive: Boolean = false,
         liveGenerations: Set<String> = emptySet(),
+        finishOnWin: (suspend () -> Result<Unit>)? = null,
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
@@ -2165,18 +2173,32 @@ internal class DeltaSync(
         setPhase(SyncPhase.UPLOADING)
         if (retire != null) stale.recordRetirePending(old = retire, new = generation, afterReceive = retireAfterReceive)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_REPLACE, SYNC_POINTER_PATH)
-        val written = if (expectedRev == null) {
-            writePointer(cloud, generation, expectedRev = null, createOnly = true, replaced = named)
-        } else {
-            writePointer(
-                cloud, generation, expectedRev = expectedRev, createOnly = false, replaced = named, discarded = discarded,
-                liveGenerations = liveGenerations + setOfNotNull(retire),
-            )
+        suspend fun replacePointer(): Result<Replaced> {
+            val written = if (expectedRev == null) {
+                writePointer(cloud, generation, expectedRev = null, createOnly = true, replaced = named)
+            } else {
+                writePointer(
+                    cloud, generation, expectedRev = expectedRev, createOnly = false, replaced = named, discarded = discarded,
+                    liveGenerations = liveGenerations + setOfNotNull(retire),
+                )
+            }
+            return pointerReplaced(cloud, written, generation, retire?.takeIf { confirmOnWin })
         }
+        if (finishOnWin == null) return replacePointer()
+        currentCoroutineContext().ensureActive()
+        return withContext(NonCancellable) {
+            val replaced = replacePointer()
+            if (replaced is Result.Ok && replaced.value == Replaced.Won) finishOnWin().valueOrElse { return@withContext it }
+            replaced
+        }
+    }
+
+    /** Settles [replaceGeneration]'s pointer write by its outcome [written]; [retire] is the generation it retires on winning. */
+    private suspend fun pointerReplaced(cloud: CloudStorage, written: Result<String>, generation: String, retire: String?): Result<Replaced> {
         return when (written) {
             is Result.Ok -> {
                 recordPointerRev(written.value, SYNC_POINTER_FORMAT)
-                if (retire != null && confirmOnWin) stale.completeRetirePending(cloud, retire, generation)
+                if (retire != null) stale.completeRetirePending(cloud, retire, generation)
                 Result.Ok(Replaced.Won)
             }
             is Result.Err -> if (written.exception is SyncConflictException) {

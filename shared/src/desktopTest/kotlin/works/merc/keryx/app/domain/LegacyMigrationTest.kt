@@ -1,9 +1,12 @@
 package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.QueryResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestResult
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
@@ -19,6 +22,8 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.data.cloud.CloudFileMeta
+import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.insertFeed
@@ -34,6 +39,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -821,6 +827,57 @@ class LegacyMigrationTest {
             assertArchivedAndStubbed(cloud, corrupt, a)
             b.syncOk()
             assertArchivedAndStubbed(cloud, corrupt, a, b)
+            devices.forEach { it.close() }
+            devices.clear()
+        }
+    }
+
+    /**
+     * A disconnect stops a reset, but not between its pointer write and the replacement of the unusable `keryx.db.gz`:
+     * the other devices, which go on syncing there, would be left with a file only another reset could remove.
+     */
+    @Test
+    fun aDisconnectLetsAResetWhosePointerIsWrittenReplaceThePreDeltaFile() = slowTest {
+        for (atPointer in listOf(true, false)) {
+            val corrupt = byteArrayOf(1, 2, 3)
+            val (cloud, a, b) = migratedThenOverwritten(corrupt)
+            val generation = generationOf(cloud)
+            val reached = CompletableDeferred<Unit>()
+            val goOn = CompletableDeferred<Unit>()
+            // The disconnect comes once the write has landed, before its answer is back.
+            val held = object : CloudStorage by cloud {
+                override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> {
+                    val written = cloud.upload(path, sourcePath, expectedRev)
+                    if (atPointer && path == SYNC_POINTER_PATH) {
+                        reached.complete(Unit)
+                        goOn.await()
+                    }
+                    return written
+                }
+            }
+            a.cloudOverride = { held }
+            a.repo.testHook = { point, _ ->
+                if (!atPointer && point == SyncHookPoint.BEFORE_LEGACY_BACKUP) {
+                    reached.complete(Unit)
+                    goOn.await()
+                }
+            }
+            var result: Result<Unit>? = null
+            val resetting = launch { result = a.repo.resetCloudData() }
+            reached.await()
+            assertNotEquals(generation, generationOf(cloud), "precondition: the pointer is written")
+
+            val leaving = launch { a.repo.clearSyncFailureState() }
+            runCurrent()
+            goOn.complete(Unit)
+            leaving.join()
+            resetting.join()
+
+            assertIs<CloudStorageException>(assertIs<Result.Err>(result, "the connection is gone").exception)
+            assertNull(a.state(SYNC_STATE_KS_GENERATION))
+            assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "at the pointer: $atPointer")
+            b.syncOk()
+            assertArchivedAndStubbed(cloud, corrupt, b)
             devices.forEach { it.close() }
             devices.clear()
         }
