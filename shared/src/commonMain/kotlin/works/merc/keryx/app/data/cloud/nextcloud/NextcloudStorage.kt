@@ -217,7 +217,11 @@ class NextcloudStorage(
         }
         if (response.status.value !in CONFLICT_STATUSES) return@withCredentials response.okOrAbsentOr(PROVIDER_NAME)
         val source = client.request(fileUrl(credentials, from)) { propfind(credentials) }
-        if (source.status.value == 404) Result.Ok(Unit) else Result.Err(SyncConflictException())
+        when (source.status.value) {
+            404 -> Result.Ok(Unit)
+            207 -> Result.Err(SyncConflictException())
+            else -> mapError(source)
+        }
     }
 
     /** Reads [path]'s ETag with a Depth-0 PROPFIND; `null` when the file (or `/Keryx`) does not exist. */

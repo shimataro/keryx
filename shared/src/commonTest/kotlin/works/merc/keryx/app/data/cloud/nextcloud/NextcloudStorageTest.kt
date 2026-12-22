@@ -448,6 +448,18 @@ class NextcloudStorageTest {
         verify()
     }
 
+    /** The lookup that tells a missing source from a changed one fails as itself. */
+    @Test
+    fun aFailedLookupAfterARefusedRenameKeepsItsOwnError() = runTest {
+        val (s, _, verify) = storage(
+            credentials,
+            { respond("", HttpStatusCode.PreconditionFailed) },
+            { respond("", HttpStatusCode.Unauthorized) },
+        )
+        assertIs<CloudAuthException>(assertIs<Result.Err>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\"")).exception)
+        verify()
+    }
+
     @Test
     fun missingOrNonAppPasswordCredentialsAreAuthErrorsWithoutARequest() = runTest {
         for (creds in listOf(null, OAuthTokens(accessToken = "tok"))) {
