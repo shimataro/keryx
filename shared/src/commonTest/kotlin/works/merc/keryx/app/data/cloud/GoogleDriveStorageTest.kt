@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.http.HttpMethod
 import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -1002,10 +1003,24 @@ class GoogleDriveStorageTest {
         val (s, history, verify) = storage(
             "tok",
             { respond(notFound, HttpStatusCode.OK) },
+            { respond("""{"id":"F1","name":"${cloudFileName(CLOUD_DB_PATH)}","version":"r1"}""", HttpStatusCode.OK) },
             { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
         )
         assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
         assertEquals("PATCH /drive/v3/files/F1", history.last().let { "${it.method.value} ${it.url.encodedPath}" })
+        verify()
+    }
+
+    /** Another device has archived the file the caller read: its archive keeps its name. */
+    @Test
+    fun renameLeavesAFileReadBeforeThatHasAnotherNameByNow() = runTest {
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(notFound, HttpStatusCode.OK) },
+            { respond("""{"id":"F1","name":"keryx-20260811-102900-1.db.gz.bak","version":"r2"}""", HttpStatusCode.OK) },
+        )
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
+        assertTrue(history.none { it.method == HttpMethod.Patch })
         verify()
     }
 

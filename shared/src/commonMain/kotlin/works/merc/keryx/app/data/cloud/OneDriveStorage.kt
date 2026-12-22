@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.client.request.prepareGet
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
@@ -77,19 +78,35 @@ class OneDriveStorage(
 
         // The download URL is pre-authenticated — do not attach the bearer token. The shared
         // client has followRedirects=false, so follow a single redirect (e.g. to a CDN) manually.
-        var content = client.get(downloadUrl) { fileDownloadTimeout(path) }
-        if (content.status.value in 300..399) {
-            val location = content.headers["Location"]
-                ?: return@withToken Result.Err(CloudStorageException("Redirect without Location header"))
-            content = client.get(location) { fileDownloadTimeout(path) }
+        var redirect: String? = null
+        val result = getContent(downloadUrl, path) { content ->
+            if (content.status.value in 300..399) {
+                redirect = content.headers["Location"]
+                Result.Err(CloudStorageException("Redirect without Location header"))
+            } else {
+                saveContent(content, destPath, eTag)
+            }
         }
-        if (!content.status.isSuccess()) {
-            return@withToken mapError(content)
+        redirect?.let { location -> getContent(location, path) { saveContent(it, destPath, eTag) } } ?: result
+    }
+
+    /**
+     * Requests the contents of [path] at [url], and hands the response to [block] while its body is still arriving: a
+     * plain `get` would read the whole file into memory first.
+     */
+    private suspend fun <T> getContent(url: String, path: String, block: suspend (HttpResponse) -> T): T =
+        client.prepareGet(url) { fileDownloadTimeout(path) }.execute(block)
+
+    /**
+     * Streams a successful contents [response] to [destPath], or maps a failed one. [eTag] came from the item metadata
+     * the download is based on, so no extra request is needed to learn what was fetched.
+     */
+    private suspend fun saveContent(response: HttpResponse, destPath: String, eTag: String): Result<CloudFileMeta> {
+        if (!response.status.isSuccess()) {
+            return mapError(response)
         }
-        content.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
-        // The eTag came from the item metadata fetched above, which is the read this download is
-        // based on — no extra request to learn what was just fetched.
-        Result.Ok(CloudFileMeta(eTag))
+        response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
+        return Result.Ok(CloudFileMeta(eTag))
     }
 
     /**

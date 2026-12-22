@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.client.request.preparePost
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
@@ -67,22 +68,28 @@ class DropboxStorage(
      * @return A result containing the downloaded revision, or a storage error.
      */
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
-        val response = client.post("$contentBase/2/files/download") {
+        // `preparePost` + `execute` streams the body: a plain `post` would read the whole file into memory before
+        // `writeBodyToFile` copies it to disk and checks its size.
+        client.preparePost("$contentBase/2/files/download") {
             fileDownloadTimeout(path)
             bearerAuth(token)
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
-        }
+        }.execute { response -> saveDownload(response, destPath) }
+    }
+
+    /** Streams a successful download [response] to [destPath], or maps a failed one. */
+    private suspend fun saveDownload(response: HttpResponse, destPath: String): Result<CloudFileMeta> {
         if (!response.status.isSuccess()) {
-            return@withToken mapError(response)
+            return mapError(response)
         }
         val resultHeader = response.headers["dropbox-api-result"]
-            ?: return@withToken Result.Err(CloudStorageException("Missing Dropbox-API-Result header"))
+            ?: return Result.Err(CloudStorageException("Missing Dropbox-API-Result header"))
         val rev = json.topLevelString(resultHeader, "rev")
-            ?: return@withToken Result.Err(CloudStorageException("Missing rev in metadata"))
+            ?: return Result.Err(CloudStorageException("Missing rev in metadata"))
         // Read the rev before the body: the metadata rides in a header, so a failure to parse it
         // costs nothing, whereas streaming first would write a file we then throw away.
         response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
-        Result.Ok(CloudFileMeta(rev))
+        return Result.Ok(CloudFileMeta(rev))
     }
 
     /**

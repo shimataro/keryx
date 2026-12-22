@@ -108,7 +108,8 @@ private fun isDataFile(path: String): Boolean = !path.endsWith(".json")
  * The sync DB is the largest thing this app moves — tens of megabytes on a mature subscription
  * list — and it always ends up on disk anyway (the merge attaches it as a file). Reading it into
  * a `ByteArray` first would put that whole payload on the heap for no benefit, so it is copied
- * through in [IO_CHUNK_BYTES] pieces instead.
+ * through in [IO_CHUNK_BYTES] pieces instead. That holds only for a response still being received, inside
+ * `prepareGet(…).execute { … }`: Ktor reads a plain `get`'s whole body into memory before returning it.
  *
  * @param destPath Filesystem path to write the body to.
  * @param maxBytes Upper bound on the written size. Throws [CloudDownloadTooLargeException] before writing a chunk that would

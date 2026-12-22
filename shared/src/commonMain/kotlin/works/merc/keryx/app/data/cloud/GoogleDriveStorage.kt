@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.client.request.prepareGet
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
@@ -119,7 +120,7 @@ class GoogleDriveStorage(
             onFound(file.rev)
             // The rev came from the name lookup above, which is the same read this download is
             // already based on — no extra request to learn what was just fetched.
-            saveMedia(getMedia(token, file.id, path), destPath, file)
+            getMedia(token, file.id, path) { response -> saveMedia(response, destPath, file) }
         }
 
     /**
@@ -135,12 +136,14 @@ class GoogleDriveStorage(
         val file = DriveFile.fromRev(entry.rev) ?: return downloadByName("/${entry.name}", destPath, onFound)
         var missing = false
         val result = withToken(retryTransient = true) { token ->
-            val response = getMedia(token, file.id, "/${entry.name}")
-            if (response.status.value == 404) {
-                missing = true
-                return@withToken Result.Err(CloudStorageException("File not found: ${entry.name}"))
+            getMedia(token, file.id, "/${entry.name}") { response ->
+                if (response.status.value == 404) {
+                    missing = true
+                    Result.Err(CloudStorageException("File not found: ${entry.name}"))
+                } else {
+                    saveMedia(response, destPath, file)
+                }
             }
-            saveMedia(response, destPath, file)
         }
         return if (missing) downloadByName("/${entry.name}", destPath, onFound) else result
     }
@@ -176,13 +179,16 @@ class GoogleDriveStorage(
         return parseDriveFile(obj)
     }
 
-    /** Requests the contents of the file [id], a copy of [path]. */
-    private suspend fun getMedia(token: String, id: String, path: String): HttpResponse =
-        client.get("$apiBase/files/$id") {
+    /**
+     * Requests the contents of the file [id], a copy of [path], and hands the response to [block] while its body is still
+     * arriving: a plain `get` would read the whole file into memory first.
+     */
+    private suspend fun <T> getMedia(token: String, id: String, path: String, block: suspend (HttpResponse) -> T): T =
+        client.prepareGet("$apiBase/files/$id") {
             fileDownloadTimeout(path)
             bearerAuth(token)
             url { parameters.append("alt", "media") }
-        }
+        }.execute(block)
 
     /** Streams a successful contents [response] of [file] to [destPath], or maps a failed one. */
     private suspend fun saveMedia(response: HttpResponse, destPath: String, file: DriveFile): Result<CloudFileMeta> {
@@ -425,7 +431,10 @@ class GoogleDriveStorage(
      */
     override suspend fun rename(from: String, to: String, rev: String?): Result<Unit> = withToken { token ->
         val listed = listFilesByName(token, cloudFileName(from)).valueOrElse { return@withToken it }.map { it.id }
-        val ids = (listed + listOfNotNull(rev?.let(DriveFile::fromRev)?.id)).distinct()
+        // One the lookup misses is renamed only while it still has the name: another device may have archived it.
+        val read = rev?.let(DriveFile::fromRev)?.id?.takeIf { it !in listed }
+        val unlisted = read?.let { id -> getFileById(token, id, cloudFileName(from)).valueOrElse { return@withToken it } }?.id
+        val ids = listed + listOfNotNull(unlisted)
         // The file every device reads goes last: until then, a failure leaves the rename to be made again.
         for (id in ids.sortedDescending()) {
             renameById(token, id, cloudFileName(to)).valueOrElse { return@withToken it }
