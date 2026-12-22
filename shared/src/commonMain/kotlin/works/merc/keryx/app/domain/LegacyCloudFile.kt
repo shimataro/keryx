@@ -323,9 +323,10 @@ internal class LegacyCloudFile(
                     db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, downloaded.rev)
                     return Result.Ok(Unit)
                 }
-                // It has taken the place of the one that was too large. What an older build writes after that one is renamed,
-                // by this reset or another device's, holds changes made after the reset: the next sync merges it, unless
-                // it cannot, and then it is archived like any other.
+                // It is there beside or after the one that was too large. An older build may have written it after that one was
+                // renamed, by this reset or another device's, and then it holds changes made after the reset; it may also be
+                // older (Google Drive can hold several files of the name). Nothing tells which, so no change is risked: the
+                // next sync merges it, unless it cannot, and then it is archived like any other.
                 if (metTooLarge && isMergeable(gz, plain).valueOrElse { return it }) return Result.Ok(Unit)
                 backup(cloud, gz).valueOrElse { return it }
                 if (!stubReady) {

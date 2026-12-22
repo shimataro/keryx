@@ -2871,7 +2871,9 @@ use (corrupt, a full database failing validation, one whose content cannot be re
    step 1 either way (Google Drive can hold several files of the name, and its lookups by name can go on showing the
    renamed one, so from now on the files found are looked up by their ids, in the order a sync picks one,
    until one still has the name), where one small enough to download, and fit to be
-   migrated and merged, is now left as it is: it took the place of the renamed one, so an older build wrote it after a reset, and the next sync merges it. A rename may keep
+   migrated and merged, is now left as it is: an older build may have written it after the
+   renamed one, with changes made since the reset. It may also be older than the reset (another file of the name on Google
+   Drive); nothing tells which, so the next sync merges it in either case. A rename may keep
    the file's modification time, which an archive's age goes by, so the name has the earlier builds' form, which no build deletes: it stays until removed by hand. No stub is created in its place: Google Drive's creation can
    delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use
    then writes a full database, which a later sync of any device takes in and replaces by the stub ("Migration"), once
