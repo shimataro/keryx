@@ -176,7 +176,7 @@ object DeltaExportSql {
     /**
      * A full send: every synced row of the source, with bodies (but those of articles hidden since [bodyCutoff] or before,
      * [HiddenArticleSql]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
-     * column to the [EXCEPT] file's, and an edge that file already carries, is left out (`EXCEPT`
+     * column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
      * compares NULLs as equal) — the receivers already get it from that file.
      */
     fun fullStatements(withExcept: Boolean, bodyCutoff: Long): List<String> = buildList {
@@ -194,8 +194,9 @@ object DeltaExportSql {
 
     /**
      * Every identity edge of the source's `ks_v2_edge`, split by kind into `folder_v2_edges` /
-     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges` — less, with [withExcept], those the
-     * [EXCEPT] file carries. Written in full by full
+     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges` — the former less, with
+     * [withExcept], those the [EXCEPT] file carries. Never the feed edges: that file is this device's own fold, which adds
+     * the URL collisions it sees itself ([ReduceSql.feedUrlEdges]), so an edge in it may be in no file of the cloud. Written in full by full
      * sends (and so by the bases uploaded from one). The v2→v3 re-key creates its edges while capture is
      * still off, and every device makes a full send when it joins, so those reach the cloud that way. An
      * edge a pre-delta merge adds to a device that has already joined is recorded in the outbox
@@ -209,10 +210,7 @@ object DeltaExportSql {
         val except = if (withExcept) " EXCEPT SELECT v2_id, id FROM $EXCEPT.$edgeTable" else ""
         // OR IGNORE: the closure may already have written some of them (a folder reference's identity).
         "INSERT OR IGNORE INTO main.$edgeTable (v2_id, id) SELECT v2_id, id FROM $SOURCE.ks_v2_edge WHERE kind = '$kind'$except"
-    } + run {
-        val except = if (withExcept) " EXCEPT SELECT a, b FROM $EXCEPT.$FEED_EDGES" else ""
-        "INSERT INTO main.$FEED_EDGES (a, b) SELECT a, b FROM $SOURCE.ks_feed_edge$except"
-    }
+    } + "INSERT INTO main.$FEED_EDGES (a, b) SELECT a, b FROM $SOURCE.ks_feed_edge"
 
     /**
      * Writes every row the written rows reference and the file does not hold yet: feeds (of the

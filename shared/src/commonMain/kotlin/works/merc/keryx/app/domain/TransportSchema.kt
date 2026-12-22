@@ -136,7 +136,7 @@ object TransportSchema {
     /**
      * `feed_edges(a, b)` (version 3): feed identity edges — two feed ids that shared a `url` at some
      * point, normalized `a < b` — the sender's `ks_feed_edge`. Filled in full by full sends and bases
-     * (less the edges the except file carries), in a delta with the edges recorded in the outbox
+     * (whatever the except file carries, [DeltaExportSql.edgeStatements]), in a delta with the edges recorded in the outbox
      * (`ks_capture_feed_edge_insert`), folded by union plus the URL collisions a fold sees ([ReduceSql]),
      * and merged into the receiver's `ks_feed_edge`. No reference check: an edge means something
      * without its rows.

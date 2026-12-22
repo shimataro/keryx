@@ -41,11 +41,11 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_CATCH_UP_QUEUED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
-import works.merc.keryx.app.core.SYNC_STATE_KS_EXPOSED_QUEUED
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
@@ -62,6 +62,7 @@ import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
+import works.merc.keryx.app.core.onOk
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -776,7 +777,7 @@ internal class DeltaSync(
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
             // Not after a receive that knows it missed something: the cache cleanup would judge articles without it.
             if (receivedAll) onReceived()
-            queueExposedOnce(generation)
+            queueCatchUpOnce(generation)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
@@ -4125,15 +4126,19 @@ internal class DeltaSync(
     private fun fileSize(path: String): Long = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
 
     /**
-     * Once per generation, queues every exposed article with its body ([HiddenArticleSql.queueAllStatement]): one that
-     * became exposed under an earlier build changes in no later merge, so nothing else would send its body. A full send
-     * carries them all by itself.
+     * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every exposed
+     * article with its body ([HiddenArticleSql.queueAllStatement]), since one exposed back then changes in no later merge,
+     * and every feed identity edge, since a joining device's full send left out those only its own fold had found. A
+     * receiver that has an edge records nothing. A full send carries all of it by itself.
      */
-    private fun queueExposedOnce(generation: String) {
-        if (state(SYNC_STATE_KS_EXPOSED_QUEUED) == generation) return
+    private fun queueCatchUpOnce(generation: String) {
+        if (state(SYNC_STATE_KS_CATCH_UP_QUEUED) == generation) return
         db.transaction {
-            if (!sendIsFull()) driver.execute(null, HiddenArticleSql.queueAllStatement, 0)
-            setState(SYNC_STATE_KS_EXPOSED_QUEUED, generation)
+            if (!sendIsFull()) {
+                driver.execute(null, HiddenArticleSql.queueAllStatement, 0)
+                driver.execute(null, "INSERT INTO sync_outbox (tbl, pk, pk2) SELECT 'feed_edges', a, b FROM ks_feed_edge", 0)
+            }
+            setState(SYNC_STATE_KS_CATCH_UP_QUEUED, generation)
         }
     }
 
@@ -4210,7 +4215,12 @@ internal class DeltaSync(
                 recordAndUpload(
                     cloud, plain, meta, export.highWaterSeq, full = true,
                     empty = !asBase && export.rowCounts.values.all { it == 0L },
+                    // The upload may take an hour, or be killed: the copy of the whole database does not stay for it.
+                    onReady = { deleteDbBestEffort(copy) },
                 )
+            }.onOk {
+                // A new generation's base: it carries all [queueCatchUpOnce] would queue.
+                if (asBase) setState(SYNC_STATE_KS_CATCH_UP_QUEUED, generation)
             }
         } finally {
             // Best effort ([deleteDbBestEffort]), as in [fullSendFailed]: the full send's own outcome stands. The next
@@ -4231,6 +4241,8 @@ internal class DeltaSync(
      * own output, which is never opened for writing again), save it compressed in the data directory
      * and record `ks_attempt`, upload, commit. A file with no rows is not uploaded: what it covered is
      * committed at once.
+     *
+     * @param onReady run once nothing can ask for the file to be built again, before the upload.
      */
     private suspend fun recordAndUpload(
         cloud: CloudStorage,
@@ -4239,6 +4251,7 @@ internal class DeltaSync(
         highWaterSeq: Long?,
         full: Boolean,
         empty: Boolean,
+        onReady: () -> Unit = {},
     ): Result<TransportFileName?> {
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
         if (empty) {
@@ -4282,6 +4295,7 @@ internal class DeltaSync(
             deleteBestEffort(pending)
             return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
+        onReady()
         // Only now: a base refused above is built again under another name, or not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)

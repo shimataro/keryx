@@ -95,7 +95,8 @@ internal object HiddenArticleSql {
     /**
      * Run once main's articles are written: queues, body included, every article of [snapshotStatements] that is exposed
      * now, unless its star and deletion are as they were and its body is the one it had before or the one [cloud]'s row
-     * brought — any other body came from an alias folded into it, hidden until now, and may be in no file. An entry
+     * of the same id brought — any other body came from an alias folded into it, hidden until now: it may be in no file, or
+     * only on the alias' own row, which loses it as a hidden article. An entry
      * already queued for an exposed article becomes one with a body, so [OutboxPruneSql], run after this, drops it only
      * when the cloud's file carries that body. Nothing is queued while capture is off (the full send of the join carries
      * every exposed body) or for an article without a body here.
@@ -103,11 +104,7 @@ internal object HiddenArticleSql {
     fun resendStatements(cloud: Boolean): List<String> {
         val sameState = STATE_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
         val sameAsBefore = BODY_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
-        // A row in the cloud may still carry a summary beside its content, which main never stores.
-        val sameAsCloud = BODY_COLUMNS.joinToString(" AND ") {
-            if (it == "summary") "(CASE WHEN c.content IS NULL THEN c.summary END) IS a.summary" else "c.$it IS a.$it"
-        }
-        val fromCloud = if (cloud) " OR EXISTS (SELECT 1 FROM ${FeedIdentitySql.cloudArticles} c WHERE c.id = a.id AND $sameAsCloud)" else ""
+        val fromCloud = if (cloud) " OR EXISTS (SELECT 1 FROM cloud.articles c WHERE c.id = a.id AND ${sameIn("c", "a", BODY_COLUMNS)})" else ""
         return listOf(
             "UPDATE main.sync_outbox SET heavy = 1 WHERE tbl = 'articles' AND heavy = 0 AND EXISTS (" +
                 "SELECT 1 FROM main.articles a WHERE a.id = main.sync_outbox.pk AND ${exposed("a")} AND ${hasBody("a")})",
@@ -118,7 +115,22 @@ internal object HiddenArticleSql {
         )
     }
 
-    /** Queues every exposed article that has a body here; see `DeltaSync.queueExposedOnce`. */
+    /** Whether the file's row [c] and main's row [a] agree in [columns]. The file may still carry a summary beside its content, which main never stores. */
+    private fun sameIn(c: String, a: String, columns: List<String>): String = columns.joinToString(" AND ") {
+        if (it == "summary") "(CASE WHEN $c.content IS NULL THEN $c.summary END) IS $a.summary" else "$c.$it IS $a.$it"
+    }
+
+    /**
+     * Whether the cloud file keeps the body of main's article in [alias] for as long as the article is exposed: its row of
+     * the same id has that body and is exposed alike. Files keep the rows of one article under several ids apart, so what
+     * [FeedIdentitySql.cloudArticles] folds together may be a starred row without the body and a hidden one, which loses it.
+     * True of an article that is not exposed, or has no body here.
+     */
+    fun keptByCloud(alias: String): String =
+        "(NOT ${exposed(alias)} OR NOT ${hasBody(alias)} OR EXISTS (SELECT 1 FROM cloud.articles kc WHERE kc.id = $alias.id " +
+            "AND ${sameIn("kc", alias, STATE_COLUMNS + BODY_COLUMNS)}))"
+
+    /** Queues every exposed article that has a body here; see `DeltaSync.queueCatchUpOnce`. */
     val queueAllStatement: String =
         "INSERT INTO sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 FROM articles a WHERE ${exposed("a")} AND ${hasBody("a")}"
 }

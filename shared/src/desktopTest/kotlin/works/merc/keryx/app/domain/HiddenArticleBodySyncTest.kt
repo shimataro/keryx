@@ -335,7 +335,7 @@ class HiddenArticleBodySyncTest {
         val n = joined(a)
         a.star(true)
         a.exec("DELETE FROM sync_outbox")
-        a.exec("DELETE FROM sync_state WHERE key = 'ks_exposed_queued'")
+        a.exec("DELETE FROM sync_state WHERE key = 'ks_catch_up_queued'")
         val stamp = TransportFixtures.rows(a.file, "SELECT starred_at, updated_at FROM articles WHERE id = 'x'").single().split("|")
         plantLightStar(b, starredAt = stamp[0].toLong(), updatedAt = stamp[1].toLong())
         settle(listOf(a, n))
@@ -360,6 +360,34 @@ class HiddenArticleBodySyncTest {
         for (d in listOf(a, n)) {
             assertEquals(listOf("x|$BODY"), TransportFixtures.rows(d.file, "SELECT id, content FROM articles"), d.label)
         }
+    }
+
+    /**
+     * One article subscribed under two feed ids by two devices that never sync again: starred on one with an older body,
+     * hidden on the other with the better one. The files keep the two rows apart, so the better body would leave the cloud
+     * with the hidden row — unless the device that folded them sends it with the starred one.
+     */
+    @Test
+    fun aBetterBodyOnlyAHiddenRowOfTheCloudHasIsSentWithTheStarredOne() = slowTest {
+        val a = device("a")
+        a.syncOk()
+        val generation = generationOf(cloud)
+        cloud.plantDelta(
+            generation, "11111111-1111-4111-8111-111111111111", 1, TransportFixtures.feed("f1", url = "https://one"),
+            TransportFixtures.article("x", "f1", guid = "g", content = "older", bodyAt = 50, isStarred = 1, starredAt = 100),
+        )
+        cloud.plantDelta(
+            generation, "22222222-2222-4222-8222-222222222222", 1, TransportFixtures.feed("f2", url = "https://one"),
+            TransportFixtures.article("y", "f2", guid = "g", content = BODY, bodyAt = 60, deletedAt = now, deletedUpdatedAt = now),
+        )
+        settle(listOf(a))
+        assertEquals(BODY, a.body())
+        now += KS_HIDDEN_BODY_GRACE_MS
+        keepOnlyANewBase(a)
+        val n = device("new")
+        n.syncOk()
+        assertAllShow(listOf(a, n))
+        settle(listOf(a, n))
     }
 
     /** What an earlier build sends for a star: a row without a body. As [b]'s next delta, unless told otherwise. */

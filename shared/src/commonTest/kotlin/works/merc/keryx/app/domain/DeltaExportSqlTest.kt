@@ -90,14 +90,14 @@ class DeltaExportSqlTest {
             ),
             DeltaExportSql.edgeStatements(withExcept = false),
         )
-        // With an except file, the edges it carries are left out, as its identical rows are.
+        // With an except file, the tag and folder edges it carries are left out, as its identical rows are.
         assertEquals(
             listOf(
                 "INSERT OR IGNORE INTO main.folder_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'folder' " +
                     "EXCEPT SELECT v2_id, id FROM ex.folder_v2_edges",
                 "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'tag' " +
                     "EXCEPT SELECT v2_id, id FROM ex.tag_v2_edges",
-                "INSERT INTO main.feed_edges (a, b) SELECT a, b FROM src.ks_feed_edge EXCEPT SELECT a, b FROM ex.feed_edges",
+                "INSERT INTO main.feed_edges (a, b) SELECT a, b FROM src.ks_feed_edge",
             ),
             DeltaExportSql.edgeStatements(withExcept = true),
         )
@@ -108,7 +108,7 @@ class DeltaExportSqlTest {
         val plain = DeltaExportSql.fullStatements(withExcept = false, bodyCutoff = CUTOFF)
         val except = DeltaExportSql.fullStatements(withExcept = true, bodyCutoff = CUTOFF)
         assertTrue(plain.none { " EXCEPT " in it })
-        assertEquals(9, except.count { " EXCEPT SELECT " in it && "FROM ex." in it })
+        assertEquals(8, except.count { " EXCEPT SELECT " in it && "FROM ex." in it })
         assertTrue(plain.none { "sync_outbox" in it })
     }
 

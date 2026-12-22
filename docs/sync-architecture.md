@@ -330,8 +330,8 @@ Each file carries `PRAGMA user_version` and:
   applies to the edges themselves: an edge means something without its rows. The 1→2 transport migration creates them empty;
 - `feed_edges(a, b)` (version 3) — feed identity edges: two feed ids that held the same `url` at some point,
   normalized `a < b`, the sender's `ks_feed_edge` (see "Local Bookkeeping"). Feeds connected by edges are one feed
-  (see "Identities of feeds and articles" under "Merge"). Filled in full by a full send (less the edges its except file
-  already carries); an ordinary delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
+  (see "Identities of feeds and articles" under "Merge"). Filled in full by a full send, whatever its except file
+  carries (see "Sending"); an ordinary delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
   unions them and adds every URL collision it sees between its inputs (`ReduceSql.feedUrlEdges`, recorded before a
   feed's `url` can change in the fold). No reference check applies to them either. The 2→3 transport migration
   creates it empty;
@@ -432,8 +432,9 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 `<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
 the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
-is never read and is removed when this one is written), `ks_exposed_queued` (the generation in which the bodies of exposed
-articles were queued once — see "Bodies of hidden articles"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+is never read and is removed when this one is written), `ks_catch_up_queued` (the generation in which
+what an earlier build may have left unsent was queued once: the bodies of exposed articles, see "Bodies of hidden articles",
+and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -753,9 +754,11 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      (`EXCEPT`) are left out — a fresh device with an empty database sends almost nothing — and, after the
      filtering, the rows the kept rows reference are added back (the feed of every kept article, the folder of
      every kept feed — with an alias's identity edges and rows as above —, the tag and feed of every kept `feed_tags`
-     row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` and `ks_feed_edge` the merged
-     base does not carry is written to the edge tables, and counts as a row: a full send left with only edges is
-     still uploaded.
+     row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` the merged
+     base does not carry and every edge of `ks_feed_edge` is written to the edge tables, and counts as a row: a full send
+     left with only edges is still uploaded. A feed edge is written even if the merged base has it, because that file is
+     this device's own fold, which adds the URL collisions it sees itself: the edge may be in no file of the cloud, and no
+     other device need ever see that collision.
    - **Orphans are left out, in both.** An article whose feed, or a `feed_tags` row whose feed or tag, this device
      itself does not hold is not written, and their number is logged. Foreign keys rule such rows out, but one written
      while they were not enforced cannot be excluded, and failing the export for it would stop this device's sends for good.
@@ -799,10 +802,12 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
     cloud's row had, which a hidden row folded into it supplied. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
     starred and a hidden row folded into one article count too; the same holds for a local fold (a refresh's redirect).
     Entries already queued for an exposed article become `heavy`. All this precedes the dropping of redundant entries
-    ("Receiving"), so an entry goes only if the cloud's row already carries that body. While capture is off (before joining)
+    ("Receiving"), so an entry goes only if the cloud's row of the same id already carries that body and is exposed alike: files keep the
+    rows of one article under several ids apart, and a hidden one loses its body. While capture is off (before joining)
     nothing is queued: the full send carries it.
-  - once per generation (`ks_exposed_queued`), before a send, every exposed article with a body is queued: one that became
-    exposed under an earlier build changes in no later merge. A pending full send carries them by itself.
+  - once per generation (`ks_catch_up_queued`), before a send, every exposed article with a body is queued: one that became
+    exposed under an earlier build changes in no later merge. A pending full send, or the base of a new generation,
+    carries them by itself.
 
 Sending again involves no clock and no age: a device away for any time that then stars such an article makes the others, or itself,
 send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
@@ -2721,7 +2726,7 @@ A refresh failure is classified the same way: a transient token-endpoint failure
 ## Sync Target Article Range
 
 Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`)
-rather than physically removing them. The tombstones travel as light rows ("Bodies of hidden articles") and propagate via the merge
+rather than physically removing them. The tombstones travel as light rows, or for 30 days still with their body ("Bodies of hidden articles"), and propagate via the merge
 (the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
 article. Tombstones are not physically reclaimed yet (future work).
 

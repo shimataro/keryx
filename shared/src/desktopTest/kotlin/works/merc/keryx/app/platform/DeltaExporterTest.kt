@@ -753,9 +753,9 @@ class DeltaExporterTest {
         }
     }
 
-    /** A full send leaves out the feed edges its except file already carries. */
+    /** The except file is the device's own fold: an edge in it may be one only that fold found. */
     @Test
-    fun aFullSendLeavesOutFeedEdgesTheExceptFileCarries() {
+    fun aFullSendCarriesFeedEdgesTheExceptFileHoldsToo() {
         val local = capturingDb(*seedRows)
         val base = newPath("ks-base-")
         exec(File(base).also { TransportFiles.createEmpty(it.absolutePath, meta()) }, "INSERT INTO feed_edges (a, b) VALUES ('fa', 'fb')")
@@ -768,7 +768,7 @@ class DeltaExporterTest {
         DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val dest = newPath()
         DeltaExporter.exportFull(copy, dest, meta(2), exceptPath = base)
-        assertEquals(listOf(listOf("fa", "fc")), query(File(dest), "SELECT a, b FROM feed_edges"))
+        assertEquals(listOf(listOf("fa", "fb"), listOf("fa", "fc")), query(File(dest), "SELECT a, b FROM feed_edges ORDER BY b"))
     }
 
     /** A full send whose synced rows all equal the except file's still counts a new feed edge: not empty. */

@@ -143,7 +143,8 @@ object OutboxPruneSql {
      * The entry also stays unless the file holds a row under this very id. An article's canonical id is
      * the smallest id present for its key, so a row folded onto an id the cloud never held (this device's
      * own row is the smaller one) equals the cloud's mapped row in every column; dropping its entry would
-     * leave the id on this device alone, and no other device would ever re-key onto it.
+     * leave the id on this device alone, and no other device would ever re-key onto it. For an exposed article that row
+     * must hold the body itself ([HiddenArticleSql.keptByCloud]).
      */
     private val articles: String = deleteMatching(
         tbl = "articles",
@@ -154,6 +155,7 @@ object OutboxPruneSql {
             $lightComparableEqual
               AND (c.id NOT IN ($heavyArticleKeys) OR $bodyEqual)
               AND c.id IN (SELECT r.id FROM cloud.articles r)
+              AND ${HiddenArticleSql.keptByCloud("l")}
         """.trimIndent(),
     )
 

@@ -1915,6 +1915,29 @@ class SyncRepositoryTest {
         assertEquals(3, TransportFixtures.rows(b.file, "SELECT id FROM articles").size)
     }
 
+    /** The copy of the whole database a full send is made from does not wait for the upload, which may take an hour. */
+    @Test
+    fun theCopyForAFullSendIsGoneBeforeTheUpload() = runTest {
+        val a = device("a", FakeCloudStorage())
+        a.db.insertFeed("fa", now = 1)
+        var left: Boolean? = null
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) left = File(a.tempDir, "ks-full-copy.db").exists() }
+        a.syncOk()
+        assertEquals(false, left)
+    }
+
+    /** What a new generation's first base carries is not queued to be sent once more. */
+    @Test
+    fun aNewGenerationSendsItsIdentitiesAndExposedBodiesOnce() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.driver.execute(null, "INSERT INTO ks_feed_edge (a, b) VALUES ('fa', 'fb')", 0)
+        a.driver.execute(null, TransportFixtures.article("x", "fa", content = "c", isStarred = 1, starredAt = 100, deletedAt = 90, deletedUpdatedAt = 90), 0)
+        repeat(2) { a.syncOk() }
+        assertEquals(listOf(TransportFileKind.BASE), cloud.written.mapNotNull { TransportFileName.parse(it)?.kind })
+    }
+
     /** As above for a fold: each delta fits with the body it carries, their base only without them. */
     @Test
     fun aFoldTooLargeWithTheBodiesOfArticlesJustDeletedIsMadeWithoutThem() = runTest {
@@ -1934,6 +1957,72 @@ class SyncRepositoryTest {
             listOf(listOf("big1", null), listOf("big2", null)),
             SyncFiles.query(checkNotNull(cloud.bytesOf(base)), "SELECT id, content FROM articles ORDER BY id"),
         )
+    }
+
+    private fun SyncDevice.feedEdges() = TransportFixtures.rows(file, "SELECT a, b FROM ks_feed_edge ORDER BY a, b")
+
+    private fun SyncDevice.liveFeeds() = TransportFixtures.rows(file, "SELECT id, url FROM feeds WHERE deleted_at IS NULL ORDER BY id")
+
+    /**
+     * A feed moves off a url and another device subscribes the url anew. No device that saw both in order meets a
+     * collision, but the fold of a joining device can, in which case it must tell the others: they would keep two feeds
+     * where it has one. Done both ways round, so that one pair collides whichever device's deltas are folded first.
+     */
+    @Test
+    fun aFeedIdentityOnlyAJoiningDevicesFoldFindsReachesTheOthers() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.driver.execute(null, TransportFixtures.feed("p", url = "https://x"), 0)
+        a.driver.execute(null, TransportFixtures.feed("r", url = "https://w"), 0)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        a.driver.execute(null, "UPDATE feeds SET url = 'https://y', updated_at = 500 WHERE id = 'p'", 0)
+        a.syncOk()
+        b.syncOk()
+        b.driver.execute(null, TransportFixtures.feed("q", url = "https://x", updatedAt = 600), 0)
+        b.driver.execute(null, "UPDATE feeds SET url = 'https://z', updated_at = 600 WHERE id = 'r'", 0)
+        b.syncOk()
+        a.syncOk()
+        a.driver.execute(null, TransportFixtures.feed("s", url = "https://w", updatedAt = 700), 0)
+        a.syncOk()
+        b.syncOk()
+        assertEquals(emptyList(), a.feedEdges() + b.feedEdges(), "precondition: neither met a collision")
+
+        val n = device("n", cloud)
+        n.syncOk()
+        assertTrue(n.feedEdges().isNotEmpty(), "precondition: the joining device's fold did")
+        // Not left to the others finding it from the rows by themselves, which here they happen to.
+        val sent = cloud.written.last { TransportFileName.parse(it)?.device == n.state(SYNC_STATE_KS_DEVICE_ID) }
+        assertEquals(n.feedEdges(), SyncFiles.query(checkNotNull(cloud.bytesOf(sent)), "SELECT a, b FROM feed_edges").map { it.joinToString("|") })
+        repeat(2) { listOf(a, b, n).forEach { it.syncOk() } }
+        for (d in listOf(a, b)) {
+            assertEquals(n.feedEdges(), d.feedEdges(), d.label)
+            assertEquals(n.liveFeeds(), d.liveFeeds(), d.label)
+        }
+    }
+
+    /** An earlier build left such an identity out when it joined: it is sent once after the update. */
+    @Test
+    fun aFeedIdentityNeverSentByAnEarlierBuildIsSentOnce() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.db.insertFeed("fb", now = 1)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        a.driver.execute(null, "UPDATE sync_capture SET enabled = 0", 0)
+        a.driver.execute(null, "INSERT INTO ks_feed_edge (a, b) VALUES ('fa', 'fb')", 0)
+        a.driver.execute(null, "UPDATE sync_capture SET enabled = 1", 0)
+        a.driver.execute(null, "DELETE FROM sync_state WHERE key = 'ks_catch_up_queued'", 0)
+
+        repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+        assertEquals(listOf("fa|fb"), b.feedEdges())
+        val written = cloud.written.size
+        repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+        assertEquals(written, cloud.written.size, "nothing more to send")
+        assertTrue(a.outbox().isEmpty() && b.outbox().isEmpty())
     }
 
     /** A cloud an earlier build made too large with bodies nobody sees is made small again by a reset. */

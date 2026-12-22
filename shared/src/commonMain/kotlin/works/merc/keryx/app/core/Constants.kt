@@ -491,10 +491,10 @@ const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
 const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
 
 /**
- * The generation in which this device has queued the bodies of its exposed articles once (`HiddenArticleSql`): those that
- * became exposed under an earlier build, which did not send them.
+ * The generation in which this device has queued once what an earlier build left unsent: the bodies of exposed articles
+ * (`HiddenArticleSql`) and feed identity edges (`DeltaExportSql.edgeStatements`).
  */
-const val SYNC_STATE_KS_EXPOSED_QUEUED = "ks_exposed_queued"
+const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
 
 /**
  * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing
