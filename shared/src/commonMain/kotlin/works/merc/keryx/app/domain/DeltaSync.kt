@@ -789,8 +789,9 @@ internal class DeltaSync(
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
-            // Not after a receive that knows it missed something: the cache cleanup would judge articles without it.
-            if (receivedAll && !missedBeforeLeaving) onReceived()
+            // Not after a receive that knows it missed something, here or in a generation left: the cache cleanup would
+            // judge articles without it. The send below does not wait for it.
+            if (receivedAll && !missedBeforeLeaving && needsUpdate == null && receivedAllTrailing(listing)) onReceived()
             queueCatchUpOnce(generation)
             if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
             val sent = send(cloud, generation, exceptPath).valueOrElse { return it }
@@ -1104,6 +1105,25 @@ internal class DeltaSync(
             listing.trailing.mapValues { it.value.names },
             (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName },
         )
+    }
+
+    /**
+     * Whether this device has received every file [listing] shows of each generation it still receives from, and awaits no
+     * other. A file found unusable counts as received: it is recorded as seen, and nothing would ever change that.
+     */
+    private fun receivedAllTrailing(listing: Listing): Boolean {
+        if (listing.trailing.isEmpty()) return true
+        val record = trailingRecordFull()
+        return listing.trailing.all { (left, files) -> record.holdsAllOf(left, files) }
+    }
+
+    /**
+     * Whether this record says that every listed file of the generation [left] ([files]) is seen, and that no unlisted one
+     * is still awaited. True when the record no longer names [left]: its receive has ended.
+     */
+    private fun TrailingReceiveRecord.Record.holdsAllOf(left: String, files: TrailingFiles): Boolean {
+        val seenOfLeft = seen[left] ?: return true
+        return files.names.all { it in seenOfLeft } && pending[left].isNullOrEmpty() && known[left].isNullOrEmpty()
     }
 
     /**
@@ -3234,10 +3254,7 @@ internal class DeltaSync(
             }
             val record = trailingRecordFull()
             val seen = record.seen[left] ?: continue
-            val complete = files.names.all { it in seen } &&
-                record.pending[left].isNullOrEmpty() &&
-                record.known[left].isNullOrEmpty()
-            if (!complete) continue
+            if (!record.holdsAllOf(left, files)) continue
             if (!pointerChecked) {
                 val current = cloud.metadata(SYNC_POINTER_PATH)
                 if (current !is Result.Ok || current.value?.rev == null || current.value?.rev != knownPointerRev()) {

@@ -325,8 +325,12 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
         val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
         cloud.downloadHook = { name -> if (name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        a.db.insertFeed("faNew", now = 5)
         now += 60_000
+        val receives = a.repo.completedReceives.value
         a.syncOk()
+        assertEquals(receives, a.repo.completedReceives.value, "a sync with a left generation's file still to receive")
+        assertTrue(a.outbox().isEmpty(), "the send does not wait for it")
         assertFalse(a.db.hasFeed("fbLate"))
         assertFalse(late in trailing(a).getValue(g1), "not recorded as seen")
         assertFalse(offeredAReset(a))
@@ -334,6 +338,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.downloadHook = null
         now += 60_000
         a.syncOk()
+        assertEquals(receives + 1, a.repo.completedReceives.value, "received by now")
         assertTrue(a.db.hasFeed("fbLate"))
         assertTrue(late in trailing(a).getValue(g1))
     }
@@ -2250,16 +2255,19 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.put(corrupt, "not gzip".encodeToByteArray())
         val valid = cloud.plantNextDeltaOf(b, g1, feedRow("fbAfterIt"))
         now += 60_000
+        val receives = a.repo.completedReceives.value
         val result = a.repo.sync()
         assertIs<Result.Ok<Unit>>(result, "$result")
         assertFalse(offeredAReset(a))
         assertFalse(a.db.hasFeed("fbAfterIt"), "after the unusable file, so left to the next sync")
         assertTrue(corrupt in trailing(a).getValue(g1), "${trailing(a)}")
         assertFalse(valid in trailing(a).getValue(g1), "${trailing(a)}")
+        assertEquals(receives, a.repo.completedReceives.value, "the valid file is still to receive")
 
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fbAfterIt"), "received by the next sync")
+        assertEquals(receives + 1, a.repo.completedReceives.value, "the unusable file does not hold it up")
         assertTrue(valid in trailing(a).getValue(g1))
 
         val later = TransportFileName(
@@ -2412,6 +2420,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val syncedBefore = a.state(SYNC_STATE_LAST_SYNCED_AT)
 
         now += 60_000
+        val receives = a.repo.completedReceives.value
         val result = a.repo.sync()
         assertIs<Result.Err>(result, "$result")
         assertIs<SchemaVersionException>(result.exception)
@@ -2439,6 +2448,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertIs<Result.Err>(again, "the next completed sync still asks for the update: $again")
         assertIs<SchemaVersionException>(again.exception)
         assertTrue(g1 in trailing(a), "the record stays while a file is unseen")
+        assertEquals(receives, a.repo.completedReceives.value, "neither sync received everything")
     }
 
     /**
@@ -3630,16 +3640,19 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
         val base = cloud.plantBase(g1, bDevice, mapOf(bDevice to 10L), feedRow("fbBase")).fileName
         val before = trailing(a)
+        val receives = a.repo.completedReceives.value
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         assertFalse(a.db.hasFeed("fbBase"), "the base waits for an unrestricted network")
         assertEquals(before, trailing(a), "nothing recorded")
+        assertEquals(receives, a.repo.completedReceives.value, "the base is still to receive")
 
         net.set(NetworkCondition.UNRESTRICTED)
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         assertTrue(a.db.hasFeed("fbBase"))
         assertTrue(base in trailing(a).getValue(g1))
+        assertEquals(receives + 1, a.repo.completedReceives.value)
     }
 
     /**

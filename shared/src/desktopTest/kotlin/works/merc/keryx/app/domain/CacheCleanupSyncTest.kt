@@ -296,6 +296,33 @@ class CacheCleanupSyncTest {
         }
     }
 
+    /** What a sent last is in a generation b has left, and b's download of it fails: b's sync succeeds all the same. */
+    @Test
+    fun aLeftGenerationsFileStillToReceiveSkipsTheCleanup(): Unit = runBlocking {
+        val (a, b) = twoSyncedDevices()
+        val before = cloud.names()
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        a.syncNow()
+        val late = (cloud.names() - before).single { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+        cloud.listingHides = { it == late }
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        b.syncNow()
+        cloud.listingHides = { false }
+        cloud.downloadHook = { if (it == late) cloud.queueDownload(Result.Err(CloudStorageException("offline"))) }
+
+        b.start()
+
+        assertNull(b.sync.repo.lastSyncError.value)
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+
+        cloud.downloadHook = null
+        b.start()
+        assertEquals(ARTICLES, b.alive(), "what a sent has arrived by now")
+        assertEquals(now, b.lastCleanup())
+    }
+
     /** The pointer names a retired generation, and the listing the self-repair receives from it by fails. */
     @Test
     fun aRepairThatCannotListTheGenerationItReplacesSkipsTheCleanup(): Unit = runBlocking {

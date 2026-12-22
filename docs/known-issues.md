@@ -2093,3 +2093,34 @@ make every sync try to send again with nothing to send.
 ### What a real fix would need
 
 A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
+
+## Sync: a device whose full send keeps failing can clean up without a left generation's files
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a device that left its generation because its pointer was gone or named a retired one, did not receive
+all of that generation, and whose full send into the new one keeps failing. It can delete articles on every device.
+
+### Symptom
+
+The startup cache cleanup of that device judges articles without what the unreceived files hold, such as another device having seen
+them in their feed since or a longer retention period, and deletes some the other devices still see. Once a send works, the
+deletion reaches them. Starred articles and the latest 10 per feed are never deleted.
+
+### Diagnosis
+
+A sync that leaves a generation and misses some of its files does not count as having received everything, so it permits no cleanup
+("Sync Target Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). The next sync, though,
+finds no pointer (or the same retired one) again, leaves the generation of the failed send, which holds nothing, and fails at the
+same full send. That is before the receive from generations left earlier, so the unreceived files are neither
+received nor looked at, and that sync counts.
+
+### Ruled out
+
+- **Not counting such a sync while the record names an unreceived file.** Nothing would ever receive that file while the send
+  fails, and a send that fails because there is too much to send needs the cleanup to become smaller: the device could never sync again.
+
+### What a real fix would need
+
+Receiving from the generations left earlier before the full send, or after it has failed, in the two paths that replace a
+generation, and counting the sync by what that receive leaves: a change to the order of the sync's steps.

@@ -2735,9 +2735,12 @@ Since the deletion reaches every device, a device with a provider connected clea
 has finished receiving (`DeltaSync`'s `onReceived`, counted in `SyncRepository.completedReceives`) without knowing of anything it missed — a gap
 in a device's deltas, a listed file already gone, no base seen, or, where the sync also left a generation, a file of
 that one not received (a failed receive or listing, a file awaiting an update, the same gaps; no base seen does not count
-where none is to be expected: no pointer ever named the generation, or it was retired 30 days ago or more): otherwise one that was off for
+where none is to be expected: no pointer ever named the generation, or it was retired 30 days ago or more), or a file still
+to be received from any generation left earlier (a failed download, a base held back on a metered network, a file awaiting an
+update; one found unusable is not waited for): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
-after it succeeds, so a device that cannot send can still clean up. A cleanup made while no provider was connected is
+after it succeeds, so a device that cannot send can still clean up (what this leaves open is in
+[known-issues.md](known-issues.md#sync-a-device-whose-full-send-keeps-failing-can-clean-up-without-a-left-generations-files)). A cleanup made while no provider was connected is
 the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in
 [known-issues.md](known-issues.md#sync-a-cache-cleanup-made-while-disconnected-deletes-articles-on-every-device)).
 
