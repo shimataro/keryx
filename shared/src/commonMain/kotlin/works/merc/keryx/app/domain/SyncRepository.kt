@@ -411,6 +411,7 @@ class SyncRepository(
      */
     suspend fun clearSyncFailureState(changeEvenIfNotCleared: Boolean = false, change: suspend () -> Unit = {}) {
         teardowns.update { it + 1 }
+        var changed = false
         try {
             mutex.withLock {
                 connectionMutex.withLock {
@@ -419,14 +420,17 @@ class SyncRepository(
                     _autoSyncSuspended.value = false
                     _completedReceives.value = 0
                     try {
-                        var changed = false
                         try {
                             engine.clearConnectionState()
-                            changed = true
-                            change()
-                        } finally {
-                            if (!changed && changeEvenIfNotCleared) change()
+                        } catch (e: Throwable) {
+                            if (changeEvenIfNotCleared) {
+                                changed = true
+                                change()
+                            }
+                            throw e
                         }
+                        changed = true
+                        change()
                     } finally {
                         // Also when it failed or was cancelled halfway: the connection may be another one by now.
                         connectionChanges.update { it + 1 }
@@ -435,8 +439,9 @@ class SyncRepository(
             }
         } finally {
             teardowns.update { it - 1 }
+            // Also when it failed: what waits for the network was the old connection's. Not when nothing changed.
+            if (changed) withContext(NonCancellable) { clearNetworkDeferral() }
         }
-        clearNetworkDeferral()
     }
 
     /**
