@@ -753,6 +753,11 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` and `ks_feed_edge` the merged
      base does not carry is written to the edge tables, and counts as a row: a full send left with only edges is
      still uploaded.
+   - **Orphans are left out, in both.** An article whose feed, or a `feed_tags` row whose feed or tag, this device
+     itself does not hold is not written, and their number is logged. Foreign keys rule such rows out, but one written
+     while they were not enforced cannot be excluded, and failing the export for it would stop this device's sends for good.
+     The row stays in the local database (the app shows it nowhere) and counts as sent; should its feed or tag arrive
+     later, the next full send carries it. Any other dangling reference still fails the export.
 2. **Record before uploading**: the file is named by the hash of the exporter's own output (never opened for writing
    again — on Android that would add `android_metadata` and change its bytes), written compressed to the app's data
    directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full)` is recorded. A file with no

@@ -1,5 +1,6 @@
 package works.merc.keryx.app.platform
 
+import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
 import works.merc.keryx.app.domain.DeltaExportSql
 import works.merc.keryx.app.domain.TransportChain
@@ -37,6 +38,7 @@ data class FullExport(val highWaterSeq: Long?, val rowCounts: Map<String, Long>)
  * Blocking; call off the main thread.
  */
 object DeltaExporter {
+    private const val TAG = "DeltaExporter"
 
     /**
      * Writes an ordinary delta of the live database at [localDbPath] to [destPath] (replacing it),
@@ -51,7 +53,8 @@ object DeltaExporter {
      *
      * @return the delta, or `null` when the outbox is empty — then no file is left at [destPath].
      * @throws IllegalStateException when the result would hold a dangling reference (the local
-     * database references a row it does not have); nothing is left at [destPath].
+     * database references a row it does not have) other than [DeltaExportSql.orphans], which are left out; nothing is
+     * left at [destPath].
      */
     fun exportDelta(localDbPath: String, destPath: String, meta: TransportMeta): DeltaExport? =
         exportDelta(localDbPath, destPath, meta, afterHighWaterMark = {})
@@ -163,8 +166,15 @@ object DeltaExporter {
         }
     }
 
-    /** Closure check, platform cleanup and row counts — the last steps inside the transaction. */
+    /** Leaving out orphans, closure check, platform cleanup and row counts — the last steps inside the transaction. */
     private fun finish(connection: TransportConnection): Map<String, Long> {
+        for (orphan in DeltaExportSql.orphans) {
+            val count = connection.queryRows("SELECT COUNT(*) FROM main.${orphan.table} WHERE ${orphan.where}")
+                .firstOrNull()?.firstOrNull()?.toLongOrNull() ?: 0L
+            if (count == 0L) continue
+            Log.warn(TAG, "Left out of the export: $count ${orphan.description}")
+            connection.exec("DELETE FROM main.${orphan.table} WHERE ${orphan.where}")
+        }
         for (check in DeltaExportSql.closureChecks) {
             check(connection.queryRows(check.query).isEmpty()) {
                 "The exported file would hold a dangling reference (${check.description})"

@@ -215,12 +215,49 @@ class DeltaExporterTest {
 
     @Test
     fun aDanglingReferenceFailsTheExportAndLeavesNoFile() {
-        // The test database does not enforce foreign keys, so an article can reference a missing feed.
-        val local = capturingDb(*seedRows, article("orphan", "no-such-feed", content = "x"))
+        // The test database does not enforce foreign keys, so a feed can be assigned to a missing folder.
+        val local = capturingDb(*seedRows, feed("f3", folderId = "no-such-folder", folderAt = 100))
         val dest = newPath()
         val failure = assertFailsWith<IllegalStateException> { DeltaExporter.exportDelta(local.absolutePath, dest, meta()) }
-        assertTrue("articles.feed_id" in failure.message.orEmpty(), failure.message)
+        assertTrue("folder_id" in failure.message.orEmpty(), failure.message)
         assertFalse(File(dest).exists())
+    }
+
+    /** An article or tag assignment whose feed or tag does not exist is left out; everything else is sent. */
+    @Test
+    fun orphansAreLeftOutOfDeltasAndFullSendsAndStayInTheDatabase() {
+        val local = capturingDb(
+            *seedRows,
+            article("orphan", "no-such-feed", content = "x"),
+            feedTag("no-such-feed", "t1"),
+            feedTag("f2", "no-such-tag"),
+        )
+        val before = TransportFixtures.dump(local)
+        val delta = newPath()
+        val exported = assertNotNull(DeltaExporter.exportDelta(local.absolutePath, delta, meta()))
+        assertEquals(2L, exported.rowCounts["articles"], "the counts are of what the file holds")
+        val copy = newPath("ks-copy-")
+        DeltaExporter.copyForFullSend(local.absolutePath, copy)
+        val full = newPath()
+        DeltaExporter.exportFull(copy, full, meta(), exceptPath = null)
+
+        for (file in listOf(delta, full)) {
+            assertEquals(listOf<String?>("a1", "a2"), ids(file, "articles"))
+            assertEquals(listOf<String?>("f1/t1"), ids(file, "feed_tags", key = "feed_id || '/' || tag_id"))
+            assertEquals(TransportValidation.Valid, TransportFiles.validate(file, ValidationTarget.Transport(deltaName(DEV_A, 1))))
+        }
+        assertEquals(before, TransportFixtures.dump(local))
+    }
+
+    @Test
+    fun anOrphanIsSentInFullOnceItsFeedIsThere() {
+        val local = capturingDb(*seedRows, article("orphan", "f9", content = "x"))
+        exec(local, feed("f9"))
+        val copy = newPath("ks-copy-")
+        DeltaExporter.copyForFullSend(local.absolutePath, copy)
+        val full = newPath()
+        DeltaExporter.exportFull(copy, full, meta(), exceptPath = null)
+        assertEquals(listOf<String?>("a1", "a2", "orphan"), ids(full, "articles"))
     }
 
     @Test

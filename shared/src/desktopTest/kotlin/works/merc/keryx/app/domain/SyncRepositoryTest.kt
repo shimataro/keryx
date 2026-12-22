@@ -1770,6 +1770,26 @@ class SyncRepositoryTest {
         assertFalse(b.repo.lastSyncAuthFailed.value)
     }
 
+    /** A row whose feed does not exist (written while foreign keys were not enforced) must not stop every send. */
+    @Test
+    fun anOrphanedArticleDoesNotKeepADeviceFromSending() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+        a.driver.execute(null, TransportFixtures.article("orphan", "no-such-feed", content = "x"), 0)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk() // the full send of the join
+        a.driver.execute(null, "UPDATE articles SET is_read = 1, read_at = 5 WHERE id = 'orphan'", 0)
+        a.db.insertFeed("fa2", now = 2)
+        a.syncOk() // a delta
+
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("fa") && b.db.hasFeed("fa2"))
+        assertNull(b.db.articlesQueries.getById("orphan").executeAsOneOrNull())
+        assertNotNull(a.db.articlesQueries.getById("orphan").executeAsOneOrNull(), "kept where it is")
+    }
+
     /** A transfer may take an hour: a disconnect stops the sync running it, and one queued behind it, without waiting. */
     @Test
     fun aDisconnectStopsTheSyncsInsteadOfWaitingForTheirTransfers() = runTest {

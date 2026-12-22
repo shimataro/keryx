@@ -14,7 +14,8 @@ package works.merc.keryx.app.domain
  *
  * Both kinds end with [closureStatements]: every row a written row references (a feed's folder, an
  * article's feed, a `feed_tags` row's feed and tag) is written too, so the file passes "Validating
- * Cloud Files" check 9 and the receiving merge never finds a referenced row missing.
+ * Cloud Files" check 9 and the receiving merge never finds a referenced row missing. An article or `feed_tags`
+ * row whose feed or tag the source itself lacks is left out ([orphans]).
  *
  * Pure data, so both the statements and their order are the same on every platform.
  */
@@ -257,6 +258,27 @@ object DeltaExportSql {
             "ks_component(node) AS (" +
             "SELECT folder_id FROM main.feeds WHERE folder_id IS NOT NULL AND folder_id NOT IN (SELECT id FROM main.folders) " +
             "UNION SELECT j.b FROM ks_component c JOIN ks_adj j ON j.a = c.node)"
+
+    /**
+     * Rows of the transport file (as a `DELETE` or `SELECT` tail) that reference a feed or tag neither it nor the source
+     * holds, once [closureStatements] have run: [description] for the log.
+     */
+    data class Orphans(val table: String, val where: String, val description: String)
+
+    /**
+     * What is left out of every file rather than failing its export. Such a row can only have been written while foreign
+     * keys were not enforced, shows nowhere in the app, and would be refused by every receiver — but failing the export
+     * for it would stop this device's sends for good. It stays in the local database, and a full send made once its feed
+     * or tag is here again carries it. Any other dangling reference still fails the export ([closureChecks]).
+     */
+    val orphans: List<Orphans> = listOf(
+        Orphans("articles", "feed_id NOT IN (SELECT id FROM main.feeds)", "articles without their feed"),
+        Orphans(
+            "feed_tags",
+            "feed_id NOT IN (SELECT id FROM main.feeds) OR tag_id NOT IN (SELECT id FROM main.tags)",
+            "tag assignments without their feed or tag",
+        ),
+    )
 
     /**
      * Run last: tables a platform's connection adds to every file it opens for writing — requery's
