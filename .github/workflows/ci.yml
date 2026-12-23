@@ -27,7 +27,9 @@ jobs:
     # Windows gets 45: its runner runs the file-database sync tests far slower than the others (before
     # the "Speed up temp-file I/O (Windows)" step below, :shared's desktop tests took about 42 minutes
     # there against under 3 on ubuntu-latest, which overran this budget).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
+    # ubuntu-latest gets 45 too: it alone runs the whole `build` (the Android flavors, R8 and lint included), and its
+    # runners differ in speed by about half, so a slow one was cut off at 30 while packaging, with every test passed.
+    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'ubuntu-latest') && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
