@@ -560,6 +560,9 @@ interface CloudStorage {
     suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: suspend (rev: String) -> Unit = {}): Result<CloudFileMeta> =
         download("/${entry.name}", destPath)
 
+    /** Whether one name can hold several files: Google Drive only. */
+    val permitsDuplicateNames: Boolean get() = false
+
     /**
      * Whether [rev] and [other], both reported for files of one name, are revisions of the same file. Always so where a
      * name holds one file; Google Drive, which permits several, compares the ids the revisions carry.

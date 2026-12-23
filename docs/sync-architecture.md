@@ -2803,7 +2803,7 @@ running this version that finds no pointer but a `keryx.db.gz`:
 
 **Other files of the name.** Google Drive can hold several files named `keryx.db.gz` (two older builds creating it at
 once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. Before step 3, a sync
-that found a full database therefore lists the name and takes in each other file listed (told apart by its id) the same way,
+that found a full database there therefore (on no other storage: a name holds one file) lists the name and takes in each other file listed (told apart by its id) the same way,
 with capture on, then renames it (if a check just before still finds the revision read; otherwise the sync fails as a
 transient failure and the next one starts over). A file the listing does not show yet, and a write that lands between
 that check and the rename, are not taken in: see "Google Drive: an upload can overwrite another device's upload

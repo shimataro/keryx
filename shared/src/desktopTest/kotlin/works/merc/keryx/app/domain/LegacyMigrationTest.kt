@@ -176,6 +176,21 @@ class LegacyMigrationTest {
      * row this device created under the same name — the same derived id — is the SAME row: one tag,
      * one folder, the feed's link and folder assignment intact.
      */
+    /** Only Google Drive holds several files of one name; elsewhere there is nothing to list them for. */
+    @Test
+    fun theMigrationListsNoOtherCopiesWhereANameHoldsOneFile() = slowTest {
+        val (cloud, original) = legacyCloud()
+        val a = device("a", cloud)
+        a.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun list(prefix: String) =
+                    if (prefix == CLOUD_DB_GZ_NAME) Result.Err(CloudStorageException("listing failed")) else cloud.list(prefix)
+            }
+        }
+        a.syncOk()
+        assertMigrated(cloud, original, a)
+    }
+
     @Test
     fun aPreDeltaRowsSameNamedLocalCounterpartIsMetById() = slowTest {
         val (cloud, _) = legacyCloud()

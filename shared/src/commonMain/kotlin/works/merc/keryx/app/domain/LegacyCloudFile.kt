@@ -298,6 +298,8 @@ internal class LegacyCloudFile(
      * said no to a download.
      */
     private suspend fun absorbOtherCopies(cloud: CloudStorage, mergedRev: String, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
+        // Nothing to look for, so no listing whose failure would hold the migration up.
+        if (!cloud.permitsDuplicateNames) return Result.Ok(true)
         val name = cloudFileName(CLOUD_DB_GZ_PATH)
         val listed = cloud.list(name).valueOrElse { return it }.filter { it.name == name }
         for (entry in listed.filterNot { cloud.isSameFile(it.rev, mergedRev) }) {

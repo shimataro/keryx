@@ -150,6 +150,8 @@ class GoogleDriveStorage(
         return if (missing) downloadByName("/${entry.name}", destPath, onFound) else result
     }
 
+    override val permitsDuplicateNames: Boolean get() = true
+
     override fun isSameFile(rev: String, other: String): Boolean {
         val id = DriveFile.fromRev(rev)?.id
         return id != null && id == DriveFile.fromRev(other)?.id
