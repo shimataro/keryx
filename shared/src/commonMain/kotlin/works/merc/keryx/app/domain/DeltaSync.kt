@@ -3463,6 +3463,8 @@ internal class DeltaSync(
         // fetches covers it (its vector or [BaseCoverage.coversSeq]), and the next sync looks again —
         // exactly like a file the listing does not show yet.
         val gone = mutableSetOf<TransportFileName>()
+        // The files folded in, where they are.
+        val foldedPaths = mutableListOf<String>()
         // What this device knew of the listed bases before this receive, for [Received.Done.settled].
         val knownBefore = cache.values.toList()
 
@@ -3472,7 +3474,9 @@ internal class DeltaSync(
                 accumulatorCreated = true
             }
             setPhase(SyncPhase.MERGING)
-            TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false, coverage = false)
+            val path = checkNotNull(downloads.pathFor(name))
+            TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false)
+            foldedPaths += path
         }
 
         // A base already downloaded in this sync (before a rejoin) costs no transfer.
@@ -3577,6 +3581,7 @@ internal class DeltaSync(
                     }
                     seq
                 }.filter { (device, seq) -> seq > (cursor[device] ?: 0L) }
+                TransportFiles.recordHeld(accumulator, foldedPaths)
                 mergeFolded(accumulator, merged, cursorUpdates).valueOrElse { return it }
             } else if (state(SYNC_STATE_INDEX_PENDING) != null) {
                 // An earlier merge committed but its indexing failed: retry it now.
@@ -4006,9 +4011,9 @@ internal class DeltaSync(
     private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>): Result<Unit> {
         val statements = buildList {
             add("INSERT INTO main.sync_merging (flag) VALUES (1)")
-            addAll(MergeSql.transport)
+            addAll(MergeSql.transportFolded)
             // Local changes the merge has overwritten or matched are not sent again.
-            addAll(OutboxPruneSql.statements)
+            addAll(OutboxPruneSql.foldedStatements)
             for (name in merged.distinct()) {
                 // Only names that parsed (lowercase hex, digits, '-' and '.') reach SQL.
                 checkNotNull(TransportFileName.parse(name)) { "Malformed name" }

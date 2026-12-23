@@ -19,8 +19,13 @@ import works.merc.keryx.app.data.local.articleVisibleSql
  *   holding its body puts it in the outbox ([snapshotStatements], [resendStatements]).
  *
  * The time only decides how long a body stays, never whether it can come back: the second rule looks at no clock. A device
- * sends an exposed article once per change of its star or deletion a merge brings, per body a fold of two rows brings to light, and per generation ([queueAllStatement]); receiving a body is none
- * of these, so devices never answer each other's sends.
+ * sends an exposed article once per change of its star or deletion a merge brings, per body it gains that no file holds
+ * with the exposure, and per generation ([queueAllStatement]); receiving what another device sent this way is none of
+ * these, so devices never answer each other's sends.
+ *
+ * **What the cloud holds is judged file by file**, never by a fold of several: the body may be in one file and the star
+ * in another, and a base folded without the latter — its folding device's listing did not show it yet — drops the body.
+ * A row that has both keeps its body in whatever is folded from it. [HELD] names the articles one file has whole.
  *
  * An earlier build run in between does none of this. So this build notes in `sync_state` every article it saw exposed, and
  * in which state ([noteAllStatements], and every merge in its own transaction), and the first sync of each start queues
@@ -72,6 +77,12 @@ internal object HiddenArticleSql {
     /** `ks_exposed_before`: those main held exposed before the merge, with what made them so and their body. */
     private const val BEFORE = "ks_exposed_before"
 
+    /**
+     * `ks_exposed_held`, in a receive's fold of several files only: the exposed articles whose row, body included, is that
+     * of one of the files. Never in a file that is uploaded.
+     */
+    const val HELD = "ks_exposed_held"
+
     /** What makes an article exposed. `starred_at` too: an unstar and a new star received at once leave the rest as it was. */
     private val STATE_COLUMNS = listOf("is_starred", "starred_at", "deleted_at", "deleted_updated_at")
 
@@ -99,17 +110,17 @@ internal object HiddenArticleSql {
 
     /**
      * Run once main's articles are written: queues, body included, every article of [snapshotStatements] that is exposed
-     * now, unless its star and deletion are as they were and its body is the one it had before or the one [cloud]'s row
-     * of the same id brought — any other body came from an alias folded into it, hidden until now: it may be in no file, or
-     * only on the alias' own row, which loses it as a hidden article. An entry
+     * now, unless its star and deletion are as they were and its body is the one it had before or one the cloud keeps
+     * ([keptByCloud]) — any other body came from a row that is hidden in its file, or from an alias folded into it, and
+     * leaves the cloud with that row. [folded] as for [keptByCloud]. An entry
      * already queued for an exposed article becomes one with a body, so [OutboxPruneSql], run after this, drops it only
      * when the cloud's file carries that body. Nothing is queued while capture is off (the full send of the join carries
      * every exposed body) or for an article without a body here.
      */
-    fun resendStatements(cloud: Boolean): List<String> {
+    fun resendStatements(cloud: Boolean, folded: Boolean = false): List<String> {
         val sameState = STATE_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
         val sameAsBefore = BODY_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
-        val fromCloud = if (cloud) " OR EXISTS (SELECT 1 FROM cloud.articles c WHERE c.id = a.id AND ${sameIn("c", "a", BODY_COLUMNS)})" else ""
+        val fromCloud = if (cloud) " OR ${keptByCloud("a", folded)}" else ""
         return listOf(
             "UPDATE main.sync_outbox SET heavy = 1 WHERE tbl = 'articles' AND heavy = 0 AND EXISTS (" +
                 "SELECT 1 FROM main.articles a WHERE a.id = main.sync_outbox.pk AND ${exposed("a")} AND ${hasBody("a")})",
@@ -133,11 +144,29 @@ internal object HiddenArticleSql {
      * Whether the cloud file keeps the body of main's article in [alias] for as long as the article is exposed: its row of
      * the same id has that body and is exposed alike. Files keep the rows of one article under several ids apart, so what
      * [FeedIdentitySql.cloudArticles] folds together may be a starred row without the body and a hidden one, which loses it.
+     * With [folded], `cloud` is a fold of several files, and one of them must have that row whole ([HELD]).
      * True of an article that is not exposed, or has no body here.
      */
-    fun keptByCloud(alias: String): String =
+    fun keptByCloud(alias: String, folded: Boolean): String =
         "(NOT ${exposed(alias)} OR NOT ${hasBody(alias)} OR EXISTS (SELECT 1 FROM cloud.articles kc WHERE kc.id = $alias.id " +
-            "AND ${sameIn("kc", alias, STATE_COLUMNS + BODY_COLUMNS)}))"
+            "AND ${sameIn("kc", alias, STATE_COLUMNS + BODY_COLUMNS)}" +
+            (if (folded) " AND kc.id IN (SELECT h.id FROM cloud.$HELD h)" else "") + "))"
+
+    /** Creates [HELD] in a receive's fold (`main`). */
+    const val createHeldStatement: String = "CREATE TABLE IF NOT EXISTS main.$HELD (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID"
+
+    /** How many exposed articles with a body the fold (`main`) has that no file looked at so far holds whole. */
+    val notHeldCount: String =
+        "SELECT COUNT(*) FROM main.articles a WHERE ${exposed("a")} AND ${hasBody("a")} AND a.id NOT IN (SELECT id FROM main.$HELD)"
+
+    /** Notes in [HELD] the articles the file attached as `src` holds as the finished fold (`main`) has them. */
+    val holdStatement: String =
+        "INSERT OR IGNORE INTO main.$HELD (id) SELECT a.id FROM main.articles a JOIN src.articles s ON s.id = a.id " +
+            "WHERE ${exposed("a")} AND ${hasBody("a")} AND ${sameIn("s", "a", STATE_COLUMNS + BODY_COLUMNS)}"
+
+    /** Whether a full send may leave out the article row of [except], a fold of several files, that equals its own. */
+    fun leftOutByFullSend(except: String): String =
+        "(NOT ${exposed()} OR NOT $STRIPPABLE OR id IN (SELECT h.id FROM $except.$HELD h))"
 
     /** Queues every exposed article that has a body here; see `DeltaSync.queueCatchUpOnce`. */
     val queueAllStatement: String =

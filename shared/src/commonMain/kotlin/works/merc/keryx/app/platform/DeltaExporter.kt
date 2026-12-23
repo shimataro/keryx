@@ -105,7 +105,7 @@ object DeltaExporter {
      * [copyForFullSend] copy, never the live database: every synced row with its body, plus the rows
      * they reference. When [exceptPath] (a validated transport file of the current version, e.g. the
      * base just merged) is given, a row identical on every transport column to that file's row is left
-     * out ([DeltaExportSql.fullStatements]).
+     * out ([DeltaExportSql.fullStatements]). It may also be a receive's fold of several files ([TransportFiles.recordHeld]).
      *
      * @param vector the `ks_vector` rows to write in the same transaction — a full send uploaded as a
      * base (the first device's, a reset's) covers its own delta `1` this way, its chain entry made by
@@ -132,7 +132,11 @@ object DeltaExporter {
         return checkNotNull(
             writeTransportFile(destPath, meta, attachments) { connection ->
                 val s = connection.highWaterMark()
-                DeltaExportSql.fullStatements(withExcept = exceptPath != null, bodyCutoff(meta, withoutHiddenBodies)).forEach(connection::exec)
+                val exceptFolded = exceptPath != null && connection.queryRows(
+                    "SELECT 1 FROM ${DeltaExportSql.EXCEPT}.sqlite_master WHERE type = 'table' AND name = '${HiddenArticleSql.HELD}'",
+                ).isNotEmpty()
+                DeltaExportSql.fullStatements(withExcept = exceptPath != null, bodyCutoff(meta, withoutHiddenBodies), exceptFolded)
+                    .forEach(connection::exec)
                 for (head in vector) {
                     connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }

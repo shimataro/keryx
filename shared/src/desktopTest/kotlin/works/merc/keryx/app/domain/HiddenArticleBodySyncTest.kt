@@ -451,6 +451,98 @@ class HiddenArticleBodySyncTest {
         settle(listOf(a, n))
     }
 
+    /**
+     * [a] receives the body, on a hidden row, and the star in two files at once. Then b, whose listing does not show the
+     * star yet, folds a base after the 30 days and never syncs again: the body is in no file any more.
+     */
+    private suspend fun TestScope.receiveBodyAndStarApart(away: Boolean) {
+        val b = device("b")
+        b.db.insertFeed("f", now = 1)
+        b.syncOk()
+        val c = device("c")
+        c.syncOk()
+        val a = device("a")
+        if (away) settle(listOf(b, c, a)) // has joined, and is away from here on
+        b.exec(TransportFixtures.article("x", "f", content = BODY))
+        b.syncOk()
+        b.delete(age = 0)
+        b.syncOk()
+        c.syncOk()
+        val known = cloud.names().toSet()
+        plantLightStar(c)
+        val star = cloud.names().single { it !in known }
+        a.syncOk()
+        assertAllShow(listOf(a))
+        // As if a had not folded, which it does only when that is worth it and the network allows it.
+        val self = checkNotNull(a.state(SYNC_STATE_KS_DEVICE_ID))
+        cloud.transportNames().filter { it.kind == TransportFileKind.BASE && it.device == self }.forEach { cloud.files.remove(it.fileName) }
+        // What a sent is as late for b as the star is.
+        val unseen = (cloud.transportNames().filter { it.device == self }.map { it.fileName } + star).associateWith { cloud.files.remove(it)!! }
+        now += KS_HIDDEN_BODY_GRACE_MS
+        keepOnlyANewBase(b)
+        val base = cloud.transportNames().single { it.kind == TransportFileKind.BASE }.fileName
+        assertEquals(listOf(listOf(null)), SyncFiles.query(cloud.bytesOf(base)!!, "SELECT content FROM articles WHERE id = 'x'"), "precondition")
+        cloud.files.putAll(unseen)
+        val n = device("new")
+        n.syncOk()
+        assertAllShow(listOf(a, n))
+        settle(listOf(a, n))
+    }
+
+    @Test
+    fun aBodyAndAStarReceivedAtOnceFromTwoFilesAreSentAgainInOne() = slowTest { receiveBodyAndStarApart(away = true) }
+
+    /** As above, but a joins with that receive, so that its full send has to carry the body. */
+    @Test
+    fun aBodyAndAStarReceivedFromTwoFilesByAJoiningDeviceAreSentInOne() = slowTest { receiveBodyAndStarApart(away = false) }
+
+    /** The body arrives on a hidden row, after the star: that row loses it once its 30 days are over. */
+    @Test
+    fun aBodyReceivedOnAHiddenRowAfterTheStarIsSentWithTheStar() = slowTest {
+        val (a, b) = holders()
+        a.delete(age = 0)
+        settle(listOf(a, b))
+        val hidden = TransportFixtures.rows(a.file, "SELECT deleted_at, deleted_updated_at FROM articles WHERE id = 'x'").single().split("|").map { it.toLong() }
+        now += KS_HIDDEN_BODY_GRACE_MS
+        val n = joined(a)
+        plantLightStar(b)
+        n.syncOk()
+        assertNull(n.body())
+        cloud.plantDelta(
+            generationOf(cloud), "11111111-1111-4111-8111-111111111111", 1, feedRow("f"),
+            TransportFixtures.article("x", "f", content = BODY, bodyAt = 100, deletedAt = hidden[0], deletedUpdatedAt = hidden[1]),
+        )
+        n.syncOk()
+        assertAllShow(listOf(n))
+        assertEquals(listOf(listOf("1", BODY)), lastSentBy(n))
+    }
+
+    /** A star that has the body in its own file needs nobody to send it again, however many files arrive with it. */
+    @Test
+    fun aBodyReceivedInOneFileWithTheStarIsNotSentAgain() = slowTest {
+        val (a, b, c) = holders(3)
+        a.delete()
+        settle(listOf(a, b, c))
+        b.star(true)
+        b.syncOk()
+        assertEquals(listOf(listOf("1", BODY)), lastSentBy(b))
+        a.exec(TransportFixtures.feed("other"))
+        a.exec("DELETE FROM sync_outbox WHERE tbl = 'articles'")
+        a.syncOk()
+        val before = cloud.transportNames().map { it.fileName }.toSet()
+        c.syncOk()
+        assertAllShow(listOf(c))
+        assertTrue(cloud.transportNames().none { it.fileName !in before && it.kind == TransportFileKind.DELTA }, "nothing is sent")
+        assertTrue(c.outbox().isEmpty())
+    }
+
+    /** The star and the body of `x` in the last delta [device] sent. */
+    private fun lastSentBy(device: SyncDevice): List<List<String?>> {
+        val self = checkNotNull(device.state(SYNC_STATE_KS_DEVICE_ID))
+        val last = cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.device == self }.maxBy { it.number }.fileName
+        return SyncFiles.query(cloud.bytesOf(last)!!, "SELECT is_starred, content FROM articles WHERE id = 'x'")
+    }
+
     /** What an earlier build sends for a star: a row without a body. As [b]'s next delta, unless told otherwise. */
     private fun plantLightStar(
         b: SyncDevice,

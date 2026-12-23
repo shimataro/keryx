@@ -803,12 +803,15 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
   - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
     undelete;
   - a merge that makes an article exposed, or changes the star (its time included) or deletion of one that already was,
-    queues it with its body if this device has one; so does one that gives an exposed article a body neither it nor the
-    cloud's row had, which a hidden row folded into it supplied. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
+    queues it with its body if this device has one; so does one that gives an exposed article a body it did not have and
+    no file holds with the exposure: one from a hidden row, its own or one folded into it. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
     starred and a hidden row folded into one article count too; the same holds for a local fold (a refresh's redirect).
     Entries already queued for an exposed article become `heavy`. All this precedes the dropping of redundant entries
     ("Receiving"), so an entry goes only if the cloud's row of the same id already carries that body and is exposed alike: files keep the
-    rows of one article under several ids apart, and a hidden one loses its body. While capture is off (before joining)
+    rows of one article under several ids apart, and a hidden one loses its body. That row must be whole in **one** of the
+    files received, not only in the fold of several (`TransportFiles.recordHeld`): with the body in one file and the star in another, a
+    device whose listing does not show the star yet can fold a base that drops the body. For the same reason the full
+    send of a joining device leaves out an exposed article only where one file has it whole. While capture is off (before joining)
     nothing is queued: the full send carries it.
   - once per generation and sync identity (`ks_catch_up_queued`), before a send, every exposed article with a body is queued: one that became
     exposed under an earlier build changes in no later merge. A pending full send, or the base of a new generation,

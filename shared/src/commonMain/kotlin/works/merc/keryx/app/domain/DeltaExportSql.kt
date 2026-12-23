@@ -179,16 +179,18 @@ object DeltaExportSql {
      * A full send: every synced row of the source, with bodies (but those of articles hidden since [bodyCutoff] or before,
      * [HiddenArticleSql]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
      * column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
-     * compares NULLs as equal) — the receivers already get it from that file.
+     * compares NULLs as equal) — the receivers already get it from that file. With [exceptFolded] that file is a receive's
+     * fold of several, and an exposed article none of them holds whole is sent all the same ([HiddenArticleSql.HELD]).
      */
-    fun fullStatements(withExcept: Boolean, bodyCutoff: Long): List<String> = buildList {
+    fun fullStatements(withExcept: Boolean, bodyCutoff: Long, exceptFolded: Boolean = false): List<String> = buildList {
         for (spec in TransportSchema.SYNCED_TABLES) {
             // Both sides as this device writes them, so a base that still carries a hidden body changes nothing.
             val selected = spec.columnNames.joinToString(", ") {
                 if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "${HiddenArticleSql.strippedBody(it, bodyCutoff)} AS $it" else it
             }
             val except = if (withExcept) " EXCEPT SELECT $selected FROM $EXCEPT.${spec.name}" else ""
-            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM ${source(spec.name)}$except")
+            val kept = if (exceptFolded && spec.name == "articles") " WHERE ${HiddenArticleSql.leftOutByFullSend(EXCEPT)}" else ""
+            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM ${source(spec.name)}$except$kept")
         }
         addAll(closureStatements)
         addAll(edgeStatements(withExcept))
