@@ -252,7 +252,7 @@ private suspend fun <C : Any, T> runWithCredential(
     }
 }
 
-private const val CLOUD_LOG_TAG = "CloudStorage"
+internal const val CLOUD_LOG_TAG = "CloudStorage"
 
 /**
  * Statuses that may pass if the request is sent again shortly (a 503 is transient too when it names
@@ -503,7 +503,8 @@ interface CloudStorage {
      * other contents by now, nothing is renamed and the result is a [works.merc.keryx.app.core.SyncConflictException], so
      * the caller looks again. OneDrive and Nextcloud check it with the rename (`If-Match`); Dropbox and Google Drive have no
      * such check, so there the revision is read first and the file then renamed by its id, which never reaches another
-     * file that has taken the name in between, only a change of the same file's contents.
+     * file that has taken the name in between, only a change of the same file's contents. Dropbox's answer shows such a
+     * change, and the file is moved back, with the same conflict.
      *
      * Never overwrites [to]: an existing destination is an error. The archive is the only copy of the data being replaced,
      * so clobbering it would be the data loss this call exists to prevent. (Google Drive permits duplicate names, so a

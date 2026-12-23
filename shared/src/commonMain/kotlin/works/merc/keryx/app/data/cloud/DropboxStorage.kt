@@ -23,6 +23,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageFullException
+import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
@@ -259,6 +260,10 @@ class DropboxStorage(
     /**
      * Renames (moves) a file, without overwriting an existing destination.
      *
+     * A move takes no revision, so contents written between the check of [rev] and the move are moved too. The move's own
+     * answer tells (`content_hash`): the file is then moved back, and the result is a conflict like that of a revision
+     * that did not match. Only if it cannot be moved back does it stay at [to].
+     *
      * @param from The current Dropbox path.
      * @param to The destination Dropbox path.
      * @param rev The revision of the file to move; a conflict when the path holds another one.
@@ -275,17 +280,25 @@ class DropboxStorage(
         if (json.topLevelString(body, "rev") != rev) return@withToken Result.Err(SyncConflictException())
         // move_v2 with autorename=false is a plain rename: it never silently creates "(1)"
         // copies, so an occupied destination surfaces as a conflict instead of being papered over.
-        val response = postJson(
-            token,
-            "$apiBase/2/files/move_v2",
-            buildJsonObject {
-                put("from_path", id)
-                put("to_path", to)
-                put("autorename", false)
-            },
-        )
+        val response = move(token, id, to)
         when {
-            response.status.isSuccess() -> Result.Ok(Unit)
+            response.status.isSuccess() -> {
+                val before = json.topLevelString(body, "content_hash")
+                val moved = (json.parseToJsonElement(response.bodyAsText()) as? JsonObject)?.get("metadata") as? JsonObject
+                val after = (moved?.get("content_hash") as? JsonPrimitive)?.contentOrNull
+                if (before == null || after == null || before == after) return@withToken Result.Ok(Unit)
+                Log.warn(CLOUD_LOG_TAG, "Dropbox moved contents written after the check; moving them back")
+                val back = move(token, id, from)
+                when {
+                    back.status.isSuccess() -> Result.Err(SyncConflictException())
+                    // Another file has the name by now, or the moved one is gone: the caller looks at what is there.
+                    back.status.value == 409 -> {
+                        Log.warn(CLOUD_LOG_TAG, "Dropbox could not move them back; they stay in the archive")
+                        Result.Err(SyncConflictException())
+                    }
+                    else -> mapError(back)
+                }
+            }
             // "from_lookup/not_found" is the source being absent — idempotent success. Matching
             // the tagged path (rather than a bare "not_found") keeps a "to/conflict" or
             // "to/malformed_path" error from being swallowed as success.
@@ -293,6 +306,17 @@ class DropboxStorage(
             else -> mapError(response)
         }
     }
+
+    /** Moves the file [id] to [to], never under another name than that. */
+    private suspend fun move(token: String, id: String, to: String): HttpResponse = postJson(
+        token,
+        "$apiBase/2/files/move_v2",
+        buildJsonObject {
+            put("from_path", id)
+            put("to_path", to)
+            put("autorename", false)
+        },
+    )
 
     /**
      * Lists the app folder's files whose name starts with [prefix] through `files/list_folder`,

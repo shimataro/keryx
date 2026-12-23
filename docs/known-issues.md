@@ -590,9 +590,12 @@ the content, so two files with one name are the same file.
   reset renamed because it was too large to download ("Resetting (Archiving) Cloud Data" in
   [sync-architecture.md](sync-architecture.md)): Drive writes by file id, so a write another device or an older build
   had already checked against the file before the rename lands in the archive and replaces what it kept (a stub, say).
-  The reverse holds too, on Dropbox as well, whose move takes no revision either: contents an older build writes into the
+  The reverse holds too: contents an older build writes into the
   same file between the reset's last look at it and the rename go into the archive, unmerged, and are recovered by hand;
-  so do those written into another file of the name while a migration renames it (see below). Such a file can be reached by
+  so do those written into another file of the name while a migration renames it (see below). Dropbox's move takes no
+  revision either, but its answer shows that the contents changed, and the file is moved back for the next look at it; there
+  they stay in the archive only when the move back fails, another file has taken the name by then, or the app is stopped
+  between the two moves. Such a file can be reached by
   a late write as well: a stub another device had already checked against it replaces what the renamed file kept. That
   device had merged what it checked, so only what an older build wrote after the check is lost, as in the case above.
   Two devices that reset at the same time can also both rename the file, on Dropbox as well: it then ends under the second
