@@ -478,6 +478,29 @@ class ChainedVectorSyncTest {
         }
     }
 
+    /** The replacement fails and the moving device never syncs again: another one must still find the older build's write. */
+    @Test
+    fun aFailedMoveLeavesAnOlderBuildsWriteInPlace() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = now)
+        a.syncOk()
+        downgradeToFormatThree(cloud, listOf(a))
+        cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("older")))
+        a.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> =
+                    Result.Err(CloudStorageException("offline"))
+            }
+        }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertTrue(a.db.hasFeed("older"))
+        val b = device("b", cloud)
+        repeat(2) { b.syncOk() }
+        assertTrue(b.db.hasFeed("older"))
+        assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+    }
+
     /**
      * Test 9: the move with two devices of this build and one earlier build, each holding unsent changes, interrupted
      * at each step of the move (after the receive, around the new base's upload, before the pointer write). The earlier

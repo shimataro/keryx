@@ -26,6 +26,8 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.cloudBackupForm
 import works.merc.keryx.app.core.cloudBackupPath
 import works.merc.keryx.app.core.SyncFileNames
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -253,6 +255,8 @@ class LegacyMigrationTest {
         }
 
         a.syncOk()
+        assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV), "left to the next sync")
+        a.syncOk()
 
         assertEquals("other-device-stub", a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
         assertEquals("other-device-stub", cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, "the other device's stub is left in place")
@@ -277,11 +281,13 @@ class LegacyMigrationTest {
 
         a.syncOk()
         a.repo.testHook = null
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)), "not merged yet, so not replaced")
+        a.syncOk()
 
         assertTrue(a.db.hasFeed("old2"))
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
         assertEquals(cloud.files.getValue(CLOUD_DB_GZ_NAME).rev, a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
-        assertEquals(1, PreDeltaFiles.backups(cloud).size, "the older build's later write is merged, not archived")
+        assertEquals(2, PreDeltaFiles.backups(cloud).size, "no stub was known yet, so both contents are archived")
         // Merged with capture on: its rows went out in a's next delta, not only into a's database.
         val delta = cloud.transportNames().single { it.kind == TransportFileKind.DELTA }
         assertTrue("old2" in transportFeeds(cloud, delta))
@@ -306,7 +312,7 @@ class LegacyMigrationTest {
     }
 
     @Test
-    fun theStubIsRetriedAtMostSyncMaxRetryTimesThenTheSyncFailsTransiently() = slowTest {
+    fun aFileThatKeepsChangingBeforeTheStubIsLeftToTheNextSync() = slowTest {
         val (cloud, _) = legacyCloud()
         val a = device("a", cloud)
         a.repo.testHook = { point, _ ->
@@ -315,12 +321,11 @@ class LegacyMigrationTest {
             }
         }
 
-        val result = a.repo.sync()
+        repeat(2) { a.syncOk() }
         a.repo.testHook = null
 
-        assertIs<Result.Err>(result)
-        assertIs<CloudStorageException>(result.exception)
         assertNull(a.state(SYNC_STATE_KS_LEGACY_STUB_REV))
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
         // The next sync finishes the job.
         a.syncOk()
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
@@ -1164,7 +1169,7 @@ class LegacyMigrationTest {
             }
         }
 
-        a.syncOk()
+        repeat(2) { a.syncOk() }
 
         assertTrue(written)
         assertTrue(listOf("one", "two", "three").all { a.db.hasFeed(it) })
@@ -1192,7 +1197,7 @@ class LegacyMigrationTest {
             }
         }
 
-        a.syncOk()
+        repeat(2) { a.syncOk() }
 
         assertTrue(written)
         assertTrue(listOf("low", "one", "newer").all { a.db.hasFeed(it) })
@@ -1295,6 +1300,90 @@ class LegacyMigrationTest {
         assertEquals(1, downloads)
         assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(drive.files.getValue(two).name))
         assertEquals(1, drive.files.values.count { cloudBackupForm(it.name) == CloudBackupForm.LEGACY })
+    }
+
+    /** [cloud], but every upload of a delta fails: a device that merged something and then never gets to send it. */
+    private fun failingDeltas(cloud: CloudStorage, alsoList: suspend (String) -> Result<List<CloudFileEntry>> = { cloud.list(it) }) =
+        object : CloudStorage by cloud {
+            override suspend fun list(prefix: String) = alsoList(prefix)
+            override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> =
+                if (TransportFileName.parse(cloudFileName(path))?.kind == TransportFileKind.DELTA) {
+                    Result.Err(CloudStorageException("offline"))
+                } else {
+                    cloud.create(path, sourcePath, reserved)
+                }
+        }
+
+    /** The device that merged an older build's write never syncs again: another one must still find that write. */
+    @Test
+    fun aWriteOverTheStubStaysInPlaceUntilWhatItHeldIsSent() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("late")))
+        a.cloudOverride = { failingDeltas(cloud) }
+
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+
+        assertTrue(a.db.hasFeed("late"))
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("late"))
+        assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+    }
+
+    /** The first listing of the copies fails, so the first base goes out without what one found only after it holds. */
+    @Test
+    fun aCopyFoundAfterTheFirstBaseKeepsItsNameUntilWhatItHeldIsSent() = slowTest {
+        val drive = DriveEmulator()
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        val two = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        val a = driveDevice("a", drive)
+        val storage = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
+        var listings = 0
+        val failing = failingDeltas(storage) {
+            if (it == CLOUD_DB_GZ_NAME && listings++ == 0) Result.Err(CloudStorageException("listing failed")) else storage.list(it)
+        }
+        a.cloudOverride = { failing }
+
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+
+        assertTrue(a.db.hasFeed("two"))
+        assertEquals(CLOUD_DB_GZ_NAME, drive.files.getValue(two).name)
+        assertEquals(2, drive.files.values.count { it.name == CLOUD_DB_GZ_NAME })
+        val b = driveDevice("b", drive)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("one") && b.db.hasFeed("two"))
+    }
+
+    /** A copy written after the others were taken in, and before they are renamed, is merged by the next sync first. */
+    @Test
+    fun aCopyWrittenBeforeTheRenamesIsMergedByTheNextSync() = slowTest {
+        val drive = DriveEmulator()
+        val one = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        val two = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        val a = driveDevice("a", drive)
+        var written = false
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_RECEIVE && !written) {
+                written = true
+                drive.files.getValue(two).apply {
+                    content = PreDeltaFiles.database(PreDeltaFiles.feed("newer"))
+                    version++
+                }
+            }
+        }
+
+        a.syncOk()
+        assertTrue(written)
+        assertEquals(CLOUD_DB_GZ_NAME, drive.files.getValue(two).name)
+        assertFalse(PreDeltaFiles.isStub(drive.files.getValue(one).content))
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("newer"))
+        assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(drive.files.getValue(two).name))
+        assertTrue(PreDeltaFiles.isStub(drive.files.getValue(one).content))
     }
 
     /** Another device creates the pointer while this one's first full send is failing. */

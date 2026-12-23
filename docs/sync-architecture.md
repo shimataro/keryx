@@ -546,7 +546,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    format, and send its format-3 files into the format-4 generation. Without it, the earlier build downloads the
    pointer and stops with `SchemaVersionException` before sending anything.
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
-     wrote a full database there, which is absorbed ("Migration"). A local failure to read the downloaded file —
+     wrote a full database there, which is merged here and replaced only after step 4 ("Migration"). A local failure to read the downloaded file —
      unpacking it or reading its SQLite header, or SQLite failing to open or read it for a reason other than finding it
      corrupt while telling whether it is the stub — is a transient failure, retried by the next sync, so the stub's
      `user_version` is never read as too new (`SchemaVersionException`).
@@ -575,7 +575,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
    for that receive first ("Orphaned generations" under "Stale Generations and Archives").
-4. **Send** (see "Sending"); then place a receipt marker for every generation this device receives from that is
+4. **Send** (see "Sending"); then replace the pre-delta files step 1 merged ("Migration"), and place a receipt marker for every generation this device receives from that is
    unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
    (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
    transport format 3") included, which a receipt retires in place of a retirement marker.
@@ -589,7 +589,7 @@ records nothing in step 7 (see "Network Gate" below).
 A sync with nothing to do costs three requests (two `metadata` calls and one listing page) and no payload. The
 `keryx.db.gz` watch goes away with the rest of the
 pre-delta compatibility at v1.0.0. `SYNC_MAX_RETRY` now bounds
-only the retries of a revision-checked write (the pointer, the stub); delta and base names never collide.
+only the retries of a revision-checked write (the pointer, a reset's stub); delta and base names never collide.
 
 ### Receiving
 
@@ -1595,7 +1595,7 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    unusable cloud data (`CloudDataIncompatibleException`) is left to the receive afterwards, as for every receive
    before leaving ("The receive" under "Never pointed at again"), and a file of a newer transport schema fails the sync
    and asks for an update. Before that receive it runs the legacy watch ("Migration from the Pre-Delta Format"), which
-   the sync would otherwise end without; a failure of it does not hold up the move, but the sync then does not count as
+   the sync would otherwise end without, but only merges: the next sync replaces the files. A failure of it does not hold up the move, but the sync then does not count as
    having received everything ("Sync Target Article Range").
 4. It replaces the generation: its full state is uploaded as the base of a new format-4 generation, and the pointer is
    written over the one it read with a revision check, with `"replaced":null`, so every other device in the old
@@ -1848,7 +1848,7 @@ before every bulk transfer, before any local state is changed for it, and once i
 - the pointer names another generation — before rejoining (and, for a pointer that did not replace this device's
   generation by a reset, before receiving from it);
 - the recorded send to resume (step 0) is a full send — before its upload;
-- the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and before its archive is uploaded;
+- the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and, after the send, before its archive is uploaded;
 - a clone detected in the listing or in the bases — before rejoining;
 - the listing shows that the pointer names a retired generation — before replacing it ("Self-repair"), and again once
   its receive is done, before the replacement's full send: what that receive merged stays (merging is idempotent), and
@@ -2764,7 +2764,7 @@ transport format 3 — could not take it in): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
 to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
-absent, since a device that has replaced it meanwhile may have sent what this one has not received —, and a sync with too much to send that also met a file awaiting an update
+absent, since a device that has replaced it meanwhile may have sent what this one has not received; one Google Drive's lagging lookup misses is no different from one written right after the check —, and a sync with too much to send that also met a file awaiting an update
 asks for the update, which has to come first (what this leaves open is in
 [known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)). A
 self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
@@ -2790,6 +2790,9 @@ running this version that finds no pointer but a `keryx.db.gz`:
    and Archives"), and the new generation's base — its full state — carries the merged rows.
 2. Joins: its full send becomes the first base, and it creates the pointer. If a pointer already exists (another
    device migrated first), this is an ordinary join.
+   Steps 3 and 4 come only after the sync's send ("Sync Flow", step 4), so that what was merged has gone out before the
+   file goes: a sync that ends earlier, on a device that then never syncs again, leaves the file where another device
+   finds it. (After a move from transport format 3 or a self-repair, which end the sync, that is the next sync's.) They touch only what was merged: a file changed or added since is left, with the rest, to the next sync.
 3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new id (`create`; any
    failure, a conflict included — the name is never one already taken — ends the sync before step 4, and the next one
    tries again under another id) — a manual way back, which a later sync deletes once
@@ -2797,25 +2800,26 @@ running this version that finds no pointer but a `keryx.db.gz`:
 4. Replaces `keryx.db.gz`, **with a revision check against step 1's revision**, by an empty SQLite file whose
    `user_version` is 1000. It is not renamed away first: between checking it and renaming it, an older build could
    write data that would then be archived without ever being merged.
-   - Revision mismatch → download and validate it. A stub (another device got there first) → record its revision;
-     done. A full database (an older build wrote) → merge it **with capture on** (no `sync_merging`), so every row
-     it actually changes enters the outbox and reaches every device as a delta; then retry step 4.
-     The other files of the name are taken in again before that (see below): another one may be found by name now.
+   - Revision mismatch → left as it is. The next sync's legacy watch downloads and validates it: a stub (another device
+     got there first) → its revision is recorded; done. A full database (an older build wrote) → merged **with capture
+     on** (no `sync_merging`), so every row it actually changes enters the outbox and reaches every device as a delta;
+     then, after the send, steps 3 and 4 again.
    - Success → record the revision as `ks_legacy_stub_rev`.
 5. An older build that reads the stub raises `SchemaVersionException` ("update the app") before writing anything:
    it fails visibly instead of silently diverging. (Its `DatabaseMerger.merge` reads the downloaded file's
    `user_version` before it opens the local database — `migrateCloudIfOlder` on every platform.)
 
 **Other files of the name.** Google Drive can hold several files named `keryx.db.gz` (two older builds creating it at
-once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. Before step 3, a sync
-that found a full database there therefore (on no other storage: a name holds one file) lists the name and takes in each other file listed (told apart by its id) the same way,
-with capture on, then renames it (a migration takes them in already with step 1, so that its first base carries them, and
-only renames them here: a first send that fails leaves every file where another device finds it). The rename needs a check
-just before to still find the revision read; otherwise the sync fails as a
-transient failure and the next one starts over. A file the listing does not show yet, and a write that lands between
-that check and the rename, are not taken in: see "Google Drive: an upload can overwrite another device's upload
-unnoticed" in [known-issues.md](known-issues.md). It gets the earlier builds' form of name, which no build deletes: what was merged from it is
-not sent yet, and a renamed file's age is not reliable. One that cannot be taken in — too large to download, or
+once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. A sync that finds a full
+database there therefore (on no other storage: a name holds one file) lists the name and merges each other file listed
+(told apart by its id) together with it, with capture on. A copy a migration merges before its first base goes out with
+that base; one found only afterwards (the listing failed before) goes out with the sync's later send. After the send, and
+before step 3, the sync lists the name again and renames the other files, if every one is still at a revision it merged;
+otherwise it leaves them all, `keryx.db.gz` included, to the next sync. A file the listing does not show yet, and a write
+that lands between the check just before a rename and the rename, are not taken in: see "Google Drive: an upload can
+overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md). A renamed file gets the earlier
+builds' form of name, which no build deletes: it may be one that could not be merged, and a renamed file's age is not
+reliable. One that cannot be taken in — too large to download, or
 unusable — is renamed the same way and does not fail the sync. If the listing itself fails, nothing tells whether there
 are other files: `keryx.db.gz` is left as it is, without an archive or the stub, the rest of the sync goes on, and the next
 one looks again; meanwhile no cache cleanup runs ("Sync Target Article Range"). A reset
@@ -2836,8 +2840,7 @@ the stub's upload but before its revision is recorded, the watch downloads the s
 step 3 is made by whichever runs it — the migration or the legacy watch — **while this device has no stub revision
 recorded**: until then the full database is the original pre-delta data (an interrupted migration's, or one another
 device left half done). A full database found after a stub was known is an older build's later write; it is merged
-but not archived. A stub replacement that loses its revision check `SYNC_MAX_RETRY` times in a row (the file kept
-changing) is a transient failure; the next sync continues.
+but not archived. A file that changes before the stub replaces it is left to the next sync, however often that happens.
 
 **An unusable `keryx.db.gz`.** A `keryx.db.gz` that fails validation (corrupt, or a full database that cannot be
 merged) fails the migration and the legacy watch alike with `CloudDataIncompatibleException`, on every sync. The
@@ -2846,8 +2849,8 @@ notification center's reset is the way out: it archives the file and puts the st
 
 **An older build writing after the migration.** On Dropbox, OneDrive and Nextcloud its revision-checked upload
 fails, and on retry it reads the stub. On Google Drive the revision check is not atomic, so it can overwrite the
-stub; the legacy watch (step 1 of "Sync Flow") notices the changed revision and absorbs it exactly as in step 4,
-then puts the stub back. If an older build's overwrite and the stub's replacement land at the same moment on Drive,
+stub; the legacy watch (step 1 of "Sync Flow") notices the changed revision and merges it, and puts the stub back once
+the sync has sent what it merged. If an older build's overwrite and the stub's replacement land at the same moment on Drive,
 that one write of the older build can be lost — the same cause as "Google Drive: an upload can overwrite another
 device's upload unnoticed" in [known-issues.md](known-issues.md).
 

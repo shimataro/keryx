@@ -77,17 +77,32 @@ internal class LegacyCloudFile(
         class Full(val file: Absorbed) : Found
     }
 
-    /** How far [finish], or [absorbOtherCopies], got with the pre-delta data in the cloud. */
+    /**
+     * What a sync attempt has merged of the pre-delta files ([takeIn]), for [finish] to remove once it is sent. Left over
+     * when the attempt ends before that: [discard] its [absorbed] then.
+     */
+    class Handoff {
+        /** The full database found at `keryx.db.gz`. */
+        var absorbed: Absorbed? = null
+
+        /** The revisions of the other files of the name, one that cannot be merged included. */
+        val copies = mutableSetOf<String>()
+
+        /** Whether every file found was looked at, by the last [takeIn]. */
+        var complete = false
+    }
+
+    /** How far [takeIn] or [finish] got with the pre-delta data in the cloud. */
     enum class Settled {
-        /** Every file of the name found is taken in: nothing to do, or done. */
+        /** Every file of the name found is taken in, or was not there: for [finish], what it left is the next sync's. */
         DONE,
 
         /** A transfer was not allowed. */
         DEFERRED,
 
         /**
-         * The other files of the name could not be listed, so some may be left that are not merged: the sync goes on, but
-         * has not received everything.
+         * The other files of the name could not be listed, or changed, so some may be left that are not merged: the sync
+         * goes on, but [takeIn] has not received everything.
          */
         COPIES_UNKNOWN,
     }
@@ -206,9 +221,32 @@ internal class LegacyCloudFile(
         }
 
     /**
-     * Puts the stub in place of the full database [merged] (already merged, by this sync's [absorb]),
-     * or — when [merged] is `null` — runs the legacy watch: nothing to do unless [changed]; otherwise
-     * [absorb] it, and a full database is stubbed the same way.
+     * Merges what `keryx.db.gz` holds, unless it is what [stubRev] says (nothing to do), and every other file of the name
+     * ([takeInCopies]), into [handoff]. Nothing is changed in the cloud: that is [finish]'s part, once a send has carried
+     * what was merged, so that a device stopped in between, which may never sync again, leaves every file where another
+     * device finds it. Called again with the same [handoff], it takes in only what it has not yet.
+     *
+     * [bulkTransferAllowed] is asked right before each download; once it says no, this stops with [Settled.DEFERRED], and
+     * the next sync allowed to transfer looks again (merging a file again changes nothing).
+     */
+    suspend fun takeIn(cloud: CloudStorage, handoff: Handoff, bulkTransferAllowed: suspend () -> Boolean): Result<Settled> {
+        val main = handoff.absorbed ?: run {
+            if (!changed(cloud).valueOrElse { return it }) return Result.Ok(Settled.DONE)
+            if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
+            when (val found = absorb(cloud).valueOrElse { return it }) {
+                Found.Absent, Found.Stub -> return Result.Ok(Settled.DONE)
+                is Found.Full -> found.file.also { handoff.absorbed = it }
+            }
+        }
+        val settled = takeInCopies(cloud, main.rev, handoff.copies, bulkTransferAllowed).valueOrElse { return it }
+        handoff.complete = settled == Settled.DONE
+        return Result.Ok(settled)
+    }
+
+    /**
+     * Replaces `keryx.db.gz` by the stub and renames the other files of the name, once a send has carried what [takeIn]
+     * merged from them into [handoff]. Only the revisions merged are touched: a file changed or added since is left as it
+     * is, with the rest, for the next sync to merge. Does nothing when [takeIn] merged nothing, or not everything.
      *
      * Before the first stub this device places or sees ([stubRev] absent), the full database is the
      * original pre-delta data, so it is archived first as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` (`create`;
@@ -218,152 +256,136 @@ internal class LegacyCloudFile(
      *
      * The stub replaces the file only with a revision check against the version merged — never a
      * rename, which would let an older build's write between the check and the rename be archived
-     * without being merged. On a mismatch the file is absorbed again (a stub ends it, a full
-     * database is merged and the replacement retried), at most [SYNC_MAX_RETRY] times; running out
-     * is a transient failure, retried by the next sync, as is a local failure preparing the stub
-     * ([prepareStub]). The stub's revision is recorded only after
+     * without being merged. A local failure preparing the stub ([prepareStub]) is a transient failure, retried by the next
+     * sync. The stub's revision is recorded only after
      * the upload succeeded, so a crash in between makes the next sync download the stub and record it.
      *
-     * [takenIn] is what [absorbOtherCopies] has taken in already.
-     *
-     * [bulkTransferAllowed] is asked right before each download of the file and before its archive is
-     * uploaded; once it says no, this stops with [Settled.DEFERRED] before that
-     * transfer, leaving the cloud file as it is — the next sync allowed to transfer it looks at it
-     * again (a full database merged meanwhile is merged again, harmlessly).
+     * [bulkTransferAllowed] is asked before the archive is uploaded; when it says no, this stops with [Settled.DEFERRED].
      */
-    suspend fun finish(
-        cloud: CloudStorage,
-        merged: Absorbed?,
-        takenIn: MutableSet<String> = mutableSetOf(),
-        bulkTransferAllowed: suspend () -> Boolean = { true },
-    ): Result<Settled> {
-        var current: Absorbed? = merged
+    suspend fun finish(cloud: CloudStorage, handoff: Handoff, bulkTransferAllowed: suspend () -> Boolean): Result<Settled> {
+        val merged = handoff.absorbed ?: return Result.Ok(Settled.DONE)
+        if (!handoff.complete) return Result.Ok(Settled.COPIES_UNKNOWN)
         val stub = FileIO.join(tempDir, "ks-legacy-stub.db")
         val stubGz = "$stub.gz"
         try {
-            if (current == null) {
-                if (!changed(cloud).valueOrElse { return it }) return Result.Ok(Settled.DONE)
-                if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
-                current = when (val found = absorb(cloud).valueOrElse { return it }) {
-                    Found.Absent, Found.Stub -> return Result.Ok(Settled.DONE)
-                    is Found.Full -> found.file
-                }
-            }
             // Before the stub: once it is in place, no device looks for other files of the name any more. Before the
             // archive too, which a sync failing here would otherwise upload again each time.
-            absorbOtherCopies(cloud, current.rev, takenIn, bulkTransferAllowed).valueOrElse { return it }.takeIf { it != Settled.DONE }?.let { return Result.Ok(it) }
+            if (!renameCopies(cloud, merged.rev, handoff.copies).valueOrElse { return it }) return Result.Ok(Settled.COPIES_UNKNOWN)
             if (stubRev() == null) {
                 if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
-                backup(cloud, current.gzPath).valueOrElse { return it }
+                backup(cloud, merged.gzPath).valueOrElse { return it }
             }
             prepareStub(stub, stubGz).valueOrElse { return it }
-            repeat(SYNC_MAX_RETRY) {
-                val target = checkNotNull(current)
-                setPhase(SyncPhase.ARCHIVING)
-                testHook()?.invoke(SyncHookPoint.BEFORE_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
-                when (val written = cloud.upload(CLOUD_DB_GZ_PATH, stubGz, expectedRev = target.rev)) {
-                    is Result.Ok -> {
-                        testHook()?.invoke(SyncHookPoint.AFTER_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
-                        db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, written.value.rev)
-                        Log.info(TAG, "Placed the pre-delta stub (rev ${written.value.rev})")
-                        return Result.Ok(Settled.DONE)
-                    }
-                    is Result.Err -> {
-                        if (written.exception !is SyncConflictException) {
-                            Log.error(TAG, "Sync: placing the pre-delta stub failed: ${written.exception.message}")
-                            return written
-                        }
-                        Log.info(TAG, "Sync: the pre-delta file changed before the stub replaced it; absorbing it again")
-                        discard(target)
-                        current = null
-                        if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
-                        current = when (val found = absorb(cloud).valueOrElse { return it }) {
-                            Found.Absent, Found.Stub -> return Result.Ok(Settled.DONE)
-                            is Found.Full -> found.file
-                        }
-                        // Another file may be the one found by name now, which makes the one merged before another copy,
-                        // perhaps written again since.
-                        absorbOtherCopies(cloud, current.rev, takenIn, bulkTransferAllowed).valueOrElse { return it }.takeIf { it != Settled.DONE }?.let { return Result.Ok(it) }
-                    }
+            setPhase(SyncPhase.ARCHIVING)
+            testHook()?.invoke(SyncHookPoint.BEFORE_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
+            return when (val written = cloud.upload(CLOUD_DB_GZ_PATH, stubGz, expectedRev = merged.rev)) {
+                is Result.Ok -> {
+                    testHook()?.invoke(SyncHookPoint.AFTER_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
+                    db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, written.value.rev)
+                    Log.info(TAG, "Placed the pre-delta stub (rev ${written.value.rev})")
+                    Result.Ok(Settled.DONE)
+                }
+                is Result.Err -> if (written.exception is SyncConflictException) {
+                    Log.info(TAG, "Sync: the pre-delta file changed before the stub replaced it; the next sync takes it in")
+                    Result.Ok(Settled.DONE)
+                } else {
+                    Log.error(TAG, "Sync: placing the pre-delta stub failed: ${written.exception.message}")
+                    written
                 }
             }
-            Log.warn(TAG, "Placing the pre-delta stub failed after $SYNC_MAX_RETRY attempts (the file kept changing)")
-            return Result.Err(CloudStorageException("Placing the pre-delta stub failed after $SYNC_MAX_RETRY retries"))
         } finally {
-            current?.let(::discard)
+            handoff.absorbed = null
+            discard(merged)
             deleteDb(stub)
             FileIO.delete(stubGz)
         }
     }
 
     /**
-     * Takes in every file named `keryx.db.gz` other than the one of revision [mergedRev], and renames it out of the way.
+     * Merges every file named `keryx.db.gz` other than the one of revision [mainRev], collecting their revisions in
+     * [copies]; one of a revision already there is not downloaded again.
      * Google Drive can hold several (two older builds creating it at once, the loser's delete failing), while a lookup by
      * name finds only the lowest id. The device that wrote another one sends its data again when it next syncs, but it may
      * never do so.
      *
-     * The file merged already ([mergedRev]'s, whatever its revision by now) is left to the stub's revision check: renamed,
-     * it could take a later write with it unmerged. The others get a name that is never deleted automatically: what was
-     * merged from one is not sent yet, and a renamed file's age is not reliable ([keptCloudBackupPath]).
-     *
      * A copy that no sync could take in (too large to download, or unusable) does not fail the sync: nothing but this
-     * looks at it. A failure to look at, merge or rename a
+     * looks at it. A failure to look at or merge a
      * copy is returned, and the next sync starts over (merging again changes nothing). Not so a failure to list them:
      * whether there are any is then unknown, so `keryx.db.gz` stays as it is and the rest of the sync, which does not need
      * it, goes on ([Settled.COPIES_UNKNOWN]); the next sync looks again.
-     *
-     * [takenIn] collects the revisions looked at, which are not downloaded again. Without [rename] the copies keep their
-     * name: before a first full send, no other device could get at what a renamed one holds should that send never
-     * succeed.
      */
-    suspend fun absorbOtherCopies(
+    private suspend fun takeInCopies(
         cloud: CloudStorage,
-        mergedRev: String,
-        takenIn: MutableSet<String>,
+        mainRev: String,
+        copies: MutableSet<String>,
         bulkTransferAllowed: suspend () -> Boolean,
-        rename: Boolean = true,
     ): Result<Settled> {
-        // Nothing to look for, so no listing whose failure would hold the migration up.
-        if (!cloud.permitsDuplicateNames) return Result.Ok(Settled.DONE)
-        val name = cloudFileName(CLOUD_DB_GZ_PATH)
-        val listed = cloud.list(name).valueOrElse {
+        val listed = otherCopies(cloud, mainRev).valueOrElse {
             Log.warn(TAG, "Sync: listing the other pre-delta files failed; the stub waits for a later sync: ${it.exception.message}")
             return Result.Ok(Settled.COPIES_UNKNOWN)
-        }.filter { it.name == name }
-        for (entry in listed.filterNot { cloud.isSameFile(it.rev, mergedRev) }) {
+        }
+        for (entry in listed) {
             val rev = cloud.metadataListed(entry).valueOrElse { return it }?.rev ?: continue
-            if (rev !in takenIn) {
-                if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
-                when (val found = absorb(cloud, entry.copy(rev = rev))) {
-                    is Result.Ok -> when (val file = found.value) {
-                        Found.Absent -> continue
-                        Found.Stub -> takenIn += rev
-                        is Found.Full -> {
-                            takenIn += file.file.rev
-                            discard(file.file)
-                        }
-                    }
-                    is Result.Err -> when (found.exception) {
-                        is CloudDownloadTooLargeException, is CloudDataIncompatibleException -> {
-                            Log.warn(TAG, "Sync: another pre-delta file cannot be merged: ${found.exception.message}")
-                            takenIn += rev
-                        }
-                        else -> return found
+            if (rev in copies) continue
+            if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
+            when (val found = absorb(cloud, entry.copy(rev = rev))) {
+                is Result.Ok -> when (val file = found.value) {
+                    Found.Absent -> Unit
+                    Found.Stub -> copies += rev
+                    is Found.Full -> {
+                        copies += file.file.rev
+                        discard(file.file)
                     }
                 }
+                is Result.Err -> when (found.exception) {
+                    is CloudDownloadTooLargeException, is CloudDataIncompatibleException -> {
+                        Log.warn(TAG, "Sync: another pre-delta file cannot be merged: ${found.exception.message}")
+                        copies += rev
+                    }
+                    else -> return found
+                }
             }
-            if (!rename) continue
+        }
+        return Result.Ok(Settled.DONE)
+    }
+
+    /**
+     * Renames every file named `keryx.db.gz` other than the one of revision [mainRev] out of the way, or, if one is not of
+     * a revision in [copies] (written since, or not listed before), or they cannot be listed, none of them: `false`. The
+     * file of [mainRev], whatever its revision by now, is left to the stub's revision check: renamed, it could take a
+     * later write with it unmerged. The others get a name that is never deleted automatically: a copy that could not be
+     * merged is among them, and a renamed file's age is not reliable ([keptCloudBackupPath]).
+     */
+    private suspend fun renameCopies(cloud: CloudStorage, mainRev: String, copies: Set<String>): Result<Boolean> {
+        val listed = otherCopies(cloud, mainRev).valueOrElse {
+            Log.warn(TAG, "Sync: listing the other pre-delta files failed; the stub waits for a later sync: ${it.exception.message}")
+            return Result.Ok(false)
+        }
+        val revs = listed.mapNotNull { entry -> cloud.metadataListed(entry).valueOrElse { return it }?.rev }
+        if (!copies.containsAll(revs)) {
+            Log.info(TAG, "Sync: another pre-delta file was written meanwhile; the next sync takes it in")
+            return Result.Ok(false)
+        }
+        for (rev in revs) {
             setPhase(SyncPhase.ARCHIVING)
             val path = keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
             val renamed = cloud.rename(CLOUD_DB_GZ_PATH, path, rev)
             if (renamed is Result.Err) {
                 Log.warn(TAG, "Sync: renaming another pre-delta file failed: ${renamed.exception.message}")
-                if (renamed.exception !is SyncConflictException) return renamed
-                return Result.Err(CloudStorageException("Another pre-delta file changed while it was taken in"))
+                // Changed since the look above: the next sync takes it in.
+                return if (renamed.exception is SyncConflictException) Result.Ok(false) else renamed
             }
             Log.info(TAG, "Sync: renamed another pre-delta file")
         }
-        return Result.Ok(Settled.DONE)
+        return Result.Ok(true)
+    }
+
+    /** The files named `keryx.db.gz` the listing shows other than the one of revision [mainRev]. */
+    private suspend fun otherCopies(cloud: CloudStorage, mainRev: String): Result<List<CloudFileEntry>> {
+        // Nothing to look for, so no listing whose failure would hold the migration up.
+        if (!cloud.permitsDuplicateNames) return Result.Ok(emptyList())
+        val name = cloudFileName(CLOUD_DB_GZ_PATH)
+        return cloud.list(name).map { listed -> listed.filter { it.name == name && !cloud.isSameFile(it.rev, mainRev) } }
     }
 
     /**
