@@ -356,7 +356,12 @@ internal class FakeCloudStorage : CloudStorage {
         return Result.Ok(Unit)
     }
 
-    override suspend fun rename(from: String, to: String): Result<Unit> {
+    /** The revision each [rename] was told the caller had read. */
+    val renamedRevs = mutableListOf<String>()
+
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> {
+        renamedRevs += rev
+        if (files[base(from)]?.let { it.rev != rev } == true) return Result.Err(SyncConflictException())
         val f = files.remove(base(from)) ?: return Result.Ok(Unit)
         if (files.containsKey(base(to))) {
             files[base(from)] = f
@@ -419,6 +424,14 @@ internal class SyncDevice(
     var activityCenter = ActivityCenter()
         private set
 
+    /** Whether a cloud provider is connected; the state it leaves behind is the test's to clear. */
+    @Volatile
+    var connected = true
+
+    /** What the connected provider is instead of [cloud], once set. */
+    @Volatile
+    var cloudOverride: (() -> CloudStorage?)? = null
+
     init {
         if (existingDbFile == null) {
             val (f, d, database) = fileDb()
@@ -442,7 +455,7 @@ internal class SyncDevice(
             driver = driver,
             db = db,
             ftsManager = fts,
-            cloudProvider = { cloud },
+            cloudProvider = { cloudOverride.let { if (it != null) it() else cloud.takeIf { connected } } },
             clock = clock,
             scope = scope,
             activityCenter = activityCenter,

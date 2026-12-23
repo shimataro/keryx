@@ -32,20 +32,22 @@ struct StartupGateTests {
         #expect(await gate.valueUnlessFailed() == "sdk")
     }
 
-    @Test func requestsAreDeliveredInTheOrderTheyArrived() async {
+    /// Not in which order: a resumed task goes through the global executor before it is back on the main
+    /// actor, so tasks resumed in turn can get there in another order.
+    @Test func everyWaitingRequestIsDeliveredExactlyOnce() async {
         let gate = Gate()
-        var order: [Int] = []
+        var delivered: [Int] = []
         var tasks: [Task<String?, Never>] = []
         for index in 0..<5 {
             tasks.append(await waiting(on: gate) {
                 let value = await gate.value()
-                order.append(index)
+                delivered.append(index)
                 return value
             })
         }
         gate.started("sdk")
-        for task in tasks { _ = await task.value }
-        #expect(order == [0, 1, 2, 3, 4])
+        for task in tasks { #expect(await task.value == "sdk") }
+        #expect(delivered.sorted() == [0, 1, 2, 3, 4])
     }
 
     @Test func aFailureEndsOnlyTheWaitThatDoesNotOutlastIt() async {

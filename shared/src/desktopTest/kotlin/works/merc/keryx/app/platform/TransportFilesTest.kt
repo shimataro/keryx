@@ -1,5 +1,7 @@
 package works.merc.keryx.app.platform
 
+import works.merc.keryx.app.domain.HiddenArticleSql
+import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -573,6 +575,51 @@ class TransportFilesTest {
         val coverage = TransportFixtures.dump(acc, coverage = true)
         assertEquals(listOf("$DEV_A|2"), coverage.getValue("ks_vector"))
         assertEquals(listOf(3L, 5L).map { "${deltaName(DEV_A, it, createdAt = 5_000).fileName}|5000" }, coverage.getValue("ks_covered"))
+    }
+
+    @Test
+    fun finalizeBaseDropsTheBodiesOfHiddenArticlesAndTheirSpace() {
+        fun base(vararg articles: String): Pair<java.io.File, Long> {
+            val name = deltaName(DEV_A, 1)
+            val acc = TransportFixtures.accumulator()
+            val file = transportFile(name, TransportFixtures.feed("f1"), *articles)
+            TransportFiles.fold(acc.absolutePath, file.absolutePath, name, extendVector = false)
+            val before = acc.length()
+            // The accumulator's creation time, less the 30 days.
+            val at = TransportFixtures.rows(acc, "SELECT value FROM ks_meta WHERE key = 'created_at'").single().toLong() - KS_HIDDEN_BODY_GRACE_MS
+            listOf("hidden", "hiddenSummary", "starred").forEach { exec(acc, "UPDATE articles SET deleted_at = $at WHERE id = '$it'") }
+            exec(acc, "UPDATE articles SET deleted_at = ${at + 1} WHERE id = 'recent'")
+            TransportFiles.finalizeBase(acc.absolutePath, serverModified = emptyMap())
+            assertEquals(TransportValidation.Valid, TransportFiles.validate(acc.absolutePath, ValidationTarget.Transport(baseName(DEV_A, 1))))
+            assertEquals(false, java.io.File(acc.absolutePath + ".compact").exists())
+            return acc to before
+        }
+        val big = "x".repeat(400_000)
+        val (stripped, before) = base(
+            TransportFixtures.article("hidden", "f1", content = big, deletedAt = 200, deletedUpdatedAt = 200),
+            TransportFixtures.article("hiddenSummary", "f1", summary = "s", deletedAt = 200, deletedUpdatedAt = 200),
+            TransportFixtures.article("starred", "f1", content = "c", isStarred = 1, starredAt = 150, deletedAt = 200, deletedUpdatedAt = 200),
+            TransportFixtures.article("undeleted", "f1", content = "c", deletedUpdatedAt = 200),
+            TransportFixtures.article("recent", "f1", content = "c", deletedAt = 200, deletedUpdatedAt = 200),
+            TransportFixtures.article("plain", "f1", summary = "s"),
+        )
+        assertEquals(
+            listOf("hidden|null|null", "hiddenSummary|null|null", "plain|null|s", "recent|c|null", "starred|c|null", "undeleted|c|null"),
+            TransportFixtures.rows(stripped, "SELECT id, content, summary FROM articles ORDER BY id"),
+        )
+        assertEquals(1, TransportFixtures.dump(stripped, coverage = true).getValue("ks_covered").size, "the coverage is kept")
+        assertTrue(stripped.length() < before - 300_000, "${stripped.length()} of $before bytes")
+
+        val coverage = TransportFixtures.dump(stripped, coverage = true).filterKeys { it.startsWith("ks_") }
+        TransportFiles.dropHiddenBodies(stripped.absolutePath, HiddenArticleSql.ALL)
+        assertEquals(listOf("null"), TransportFixtures.rows(stripped, "SELECT content FROM articles WHERE id = 'recent'"))
+        assertEquals(2, TransportFixtures.rows(stripped, "SELECT id FROM articles WHERE content IS NOT NULL").size)
+        assertEquals(coverage, TransportFixtures.dump(stripped, coverage = true).filterKeys { it.startsWith("ks_") })
+        assertEquals(TransportValidation.Valid, TransportFiles.validate(stripped.absolutePath, ValidationTarget.Transport(baseName(DEV_A, 1))))
+
+        val (kept, size) = base(TransportFixtures.article("plain", "f1", content = big))
+        assertEquals(size, kept.length(), "nothing to drop")
+        assertEquals(listOf("$big"), TransportFixtures.rows(kept, "SELECT content FROM articles"))
     }
 
     @Test

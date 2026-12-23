@@ -143,9 +143,10 @@ object OutboxPruneSql {
      * The entry also stays unless the file holds a row under this very id. An article's canonical id is
      * the smallest id present for its key, so a row folded onto an id the cloud never held (this device's
      * own row is the smaller one) equals the cloud's mapped row in every column; dropping its entry would
-     * leave the id on this device alone, and no other device would ever re-key onto it.
+     * leave the id on this device alone, and no other device would ever re-key onto it. For an exposed article that row
+     * must hold the body itself ([HiddenArticleSql.keptByCloud], [folded] as there).
      */
-    private val articles: String = deleteMatching(
+    private fun articles(folded: Boolean): String = deleteMatching(
         tbl = "articles",
         cloudSource = FeedIdentitySql.cloudArticles,
         localSource = "main.articles l",
@@ -154,6 +155,7 @@ object OutboxPruneSql {
             $lightComparableEqual
               AND (c.id NOT IN ($heavyArticleKeys) OR $bodyEqual)
               AND c.id IN (SELECT r.id FROM cloud.articles r)
+              AND ${HiddenArticleSql.keptByCloud("l", folded)}
         """.trimIndent(),
     )
 
@@ -197,5 +199,11 @@ object OutboxPruneSql {
     )
 
     /** The statements, deletions before the downgrade (a deleted key needs no downgrade). */
-    val statements: List<String> = listOf(folders, feeds, tags, articles, downgradeArticles, feedTags, globalSettings)
+    val statements: List<String> = statements(folded = false)
+
+    /** [statements] after [MergeSql.transportFolded]. */
+    val foldedStatements: List<String> = statements(folded = true)
+
+    private fun statements(folded: Boolean): List<String> =
+        listOf(folders, feeds, tags, articles(folded), downgradeArticles, feedTags, globalSettings)
 }

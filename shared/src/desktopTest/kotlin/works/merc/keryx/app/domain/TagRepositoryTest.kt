@@ -136,13 +136,14 @@ class TagRepositoryTest {
             val id = repo.createTag("Kotlin", "#ff0000")
             repo.deleteTag(id)
             repo.createTag("Kotlin")
-            val recreated = db.tagsQueries.getById(id).executeAsOne().updated_at
+            val recreated = db.tagsQueries.getById(id).executeAsOne()
 
             now = 101L
             repo.setTagColor(id, "#00ff00")
 
             val row = db.tagsQueries.getById(id).executeAsOne()
-            assertTrue(row.updated_at > recreated)
+            assertTrue(row.color_updated_at!! > recreated.color_updated_at!!)
+            assertEquals(recreated.updated_at, row.updated_at, "an edit leaves the existence stamp alone")
             assertEquals("#00ff00", row.color)
         } finally {
             driver.close()
@@ -160,7 +161,9 @@ class TagRepositoryTest {
             now = 5_000L
             repo.renameTag(id, "Renamed")
 
-            assertEquals(5_000L, db.tagsQueries.getById(id).executeAsOne().updated_at)
+            val row = db.tagsQueries.getById(id).executeAsOne()
+            assertEquals(5_000L, row.name_updated_at)
+            assertEquals(100L, row.updated_at)
         } finally {
             driver.close()
         }
@@ -247,7 +250,7 @@ class TagRepositoryTest {
             assertEquals(200L, row.name_updated_at)
             assertEquals("#111111", row.color, "a rename leaves the color alone")
             assertEquals(10L, row.color_updated_at, "a rename leaves the color stamp alone")
-            assertEquals(200L, row.updated_at)
+            assertEquals(10L, row.updated_at, "a rename leaves the existence stamp alone")
             assertEquals(1, scheduler.callCount)
         } finally {
             driver.close()
@@ -269,7 +272,7 @@ class TagRepositoryTest {
             assertEquals(200L, row.color_updated_at)
             assertEquals("Old", row.name, "a recolor leaves the name alone")
             assertEquals(10L, row.name_updated_at, "a recolor leaves the name stamp alone")
-            assertEquals(200L, row.updated_at)
+            assertEquals(10L, row.updated_at, "a recolor leaves the existence stamp alone")
             assertEquals(1, scheduler.callCount)
 
             repo.setTagColor("t1", null)
@@ -803,7 +806,24 @@ class TagRepositoryTest {
             repo.setTagColor(id, null)
             row = db.tagsQueries.getById(id).executeAsOne()
             assertEquals(listOf<Long?>(200L, 300L, 100L), listOf(row.name_updated_at, row.color_updated_at, row.sort_order_updated_at))
-            assertTrue(row.updated_at >= 400L)
+            assertEquals(100L, row.updated_at)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun anUpsertMovesTheExistenceStampOnlyWhenTheDeletionChanges() {
+        val (driver, db) = inMemoryDb()
+        try {
+            fun stamp() = db.tagsQueries.getById("t1").executeAsOne().updated_at
+            db.insertTag("t1", "Work", now = 100L)
+            db.insertTag("t1", "Job", now = 200L)
+            assertEquals(100L, stamp())
+            db.insertTag("t1", "Job", now = 300L, deletedAt = 300L)
+            assertEquals(300L, stamp())
+            db.insertTag("t1", "Job", now = 300L) // same millisecond: still after the delete
+            assertEquals(301L, stamp())
         } finally {
             driver.close()
         }

@@ -425,18 +425,21 @@ class ArticleRepository(
      * @return One row per parsed article, in order.
      */
     internal fun prepareRows(feedId: String, parsed: List<ParsedArticle>): List<PreparedInsert> =
-        parsed.map { p ->
+        parsed.map { fetched ->
+            // Blank content is no content: stored as "", it would outrank a summary in the merge.
+            val p = if (fetched.content?.isBlank() == true) fetched.copy(content = null) else fetched
             // search_text is the FTS body target: strip HTML so tag names/attributes don't match.
             // content/summary keep their raw HTML for reader rendering.
             val searchText = (p.content ?: p.summary)?.let { HtmlText.toPlainText(it) } ?: ""
             // The reader (ArticleDetailPane) only ever falls back to summary when content is
             // blank/absent, so summary is pure dead weight — stored and synced for nothing — on any
             // article that already has content. Only persist it where it's actually the value shown.
-            val summaryToStore = p.summary?.takeIf { p.content.isNullOrBlank() }
+            val summaryToStore = p.summary?.takeIf { p.content == null }
             // id is a deterministic UUIDv5 of (feed_id, guid) so the same article gets the SAME id on
             // every device — required for the sync merge (which matches articles by id) to propagate
             // read/star state cross-device. On re-fetch, ON CONFLICT(feed_id, guid) keeps the existing
-            // row's id/created_at and preserves is_read/is_starred/read_at/starred_at.
+            // row's id/created_at and preserves is_read/is_starred/read_at/starred_at, and the
+            // stored body where the fetched one ranks lower (articles.sq `insert`).
             PreparedInsert(
                 id = IdGenerator.articleId(feedId, p.guid),
                 parsed = p,
@@ -493,6 +496,8 @@ class ArticleRepository(
     /**
      * Soft-deletes articles older than the specified retention period.
      *
+     * A deletion is sent with the next sync, like reading state ([SyncScheduler.scheduleDeferredSync]).
+     *
      * @param retentionDays The maximum number of days articles may be retained; `null` disables expiration.
      */
     fun deleteExpiredArticles(retentionDays: Int?) {
@@ -501,11 +506,12 @@ class ArticleRepository(
         val cutoff = now - retentionDays.toLong() * MILLIS_PER_DAY
         // Soft-delete (not physical DELETE) so the deletion propagates via the sync merge
         // instead of being resurrected from the cloud on the next sync.
-        articles.softDeleteExpired(
+        val deleted = articles.softDeleteExpired(
             deleted_at = now,
             deleted_updated_at = now,
             updated_at = now,
             cached_at = cutoff,
-        )
+        ).value
+        if (deleted > 0) syncScheduler.scheduleDeferredSync()
     }
 }

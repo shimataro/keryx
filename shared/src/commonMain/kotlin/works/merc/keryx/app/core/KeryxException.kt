@@ -48,6 +48,20 @@ open class CloudStorageException(message: String) : KeryxException(message)
 class CloudStorageFullException(message: String) : CloudStorageException(message)
 
 /**
+ * A cloud file is larger than this device downloads (`MAX_SYNC_DB_SIZE_BYTES`). To the user an ordinary storage error; told
+ * apart so a reset can archive such a pre-delta file without downloading it (`domain/LegacyCloudFile`).
+ *
+ * @property rev The revision of the file being downloaded, where the provider can tell it from others of its name.
+ */
+class CloudDownloadTooLargeException(message: String, val rev: String? = null) : CloudStorageException(message)
+
+/**
+ * This device's articles make a sync file larger than any device accepts (`MAX_SYNC_DB_SIZE_BYTES`), so it was not sent.
+ * A kind of its own because the way out is to keep articles for a shorter time, not to try again.
+ */
+class CloudDataTooLargeException(message: String) : CloudStorageException(message)
+
+/**
  * The provider asked the app to slow down (HTTP 429, a 503 with `Retry-After`, Google Drive's 403
  * rate-limit reasons). A marker used only inside `data/cloud`: `withCloudCredential` waits
  * [retryAfterMs] (or backs off when it is `null`) and runs the operation again, and once it gives

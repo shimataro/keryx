@@ -171,14 +171,15 @@ class FolderRepositoryTest {
             val id = repo.createFolder("Kotlin")
             repo.deleteFolder(id)
             repo.createFolder("Kotlin")
-            val recreated = db.foldersQueries.getById(id).executeAsOne().updated_at
+            val recreated = db.foldersQueries.getById(id).executeAsOne()
             now = 101L
 
             repo.updateFolder(id, "Renamed")
 
             val row = db.foldersQueries.getById(id).executeAsOne()
             assertEquals("Renamed", row.name)
-            assertTrue(row.updated_at > recreated)
+            assertTrue(row.name_updated_at!! > recreated.name_updated_at!!)
+            assertEquals(recreated.updated_at, row.updated_at, "an edit leaves the existence stamp alone")
         } finally {
             driver.close()
         }
@@ -232,14 +233,15 @@ class FolderRepositoryTest {
             val id = repo.createFolder("Kotlin")
             repo.deleteFolder(id)
             repo.createFolder("Kotlin")
-            val recreated = db.foldersQueries.getById(id).executeAsOne().updated_at
+            val recreated = db.foldersQueries.getById(id).executeAsOne()
             now = 101L
 
             repo.reorderFolders(id, other)
 
             val row = db.foldersQueries.getById(id).executeAsOne()
             assertEquals(0L, row.sort_order)
-            assertTrue(row.updated_at > recreated)
+            assertTrue(row.sort_order_updated_at!! > recreated.sort_order_updated_at!!)
+            assertEquals(recreated.updated_at, row.updated_at, "a reorder leaves the existence stamp alone")
         } finally {
             driver.close()
         }
@@ -257,7 +259,9 @@ class FolderRepositoryTest {
 
             repo.updateFolder(id, "Renamed")
 
-            assertEquals(5000L, db.foldersQueries.getById(id).executeAsOne().updated_at)
+            val row = db.foldersQueries.getById(id).executeAsOne()
+            assertEquals(5000L, row.name_updated_at)
+            assertEquals(100L, row.updated_at)
         } finally {
             driver.close()
         }
@@ -469,6 +473,23 @@ class FolderRepositoryTest {
     }
 
     @Test
+    fun anUpsertMovesTheExistenceStampOnlyWhenTheDeletionChanges() {
+        val (driver, db) = inMemoryDb()
+        try {
+            fun stamp() = db.foldersQueries.getById("d1").executeAsOne().updated_at
+            db.insertFolder("d1", "Work", now = 100L)
+            db.insertFolder("d1", "Job", now = 200L)
+            assertEquals(100L, stamp())
+            db.insertFolder("d1", "Job", now = 300L, deletedAt = 300L)
+            assertEquals(300L, stamp())
+            db.insertFolder("d1", "Job", now = 300L) // same millisecond: still after the delete
+            assertEquals(301L, stamp())
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun updateFolderUpdatesNameAndPersists() {
         val (driver, db) = inMemoryDb()
         try {
@@ -480,7 +501,8 @@ class FolderRepositoryTest {
 
             val row = db.foldersQueries.getById("d1").executeAsOne()
             assertEquals("New", row.name)
-            assertEquals(200L, row.updated_at)
+            assertEquals(200L, row.name_updated_at)
+            assertEquals(10L, row.updated_at, "a rename leaves the existence stamp alone")
             assertEquals(1, scheduler.callCount)
         } finally {
             driver.close()

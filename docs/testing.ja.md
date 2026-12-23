@@ -169,6 +169,11 @@
   同期機構そのものを置き換えてはならない。修正なしでテストが失敗することを確認する —— 修正の有無にかかわらず通るレースのテストは何も
   カバーしていない。「現実には起きない」ほど狭い窓でも、このテストを書く（`.claude/CLAUDE.md` の「Error handling and race
   conditions」を参照）。
+- **Compose の画面を作らずに `snapshotFlow` を試すテストは、`Snapshot.withMutableSnapshot { … }` の中で状態を変える。** この方法
+  では、戻る前に呼び出したスレッドで通知が届く。普通に書き換えてから `Snapshot.sendApplyNotifications()` を呼ぶと不安定に
+  なる: 同じ JVM で Compose の画面テストが一度でも動くと、それ以後は Compose の `GlobalSnapshotManager` も、書き換えの
+  たびに UI スレッドから通知を送る。そちらが先に変更を受け取ると、テスト側の呼び出しは、フローに知らせが届く前に戻って
+  しまう。失敗するのは全体を実行したときだけで、単独では失敗しない（`ReaderNeighbourHoldTest` の `applyState`）。
 - 実スレッドで DB への並行書き込みを行うテストは `inMemoryDb()` ではなく `fileDb()` を使うこと —— 前者は全呼び出し元を、同期機構を持たない 1 本の共有 JDBC コネクションに固定するため、実スレッド 2 本で SQLDelight のトランザクション管理そのものが壊れ得る。
 - **記事の表示判定。** 記事を表示するかは `(deleted_at IS NULL OR is_starred = 1)` で決まり（[db-schema.ja.md](db-schema.ja.md)
   の「articles」参照）、その判定はすべて共通の規則を通す: `articles.sq` のクエリはこの条件をそのまま書き、Kotlin の
@@ -296,7 +301,7 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
 - `GoogleDriveStorage.metadataListed`（`GoogleDriveStorageTest.kt`）: rev の ID で名前による検索なしに読むこと（今のバージョンを返す）、404・ゴミ箱にあるファイル・名前の変わったファイルは `null`、ID の無い rev は名前による検索、それ以外の失敗の対応付け
 - `CloudStorage.reserveCreate` と、その予約のもとでの作成（`GoogleDriveReservedCreateTest.kt`。`DriveEmulator`——`GoogleDriveStorage` が使う Drive API v3 のエンドポイントを状態つきで再現し、`MockEngine` で応答するもの。各エンドポイントが従う Google の公式ドキュメントを KDoc に記す——を相手にする）: `files.generateIds` を `count=1`、`space=appDataFolder`、`type=files` で呼び、その ID を rev の `<id>:0` として返すこと。作成のメタデータがその `"id"` を含み（予約が無ければ含まない）、その ID でファイルができること。予約の `metadataListed` が作成の前は `null`（404）、後はそのファイルであること。応答が失われた作成（エミュレータが実行してから接続を切る）が、`files.list` がまだ見落としている間も予約を通して見つかり、読めること。`createReserved` が名前による検索をせずに予約のもとでファイルを作り、その予約での作成が届いた後やそのファイルが削除された後（エミュレータの、ドキュメントに書かれていない前提）は「使用済み」（Drive の 409）と答え、同じ名前の ID の小さいファイルには負けて（自分のファイルを削除し、競合）、それ以外はストレージのエラーで失敗すること。エミュレータが遅らせた作成を、その ID がそれまでに使われていなければ後で実行すること。エミュレータが app data 以外の space の `generateIds` を拒むこと。Dropbox・OneDrive・Nextcloud は何も予約せず、要求もしないこと
 - プロバイダごとの `CloudStorage.rename`（`DropboxStorageTest.kt`／`GoogleDriveStorageTest.kt`／`OneDriveStorageTest.kt`。退避先の衝突・退避元の不在ケースを含む）と、差分同期以前からの移行が使う退避名（UTC 整形された時刻と退避の id。同じ秒の 2 つの退避が別の名前になること、小文字の UUID でない id は拒否すること）と、退避名の形の判定（`cloudBackupForm`: この版が書く `keryx-archive-<stamp>-<id>` は `CURRENT`、以前の版の `keryx-…` は `LEGACY` で、その `-N` 付きの形も受け付ける。正しい id の無い `keryx-archive-` の名前——id 無し、`-N` 付き、大文字・短い・長い id——と、先頭のスラッシュ付きの形と、0・ゼロ埋め・桁数超過の接尾辞は拒否する。stamp は読まないので、存在しない日付も受け付ける。それ以外の名前は拒否する）の `core/CloudBackupPathTest.kt`。同じファイルで `isKeryxSyncFileName`（真になるのは転送ファイル名、どちらの形の引退マーカー、ポインタ、スタブ、どちらの形の退避にちょうど一致するときだけで、ユーザーの `ks-notes.txt` や `keryx-notes.txt`、`ks-` だけの名前、ID が UUID でないマーカーや転送ファイルの名前は偽）
-- クラウド転送のファイルストリーミング（`CloudFileTransferTest.kt`：レスポンスボディが複数チャンクにまたがっても宛先ファイルへそのまま書かれること、短いペイロードが既存の宛先ファイルに追記されず置き換わること、`FileUploadContent` がファイルをストリームし——Drive の `multipart/related` 封筒を可能にする prefix/suffix で包む場合も含めて——正しい `contentLength` を報告すること。`ContentDigestTest.kt`：アップロードのスキップ判定に使うチャンク単位 SHA-256——最終チャンクの変更も検出されること、ファイルが無い場合は誤一致ではなくダイジェスト無しを返すことを含む。`SqliteFileTest.kt`：パス版のヘッダ検証が、どのバッファよりも大きなファイルでも先頭16バイトだけで判定すること）
+- クラウド転送のファイルストリーミング（`StreamedDownloadTest.kt`：どのプロバイダーも、ダウンロードを受信しながらディスクに書くこと。`CloudFileTransferTest.kt`：レスポンスボディが複数チャンクにまたがっても宛先ファイルへそのまま書かれること、短いペイロードが既存の宛先ファイルに追記されず置き換わること、`FileUploadContent` がファイルをストリームし——Drive の `multipart/related` 封筒を可能にする prefix/suffix で包む場合も含めて——正しい `contentLength` を報告すること。`ContentDigestTest.kt`：アップロードのスキップ判定に使うチャンク単位 SHA-256——最終チャンクの変更も検出されること、ファイルが無い場合は誤一致ではなくダイジェスト無しを返すことを含む。`SqliteFileTest.kt`：パス版のヘッダ検証が、どのバッファよりも大きなファイルでも先頭16バイトだけで判定すること）
 - Nextcloud プロバイダー（`data/cloud/nextcloud/`）：`NextcloudUrlTest`（アドレスの正規化を表駆動で。スキームの付加、ブラウザの URL をベースまで切り詰めること、`http://` やその他のスキームを HTTPS 必須とすること、認証情報・クエリ・フラグメント・不正なホストを拒否すること）。`NextcloudServerProbeTest`（`installed: true` の `status.php`、3xx を追わずに Nextcloud ではないとすること、応答なしを到達不能とすること）。`NextcloudStorageTest`（`MockEngine` で `CloudStorage` の全メソッド：各リクエストの Basic 認証と User-Agent、`If-Match` がそのまま渡ること、412 が競合になり、423（ロック。何も書いていない）はどの書き込みの段階でもストレージエラーになること、`create` の `MKCOL` → 一時名への `PUT` → `MOVE Overwrite: F` と、412 やアップロード失敗時に一時ファイルを消すこと、`rename` の 412 がストレージエラーになること、ETag がない場合、401 が認証エラーになること、キャンセル、アプリパスワード以外や HTTPS でない認証情報をリクエストなしで拒否すること、名前空間の接頭辞に関係なく `PROPFIND` を読めること、読めないメンバーで一覧が失敗するのはそれが Keryx の書くファイルのときだけであること——ユーザーの `ks-notes.txt` では失敗せず、本物の転送ファイルでは失敗する）。`CloudStorageResponseTest`（`headerRevOrConflictOr`）。`NextcloudLoginFlowTest`（404 → 200 のポーリング、約 1 秒ごとのポーリング、仮想時間での 20 分のタイムアウト——`MockEngine` をテストのスケジューラで動かすので、処理中のリクエストが仮想時間をタイムアウトまで飛ばすことはない——、成功・失敗・キャンセルのいずれでも `LoginPageLauncher.close()` が呼ばれること、HTTPS でないエンドポイント・ページ・許可されたサーバーの拒否、OCS からのユーザー ID の取得と、完了できなかったアプリパスワードの失効）。`NextcloudServerControllerTest`。そして登録まわりの `CloudSessionTest`（Static の revoke が `DELETE core/apppassword` を呼ぶこと、`serverUrlOf`）、`CloudSyncControllerTest`/`SetupControllerTest`（`CloudConnectRequest` がフローに届くこと、`reconnectServerUrl`）、`CloudStorageAvailabilityTest`（Nextcloud が最後に並び、キーなしで提供されること）、`TokenBackupExclusionTest`、`CloudProviderRowTest`/`NextcloudServerDialogContentTest`、`StringCatalogParityTest`（`InfoPlist.xcstrings`）、`KeryxSdkTest`（`openLoginPage`/`closeLoginPage`、`newNextcloudServerController`）
 - 差分同期（`SyncRepositoryTest.kt`。`SyncTestSupport.kt` の `FakeCloudStorage`——遅れる一覧、名前の重複、削除済み
   ファイルが出続ける一覧、存在しないファイルへの 404、create-only とリビジョンチェック付きの書き込み——と、端末ごとに
@@ -557,7 +562,14 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
   `keryx.db.gz` が無ければ無いままであること。スタブのリビジョンチェック付きアップロードの前にファイルが変わった場合
   （もう一度退避してから置き換える）と、毎回変わる場合（`SYNC_MAX_RETRY` 回で一時的な失敗になり、ファイルは書かれた
   ままで、次のリセットが仕上げる）。ダウンロードの失敗が、ファイルを置き換えずにリセットを失敗させること。退避の前、
-  スタブのアップロードの前後でのクラッシュが、次のリセットまたは同期で収束すること。
+  スタブのアップロードの前後でのクラッシュが、次のリセットまたは同期で収束すること。大きすぎてダウンロードできない
+  ファイルを改名した直後にクラッシュまたは失敗したリセット: 次の同期が成功し、その間に旧ビルドがそこに書いた内容をマージ
+  すること。もう一度リセットすると、その内容はマージされずに退避されること。改名したファイルは残ること。
+- 見えない記事の本文（`HiddenArticleBodySyncTest`）: 本文が削除から 30 日間はクラウドに残り、その後の最初のベースで
+  除かれること。削除された記事の本文がクラウドから除かれた後に参加した端末にも、
+  記事が再び見えるようになれば、どの到着順でも本文が届く——削除を知らないスター、以前のビルドが本文なしで送ったスター、
+  削除の取り消し、スター付きの行と見えない行の統合、離れた世代から受け取ったスター——こと、各端末が送るのは多くても
+  1 度であること
 - 複数端末のシミュレーション（`SyncSimulationTest`）: 自分の DB を持つ 3 台が、一覧が遅れ、名前が重複し、削除済み
   ファイルが出続ける 1 つの `FakeCloudStorage` を共有する。シード付きの乱数による操作（`MockEngine` のフィードに対する
   `FeedRepository` での購読・購読解除、名前の変更、フォルダー、タグ、既読・未読、スターの付け外し、キャッシュ削除、

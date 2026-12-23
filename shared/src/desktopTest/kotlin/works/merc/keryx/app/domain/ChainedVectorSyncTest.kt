@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
@@ -413,6 +414,91 @@ class ChainedVectorSyncTest {
             assertTrue(listOf("a-late", "b-late", "old1", "b0", "b1").all { d.db.hasFeed(it) }, d.label)
         }
         assertTrue(cloud.transportNames().filter { it.generation == current }.all { it.hash.length == 32 })
+    }
+
+    /** Another device moves first while this one's full send for the same move is failing. */
+    @Test
+    fun aFailedMoveDoesNotCountAsReceivedOnceAnotherDeviceHasMoved() = slowTest {
+        for (otherMoves in listOf(true, false)) {
+            val cloud = FakeCloudStorage()
+            val a = device("a", cloud)
+            val b = device("b", cloud)
+            a.db.insertFeed("fa", now = now)
+            a.syncOk()
+            b.syncOk()
+            a.syncOk()
+            downgradeToFormatThree(cloud, listOf(a, b))
+            b.db.insertFeed("fromB", now = now)
+            var moved = false
+            a.cloudOverride = {
+                object : CloudStorage by cloud {
+                    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
+                        if (otherMoves && !moved) b.syncOk()
+                        moved = true
+                        return Result.Err(CloudStorageException("offline"))
+                    }
+                }
+            }
+            val receives = a.repo.completedReceives.value.count
+            assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+            assertTrue(moved)
+            assertEquals(receives + if (otherMoves) 0 else 1, a.repo.completedReceives.value.count, "other moves: $otherMoves")
+            a.cloudOverride = null
+            a.syncOk()
+            assertEquals(otherMoves, a.db.hasFeed("fromB"))
+        }
+    }
+
+    /** The move ends the sync before the legacy watch of every other sync, but counts as having received everything. */
+    @Test
+    fun aMoveCountsAsReceivedOnlyOnceAnOlderBuildsWriteIsTakenIn() = slowTest {
+        for (downloadFails in listOf(true, false)) {
+            val cloud = FakeCloudStorage()
+            val a = device("a", cloud)
+            a.db.insertFeed("fa", now = now)
+            a.syncOk()
+            downgradeToFormatThree(cloud, listOf(a))
+            cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("older")))
+            a.cloudOverride = {
+                object : CloudStorage by cloud {
+                    override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> =
+                        if (downloadFails && path == CLOUD_DB_GZ_PATH) Result.Err(CloudStorageException("offline")) else cloud.download(path, destPath)
+                }
+            }
+            val receives = a.repo.completedReceives.value.count
+
+            a.syncOk()
+
+            assertEquals(SYNC_POINTER_FORMAT, pointerFormat(cloud), "the move does not wait for it")
+            assertEquals(!downloadFails, a.db.hasFeed("older"))
+            assertEquals(receives + if (downloadFails) 0 else 1, a.repo.completedReceives.value.count)
+            a.cloudOverride = null
+            a.syncOk()
+            assertTrue(a.db.hasFeed("older"))
+        }
+    }
+
+    /** The replacement fails and the moving device never syncs again: another one must still find the older build's write. */
+    @Test
+    fun aFailedMoveLeavesAnOlderBuildsWriteInPlace() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = now)
+        a.syncOk()
+        downgradeToFormatThree(cloud, listOf(a))
+        cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("older")))
+        a.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> =
+                    Result.Err(CloudStorageException("offline"))
+            }
+        }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertTrue(a.db.hasFeed("older"))
+        val b = device("b", cloud)
+        repeat(2) { b.syncOk() }
+        assertTrue(b.db.hasFeed("older"))
+        assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
     }
 
     /**

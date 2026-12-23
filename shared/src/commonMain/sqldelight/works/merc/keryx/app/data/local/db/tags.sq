@@ -58,14 +58,15 @@ SELECT COALESCE((SELECT id FROM tags WHERE id = :id), (SELECT new_id FROM ks_id_
 getByName:
 SELECT * FROM tags WHERE name = ? ORDER BY deleted_at IS NOT NULL, created_at ASC, id ASC LIMIT 1;
 
--- Every local write to a tag row stamps updated_at as MAX(now, previous + 1): never at or before the
--- stamp the row already has. A delete and a recreation within one millisecond already move it ahead
--- of the clock (softDelete, reactivateByName), and an edit made right after them must still be the
--- newest: the sync merge's last-write-wins orders only differing stamps, and settles an equal one by
--- its tie rule (the cloud side wins), which knows nothing of which event came later — so an edit
--- stamped at or below the row's stamp could lose to the older value on another device, and a delete
--- and a recreation with equal stamps would leave the recreated row indistinguishable from the one
--- before the delete. See docs/db-schema.md.
+-- updated_at is the EXISTENCE stamp (deleted_at's last-write-wins key, SyncLww): only a write that deletes,
+-- reactivates or creates the row moves it. A rename, a recolor or a reorder moves its own field's stamp and leaves
+-- updated_at alone, so an edit made on a device that has not yet seen a delete does not undo the delete.
+--
+-- Every stamp a local write moves becomes MAX(now, previous + 1): never at or before the one the row
+-- already has. A delete and a recreation within one millisecond already move updated_at ahead of the
+-- clock (softDelete, reactivateByName), and the write made last must still be the newest: the merge's
+-- last-write-wins settles an equal stamp by its tie rule, which knows nothing of which event came
+-- later. See docs/db-schema.md.
 --
 -- name_updated_at / color_updated_at / sort_order_updated_at are the per-field last-write-wins
 -- stamps of the user-edited fields. A new row stamps all three with its creation time; on an
@@ -87,7 +88,8 @@ ON CONFLICT(id) DO UPDATE SET
     color = excluded.color,
     sort_order = excluded.sort_order,
     deleted_at = excluded.deleted_at,
-    updated_at = MAX(excluded.updated_at, updated_at + 1),
+    updated_at = CASE WHEN deleted_at IS NOT excluded.deleted_at
+        THEN MAX(excluded.updated_at, updated_at + 1) ELSE updated_at END,
     name_updated_at = CASE WHEN name IS NOT excluded.name
         THEN MAX(excluded.updated_at, COALESCE(name_updated_at, 0) + 1) ELSE name_updated_at END,
     color_updated_at = CASE WHEN color IS NOT excluded.color
@@ -118,8 +120,8 @@ ON CONFLICT(id) DO UPDATE SET
 -- Exactly one of the two writes: a row of the name exists -> reactivateByName (whose updated_at
 -- always moves forward, so it always writes) and insertIfNameAbsent no-ops; none exists ->
 -- reactivateByName matches nothing and insertIfNameAbsent writes. The transaction therefore always
--- writes before the repository reads the id back. A reactivation's updated_at moves forward like
--- every local write (see upsert); a new row stamps every per-field stamp with :now, and a
+-- writes before the repository reads the id back. A reactivation's updated_at moves forward
+-- (see upsert); a new row stamps every per-field stamp with :now, and a
 -- reactivation moves color_updated_at only when it actually changes the color (see upsert).
 reactivateByName:
 UPDATE tags SET
@@ -154,19 +156,17 @@ updateName:
 UPDATE tags SET
     name_updated_at = CASE WHEN name IS NOT :name
         THEN MAX(:now, COALESCE(name_updated_at, 0) + 1) ELSE name_updated_at END,
-    name = :name,
-    updated_at = MAX(:now, updated_at + 1)
+    name = :name
 WHERE id = COALESCE((SELECT id FROM tags WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'tag' AND old_id = :id), :id);
 
 updateColor:
 UPDATE tags SET
     color_updated_at = CASE WHEN color IS NOT :color
         THEN MAX(:now, COALESCE(color_updated_at, 0) + 1) ELSE color_updated_at END,
-    color = :color,
-    updated_at = MAX(:now, updated_at + 1)
+    color = :color
 WHERE id = COALESCE((SELECT id FROM tags WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'tag' AND old_id = :id), :id);
 
--- updated_at moves forward like every local write (see upsert). :id is resolved (see the note above).
+-- The deletion moves updated_at forward (see upsert). :id is resolved (see the note above).
 softDelete:
 UPDATE tags SET deleted_at = :deleted_at, updated_at = MAX(:updated_at, updated_at + 1)
 WHERE id = COALESCE((SELECT id FROM tags WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'tag' AND old_id = :id), :id);

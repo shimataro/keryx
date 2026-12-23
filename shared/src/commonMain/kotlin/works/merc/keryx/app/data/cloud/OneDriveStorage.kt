@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.SyncConflictException
+import io.ktor.client.request.prepareGet
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
@@ -77,19 +79,35 @@ class OneDriveStorage(
 
         // The download URL is pre-authenticated — do not attach the bearer token. The shared
         // client has followRedirects=false, so follow a single redirect (e.g. to a CDN) manually.
-        var content = client.get(downloadUrl)
-        if (content.status.value in 300..399) {
-            val location = content.headers["Location"]
-                ?: return@withToken Result.Err(CloudStorageException("Redirect without Location header"))
-            content = client.get(location)
+        var redirect: String? = null
+        val result = getContent(downloadUrl, path) { content ->
+            if (content.status.value in 300..399) {
+                redirect = content.headers["Location"]
+                Result.Err(CloudStorageException("Redirect without Location header"))
+            } else {
+                saveContent(content, destPath, eTag)
+            }
         }
-        if (!content.status.isSuccess()) {
-            return@withToken mapError(content)
+        redirect?.let { location -> getContent(location, path) { saveContent(it, destPath, eTag) } } ?: result
+    }
+
+    /**
+     * Requests the contents of [path] at [url], and hands the response to [block] while its body is still arriving: a
+     * plain `get` would read the whole file into memory first.
+     */
+    private suspend fun <T> getContent(url: String, path: String, block: suspend (HttpResponse) -> T): T =
+        client.prepareGet(url) { fileDownload(path) }.execute(block)
+
+    /**
+     * Streams a successful contents [response] to [destPath], or maps a failed one. [eTag] came from the item metadata
+     * the download is based on, so no extra request is needed to learn what was fetched.
+     */
+    private suspend fun saveContent(response: HttpResponse, destPath: String, eTag: String): Result<CloudFileMeta> {
+        if (!response.status.isSuccess()) {
+            return mapError(response)
         }
-        content.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
-        // The eTag came from the item metadata fetched above, which is the read this download is
-        // based on — no extra request to learn what was just fetched.
-        Result.Ok(CloudFileMeta(eTag))
+        response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
+        return Result.Ok(CloudFileMeta(eTag))
     }
 
     /**
@@ -105,10 +123,12 @@ class OneDriveStorage(
         sourcePath: String,
         expectedRev: String?,
     ): Result<CloudFileMeta> = withToken { token ->
-        val response = client.put("${itemUrl(path)}:/content") {
-            bearerAuth(token)
-            if (expectedRev != null) header("If-Match", expectedRev)
-            setBody(FileUploadContent(sourcePath))
+        val response = uploadFile(path, FileUploadContent(sourcePath)) { body ->
+            client.put("${itemUrl(path)}:/content") {
+                bearerAuth(token)
+                if (expectedRev != null) header("If-Match", expectedRev)
+                body()
+            }
         }
         // If-Match no longer matches — another device wrote first.
         response.metaOrConflictOr(conflictStatus = 412)
@@ -125,10 +145,12 @@ class OneDriveStorage(
         // conflictBehavior=fail is Graph's native create-only: an existing file yields 409
         // instead of being overwritten, which we surface as a conflict so the caller falls back
         // to the merge path. encodedParameters keeps the "@"/"." literal (already URL-safe).
-        val response = client.put("${itemUrl(path)}:/content") {
-            bearerAuth(token)
-            url { encodedParameters.append("@microsoft.graph.conflictBehavior", "fail") }
-            setBody(FileUploadContent(sourcePath))
+        val response = uploadFile(path, FileUploadContent(sourcePath)) { body ->
+            client.put("${itemUrl(path)}:/content") {
+                bearerAuth(token)
+                url { encodedParameters.append("@microsoft.graph.conflictBehavior", "fail") }
+                body()
+            }
         }
         response.metaOrConflictOr(conflictStatus = 409)
     }
@@ -170,15 +192,19 @@ class OneDriveStorage(
      *
      * @param from The current path of the item within the app folder.
      * @param to The path whose basename becomes the item's new name.
+     * @param rev The `eTag` of the item to rename; a conflict when it has another one.
      * @return A successful result when the item is renamed or already absent; otherwise, the
      * mapped storage error (including an occupied destination).
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withToken { token ->
         val response = client.patch(itemUrl(from)) {
             bearerAuth(token)
+            header("If-Match", rev)
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("name", cloudFileName(to)) }.toString())
         }
+        // Another file, or other contents, at the path by now.
+        if (response.status.value == 412) return@withToken Result.Err(SyncConflictException())
         // Already absent counts as renamed — rename is idempotent.
         response.okOrAbsentOr(PROVIDER_NAME)
     }

@@ -421,25 +421,42 @@ class NextcloudStorageTest {
         val (s, history, verify) = storage(
             credentials,
             { respond("", HttpStatusCode.Created) },
+            // A missing source fails the If-Match first.
+            { respond("", HttpStatusCode.PreconditionFailed) },
             { respond("", HttpStatusCode.NotFound) },
         )
-        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak"))
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\""))
         val request = history[0]
         assertEquals("MOVE", request.method.value)
         assertEquals(dbUrl, request.url.toString())
         assertEquals("$base/Keryx/keryx-20260811-103000.db.gz.bak", request.header("Destination"))
         assertEquals("F", request.header("Overwrite"))
-        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak"))
+        assertEquals("\"e1\"", request.header("If-Match"))
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\""))
         verify()
     }
 
     @Test
-    fun renameOntoAnExistingFileIsAStorageError() = runTest {
-        // A storage error (not a conflict) is what makes archiveCloudDb fall back to a delete.
-        val (s, _, verify) = storage(credentials, { respond("", HttpStatusCode.PreconditionFailed) })
-        val r = s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak")
-        assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
+    fun renameOfAChangedFileOrOntoAnExistingOneIsAConflict() = runTest {
+        val (s, _, verify) = storage(
+            credentials,
+            { respond("", HttpStatusCode.PreconditionFailed) },
+            { respond(multistatus("d", "\"e2\""), HttpStatusCode.MultiStatus) },
+        )
+        val r = s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\"")
+        assertIs<SyncConflictException>(assertIs<Result.Err>(r).exception)
+        verify()
+    }
+
+    /** The lookup that tells a missing source from a changed one fails as itself. */
+    @Test
+    fun aFailedLookupAfterARefusedRenameKeepsItsOwnError() = runTest {
+        val (s, _, verify) = storage(
+            credentials,
+            { respond("", HttpStatusCode.PreconditionFailed) },
+            { respond("", HttpStatusCode.Unauthorized) },
+        )
+        assertIs<CloudAuthException>(assertIs<Result.Err>(s.rename(CLOUD_DB_GZ_PATH, "/keryx-20260811-103000.db.gz.bak", "\"e1\"")).exception)
         verify()
     }
 

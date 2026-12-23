@@ -19,6 +19,7 @@ import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_MAX_RETRIES
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_RETRY_BUDGET_MS
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudTransientException
 import works.merc.keryx.app.core.CloudStorageFullException
@@ -240,6 +241,8 @@ private suspend fun <C : Any, T> runWithCredential(
         // Never swallow coroutine cancellation (e.g. a debounced sync superseded by a newer
         // one) — rethrow so it unwinds silently instead of being mis-logged as a sync error.
         throw e
+    } catch (e: CloudDownloadTooLargeException) {
+        Result.Err(e)
     } catch (e: IOException) {
         // A dropped connection or a timeout (Ktor's request/connect timeouts and Darwin's request
         // errors are all IOExceptions): worth another try for a read.
@@ -249,7 +252,7 @@ private suspend fun <C : Any, T> runWithCredential(
     }
 }
 
-private const val CLOUD_LOG_TAG = "CloudStorage"
+internal const val CLOUD_LOG_TAG = "CloudStorage"
 
 /**
  * Statuses that may pass if the request is sent again shortly (a 503 is transient too when it names
@@ -496,16 +499,20 @@ interface CloudStorage {
      * Idempotent on a missing source: succeeds with [Result.Ok] when [from] does not exist, so a
      * caller archiving a file it may or may not have can treat the archive as done either way.
      *
-     * Never overwrites [to]: an existing destination fails with
-     * [works.merc.keryx.app.core.CloudStorageException]. The archive is the only copy of the data
-     * being replaced, so clobbering it would be the data loss this call exists to prevent.
-     * (Google Drive is name-addressed and permits duplicate names, so a destination collision is
-     * not observable there; that asymmetry is harmless because the archive name carries a
-     * timestamp.)
+     * Renames only the file read as [rev], and only while it still has that revision: when [from] holds another file or
+     * other contents by now, nothing is renamed and the result is a [works.merc.keryx.app.core.SyncConflictException], so
+     * the caller looks again. OneDrive and Nextcloud check it with the rename (`If-Match`); Dropbox and Google Drive have no
+     * such check, so there the revision is read first and the file then renamed by its id, which never reaches another
+     * file that has taken the name in between, only a change of the same file's contents. Dropbox's answer shows such a
+     * change, and the file is moved back, with the same conflict.
      *
-     * Used to archive the cloud sync DB before recreating it (see `SyncRepository.resetCloudData`).
+     * Never overwrites [to]: an existing destination is an error. The archive is the only copy of the data being replaced,
+     * so clobbering it would be the data loss this call exists to prevent. (Google Drive permits duplicate names, so a
+     * destination collision is not observable there; harmless, since the archive name carries a timestamp and a number.)
+     *
+     * Used to archive a pre-delta file too large to download (see `LegacyCloudFile.replaceOnReset`).
      */
-    suspend fun rename(from: String, to: String): Result<Unit>
+    suspend fun rename(from: String, to: String, rev: String): Result<Unit>
 
     /**
      * Fetches [path]'s revision without its contents, or `null` when the file does not exist.
@@ -535,7 +542,8 @@ interface CloudStorage {
     /**
      * Downloads the file [entry] names, as [download] does, for an [entry] taken from [list].
      *
-     * Only for files that are never replaced in place (the sync's content-named transport files):
+     * Only for files that are never replaced in place (the sync's content-named transport files), or whose later write is
+     * checked against the returned revision (`keryx.db.gz` in a reset):
      * a provider may return [entry]'s revision rather than the one it downloaded, and may use what
      * the listing already told it to skip a lookup — Google Drive downloads by the id its listing
      * carries instead of resolving the name again. The default simply downloads by name.
@@ -552,6 +560,15 @@ interface CloudStorage {
      */
     suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: suspend (rev: String) -> Unit = {}): Result<CloudFileMeta> =
         download("/${entry.name}", destPath)
+
+    /** Whether one name can hold several files: Google Drive only. */
+    val permitsDuplicateNames: Boolean get() = false
+
+    /**
+     * Whether [rev] and [other], both reported for files of one name, are revisions of the same file. Always so where a
+     * name holds one file; Google Drive, which permits several, compares the ids the revisions carry.
+     */
+    fun isSameFile(rev: String, other: String): Boolean = true
 
     /**
      * [metadata] of the file [entry] names, for an [entry] whose `rev` this storage reported before (a listing, or

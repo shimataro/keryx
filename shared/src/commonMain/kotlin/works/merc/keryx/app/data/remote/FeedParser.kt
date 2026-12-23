@@ -58,7 +58,8 @@ object FeedParser {
                 url = url,
                 title = entry.childText("title"),
                 summary = entry.childText("summary"),
-                content = entry.childText("content") ?: entry.childText("summary"),
+                // Not the summary in its place: it would replace the full text an earlier fetch stored (`articles.insert`).
+                content = entry.childText("content"),
                 author = entry.directChild("author")?.childText("name"),
                 // Publication date first, falling back to the modification date. Atom 1.0 uses
                 // published/updated; Atom 0.3 (still emitted by e.g. livedoor Blog) uses issued/modified.

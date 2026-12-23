@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
+import io.ktor.client.request.prepareGet
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
@@ -76,6 +78,7 @@ class GoogleDriveStorage(
     private val client: HttpClient,
     private val accessTokenProvider: suspend () -> Result<String?>,
     private val json: Json = Json { ignoreUnknownKeys = true },
+    private val maxDownloadBytes: Long = MAX_SYNC_DB_SIZE_BYTES,
 ) : CloudStorage {
 
     private val apiBase = "https://www.googleapis.com/drive/v3"
@@ -119,7 +122,7 @@ class GoogleDriveStorage(
             onFound(file.rev)
             // The rev came from the name lookup above, which is the same read this download is
             // already based on — no extra request to learn what was just fetched.
-            saveMedia(getMedia(token, file.id), destPath, file)
+            getMedia(token, file.id, path) { response -> saveMedia(response, destPath, file) }
         }
 
     /**
@@ -135,14 +138,23 @@ class GoogleDriveStorage(
         val file = DriveFile.fromRev(entry.rev) ?: return downloadByName("/${entry.name}", destPath, onFound)
         var missing = false
         val result = withToken(retryTransient = true) { token ->
-            val response = getMedia(token, file.id)
-            if (response.status.value == 404) {
-                missing = true
-                return@withToken Result.Err(CloudStorageException("File not found: ${entry.name}"))
+            getMedia(token, file.id, "/${entry.name}") { response ->
+                if (response.status.value == 404) {
+                    missing = true
+                    Result.Err(CloudStorageException("File not found: ${entry.name}"))
+                } else {
+                    saveMedia(response, destPath, file)
+                }
             }
-            saveMedia(response, destPath, file)
         }
         return if (missing) downloadByName("/${entry.name}", destPath, onFound) else result
+    }
+
+    override val permitsDuplicateNames: Boolean get() = true
+
+    override fun isSameFile(rev: String, other: String): Boolean {
+        val id = DriveFile.fromRev(rev)?.id
+        return id != null && id == DriveFile.fromRev(other)?.id
     }
 
     /**
@@ -176,19 +188,27 @@ class GoogleDriveStorage(
         return parseDriveFile(obj)
     }
 
-    /** Requests the contents of the file [id]. */
-    private suspend fun getMedia(token: String, id: String): HttpResponse =
-        client.get("$apiBase/files/$id") {
+    /**
+     * Requests the contents of the file [id], a copy of [path], and hands the response to [block] while its body is still
+     * arriving: a plain `get` would read the whole file into memory first.
+     */
+    private suspend fun <T> getMedia(token: String, id: String, path: String, block: suspend (HttpResponse) -> T): T =
+        client.prepareGet("$apiBase/files/$id") {
+            fileDownload(path)
             bearerAuth(token)
             url { parameters.append("alt", "media") }
-        }
+        }.execute(block)
 
     /** Streams a successful contents [response] of [file] to [destPath], or maps a failed one. */
     private suspend fun saveMedia(response: HttpResponse, destPath: String, file: DriveFile): Result<CloudFileMeta> {
         if (!response.status.isSuccess()) {
             return mapError(response)
         }
-        response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
+        try {
+            response.writeBodyToFile(destPath, maxDownloadBytes)
+        } catch (e: CloudDownloadTooLargeException) {
+            throw CloudDownloadTooLargeException(e.messageText, file.rev)
+        }
         return Result.Ok(CloudFileMeta(file.rev))
     }
 
@@ -198,16 +218,10 @@ class GoogleDriveStorage(
         expectedRev: String?,
     ): Result<CloudFileMeta> = withToken { token ->
         val name = cloudFileName(path)
-        val existing = findFile(token, name).valueOrElse { return@withToken it }
-            ?: expectedRev?.let { expected ->
-                // The name query can miss a file a recent write created or listed (files.list lags behind writes).
-                // A revision-checked write never creates the file: it reads the file the expected rev names by its
-                // id, and a file gone, trashed or renamed is a conflict, as a missing file is for every provider.
-                val byId = DriveFile.fromRev(expected)?.let { file ->
-                    getFileById(token, file.id, name).valueOrElse { return@withToken it }
-                }
-                byId ?: return@withToken Result.Err(SyncConflictException())
-            }
+        val existing = fileToReplace(token, name, expectedRev).valueOrElse { return@withToken it }
+        // A revision-checked write never creates the file: one gone, trashed or renamed is a conflict, as a missing file is
+        // for every provider.
+        if (existing == null && expectedRev != null) return@withToken Result.Err(SyncConflictException())
         if (existing == null) {
             createFile(token, name, sourcePath).map { CloudFileMeta(it.rev) }
         } else {
@@ -216,8 +230,23 @@ class GoogleDriveStorage(
             if (expectedRev != null && existing.rev != expectedRev) {
                 return@withToken Result.Err(SyncConflictException())
             }
-            updateFile(token, existing.id, sourcePath)
+            updateFile(token, existing.id, name, sourcePath)
         }
+    }
+
+    /**
+     * The file [upload] is to check [expectedRev] against and replace: the one [findFile] picks, or without [expectedRev]
+     * just that. The name query can go on showing a file renamed a moment ago as it was, so with [expectedRev] no file is
+     * taken from it as shown: one of a lower id counts only if it still has [name], and the expected file itself is read by
+     * its id — renamed, it is an archive, which must not be written to. `null` when that file is gone or renamed.
+     */
+    private suspend fun fileToReplace(token: String, name: String, expectedRev: String?): Result<DriveFile?> {
+        val shown = listFilesByName(token, name).valueOrElse { return it }.sortedBy { it.id }
+        val expectedId = expectedRev?.let(DriveFile::fromRev)?.id ?: return Result.Ok(shown.firstOrNull())
+        for (file in shown.filter { it.id < expectedId }) {
+            getFileById(token, file.id, name).valueOrElse { return it }?.let { return Result.Ok(it) }
+        }
+        return getFileById(token, expectedId, name)
     }
 
     /**
@@ -412,23 +441,19 @@ class GoogleDriveStorage(
     }
 
     /**
-     * Renames every app-data file matching [from]'s basename to [to]'s basename.
+     * Renames the app-data file read as [rev] to [to]'s basename, by its id, so neither the lag of the lookup by name nor
+     * another file of the name matters. Others of the name stay, for the caller to find.
      *
-     * Drive is name-addressed and tolerates duplicates, so — as with [delete] — all matches are
-     * handled: the deterministic winner (lowest id, see [findFile]) is renamed and the rest are
-     * deleted, leaving no leftover under the old name that a subsequent [create] would collide
-     * with.
-     *
-     * @param from The sync path whose basename identifies the file(s) to rename.
+     * @param from The sync path whose basename the file must still have; otherwise it is archived already, which is success.
      * @param to The sync path whose basename becomes the new name.
-     * @return `Result.Ok` when the rename (and any duplicate cleanup) succeeds or no file matched;
-     * otherwise, the first lookup, rename, or cleanup error.
+     * @param rev The revision read; a conflict when the file has another one by now.
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
-        val files = listFilesByName(token, cloudFileName(from)).valueOrElse { return@withToken it }
-        val winner = files.minByOrNull { it.id } ?: return@withToken Result.Ok(Unit) // absent = done
-        renameById(token, winner.id, cloudFileName(to)).valueOrElse { return@withToken it }
-        deleteAll(token, files, keepId = winner.id)
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withToken { token ->
+        val read = DriveFile.fromRev(rev) ?: return@withToken Result.Err(CloudStorageException("Not a Google Drive revision"))
+        val file = getFileById(token, read.id, cloudFileName(from)).valueOrElse { return@withToken it }
+            ?: return@withToken Result.Ok(Unit) // absent = done
+        if (file.rev != rev) return@withToken Result.Err(SyncConflictException())
+        renameById(token, file.id, cloudFileName(to))
     }
 
     /** Renames a file by its Drive ID via a metadata PATCH. 404 is treated as success (idempotent). */
@@ -573,34 +598,37 @@ class GoogleDriveStorage(
         }.encodeToByteArray()
         val closing = "\r\n--$boundary--\r\n".encodeToByteArray()
 
-        return client.post("$uploadBase/files") {
-            bearerAuth(token)
-            url {
-                parameters.append("uploadType", "multipart")
-                parameters.append("fields", "id,version")
+        // The envelope is streamed around the file rather than concatenated with it: building
+        // `opening + data + closing` would hold the whole database on the heap twice over.
+        val content = FileUploadContent(
+            sourcePath = sourcePath,
+            contentType = ContentType("multipart", "related").withParameter("boundary", boundary),
+            prefix = opening,
+            suffix = closing,
+        )
+        return uploadFile(name, content) { body ->
+            client.post("$uploadBase/files") {
+                bearerAuth(token)
+                url {
+                    parameters.append("uploadType", "multipart")
+                    parameters.append("fields", "id,version")
+                }
+                body()
             }
-            // The envelope is streamed around the file rather than concatenated with it: building
-            // `opening + data + closing` would hold the whole database on the heap twice over.
-            setBody(
-                FileUploadContent(
-                    sourcePath = sourcePath,
-                    contentType = ContentType("multipart", "related").withParameter("boundary", boundary),
-                    prefix = opening,
-                    suffix = closing,
-                )
-            )
         }
     }
 
     /** Overwrites the file's content with a simple media upload. Returns the resulting rev. */
-    private suspend fun updateFile(token: String, fileId: String, sourcePath: String): Result<CloudFileMeta> {
-        val response = client.patch("$uploadBase/files/$fileId") {
-            bearerAuth(token)
-            url {
-                parameters.append("uploadType", "media")
-                parameters.append("fields", "id,version")
+    private suspend fun updateFile(token: String, fileId: String, name: String, sourcePath: String): Result<CloudFileMeta> {
+        val response = uploadFile(name, FileUploadContent(sourcePath)) { body ->
+            client.patch("$uploadBase/files/$fileId") {
+                bearerAuth(token)
+                url {
+                    parameters.append("uploadType", "media")
+                    parameters.append("fields", "id,version")
+                }
+                body()
             }
-            setBody(FileUploadContent(sourcePath))
         }
         if (!response.status.isSuccess()) {
             return mapError(response)

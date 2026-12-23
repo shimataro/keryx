@@ -1,5 +1,7 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.serialization.Serializable
+
 /**
  * The SQL [works.merc.keryx.app.platform.DeltaExporter] runs to build a delta or a full send — see
  * "Sending" in `docs/sync-architecture.md`.
@@ -14,7 +16,8 @@ package works.merc.keryx.app.domain
  *
  * Both kinds end with [closureStatements]: every row a written row references (a feed's folder, an
  * article's feed, a `feed_tags` row's feed and tag) is written too, so the file passes "Validating
- * Cloud Files" check 9 and the receiving merge never finds a referenced row missing.
+ * Cloud Files" check 9 and the receiving merge never finds a referenced row missing. An article or `feed_tags`
+ * row whose feed or tag the source itself lacks is left out ([orphans]).
  *
  * Pure data, so both the statements and their order are the same on every platform.
  */
@@ -106,14 +109,14 @@ object DeltaExportSql {
     /**
      * An ordinary delta up to the high-water mark [s]: the **current** row of every key with an
      * outbox entry `seq <= s`, then [closureStatements]. An article with no `heavy = 1` entry up to
-     * [s] is written as a light row — `content` and `summary` NULL, every other column (its
-     * `body_updated_at` included) as stored: [SyncLww.ARTICLE_BODY] ranks any body above none
+     * [s] is written as a light row, unless it is exposed, and one hidden since [bodyCutoff] or before always is
+     * ([HiddenArticleSql]) — `content` and `summary` NULL, every other column (its `body_updated_at` included) as stored: [SyncLww.ARTICLE_BODY] ranks any body above none
      * before comparing stamps, so a light row never replaces a body.
      *
      * A key whose row does not exist (never expected: synced rows are never physically deleted) is
      * simply not written.
      */
-    fun deltaStatements(s: Long): List<String> {
+    fun deltaStatements(s: Long, bodyCutoff: Long): List<String> {
         require(s >= 0) { "Negative high-water mark" }
         return buildList {
             for (name in listOf("folders", "feeds", "tags")) {
@@ -123,7 +126,7 @@ object DeltaExportSql {
                         "SELECT ${columns(spec)} FROM ${source(name)} WHERE id IN (${outboxKeys(name, s)})",
                 )
             }
-            add(deltaArticles(s))
+            add(deltaArticles(s, bodyCutoff))
             val feedTags = table("feed_tags")
             add(
                 "INSERT INTO main.feed_tags (${columns(feedTags)}) " +
@@ -155,11 +158,12 @@ object DeltaExportSql {
     } + ("INSERT OR IGNORE INTO main.$FEED_EDGES (a, b) " +
         "SELECT pk, pk2 FROM $SOURCE.sync_outbox WHERE tbl = '$FEED_EDGES' AND seq <= $s")
 
-    private fun deltaArticles(s: Long): String {
+    private fun deltaArticles(s: Long, bodyCutoff: Long): String {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
             when (it) {
-                in LIGHT_NULL_COLUMNS -> "CASE WHEN k.heavy = 1 THEN a.$it ELSE NULL END AS $it"
+                in LIGHT_NULL_COLUMNS ->
+                    "CASE WHEN ${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.bodyLeftOut(bodyCutoff, "a")}) THEN a.$it ELSE NULL END AS $it"
                 else -> "a.$it"
             }
         }
@@ -172,15 +176,21 @@ object DeltaExportSql {
     }
 
     /**
-     * A full send: every synced row of the source, with bodies, then [closureStatements], then the
-     * identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
-     * column to the [EXCEPT] file's, and an edge that file already carries, is left out (`EXCEPT`
-     * compares NULLs as equal) — the receivers already get it from that file.
+     * A full send: every synced row of the source, with bodies (but those of articles hidden since [bodyCutoff] or before,
+     * [HiddenArticleSql]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
+     * column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
+     * compares NULLs as equal) — the receivers already get it from that file. With [exceptFolded] that file is a receive's
+     * fold of several, and an exposed article none of them holds whole is sent all the same ([HiddenArticleSql.HELD]).
      */
-    fun fullStatements(withExcept: Boolean): List<String> = buildList {
+    fun fullStatements(withExcept: Boolean, bodyCutoff: Long, exceptFolded: Boolean = false): List<String> = buildList {
         for (spec in TransportSchema.SYNCED_TABLES) {
-            val except = if (withExcept) " EXCEPT SELECT ${columns(spec)} FROM $EXCEPT.${spec.name}" else ""
-            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}$except")
+            // Both sides as this device writes them, so a base that still carries a hidden body changes nothing.
+            val selected = spec.columnNames.joinToString(", ") {
+                if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "${HiddenArticleSql.strippedBody(it, bodyCutoff)} AS $it" else it
+            }
+            val except = if (withExcept) " EXCEPT SELECT $selected FROM $EXCEPT.${spec.name}" else ""
+            val kept = if (exceptFolded && spec.name == "articles") " WHERE ${HiddenArticleSql.leftOutByFullSend(EXCEPT)}" else ""
+            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM ${source(spec.name)}$except$kept")
         }
         addAll(closureStatements)
         addAll(edgeStatements(withExcept))
@@ -188,8 +198,9 @@ object DeltaExportSql {
 
     /**
      * Every identity edge of the source's `ks_v2_edge`, split by kind into `folder_v2_edges` /
-     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges` — less, with [withExcept], those the
-     * [EXCEPT] file carries. Written in full by full
+     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges` — the former less, with
+     * [withExcept], those the [EXCEPT] file carries. Never the feed edges: that file is this device's own fold, which adds
+     * the URL collisions it sees itself ([ReduceSql.feedUrlEdges]), so an edge in it may be in no file of the cloud. Written in full by full
      * sends (and so by the bases uploaded from one). The v2→v3 re-key creates its edges while capture is
      * still off, and every device makes a full send when it joins, so those reach the cloud that way. An
      * edge a pre-delta merge adds to a device that has already joined is recorded in the outbox
@@ -203,10 +214,7 @@ object DeltaExportSql {
         val except = if (withExcept) " EXCEPT SELECT v2_id, id FROM $EXCEPT.$edgeTable" else ""
         // OR IGNORE: the closure may already have written some of them (a folder reference's identity).
         "INSERT OR IGNORE INTO main.$edgeTable (v2_id, id) SELECT v2_id, id FROM $SOURCE.ks_v2_edge WHERE kind = '$kind'$except"
-    } + run {
-        val except = if (withExcept) " EXCEPT SELECT a, b FROM $EXCEPT.$FEED_EDGES" else ""
-        "INSERT INTO main.$FEED_EDGES (a, b) SELECT a, b FROM $SOURCE.ks_feed_edge$except"
-    }
+    } + "INSERT INTO main.$FEED_EDGES (a, b) SELECT a, b FROM $SOURCE.ks_feed_edge"
 
     /**
      * Writes every row the written rows reference and the file does not hold yet: feeds (of the
@@ -257,6 +265,48 @@ object DeltaExportSql {
             "ks_component(node) AS (" +
             "SELECT folder_id FROM main.feeds WHERE folder_id IS NOT NULL AND folder_id NOT IN (SELECT id FROM main.folders) " +
             "UNION SELECT j.b FROM ks_component c JOIN ks_adj j ON j.a = c.node)"
+
+    /**
+     * Rows of the transport file (as a `DELETE` or `SELECT` tail) that reference a feed or tag neither it nor the source
+     * holds, once [closureStatements] have run: [description] for the log, [key] the two columns a [LeftOut] names it by.
+     */
+    data class Orphans(val table: String, val where: String, val description: String, val key: String) {
+        /** The [LeftOut] keys of these rows in `main`. */
+        val keyQuery: String get() = "SELECT $key FROM main.$table WHERE $where"
+    }
+
+    /**
+     * A row left out as one of the [orphans]: an article by its id and guid (the id changes should its feed turn out to be
+     * another one), a `feed_tags` row by its feed and tag.
+     */
+    @Serializable
+    data class LeftOut(val table: String, val first: String, val second: String) {
+        /**
+         * Queues the row, now that it is an orphan no more: under whatever id it has now, so every tag assignment is queued,
+         * which one run does for all of them.
+         */
+        val queueStatement: String
+            get() = when (table) {
+                "articles" -> "INSERT INTO sync_outbox (tbl, pk, heavy) SELECT 'articles', id, 1 FROM articles WHERE id = ? OR guid = ?"
+                else -> "INSERT INTO sync_outbox (tbl, pk, pk2) SELECT 'feed_tags', feed_id, tag_id FROM feed_tags WHERE ? IS NOT NULL AND ? IS NOT NULL"
+            }
+    }
+
+    /**
+     * What is left out of every file rather than failing its export. Such a row can only have been written while foreign
+     * keys were not enforced, shows nowhere in the app, and would be refused by every receiver — but failing the export
+     * for it would stop this device's sends for good. It stays in the local database, and is sent once its feed or tag is
+     * here (`DeltaSync.queueLeftOut`). Any other dangling reference still fails the export ([closureChecks]).
+     */
+    val orphans: List<Orphans> = listOf(
+        Orphans("articles", "feed_id NOT IN (SELECT id FROM main.feeds)", "articles without their feed", "id, guid"),
+        Orphans(
+            "feed_tags",
+            "feed_id NOT IN (SELECT id FROM main.feeds) OR tag_id NOT IN (SELECT id FROM main.tags)",
+            "tag assignments without their feed or tag",
+            "feed_id, tag_id",
+        ),
+    )
 
     /**
      * Run last: tables a platform's connection adds to every file it opens for writing — requery's

@@ -339,7 +339,7 @@ END;
 -- url before feed b takes it), so an edge only this device discovered during a merge must still reach
 -- the other devices, or their identities would diverge. An edge already in ks_feed_edge is added with
 -- INSERT OR IGNORE, which inserts nothing and fires nothing, so each edge is re-sent at most once per
--- device.
+-- device (besides once per generation, see DeltaSync.queueCatchUpOnce).
 CREATE TRIGGER ks_capture_feed_edge_insert AFTER INSERT ON ks_feed_edge
 WHEN (SELECT enabled FROM sync_capture WHERE id = 1) = 1
 BEGIN

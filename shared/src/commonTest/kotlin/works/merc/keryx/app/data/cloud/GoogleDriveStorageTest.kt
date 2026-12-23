@@ -1,5 +1,7 @@
 package works.merc.keryx.app.data.cloud
 
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
+import io.ktor.http.HttpMethod
 import works.merc.keryx.app.core.CloudStorageFullException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -299,10 +301,10 @@ class GoogleDriveStorageTest {
     fun aRenameRefusedForAnyOtherReasonIsStillAnAuthFailure() = runTest {
         val (s, history, verify) = storage(
             "tok",
-            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond(fileNamed(cloudFileName(CLOUD_DB_PATH)), HttpStatusCode.OK) },
             { respond(driveError("insufficientPermissions"), HttpStatusCode.Forbidden) },
         )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1")
         assertIs<Result.Err>(r)
         assertIs<CloudAuthException>(r.exception)
         assertEquals(2, history.size, "not retried")
@@ -448,27 +450,29 @@ class GoogleDriveStorageTest {
         val (s, history, verify) = storage(
             "tok",
             { respond(foundFile(version = "r1"), HttpStatusCode.OK) },
+            { respond(fileById(), HttpStatusCode.OK) },
             { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
         )
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
         assertIs<Result.Ok<Unit>>(r)
-        assertEquals(2, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
-        assertEquals("PATCH", history[1].method.value)
-        assertEquals("/upload/drive/v3/files/F1", history[1].url.encodedPath)
+        assertEquals(
+            listOf("GET /drive/v3/files", "GET /drive/v3/files/F1", "PATCH /upload/drive/v3/files/F1"),
+            history.map { "${it.method.value} ${it.url.encodedPath}" },
+        )
         verify()
     }
 
     @Test
     fun uploadConflictWhenRevMismatch() = runTest {
-        val (s, history, verify) = storage("tok", { respond(foundFile(version = "r2"), HttpStatusCode.OK) })
+        val (s, history, verify) = storage(
+            "tok",
+            { respond(foundFile(version = "r1"), HttpStatusCode.OK) }, // the listing lags behind the other device's write
+            { respond(fileById(version = "r2"), HttpStatusCode.OK) },
+        )
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = "F1:r1")
         assertIs<Result.Err>(r)
         assertIs<SyncConflictException>(r.exception)
-        assertEquals(1, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
+        assertEquals(listOf("GET /drive/v3/files", "GET /drive/v3/files/F1"), history.map { "${it.method.value} ${it.url.encodedPath}" })
         verify()
     }
 
@@ -951,52 +955,56 @@ class GoogleDriveStorageTest {
         verify()
     }
 
+    /** With several files of a name, the caller must learn which one the download met. */
     @Test
-    fun renamePatchesFileMetadataNotContent() = runTest {
+    fun aDownloadTooLargeTellsTheRevisionOfTheFileItMet() = runTest {
+        val client = HttpClient(
+            MockEngine { if (it.url.parameters["alt"] == "media") respond(ByteArray(10), HttpStatusCode.OK) else respond(foundFile(id = "F2", version = "7"), HttpStatusCode.OK) },
+        ) { expectSuccess = false }
+        val s = GoogleDriveStorage(client, accessTokenProvider = { Result.Ok("tok") }, maxDownloadBytes = 5)
+        val r = s.download(CLOUD_DB_PATH, downloadDestPath())
+        assertEquals("F2:7", assertIs<CloudDownloadTooLargeException>(assertIs<Result.Err>(r).exception).rev)
+    }
+
+    private fun fileNamed(name: String, version: String = "r1") =
+        """{"id":"F1","name":"$name","version":"$version"}"""
+
+    @Test
+    fun renamePatchesTheMetadataOfTheFileReadByItsId() = runTest {
         val (s, history, verify) = storage(
             "tok",
-            { respond(foundFile(), HttpStatusCode.OK) },
+            { respond(fileNamed(cloudFileName(CLOUD_DB_PATH)), HttpStatusCode.OK) },
             { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
         )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
-        assertEquals(2, history.size)
-        assertEquals("GET", history[0].method.value)
-        assertEquals("/drive/v3/files", history[0].url.encodedPath)
-        // The metadata endpoint ($apiBase), not the upload endpoint ($uploadBase) that
-        // updateFile() uses to replace content.
-        assertEquals("PATCH", history[1].method.value)
-        assertEquals("/drive/v3/files/F1", history[1].url.encodedPath)
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
+        // The metadata endpoint ($apiBase), not the upload endpoint ($uploadBase) that updateFile() uses to replace content.
+        assertEquals(listOf("GET /drive/v3/files/F1", "PATCH /drive/v3/files/F1"), history.map { "${it.method.value} ${it.url.encodedPath}" })
         val body = (history[1].body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
         assertEquals("""{"name":"keryx-20260811-103000.db.bak"}""", body)
         verify()
     }
 
+    /** Gone, or archived by another device: nothing is left to rename, and an archive keeps its name. */
     @Test
-    fun renameOnAnAbsentFileSucceedsWithoutAPatch() = runTest {
-        val (s, history, verify) = storage("tok", { respond(notFound, HttpStatusCode.OK) })
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
-        assertEquals(1, history.size)
-        verify()
+    fun renameOfAFileGoneOrArchivedByNowSucceedsWithoutAPatch() = runTest {
+        val answers = listOf<MockRequestHandler>(
+            { respondError(HttpStatusCode.NotFound) },
+            { respond(fileNamed("keryx-20260811-102900-1.db.gz.bak"), HttpStatusCode.OK) },
+        )
+        for (answer in answers) {
+            val (s, history, verify) = storage("tok", answer)
+            assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1"))
+            assertEquals(1, history.size)
+            verify()
+        }
     }
 
     @Test
-    fun renameRenamesTheWinnerAndDeletesDuplicates() = runTest {
-        val (s, history, verify) = storage(
-            "tok",
-            { respond("""{"files":[{"id":"F1","version":"r1"},{"id":"F2","version":"r2"}]}""", HttpStatusCode.OK) },
-            { respond("""{"id":"F1","version":"r2"}""", HttpStatusCode.OK) },
-            { respond("", HttpStatusCode.NoContent) },
-        )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
-        assertEquals(3, history.size)
-        assertEquals("PATCH", history[1].method.value)
-        assertEquals("/drive/v3/files/F1", history[1].url.encodedPath)
-        // No leftover under the old name — a subsequent create() must not collide with it.
-        assertEquals("DELETE", history[2].method.value)
-        assertEquals("/drive/v3/files/F2", history[2].url.encodedPath)
+    fun renameOfAFileChangedByNowIsAConflictWithoutAPatch() = runTest {
+        val (s, history, verify) = storage("tok", { respond(fileNamed(cloudFileName(CLOUD_DB_PATH), version = "r2"), HttpStatusCode.OK) })
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", rev = "F1:r1")
+        assertIs<SyncConflictException>(assertIs<Result.Err>(r).exception)
+        assertEquals(1, history.size)
         verify()
     }
 
@@ -1033,14 +1041,15 @@ class GoogleDriveStorageTest {
             "tok",
             { respond(foundFile(id = "B", version = "1"), HttpStatusCode.OK) },
             { respond(foundFile(id = "A", version = "1"), HttpStatusCode.OK) },
+            // It really has the name: not a file the listing shows under its old one.
+            { respond("""{"id":"A","name":"${cloudFileName(CLOUD_DB_PATH)}","version":"1"}""", HttpStatusCode.OK) },
         )
         val recorded = assertNotNull((s.metadata(CLOUD_DB_PATH) as Result.Ok<CloudFileMeta?>).value)
         val r = s.upload(CLOUD_DB_PATH, uploadSourceOf(byteArrayOf(1)), expectedRev = recorded.rev)
         assertIs<Result.Err>(r)
         assertIs<SyncConflictException>(r.exception)
-        // Only the two lookups: nothing was written to the winner's file.
-        assertEquals(2, history.size)
-        assertEquals(listOf("GET", "GET"), history.map { it.method.value })
+        // Only lookups: nothing was written to the winner's file.
+        assertEquals(listOf("GET", "GET", "GET"), history.map { it.method.value })
         verify()
     }
 

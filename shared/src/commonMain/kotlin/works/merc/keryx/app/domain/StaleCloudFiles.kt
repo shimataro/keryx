@@ -366,14 +366,30 @@ object StaleCloudFiles {
         covered: Set<String>,
     ): Map<String, Boolean> {
         if (hasDuplicatePointer(entries) || !pointerSettled(entries, pointerRev)) return emptyMap()
+        val markedByThisBuild = covered.toMutableSet()
+        entries.filter { SyncFileNames.isCurrentFormMarker(it.name) }.mapNotNullTo(markedByThisBuild) { markedGeneration(it.name) }
+        return newestMarkerAges(entries).filter { (generation, age) -> generation != currentGeneration && isOld(age) }
+            .mapValues { (generation, _) -> generation in markedByThisBuild }
+    }
+
+    /**
+     * Whether [entries] shows [generation] retired, by its newest marker of any form (receipt markers included), at least
+     * [KS_STALE_GENERATION_GRACE_MS] ago by the server's clock — so that its files may have been deleted already, even if
+     * the pointer names it again. Unlike [generationMayGo] it says nothing about deleting them now.
+     */
+    fun retiredForGracePeriod(entries: List<CloudFileEntry>, generation: String): Boolean = isOld(newestMarkerAges(entries)[generation])
+
+    /** The generation the marker [name], of any form (receipt markers included), is for. */
+    private fun markedGeneration(name: String): String? = markerGeneration(name) ?: SyncFileNames.receiptMarker(name)?.generation
+
+    /** Per generation with a marker, the age of its newest one by the server's clock; `null` when any one's is unknown. */
+    private fun newestMarkerAges(entries: List<CloudFileEntry>): Map<String, Long?> {
         // A generation can carry several markers — one per reset that replaced it, and Drive may list a name
         // twice: the newest (the smallest age) dates the retirement. One of unknown age could be the newest, so
         // the generation waits for a listing that shows every age.
         val markerAges = mutableMapOf<String, Long?>()
-        val markedByThisBuild = covered.toMutableSet()
         for (entry in entries) {
-            val generation = markerGeneration(entry.name) ?: SyncFileNames.receiptMarker(entry.name)?.generation ?: continue
-            if (SyncFileNames.isCurrentFormMarker(entry.name)) markedByThisBuild += generation
+            val generation = markedGeneration(entry.name) ?: continue
             val age = entry.serverAgeMillis
             markerAges[generation] = if (generation in markerAges) {
                 val known = markerAges[generation]
@@ -382,8 +398,7 @@ object StaleCloudFiles {
                 age
             }
         }
-        return markerAges.filter { (generation, age) -> generation != currentGeneration && isOld(age) }
-            .mapValues { (generation, _) -> generation in markedByThisBuild }
+        return markerAges
     }
 
     /** Whether [entries] lists the pointer with more than one revision (the same file listed twice has one). */

@@ -1,11 +1,16 @@
 package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +30,7 @@ import works.merc.keryx.app.core.AppNotificationLevel
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.DEFERRED_SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.ErrorKind
@@ -39,6 +46,7 @@ import works.merc.keryx.app.core.NextcloudServerException
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
+import works.merc.keryx.app.core.SETTINGS_TAB_DATA
 import works.merc.keryx.app.core.SETTINGS_TAB_UPDATES
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.SYNC_DEFERRAL_WARNING_MS
@@ -137,6 +145,16 @@ class SyncRepository(
 ) : SyncScheduler {
 
     private val mutex = Mutex()
+
+    /** How many [clearSyncFailureState] calls want [mutex] or hold it; see [untilTornDown]. */
+    private val teardowns = MutableStateFlow(0)
+
+    /** How many times [clearSyncFailureState] has changed the connection; written under [mutex]. See [resetCloudData]. */
+    private val connectionChanges = MutableStateFlow(0)
+
+    /** Held, inside [mutex], while the connection changes; see [withConnectionHeld]. */
+    private val connectionMutex = Mutex()
+    private val _completedReceives = MutableStateFlow(CompletedReceives(connection = 0, count = 0))
     private val _syncPhase = MutableStateFlow(SyncPhase.IDLE)
 
     private val engine = DeltaSync(
@@ -152,6 +170,7 @@ class SyncRepository(
         compactionAllowed = { compactionAllowedFlow().first() },
         setPhase = { _syncPhase.value = it },
         publishIdRemaps = publishIdRemaps,
+        onReceived = { _completedReceives.update { it.copy(count = it.count + 1) } },
     )
 
     /** Interrupts or observes a sync at a [SyncHookPoint]; for tests only. */
@@ -159,6 +178,13 @@ class SyncRepository(
         get() = engine.testHook
         set(value) {
             engine.testHook = value
+        }
+
+    /** [DeltaSync.maxSendBytes]; for tests only. */
+    internal var maxSendBytes: Long
+        get() = engine.maxSendBytes
+        set(value) {
+            engine.maxSendBytes = value
         }
 
     /**
@@ -305,6 +331,24 @@ class SyncRepository(
     val lastSyncAuthFailed: StateFlow<Boolean> = _lastSyncAuthFailed
 
     /**
+     * How many syncs of the current connection have finished receiving in this process: grows once a sync has merged
+     * everything the cloud held for this device, whether or not its send then succeeds; back to 0, under a new
+     * [CompletedReceives.connection], when the connection is torn down. [sync]'s result cannot tell this — a suspended or deferred sync returns [Result.Ok] too. For
+     * [cleanUpArticleCacheAfterCycle], which must not judge articles by a state older than the cloud's.
+     */
+    val completedReceives: StateFlow<CompletedReceives> = _completedReceives
+
+    /**
+     * Runs [block] while the connection cannot change ([clearSyncFailureState] waits for it), so what it reads of the
+     * connection ([isConnected], [completedReceives]) still holds when it acts on it. A sync may run beside it. [block]
+     * must be short, and must not change the connection itself.
+     */
+    suspend fun <T> withConnectionHeld(block: () -> T): T = connectionMutex.withLock { block() }
+
+    /** Whether a cloud provider is connected now. */
+    fun isConnected(): Boolean = cloudProvider() != null
+
+    /**
      * True while the cloud DB is known-unusable and automatic syncing is therefore paused (see
      * [sync]). Deliberately in-memory, not persisted: a process restart is a free, honest retry
      * (another device may have reset the cloud in the meantime), and suppressing repeated failures
@@ -354,16 +398,86 @@ class SyncRepository(
      *
      * Runs under [mutex], the same lock [sync] holds: without it, a sync already past its commit
      * could re-write the bookkeeping *after* this cleared it, handing the next connection the old
-     * provider's identity and cursors — or turn recording back on while local-only.
+     * provider's identity and cursors — or turn recording back on while local-only. A sync or reset
+     * holding it, or queued for it ahead of this call, is stopped rather than waited out
+     * ([untilTornDown]): one transfer may take [works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS].
+     *
+     * @param change What the disconnect or connect changes of the connection itself (its credentials, the selected
+     * provider), run under the same lock once everything is cleared: no sync runs beside it, so none meets credentials
+     * that are half gone, or starts with one account's and goes on with another's.
+     * @param changeEvenIfNotCleared whether [change] runs even when clearing the bookkeeping failed (a full disk), whose
+     * failure is thrown afterwards. For a disconnect: the credentials must not stay usable because of it, and the next
+     * connect clears the bookkeeping before it goes on. A connect must not go on with what is left of the old one.
      */
-    suspend fun clearSyncFailureState() {
-        mutex.withLock {
-            _lastSyncError.value = null
-            _lastSyncAuthFailed.value = false
-            _autoSyncSuspended.value = false
-            engine.clearConnectionState()
+    suspend fun clearSyncFailureState(changeEvenIfNotCleared: Boolean = false, change: suspend () -> Unit = {}) {
+        teardowns.update { it + 1 }
+        try {
+            mutex.withLock {
+                connectionMutex.withLock {
+                    _lastSyncError.value = null
+                    _lastSyncAuthFailed.value = false
+                    _autoSyncSuspended.value = false
+                    _completedReceives.update { CompletedReceives(it.connection + 1, count = 0) }
+                    try {
+                        try {
+                            engine.clearConnectionState()
+                        } catch (e: Throwable) {
+                            if (changeEvenIfNotCleared) changeDroppingDeferral(change)
+                            throw e
+                        }
+                        changeDroppingDeferral(change)
+                    } finally {
+                        // Also when it failed or was cancelled halfway: the connection may be another one by now.
+                        connectionChanges.update { it + 1 }
+                    }
+                }
+            }
+        } finally {
+            teardowns.update { it - 1 }
         }
-        clearNetworkDeferral()
+    }
+
+    /**
+     * Runs [change] and drops the old connection's network deferral, as one step under [deferralMutex]: a sync that
+     * wants to defer meanwhile waits, and then either finds no connection or records its deferral for the new one, which
+     * is thus never dropped with the old one's.
+     */
+    private suspend fun changeDroppingDeferral(change: suspend () -> Unit) {
+        // Not cancellable: a cancelled disconnect still makes its change.
+        withContext(NonCancellable) { deferralMutex.lock() }
+        try {
+            change()
+        } finally {
+            dropDeferral()
+            deferralMutex.unlock()
+        }
+    }
+
+    /**
+     * Runs [block], a sync's or reset's work under [mutex], and returns its value — or `null` once the connection is
+     * being torn down ([teardowns]), having cancelled it (or not started it). The caller itself is not cancelled. A
+     * cancelled sync leaves only what any interrupted one may, and the teardown clears its bookkeeping next.
+     */
+    private suspend fun <T : Any> untilTornDown(block: suspend () -> T): T? = coroutineScope {
+        val work = async(start = CoroutineStart.LAZY) { block() }
+        var tornDown = false
+        // Level-triggered, so a teardown that began before this one started is seen too.
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            teardowns.first { it > 0 }
+            tornDown = true
+            work.cancel()
+        }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            // The caller's own cancellation, or a failure of [block] cancelling this scope, goes on as itself.
+            currentCoroutineContext().ensureActive()
+            if (!tornDown) throw e
+            Log.info(TAG, "Sync stopped: the connection is being torn down")
+            null
+        } finally {
+            watcher.cancel()
+        }
     }
 
     /** Whether anything is waiting to be sent — see [unsyncedChanges]. */
@@ -480,7 +594,8 @@ class SyncRepository(
                 val hadUnsyncedChanges = unsyncedChanges.getAndUpdate { false }
                 var completed = false
                 try {
-                    val outcome = syncLocked(bulkTransferAllowed)
+                    // Stopped by a disconnect, which clears whatever this sync would have reported.
+                    val outcome = untilTornDown { syncLocked(bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer did reach the cloud: as far as errors go it
@@ -594,13 +709,18 @@ class SyncRepository(
     private suspend fun clearNetworkDeferral(onlyIfGeneration: Int? = null) {
         deferralMutex.withLock {
             if (onlyIfGeneration != null && onlyIfGeneration != deferralGeneration) return
-            _syncDeferredForNetwork.value = false
-            requiredScope.value = AutoSyncScope.NO_BULK_TRANSFER
-            receiveDeferralPending = false
-            deferredSyncWaiter?.cancel()
-            deferredSyncWaiter = null
-            withdrawDeferralWarning()
+            dropDeferral()
         }
+    }
+
+    /** [clearNetworkDeferral]'s work; must be called while holding [deferralMutex]. */
+    private fun dropDeferral() {
+        _syncDeferredForNetwork.value = false
+        requiredScope.value = AutoSyncScope.NO_BULK_TRANSFER
+        receiveDeferralPending = false
+        deferredSyncWaiter?.cancel()
+        deferredSyncWaiter = null
+        withdrawDeferralWarning()
     }
 
     /**
@@ -663,15 +783,29 @@ class SyncRepository(
      * the stub (corrupt, a full database) is then archived as a `.bak` and replaced by the stub, so it
      * no longer blocks syncing.
      *
+     * A reset that waited for the lock while the connection was removed or replaced does nothing and fails: it was asked for
+     * the connection there was, so it must not discard the data of the one there is now.
+     *
      * @return A successful result when the new generation is in place; otherwise the failure.
      */
     suspend fun resetCloudData(): Result<Unit> {
+        // Read before the provider: a change between the two reads then stops the reset too.
+        val changesBefore = connectionChanges.value
         val cloud = cloudProvider() ?: return Result.Ok(Unit)
         // Gate and failure text written inside the lock, same reason as in sync().
         return activityCenter.trackSync {
             mutex.withLock {
+                if (connectionChanges.value != changesBefore) {
+                    Log.info(TAG, "Reset stopped: the connection it was asked for has changed")
+                    return@withLock Result.Err(CloudStorageException("Reset stopped: the connection has changed"))
+                }
                 try {
-                    val result = engine.reset(cloud)
+                    // A reset past its pointer write is carried through ([DeltaSync.reset]), so its outcome is told apart from
+                    // one stopped before it. Either way there is no connection left to show an error or a notification for.
+                    var carriedOut: Result<Unit>? = null
+                    val result = untilTornDown { engine.reset(cloud).also { carriedOut = it } }
+                        ?: return@withLock carriedOut
+                            ?: Result.Err(CloudStorageException("Reset stopped: the connection is being torn down"))
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
                     // A successful reset recorded last_synced_at, so "no sync for a day" no longer
@@ -727,6 +861,8 @@ class SyncRepository(
     private fun nextActionFor(exception: KeryxException): AppNotificationAction = when (exception) {
         is CloudDataIncompatibleException -> AppNotificationAction.ResetCloudData
         is SchemaVersionException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_UPDATES)
+        // The tab with the retention period its message says to shorten.
+        is CloudDataTooLargeException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_DATA)
         is FeedFetchException, is FeedParseException, is FeedDiscoveryException, is FeedTimeoutException,
         is FeedNotFoundException, is CloudAuthException, is CloudStorageException, is SyncConflictException,
         is UpdateException, is NextcloudServerException,
@@ -758,4 +894,11 @@ class SyncRepository(
     private companion object {
         const val TAG = "Sync"
     }
+}
+
+/** [SyncRepository.completedReceives]: [count] receives have finished over the [connection]th connection of this process. */
+data class CompletedReceives(val connection: Int, val count: Int) {
+    /** Whether a receive has finished over this connection since [earlier], which may be an earlier connection's. */
+    fun anySince(earlier: CompletedReceives): Boolean =
+        count > (if (connection == earlier.connection) earlier.count else 0)
 }

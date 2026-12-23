@@ -55,7 +55,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   that storage (not necessarily the first one: the deletion can be held over, on a mobile data connection for example). It can stay, to be removed by hand, in some cases, such as when no device syncs there any more (every device
   disconnected, say), a reset could not tell which earlier data it replaced (its sync pointer was unreadable), or the
   cloud storage does not report how long ago its files were last changed in a form Keryx can read (so Keryx cannot
-  tell how old the data is); what a reset or migration made
+  tell how old the data is), or an earlier-format sync file was too large for Keryx to download (a reset then only renames it); what a reset or migration made
   by an earlier version left is never deleted. See "Stale
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
 - Sync targets: subscription list, folders, read state, stars, tag structure, article body, global
@@ -88,7 +88,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 | Cache-cleanup deletion of an article | Last-write-wins, separately from the star; a starred article stays visible even if another device's cleanup deleted it |
 | Article body | OR merge (keep if present on either side) |
 | Subscription list (add) | OR merge |
-| Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion) |
+| Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion). A tag or folder deleted on one device stays deleted even if another renames, recolors or reorders it at the same time; creating the name again brings it back. A subscription made after an unsubscribe wins over it, also when the feed is new to that device (importing an OPML file subscribes, so it brings back feeds unsubscribed earlier) |
 | Device-local settings | Not synced |
 
 When two devices change the same item before syncing, every device keeps the same one, decided by the

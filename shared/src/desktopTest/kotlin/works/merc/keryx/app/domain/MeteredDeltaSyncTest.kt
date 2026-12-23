@@ -21,6 +21,8 @@ import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
@@ -223,7 +225,7 @@ class MeteredDeltaSyncTest {
 
     @Test
     fun aStaleReceiveStopsBeforeFetchingTheBasesItDoesNotKnow() = slowTest {
-        val cloud = FakeCloudStorage()
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
         val net = Net()
         val (_, a) = joined(cloud, net)
         cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("unseen"))
@@ -240,6 +242,25 @@ class MeteredDeltaSyncTest {
 
         goUnmeteredAndLetTheWaiterSync(net)
 
+        assertCompletedByTheWaiter(a)
+        assertTrue(a.db.hasFeed("unseen"))
+    }
+
+    /** The first sync after updating from a build that recorded no server time fetches the unknown bases, on Wi-Fi only. */
+    @Test
+    fun theFirstReceiveAfterAnEarlierBuildStopsBeforeFetchingTheBasesItDoesNotKnow() = slowTest {
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
+        val net = Net()
+        val (_, a) = joined(cloud, net)
+        cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("unseen"))
+        a.db.sync_stateQueries.delete(SYNC_STATE_KS_RECEIVED_SERVER_AT)
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_RECEIVED_AT_EARLIER, now.toString())
+        net.set(METERED)
+
+        assertStopsBeforeBulkTransfer(a, cloud)
+        assertFalse(a.db.hasFeed("unseen"))
+
+        goUnmeteredAndLetTheWaiterSync(net)
         assertCompletedByTheWaiter(a)
         assertTrue(a.db.hasFeed("unseen"))
     }
@@ -357,7 +378,7 @@ class MeteredDeltaSyncTest {
      */
     @Test
     fun aCloneSeenInABaseStopsBeforeRejoiningOnceTheNetworkTurnsMetered() = slowTest {
-        val cloud = FakeCloudStorage()
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
         val net = Net()
         val (_, a) = joined(cloud, net)
         val self = a.deviceId()
@@ -534,7 +555,7 @@ class MeteredDeltaSyncTest {
      */
     @Test
     fun aNetworkTurningMeteredDuringABaseDownloadStopsBeforeTheNextBase() = slowTest {
-        val cloud = FakeCloudStorage()
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
         val net = Net()
         val (_, a) = joined(cloud, net)
         val gen = generationOf(cloud)

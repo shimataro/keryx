@@ -373,6 +373,8 @@ kotlin {
                 // LogTest checks that a third-party slf4j caller reaches Log's root JUL handler —
                 // through the same slf4j-jdk14 binding :composeApp's desktop app ships with.
                 implementation(libs.slf4j.jdk14)
+                // CloudTransferTimeoutTest measures the timeouts on the engine :composeApp's desktop app ships with.
+                implementation(libs.ktor.client.cio)
             }
         }
 

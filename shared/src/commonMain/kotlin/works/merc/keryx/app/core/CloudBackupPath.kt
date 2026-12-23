@@ -18,13 +18,33 @@ import kotlin.time.Instant
  * The archive is written with `create`; a conflict is not a taken name, and fails the archiving like any other
  * failure (`LegacyCloudFile.backup`). An archive of this form is deleted by a sync once it is
  * [KS_STALE_GENERATION_GRACE_MS] old by the server's clock ([cloudBackupForm], `domain/StaleCloudFiles`);
- * one of the form earlier versions wrote ([CLOUD_DB_LEGACY_BACKUP_PREFIX]) never is.
+ * one of the form earlier versions wrote ([CLOUD_DB_LEGACY_BACKUP_PREFIX], [keptCloudBackupPath]) never is.
  */
-@OptIn(ExperimentalTime::class)
 fun cloudBackupPath(epochMillis: Long, id: String): String {
     require(SyncFileNames.isSyncId(id)) { "Not a lowercase UUID" }
+    return "$CLOUD_DB_BACKUP_PREFIX${utcStamp(epochMillis)}-$id$CLOUD_DB_BACKUP_SUFFIX"
+}
+
+/**
+ * The cloud path a `keryx.db.gz` too large to download is **renamed** to: `/keryx-YYYYMMDD-HHMMSS-N.db.gz.bak`, the form
+ * earlier versions wrote, which no version deletes. A rename may keep the file's modification time, and an archive's
+ * age goes by it, so under [cloudBackupPath]'s form the next sync could delete a file last written long ago at once.
+ *
+ * [number] (1..999999999, random) keeps two devices' archives of one second apart.
+ */
+fun keptCloudBackupPath(epochMillis: Long, number: Int): String {
+    require(number in 1..KEPT_BACKUP_NUMBER_MAX) { "Number out of range" }
+    return "$CLOUD_DB_LEGACY_BACKUP_PREFIX${utcStamp(epochMillis)}-$number$CLOUD_DB_BACKUP_SUFFIX"
+}
+
+/** The largest number [keptCloudBackupPath] takes: nine digits, as [cloudBackupForm] recognizes. */
+const val KEPT_BACKUP_NUMBER_MAX = 999_999_999
+
+/** `YYYYMMDD-HHMMSS`, in UTC. */
+@OptIn(ExperimentalTime::class)
+private fun utcStamp(epochMillis: Long): String {
     val dt = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(TimeZone.UTC)
-    val stamp = buildString(15) {
+    return buildString(15) {
         append(dt.year.toString().padStart(4, '0'))
         append(dt.month.number.toString().padStart(2, '0'))
         append(dt.day.toString().padStart(2, '0'))
@@ -33,7 +53,6 @@ fun cloudBackupPath(epochMillis: Long, id: String): String {
         append(dt.minute.toString().padStart(2, '0'))
         append(dt.second.toString().padStart(2, '0'))
     }
-    return "$CLOUD_DB_BACKUP_PREFIX$stamp-$id$CLOUD_DB_BACKUP_SUFFIX"
 }
 
 /** Which version's form an archive name has. */
@@ -41,7 +60,7 @@ enum class CloudBackupForm {
     /** `keryx-archive-…` ([CLOUD_DB_BACKUP_PREFIX]), written by this version: deleted once old enough. */
     CURRENT,
 
-    /** `keryx-…` ([CLOUD_DB_LEGACY_BACKUP_PREFIX]), written by earlier versions, which promised to keep it: never deleted. */
+    /** `keryx-…` ([CLOUD_DB_LEGACY_BACKUP_PREFIX]), written by earlier versions, which promised to keep it, or by this one for a renamed file ([keptCloudBackupPath]): never deleted. */
     LEGACY,
 }
 

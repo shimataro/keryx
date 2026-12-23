@@ -332,19 +332,28 @@ class OneDriveStorageTest {
                 respond("{}", HttpStatusCode.OK, jsonHeaders)
             },
         )
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "etag1")
         assertIs<Result.Ok<Unit>>(r)
         assertEquals(1, history.size)
         assertEquals("PATCH", history[0].method.value)
         assertEquals("/v1.0/me/drive/special/approot:/keryx.db", capturedPath)
         assertEquals("""{"name":"keryx-20260811-103000.db.bak"}""", capturedBody)
+        assertEquals("etag1", history[0].headers["If-Match"])
+        verify()
+    }
+
+    @Test
+    fun renameOfAnItemWithAnotherETagIsAConflict() = runTest {
+        val (s, _, verify) = storage("tok", { respondError(HttpStatusCode.PreconditionFailed) })
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "etag1")
+        assertIs<SyncConflictException>(assertIs<Result.Err>(r).exception)
         verify()
     }
 
     @Test
     fun renameTreatsAnAbsentItemAsSuccess() = runTest {
         val (s, _, verify) = storage("tok", { respondError(HttpStatusCode.NotFound) })
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "etag1")
         assertIs<Result.Ok<Unit>>(r)
         verify()
     }
@@ -352,7 +361,7 @@ class OneDriveStorageTest {
     @Test
     fun renameSurfacesANameConflict() = runTest {
         val (s, _, verify) = storage("tok", { respondError(HttpStatusCode.Conflict) })
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
+        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "etag1")
         assertIs<Result.Err>(r)
         assertIs<CloudStorageException>(r.exception)
         verify()

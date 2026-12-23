@@ -154,6 +154,20 @@ internal class DriveEmulator {
         hiddenIdListings[id] = count
     }
 
+    /**
+     * While true, `files.list` goes on showing a file renamed since as it was before (its name and version), as Drive's
+     * listing can for a while; `files.get` by id shows the new name. Setting it back to false makes the listing catch up.
+     */
+    var renamesLag = false
+        set(value) {
+            field = value
+            if (!value) beforeRename.clear()
+        }
+    private val beforeRename = mutableMapOf<String, DriveFile>()
+
+    /** Stores a file under a new id, whether or not the name is taken; returns the id. */
+    fun put(name: String, content: ByteArray): String = store(newId(), name, content).id
+
     fun fileNamed(name: String): DriveFile? = files.values.filter { it.name == name }.minByOrNull { it.id }
 
     fun client(): HttpClient = HttpClient(MockEngine { request -> serve(request) }) { expectSuccess = false }
@@ -190,7 +204,7 @@ internal class DriveEmulator {
                 if (nameFilter == null && q.isNotEmpty() && q != "trashed = false") {
                     return error(HttpStatusCode.BadRequest, "badRequest", "Unsupported q: $q")
                 }
-                val matching = files.values.filter { nameFilter == null || it.name == nameFilter }
+                val matching = files.values.map { beforeRename[it.id] ?: it }.filter { nameFilter == null || it.name == nameFilter }
                 // Decided once per response: a hidden name leaves out every copy of it, and its count goes down once.
                 val hiddenNames = matching.mapTo(mutableSetOf()) { it.name }.filterTo(mutableSetOf()) { (hiddenListings[it] ?: 0) > 0 }
                 for (name in hiddenNames) hiddenListings[name] = hiddenListings.getValue(name) - 1
@@ -239,7 +253,10 @@ internal class DriveEmulator {
             request.method == HttpMethod.Patch && path.startsWith("/drive/v3/files/") -> {
                 val file = files[path.removePrefix("/drive/v3/files/")] ?: return notFound(path)
                 val body = json.parseToJsonElement(request.body.toByteArray().decodeToString()) as JsonObject
-                body["name"]?.jsonPrimitive?.content?.let { file.name = it }
+                body["name"]?.jsonPrimitive?.content?.let {
+                    if (renamesLag) beforeRename.getOrPut(file.id) { DriveFile(file.id, file.name, file.version, file.content) }
+                    file.name = it
+                }
                 file.version++
                 done(DriveRequest(Kind.UPDATE_METADATA, file.name)) { okJson(metadataOf(file)) }
             }

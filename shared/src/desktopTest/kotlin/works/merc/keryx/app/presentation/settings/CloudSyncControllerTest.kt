@@ -104,7 +104,7 @@ private class AlwaysFailingCloudStorage : CloudStorage {
     override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> = fail()
     override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = fail()
     override suspend fun delete(path: String): Result<Unit> = fail()
-    override suspend fun rename(from: String, to: String): Result<Unit> = fail()
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = fail()
     override suspend fun metadata(path: String): Result<CloudFileMeta?> = fail()
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = fail()
 }
@@ -130,7 +130,7 @@ private class GatedCloudStorage(
     override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> = fail()
     override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = fail()
     override suspend fun delete(path: String): Result<Unit> = Result.Ok(Unit)
-    override suspend fun rename(from: String, to: String): Result<Unit> = Result.Ok(Unit)
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = Result.Ok(Unit)
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = Result.Ok(emptyList())
 }
 
@@ -1455,8 +1455,9 @@ class CloudSyncControllerTest {
             gate.complete(Unit)
         }
         awaitConditionBlocking { controller.canSyncNow.value }
-        // One sync's worth; a second sync queued behind the mutex would double this.
-        assertEquals(2, metadataCalls.get())
+        // One sync's worth (the pointer, the pre-delta file, and the pointer again once the send has failed); a second
+        // sync queued behind the mutex would double this.
+        assertEquals(3, metadataCalls.get())
     }
 
     /**

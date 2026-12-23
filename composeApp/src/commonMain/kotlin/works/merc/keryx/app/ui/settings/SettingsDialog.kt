@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
+import works.merc.keryx.app.core.SETTINGS_TAB_DATA
 import works.merc.keryx.app.core.SETTINGS_TAB_UPDATES
 import works.merc.keryx.app.platform.selfUpdateCheckSupported
 import works.merc.keryx.app.ui.common.KeryxDialogTab
@@ -24,12 +25,11 @@ import works.merc.keryx.app.resources.settings_updates
 
 /**
  * Ids of the settings tabs only the Compose UI addresses. The tabs `:shared` also opens are
- * `SETTINGS_TAB_CLOUD_SYNC` / `SETTINGS_TAB_UPDATES` in `core/Constants.kt`; all five match the
+ * `SETTINGS_TAB_CLOUD_SYNC` / `SETTINGS_TAB_DATA` / `SETTINGS_TAB_UPDATES` in `core/Constants.kt`; all five match the
  * SwiftUI app's `SettingsNavigation.swift`.
  */
 internal const val SETTINGS_TAB_GENERAL = "general"
 internal const val SETTINGS_TAB_NOTIFICATIONS = "notifications"
-internal const val SETTINGS_TAB_DATA = "data"
 
 /**
  * The settings screen (see [KeryxTabDialog]): a modeless, macOS-System-Settings-style tabbed

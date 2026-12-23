@@ -20,7 +20,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
-import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_RETIRE_LOST
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
@@ -253,7 +253,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fx1"))
-        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_AT) != null, "a received recently, so its receive is not stale")
+        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT) != null, "a received recently, so its receive is not stale")
 
         val d2 = cloud.plantDelta(g1, x, 2, feedRow("fx2"))
         val d3 = cloud.plantDelta(g1, x, 3, feedRow("fx3"))
@@ -325,8 +325,12 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
 
         val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
         cloud.downloadHook = { name -> if (name == late) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        a.db.insertFeed("faNew", now = 5)
         now += 60_000
+        val receives = a.repo.completedReceives.value.count
         a.syncOk()
+        assertEquals(receives, a.repo.completedReceives.value.count, "a sync with a left generation's file still to receive")
+        assertTrue(a.outbox().isEmpty(), "the send does not wait for it")
         assertFalse(a.db.hasFeed("fbLate"))
         assertFalse(late in trailing(a).getValue(g1), "not recorded as seen")
         assertFalse(offeredAReset(a))
@@ -334,6 +338,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.downloadHook = null
         now += 60_000
         a.syncOk()
+        assertEquals(receives + 1, a.repo.completedReceives.value.count, "received by now")
         assertTrue(a.db.hasFeed("fbLate"))
         assertTrue(late in trailing(a).getValue(g1))
     }
@@ -1372,7 +1377,9 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val cloud = FakeCloudStorage()
         val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
         val c = setup.c
+        val receives = c.repo.completedReceives.value.count
         c.syncAsksForUpdate("the repair's sync")
+        assertEquals(receives, c.repo.completedReceives.value.count, "a file awaiting an update is not received")
         assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
         assertFalse(offeredAReset(c))
         val fresh = generationOf(cloud)
@@ -1405,6 +1412,72 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncAsksForUpdate("the next sync")
         assertEquals(ErrorKind.SCHEMA_VERSION, c.repo.lastSyncError.value)
+    }
+
+    /**
+     * c, in g2, still receives from the retired g1, and its record holds a file of g1 that no listing shows. Once every
+     * copy of it is gone there is nothing left to receive, though g1's files may not go for weeks.
+     */
+    @Test
+    fun aKnownFileOfALeftGenerationHoldsBackTheReceiveOnlyWhileItIsThere() = runTest {
+        val cloud = FakeCloudStorage()
+        val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, asKnown = true)
+        val c = setup.c
+        cloud.put(SYNC_POINTER_PATH, SyncPointer.encode(setup.g2).encodeToByteArray())
+        val receives = c.repo.completedReceives.value.count
+        c.syncOk()
+        assertEquals(setup.g2, c.generation())
+        assertEquals(receives, c.repo.completedReceives.value.count, "the file is still there")
+
+        cloud.files.remove(setup.withRev)
+        now += 60_000
+        c.syncOk()
+        assertTrue(setup.g1 in trailing(c), "g1's files may not go yet")
+        assertEquals(receives + 1, c.repo.completedReceives.value.count)
+    }
+
+    /** A self-repair does not receive from the generations left earlier, so the next sync tells whether anything is missed. */
+    @Test
+    fun aSelfRepairDoesNotCountWhileAGenerationLeftEarlierIsNotLookedAt() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val g2 = generationOf(cloud)
+        cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+        cloud.put(StaleCloudFiles.markerName(g2), "{}".encodeToByteArray())
+        val receives = a.repo.completedReceives.value.count
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g2, generationOf(cloud), "a repaired g2")
+        assertFalse(a.db.hasFeed("fbLate"))
+        assertEquals(receives, a.repo.completedReceives.value.count)
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate"))
+        assertEquals(receives + 1, a.repo.completedReceives.value.count)
+    }
+
+    /**
+     * A file awaiting an update keeps the cache cleanup from running, which a device with too much to send needs: it is
+     * asked to update first, whether or not it had to leave its generation in the same sync.
+     */
+    @Test
+    fun aFileAwaitingAnUpdateIsReportedBeforeTooMuchToSend() = runTest {
+        for (pointerGone in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val (a, _, _) = leftGenerationWithANewerFile(cloud)
+            a.db.insertFeed("faNew", now = 5)
+            if (pointerGone) cloud.files.remove(pointerName)
+            a.repo.maxSendBytes = 1
+            val receives = a.repo.completedReceives.value.count
+            now += 60_000
+            a.syncAsksForUpdate("pointer gone: $pointerGone")
+            assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value)
+            assertEquals(receives, a.repo.completedReceives.value.count)
+        }
     }
 
     /**
@@ -1676,6 +1749,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     private suspend fun TestScope.aRejoinedGenerationsListedBaseAwaitingAnUpdateThatOnlyCompactionFetches(
         drive: DriveEmulator,
     ): RejoinedBaseForCompaction {
+        // Without a server time every receive would fetch the bases it does not know, P among them.
+        drive.listingDate = "Thu, 01 Jan 2026 01:00:00 GMT"
         val a = driveDevice(drive, "a")
         val b = driveDevice(drive, "b")
         a.db.insertFeed("fa", now = 1)
@@ -1716,7 +1791,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncAsksForUpdate("the sync in the rejoined g1")
         assertEquals(g1, c.generation(), "c is back in g1")
-        assertNotNull(c.state(SYNC_STATE_KS_RECEIVED_AT), "the rejoined g1's receive completed")
+        assertNotNull(c.state(SYNC_STATE_KS_RECEIVED_SERVER_AT), "the rejoined g1's receive completed")
         val departure = checkNotNull(TrailingReceiveRecord.decodeDepartureCopies(c.state(SYNC_STATE_KS_DEPARTURE_COPIES)))
         assertEquals(newer, departure.pending[p], "the join moved P to the departure copies as awaiting an update: $departure")
         assertEquals(setOf("idcopyA001:1"), departure.copies[p], "$departure")
@@ -2246,16 +2321,19 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.put(corrupt, "not gzip".encodeToByteArray())
         val valid = cloud.plantNextDeltaOf(b, g1, feedRow("fbAfterIt"))
         now += 60_000
+        val receives = a.repo.completedReceives.value.count
         val result = a.repo.sync()
         assertIs<Result.Ok<Unit>>(result, "$result")
         assertFalse(offeredAReset(a))
         assertFalse(a.db.hasFeed("fbAfterIt"), "after the unusable file, so left to the next sync")
         assertTrue(corrupt in trailing(a).getValue(g1), "${trailing(a)}")
         assertFalse(valid in trailing(a).getValue(g1), "${trailing(a)}")
+        assertEquals(receives, a.repo.completedReceives.value.count, "the valid file is still to receive")
 
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fbAfterIt"), "received by the next sync")
+        assertEquals(receives + 1, a.repo.completedReceives.value.count, "the unusable file does not hold it up")
         assertTrue(valid in trailing(a).getValue(g1))
 
         val later = TransportFileName(
@@ -2408,6 +2486,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val syncedBefore = a.state(SYNC_STATE_LAST_SYNCED_AT)
 
         now += 60_000
+        val receives = a.repo.completedReceives.value.count
         val result = a.repo.sync()
         assertIs<Result.Err>(result, "$result")
         assertIs<SchemaVersionException>(result.exception)
@@ -2435,6 +2514,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertIs<Result.Err>(again, "the next completed sync still asks for the update: $again")
         assertIs<SchemaVersionException>(again.exception)
         assertTrue(g1 in trailing(a), "the record stays while a file is unseen")
+        assertEquals(receives, a.repo.completedReceives.value.count, "neither sync received everything")
     }
 
     /**
@@ -3626,16 +3706,19 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val bDevice = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
         val base = cloud.plantBase(g1, bDevice, mapOf(bDevice to 10L), feedRow("fbBase")).fileName
         val before = trailing(a)
+        val receives = a.repo.completedReceives.value.count
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         assertFalse(a.db.hasFeed("fbBase"), "the base waits for an unrestricted network")
         assertEquals(before, trailing(a), "nothing recorded")
+        assertEquals(receives, a.repo.completedReceives.value.count, "the base is still to receive")
 
         net.set(NetworkCondition.UNRESTRICTED)
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         assertTrue(a.db.hasFeed("fbBase"))
         assertTrue(base in trailing(a).getValue(g1))
+        assertEquals(receives + 1, a.repo.completedReceives.value.count)
     }
 
     /**

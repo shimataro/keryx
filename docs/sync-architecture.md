@@ -48,7 +48,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   or an article body's precedence of `content` (a version with `content` beats one with only a `summary`, and `summary`
   is dropped once there is `content`) — or an explicit fold rule (`RowFold`: the earliest `created_at`, an article's
   latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
-  deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. Identity merges (feeds, articles, tags, folders) move
+  deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. The
+  body of an article that is deleted and not starred is such a deletion: it leaves the cloud's files, normally 30 days later, while the devices
+  that have it keep it and send it again should the article be seen again ("Bodies of hidden articles"). Identity merges (feeds, articles, tags, folders) move
   children onto the surviving id instead of dropping them.
 - **Eventual consistency.** Sync guarantees eventual consistency, defined as three requirements that every change
   to sync must keep together. A change that cannot keep one of them needs the user's approval and an entry in
@@ -140,7 +142,8 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   streams the response body straight to disk, `upload`/`create` stream the file straight onto the wire — so peak
   memory is a fixed handful of 64 KB buffers per transfer in flight (at most `KS_DOWNLOAD_CONCURRENCY` of them
   at once, see "Receiving"). The shared streaming helpers live in `data/cloud/CloudFileTransfer.kt`
-  (on `kotlinx-io`, in `commonMain`).
+  (on `kotlinx-io`, in `commonMain`). A body that ends early — the connection failed, or fewer bytes came than the
+  response's `Content-Length` — is a transient failure, never a shorter file.
 
 ## Cloud File Structure
 
@@ -157,7 +160,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-<into>-<hash>-v4-received.json             ← receipt marker: the files of <gen> — an orphaned generation, or one this device left after receiving from it or moved from — named in its body ({"files":[…]}, <hash> its hash) were received and sent into <into> ("Orphaned generations")
 /ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
-/keryx-YYYYMMDD-HHMMSS.db.gz.bak                     ← archive made by an earlier build (kept)
+/keryx-YYYYMMDD-HHMMSS[-N].db.gz.bak                 ← archive made by an earlier build, or a file renamed by a reset (kept)
 ```
 
 - `<gen>` is the current **generation**, named by the pointer. A cloud-data reset starts a new generation; files of
@@ -328,8 +331,8 @@ Each file carries `PRAGMA user_version` and:
   applies to the edges themselves: an edge means something without its rows. The 1→2 transport migration creates them empty;
 - `feed_edges(a, b)` (version 3) — feed identity edges: two feed ids that held the same `url` at some point,
   normalized `a < b`, the sender's `ks_feed_edge` (see "Local Bookkeeping"). Feeds connected by edges are one feed
-  (see "Identities of feeds and articles" under "Merge"). Filled in full by a full send (less the edges its except file
-  already carries); an ordinary delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
+  (see "Identities of feeds and articles" under "Merge"). Filled in full by a full send, whatever its except file
+  carries (see "Sending"); an ordinary delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
   unions them and adds every URL collision it sees between its inputs (`ReduceSql.feedUrlEdges`, recorded before a
   feed's `url` can change in the fold). No reference check applies to them either. The 2→3 transport migration
   creates it empty;
@@ -428,8 +431,13 @@ this build writes it only for a format-3 pointer, mirroring `ks_pointer_record`,
 made under, whether the pointer carried `"created":true` and what it carried as `"replaced"`, as
 `<reservation>|<1 or 0>|<replaced>|<format>` — `<replaced>` being `-` for no such field, `null`, or a generation id, and
 `<format>` the pointer's format, absent in a record an earlier build made (format 3) —, kept from before
-the write until its outcome is known — see step 1), `ks_received_at` (when this device last completed a receive, by its own
-clock), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
+last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
+is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
+what an earlier build may have left unsent was queued once: the bodies of exposed articles, see "Bodies of hidden articles",
+and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
+`ks_exposed_<article id>` (one per exposed article: the star,
+deletion and body this build last saw it with, see "Bodies of hidden articles"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -538,7 +546,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    format, and send its format-3 files into the format-4 generation. Without it, the earlier build downloads the
    pointer and stops with `SchemaVersionException` before sending anything.
    - **Legacy watch:** `metadata(keryx.db.gz)` too; a revision other than `ks_legacy_stub_rev` means an older build
-     wrote a full database there, which is absorbed ("Migration"). A local failure to read the downloaded file —
+     wrote a full database there, which is merged here and replaced only after step 4 ("Migration"). A local failure to read the downloaded file —
      unpacking it or reading its SQLite header, or SQLite failing to open or read it for a reason other than finding it
      corrupt while telling whether it is the stub — is a transient failure, retried by the next sync, so the stub's
      `user_version` is never read as too new (`SchemaVersionException`).
@@ -567,7 +575,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
    for that receive first ("Orphaned generations" under "Stale Generations and Archives").
-4. **Send** (see "Sending"); then place a receipt marker for every generation this device receives from that is
+4. **Send** (see "Sending"); then replace the pre-delta files step 1 merged ("Migration"), and place a receipt marker for every generation this device receives from that is
    unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
    (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
    transport format 3") included, which a receipt retires in place of a retirement marker.
@@ -581,7 +589,7 @@ records nothing in step 7 (see "Network Gate" below).
 A sync with nothing to do costs three requests (two `metadata` calls and one listing page) and no payload. The
 `keryx.db.gz` watch goes away with the rest of the
 pre-delta compatibility at v1.0.0. `SYNC_MAX_RETRY` now bounds
-only the retries of a revision-checked write (the pointer, the stub); delta and base names never collide.
+only the retries of a revision-checked write (the pointer, a reset's stub); delta and base names never collide.
 
 ### Receiving
 
@@ -595,14 +603,19 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
    explicitly (`ks_covered`) counts as merged only when its own name is in `sync_applied`: the cursor proves only that
    some file of each `(device, seq)` was merged, and a clone's duplicate of a `seq` below the cursor is a different
    file, whose changes may be nowhere else.
-   - **Joining, or away too long.** When joining — and whenever `ks_received_at` is older than `KS_DELTA_GRACE_MS`
-     minus `KS_RECEIVE_STALE_MARGIN_MS` (one day, for listing delay and clock differences) — every listed base this
+   - **Joining, or away too long.** When joining — and whenever `ks_received_server_at` is older than `KS_DELTA_GRACE_MS`
+     minus `KS_RECEIVE_STALE_MARGIN_MS` (one day, for listing delay) — every listed base this
      device does not know is fetched. A delta is garbage-collected only once it is that old (see below), so a device
      that received within that time has seen every delta that can have gone; one that has not may have missed deltas
      that left no gap behind (the last deltas of an identity that went quiet), which only the bases still hold.
-     `ks_received_at` is recorded only by a receive that left no gap, missed no file, and saw at least one base it
+     Both times are the server's (the time of the listing received from, against this listing's), as garbage
+     collection's are: the device's own clock, set back or forward meanwhile, could show a long absence as a short one.
+     A device whose record is missing, of another generation or identity, or later than this listing, or whose listing
+     has no server time, counts as away too long; so the first sync after updating from a build without the record
+     fetches the unknown bases once (on a metered network under "Changes only", that sync waits).
+     `ks_received_server_at` is recorded only by a receive that left no gap, missed no file, and saw at least one base it
      knows — so a joining device whose listing does not show the generation's base yet keeps looking for it. The
-     receive before a device leaves its generation does the same whatever `ks_received_at` says ("The receive" under
+     receive before a device leaves its generation does the same whatever `ks_received_server_at` says ("The receive" under
      "Never pointed at again").
    - **Gone meanwhile.** A listed file whose download fails while every copy of it this device knows of — every listing
      entry of the name, the copy its fallback by name reached even if its transfer then failed (Google Drive, "Listing"),
@@ -744,9 +757,18 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
      (`EXCEPT`) are left out — a fresh device with an empty database sends almost nothing — and, after the
      filtering, the rows the kept rows reference are added back (the feed of every kept article, the folder of
      every kept feed — with an alias's identity edges and rows as above —, the tag and feed of every kept `feed_tags`
-     row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` and `ks_feed_edge` the merged
-     base does not carry is written to the edge tables, and counts as a row: a full send left with only edges is
-     still uploaded.
+     row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` the merged
+     base does not carry and every edge of `ks_feed_edge` is written to the edge tables, and counts as a row: a full send
+     left with only edges is still uploaded. A feed edge is written even if the merged base has it, because that file is
+     this device's own fold, which adds the URL collisions it sees itself: the edge may be in no file of the cloud, and no
+     other device need ever see that collision.
+   - **Orphans are left out, in both.** An article whose feed, or a `feed_tags` row whose feed or tag, this device
+     itself does not hold is not written, and their number is logged. Foreign keys rule such rows out, but one written
+     while they were not enforced cannot be excluded, and failing the export for it would stop this device's sends for good.
+     The row stays in the local database (the app shows it nowhere) and counts as sent, but `ks_left_out` keeps it, recorded
+     no later than its outbox entry goes: before each send, a recorded row whose feed and tag are here by then is queued. An
+     article is found by its id or guid, and for a tag assignment all of them are queued, since the feed or tag that arrived may
+     have moved the row to another id. Any other dangling reference still fails the export.
 2. **Record before uploading**: the file is named by the hash of the exporter's own output (never opened for writing
    again — on Android that would add `android_metadata` and change its bytes), written compressed to the app's data
    directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full)` is recorded. A file with no
@@ -762,6 +784,61 @@ only the retries of a revision-checked write (the pointer, the stub); delta and 
 
 Wherever this is interrupted, nothing is lost or doubled: unsent changes are still in the outbox, and a file that
 did reach the cloud is re-sent under the same name before the commit (step 0 of the flow).
+
+### Bodies of hidden articles
+
+An article that is deleted and not starred is shown nowhere (`articleVisibleSql`), yet its body would make up most of
+the cloud's data over time, until a full copy passed what a device accepts (`MAX_SYNC_DB_SIZE_BYTES`) and nobody could
+sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
+
+- **Left out.** Once a hidden article has been deleted for `KS_HIDDEN_BODY_GRACE_MS` (30 days: its `deleted_at` against the
+  file's creation time), a delta, a full send and a new base carry it as a light row, `content` and `summary` NULL. Until
+  then its body stays, so a device that joins has it should the article be seen again. A wrong clock only moves the day it goes.
+  A full send compares its rows with the `EXCEPT` file in that form on both sides, so an earlier build's base that still
+  holds the bodies makes nothing go out again. A base drops them once its inputs are folded (`TransportFiles.finalizeBase`), then
+  is rewritten without the space they took, before it is hashed. Merging and folding themselves are unchanged. A light row
+  ranks below any body, so a device that has the body keeps it; nothing is removed locally.
+- **Sent again.** An article is *exposed* when it is visible although a deletion was recorded for it: deleted but
+  starred, or undeleted. The files may lack its body, so whoever has it sends it:
+  - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
+    undelete;
+  - a merge that makes an article exposed, or changes the star (its time included) or deletion of one that already was,
+    queues it with its body if this device has one; so does one that gives an exposed article a body it did not have and
+    no file holds with the exposure: one from a hidden row, its own or one folded into it. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
+    starred and a hidden row folded into one article count too; the same holds for a local fold (a refresh's redirect).
+    Entries already queued for an exposed article become `heavy`. All this precedes the dropping of redundant entries
+    ("Receiving"), so an entry goes only if the cloud's row of the same id already carries that body and is exposed alike: files keep the
+    rows of one article under several ids apart, and a hidden one loses its body. That row must be whole in **one** of the
+    files received, not only in the fold of several (`TransportFiles.recordHeld`): with the body in one file and the star in another, a
+    device whose listing does not show the star yet can fold a base that drops the body. For the same reason the full
+    send of a joining device leaves out an exposed article only where one file has it whole. While capture is off (before joining)
+    nothing is queued: the full send carries it.
+  - once per generation and sync identity (`ks_catch_up_queued`), before a send, every exposed article with a body is queued: one that became
+    exposed under an earlier build changes in no later merge. A pending full send, or the base of a new generation,
+    carries them by itself.
+  - at the first sync after each start, before anything is merged, every exposed article with a body that is not in the state
+    noted for it (`ks_exposed_<article id>`): an earlier build, gone back to for a while, exposes articles without
+    sending their bodies, also in a generation this build had caught up in. Every merge and local fold notes what it
+    exposes in its own transaction, but not an article already exposed without a note, which is still to be queued.
+
+Sending again involves no clock and no age: a device away for any time that then stars such an article makes the others, or itself,
+send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
+holding the body sends it at most once per such change and once per generation, and once more after a restart if it was exposed outside a merge. Between the star's arrival and the body's, a device that never
+had it shows the article without its body. An earlier build neither leaves bodies out nor sends them again; what that
+leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-seen-again-is-missing-where-no-updated-device-has-it).
+
+**Size limit.** A file to send larger than `MAX_SYNC_DB_SIZE_BYTES`, unpacked or packed, would be refused by every
+receiver, so it is not uploaded: the sync fails with `CloudDataTooLargeException`, the outbox stays, and receiving goes on
+working. Before that, a file that comes out too large is built once more without the body of any hidden article, the 30
+days not waited for; a fold is treated alike. So a shorter retention period usually gets out of it: the next launch receives, cleans up (which does not need the send,
+"Sync Target Article Range", nor 24 hours since the last cleanup), and the bodies of what it deleted are left out at once.
+That cleanup needs a sync that received everything, which one rare case rules out
+([known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)).
+A cleanup deletes only articles older than the retention period, and never a starred one or a feed's latest 10. So where starred
+ones are what is too large, unstarring some comes first (it helps only with those the other two rules let go), and where the
+latest 10 of every feed (unsubscribed ones included) are too large by themselves, no cleanup is enough. A fold still too large is not an error: it is
+skipped and logged, not tried again until the app restarts, and the deltas it would have replaced keep serving. A cloud
+an earlier build already made too large is rebuilt small by a reset from an updated device.
 
 ### Bases and Garbage Collection
 
@@ -882,7 +959,7 @@ A sync deletes only what this build — or a later one — has marked as never t
 `KS_STALE_GENERATION_GRACE_MS` (30 days) old by the cloud storage's clock (`domain/StaleCloudFiles`,
 `domain/StaleGenerationCollector`); until then it stays recoverable by hand. What earlier builds left — generations
 with no marker, archives named `keryx-YYYYMMDD-HHMMSS(-N).db.gz.bak` — stays for good: they were made under the
-promise that nothing is deleted.
+promise that nothing is deleted. So does a file this build renamed to that form ("Resetting (Archiving) Cloud Data").
 
 - **Retirement marker.** An empty file `ks-<gen>-v4-retired.json`, or `ks-<gen>-<new>-v4-retired.json` when a reset replaced
   `<gen>` by `<new>` (written with `create`; one already there is fine — but only once `metadata` finds it after the
@@ -1469,7 +1546,10 @@ again" in [known-issues.md](known-issues.md).
   Archives"). A sync that finds no pointer while it has a generation of its
   own instead records that generation as lost — retired by a receipt marker after a send — and creates a new one as the first device does ("Never pointed at again" there),
   and its sync then goes on — the pre-delta file's archive and stub included.
-- **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex): `sync_capture.enabled = 0` (nothing is
+- **Disconnect / switch** (`clearSyncFailureState()`, under the same mutex — a sync or reset holding it, or queued for
+  it, is stopped first rather than waited out, since one transfer may take an hour — except a reset that is already writing its
+  pointer, "Resetting (Archiving) Cloud Data"; its caller is not cancelled; the credentials
+  and the selected provider change under the same lock, once the sync has stopped, so no sync meets them half changed): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
   and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files
   ("Receiving"), which holds the user's data. `ks_search_pending` and `ks_search_awaiting_body` stay — they belong to the local search index.
@@ -1478,7 +1558,9 @@ again" in [known-issues.md](known-issues.md).
   merged, so a new generation's files are ranked against the same value this device sends.
   The teardown runs to completion even if its caller is cancelled (`CloudConnectionService.tearDown`, under
   `NonCancellable`), and a new authorization clears the same state again before its credentials are saved
-  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. Choosing
+  (`CloudConnectionService.completeConnect`): a new connection never inherits the previous one's sync state. Should
+  clearing it fail (a full disk, say), a disconnect still deletes the credentials and the selection, and drops a sync
+  waiting for the network with its warning, then reports the failure, while a connect stops there and saves nothing. Choosing
   another provider while one is selected asks for confirmation first, also while the selected one is not shown as
   connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
@@ -1512,7 +1594,9 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    sync fails with it, changing nothing in the cloud, and the next sync starts the move again from the pointer. Only
    unusable cloud data (`CloudDataIncompatibleException`) is left to the receive afterwards, as for every receive
    before leaving ("The receive" under "Never pointed at again"), and a file of a newer transport schema fails the sync
-   and asks for an update.
+   and asks for an update. Before that receive it runs the legacy watch ("Migration from the Pre-Delta Format"), which
+   the sync would otherwise end without, but only merges: the next sync replaces the files. A failure of it does not hold up the move, but the sync then does not count as
+   having received everything ("Sync Target Article Range").
 4. It replaces the generation: its full state is uploaded as the base of a new format-4 generation, and the pointer is
    written over the one it read with a revision check, with `"replaced":null`, so every other device in the old
    generation receives from it before leaving it, and goes on receiving from it afterwards ("Receiving afterwards"
@@ -1764,7 +1848,7 @@ before every bulk transfer, before any local state is changed for it, and once i
 - the pointer names another generation — before rejoining (and, for a pointer that did not replace this device's
   generation by a reset, before receiving from it);
 - the recorded send to resume (step 0) is a full send — before its upload;
-- the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and before its archive is uploaded;
+- the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and, after the send, before its archive is uploaded;
 - a clone detected in the listing or in the bases — before rejoining;
 - the listing shows that the pointer names a retired generation — before replacing it ("Self-repair"), and again once
   its receive is done, before the replacement's full send: what that receive merged stays (merging is idempotent), and
@@ -1930,7 +2014,8 @@ Merge SQL (`MergeSql`) key points:
   subscribed anew at its URL.
 - **tags / folders: per-field last-write-wins**, like feeds: name (`name_updated_at`), color (`color_updated_at`,
   tags), sort order (`sort_order_updated_at`) each by its own stamp; `updated_at` stamps creation, deletion and
-  reactivation. Two devices changing different fields of the same tag both keep their change. Rows are matched by
+  reactivation only. Two devices changing different fields of the same tag both keep their change, and a rename,
+  recolor or reorder concurrent with a delete does not undo the delete (creating the name again does). Rows are matched by
   **id only** — a tag's or folder's id is derived from its creation-time name (`IdGenerator.tagId` /
   `IdGenerator.folderId`; the v2→v3 migration re-keyed the existing rows once), so the same name created
   independently on two devices converges into one row through the ordinary per-field merge. A row whose id main
@@ -2031,7 +2116,9 @@ Merge SQL (`MergeSql`) key points:
   pre-delta merge and the trailing receive ("Receiving afterwards" under "Never pointed at again") run with capture
   on, so what they write is sent like any other row they change. **Subscription state
   stays plain last-write-wins**: a feed folded with a tombstone carrying a newer `deleted_updated_at` comes out
-  unsubscribed, exactly as when two devices hold one URL under the same id; the identity step only puts rows of one
+  unsubscribed, and one subscribed after the tombstone's stamp stays subscribed (every subscription is stamped; one
+  from a version that did not stamp it loses to any tombstone), exactly as when two devices hold one URL under the
+  same id; the identity step only puts rows of one
   feed on one id and invents no rule of its own. Once the merge has committed, `DeltaSync` republishes `ks_id_remap`
   (`IdRemaps.publishFromDb`) as for tags and folders, and the merge's listener notification includes
   `feed_fetch_state`.
@@ -2055,7 +2142,8 @@ Merge SQL (`MergeSql`) key points:
     stamp is compared; then `body_updated_at`, then the values. So `content` is effectively OR-merged, a summary
     never replaces content, a light row (NULL `content`/`summary`) never erases a body, and the title, URL, author
     and the rest always come from the same version as the body. `summary` is dropped to NULL once the article has
-    `content`. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
+    `content`. A refresh's local write follows the same precedence (`articles.insert` keeps the stored `content` when
+    the fetch has none), so a device cannot end up holding a body the others' merges refuse. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
     leaves it), never on a read, star or deletion — so a device that merely opened an article cannot make its older
     body beat another device's newer one.
   - **Read** — `is_read` by `read_at`.
@@ -2660,9 +2748,31 @@ A refresh failure is classified the same way: a transient token-endpoint failure
 ## Sync Target Article Range
 
 Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`)
-rather than physically removing them. The tombstones travel as light rows and propagate via the merge
+rather than physically removing them. The tombstones travel as light rows, or for 30 days still with their body ("Bodies of hidden articles"), and propagate via the merge
 (the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
 article. Tombstones are not physically reclaimed yet (future work).
+
+Since the deletion reaches every device, a device with a provider connected cleans up only once a sync of that startup
+has finished receiving (`DeltaSync`'s `onReceived`, counted in `SyncRepository.completedReceives`) without knowing of anything it missed — a gap
+in a device's deltas, a listed file already gone, no base seen, or, where the sync also left a generation, a file of
+that one not received (a failed receive or listing, a file awaiting an update, the same gaps; no base seen does not count
+where none is to be expected: no pointer ever named the generation, or it was retired 30 days ago or more), or a file still
+to be received from any generation left earlier (a failed download, a base held back on a metered network, a file awaiting an
+update; one found unusable is not waited for), or pre-delta data that may not all be merged (the other `keryx.db.gz` files
+of Google Drive could not be listed, or a sync that ends before the legacy watch — a failed first send, a move from
+transport format 3 — could not take it in, or removing them after the send ended before the stub's revision check passed;
+another file of the name that no sync can merge is not waited for, renamed yet or not): otherwise one that was off for
+longer than the retention period would delete articles the others still see. The receive counts whether or not the send
+after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
+to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
+absent, since a device that has replaced it meanwhile may have sent what this one has not received (Google
+Drive's lookup by name can miss one just created: see "Google Drive: a failed first send can allow a cache cleanup before
+another device's data is seen" in [known-issues.md](known-issues.md)) —, and a sync with too much to send that also met a file awaiting an update
+asks for the update, which has to come first (what this leaves open is in
+[known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)). A
+self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
+the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in
+[known-issues.md](known-issues.md#sync-a-cache-cleanup-made-while-disconnected-deletes-articles-on-every-device)).
 
 Cleanup decides by `cached_at`, the last time an article was seen in its feed. The merge still keeps the newest
 value, but a delta carries a `cached_at` change only when its day changes. A device that does not refresh a feed
@@ -2683,6 +2793,10 @@ running this version that finds no pointer but a `keryx.db.gz`:
    and Archives"), and the new generation's base — its full state — carries the merged rows.
 2. Joins: its full send becomes the first base, and it creates the pointer. If a pointer already exists (another
    device migrated first), this is an ordinary join.
+   Steps 3 and 4 come only after the sync's send ("Sync Flow", step 4), so that what was merged has gone out before the
+   file goes: a sync that ends earlier, on a device that then never syncs again, leaves the file where another device
+   finds it. (After a move from transport format 3 or a self-repair, which end the sync, that is the next sync's.) They touch only
+   what this sync looked at: a file found changed or added since is left to the next sync.
 3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new id (`create`; any
    failure, a conflict included — the name is never one already taken — ends the sync before step 4, and the next one
    tries again under another id) — a manual way back, which a later sync deletes once
@@ -2690,13 +2804,33 @@ running this version that finds no pointer but a `keryx.db.gz`:
 4. Replaces `keryx.db.gz`, **with a revision check against step 1's revision**, by an empty SQLite file whose
    `user_version` is 1000. It is not renamed away first: between checking it and renaming it, an older build could
    write data that would then be archived without ever being merged.
-   - Revision mismatch → download and validate it. A stub (another device got there first) → record its revision;
-     done. A full database (an older build wrote) → merge it **with capture on** (no `sync_merging`), so every row
-     it actually changes enters the outbox and reaches every device as a delta; then retry step 4.
+   - Revision mismatch → left as it is. The next sync's legacy watch downloads and validates it: a stub (another device
+     got there first) → its revision is recorded; done. A full database (an older build wrote) → merged **with capture
+     on** (no `sync_merging`), so every row it actually changes enters the outbox and reaches every device as a delta;
+     then, after the send, steps 3 and 4 again.
    - Success → record the revision as `ks_legacy_stub_rev`.
 5. An older build that reads the stub raises `SchemaVersionException` ("update the app") before writing anything:
    it fails visibly instead of silently diverging. (Its `DatabaseMerger.merge` reads the downloaded file's
    `user_version` before it opens the local database — `migrateCloudIfOlder` on every platform.)
+
+**Other files of the name.** Google Drive can hold several files named `keryx.db.gz` (two older builds creating it at
+once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. A sync that finds a full
+database there therefore (on no other storage: a name holds one file) lists the name and merges each other file listed
+(told apart by its id) together with it, with capture on. A copy a migration merges before its first base goes out with
+that base; one found only afterwards (the listing failed before) goes out with the sync's later send. After the send, and
+before step 3, the sync lists the name again and renames the other files, if every one of them is still at the
+revision it took in (or found it cannot, below); otherwise it leaves them all, `keryx.db.gz` included, to the next sync.
+Each rename checks the revision once more: one it finds changed is left, with the rest, to the next sync, and those
+renamed before it stay renamed. Whether `keryx.db.gz` itself changed is checked only by step 4; the others are renamed
+all the same. A file the listing does not show yet, and a write
+that lands between the check just before a rename and the rename, are not taken in: see "Google Drive: an upload can
+overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md). A renamed file gets the earlier
+builds' form of name, which no build deletes: it may be one that could not be merged, and a renamed file's age is not
+reliable. One that cannot be taken in — too large to download, or
+unusable — is renamed the same way and does not fail the sync. If the listing itself fails, nothing tells whether there
+are other files: `keryx.db.gz` is left as it is, without an archive or the stub, the rest of the sync goes on, and the next
+one looks again; meanwhile no cache cleanup runs ("Sync Target Article Range"). A reset
+that puts the stub in place leaves the other files as they are: it merges nothing.
 
 The stub is recognized by content, not by name or size: `user_version` 1000 and no tables. A file of any other newer
 version — 1000 with tables in it included — is a `SchemaVersionException` like any too-new cloud file. A stub found
@@ -2713,8 +2847,7 @@ the stub's upload but before its revision is recorded, the watch downloads the s
 step 3 is made by whichever runs it — the migration or the legacy watch — **while this device has no stub revision
 recorded**: until then the full database is the original pre-delta data (an interrupted migration's, or one another
 device left half done). A full database found after a stub was known is an older build's later write; it is merged
-but not archived. A stub replacement that loses its revision check `SYNC_MAX_RETRY` times in a row (the file kept
-changing) is a transient failure; the next sync continues.
+but not archived. A file found changed before the stub replaces it is left to the next sync, however often that happens.
 
 **An unusable `keryx.db.gz`.** A `keryx.db.gz` that fails validation (corrupt, or a full database that cannot be
 merged) fails the migration and the legacy watch alike with `CloudDataIncompatibleException`, on every sync. The
@@ -2723,8 +2856,8 @@ notification center's reset is the way out: it archives the file and puts the st
 
 **An older build writing after the migration.** On Dropbox, OneDrive and Nextcloud its revision-checked upload
 fails, and on retry it reads the stub. On Google Drive the revision check is not atomic, so it can overwrite the
-stub; the legacy watch (step 1 of "Sync Flow") notices the changed revision and absorbs it exactly as in step 4,
-then puts the stub back. If an older build's overwrite and the stub's replacement land at the same moment on Drive,
+stub; the legacy watch (step 1 of "Sync Flow") notices the changed revision and merges it, and puts the stub back once
+the sync has sent what it merged. If an older build's overwrite and the stub's replacement land at the same moment on Drive,
 that one write of the older build can be lost — the same cause as "Google Drive: an upload can overwrite another
 device's upload unnoticed" in [known-issues.md](known-issues.md).
 
@@ -2754,12 +2887,32 @@ generation instead, once its write is known to have won, and the pointer carries
 receives from its own generation before rejoining. Every other device sees the new generation on its next
 sync and rejoins with its own full send, so data that only another device held comes back.
 
+A reset is for the connection it was asked for: one that waited for the sync lock while a disconnect or a switch of
+provider went on finds the connection changed once it holds the lock, and fails without touching the cloud, the shown
+sync error or the notification center. One already running is stopped by them ("Disconnect / switch"), but not from its
+pointer write on: they wait for it to finish the steps below, since the other devices of that storage would be left with an
+unusable `keryx.db.gz` and no device to replace it. Such a reset then returns its own outcome, and only one stopped before its
+pointer write fails as stopped. That is one request unless the file has to be archived.
+
 Once the pointer is replaced, the reset turns to the pre-delta `keryx.db.gz`, so that one the legacy watch cannot
 use (corrupt, a full database failing validation, one whose content cannot be read) stops failing every sync:
 
 1. Absent → nothing to do. Its revision equals `ks_legacy_stub_rev` → nothing to do.
 2. Otherwise download it. A download failure (other than the file having gone) fails the reset as a transient
-   failure — the file is never replaced without having been archived.
+   failure — the file is never replaced without having been archived. One larger than a device downloads
+   (`MAX_SYNC_DB_SIZE_BYTES`, `CloudDownloadTooLargeException`) is archived without being read: it is renamed to
+   `keryx-YYYYMMDD-HHMMSS-N.db.gz.bak` (`N` random), if it still has the revision read → back to
+   step 1 either way (Google Drive can hold several files of the name, and its lookups by name can go on showing the
+   renamed one, so from now on the files found are looked up by their ids, in the order a sync picks one,
+   until one still has the name), where one small enough to download, and fit to be
+   migrated and merged, is now left as it is: an older build may have written it after the
+   renamed one, with changes made since the reset. It may also be older than the reset (another file of the name on Google
+   Drive); nothing tells which, so the next sync merges it in either case. A rename may keep
+   the file's modification time, which an archive's age goes by, so the name has the earlier builds' form, which no build deletes: it stays until removed by hand. No stub is created in its place: Google Drive's creation can
+   delete a file an older build writes at that moment as a duplicate, unarchived. An older build still in use
+   then writes a full database, which a later sync of any device takes in and replaces by the stub ("Migration"), once
+   the network policy allows the transfer. One too large to download as well fails the syncs again and takes another
+   reset; until that build is updated, nothing stops it from writing the file.
 3. The stub → record its revision as `ks_legacy_stub_rev`; done. Telling whether it is the stub reads the downloaded
    file. A local failure to read it — unpacking it or reading its SQLite header, or SQLite failing to open or read it
    for a reason other than finding it corrupt — fails the reset as a transient failure, archiving and replacing
@@ -2771,7 +2924,28 @@ use (corrupt, a full database failing validation, one whose content cannot be re
    in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
 
 Nothing in it is merged: a reset replaces the cloud data by this device's state, and the archive keeps the file
-recoverable by hand until a later sync deletes it once it is 30 days old. Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
+recoverable by hand until a later sync deletes it once it is 30 days old (a renamed one stays). Existing `.bak` archives and a valid stub are left alone by the reset, with two exceptions
+for a renamed file, where the storage checks nothing with the write itself:
+
+- **On Google Drive the reset cannot verify that the renamed file keeps its contents.** It is the original file under
+  another name, not a copy, so a write that another device or an older build had checked before the rename can still
+  replace them.
+- **On Google Drive and Dropbox its name can change once more**, when two devices reset at the same time and both rename
+  it. The contents stay: look for the file under any name of the form above.
+
+Both are in [known-issues.md](known-issues.md), "Google Drive: an upload can overwrite another device's upload unnoticed". Each step is decided again from the
 cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
 next reset finishes the job (archiving again under its own name); after the upload but before its revision is
 recorded, the next sync's legacy watch downloads the stub and records it.
+
+A reset stopped, or failed, after renaming a file too large to download (step 2) is the exception: the renamed file no
+longer blocks a sync, so there is nothing for another reset to finish. **Sync instead of resetting again.** What an older
+build has written to `keryx.db.gz` since is merged by that sync, but not by another reset, which
+archives it unmerged like any other file: it then comes back only by hand, while the archive is kept, or when the device
+that wrote it syncs again after being updated. If the sync fails, try it again later: a lost connection or an unavailable
+storage passes, and says nothing about the file. Reset again only when no sync can get past the failure: the app reports
+the cloud data as unusable and offers the reset (`CloudDataIncompatibleException`), or the log shows that the file is
+again too large to download (`CloudDownloadTooLargeException`, which the app shows as an ordinary sync error, at every
+sync). The first does not mean that `keryx.db.gz` itself is unusable: a corrupt pointer is reported the same way, and a sync
+reads it before that file. The reset is needed all the same, but it archives even a readable `keryx.db.gz` unmerged, so
+what only that file holds comes back only in the two ways above.

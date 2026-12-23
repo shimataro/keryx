@@ -493,9 +493,10 @@ Every other provider makes the revision check part of the write itself (Dropbox'
 `strict_conflict` so that a file deleted since is not written either; the `If-Match` of OneDrive and Nextcloud), so the server refuses a write based on a stale revision. Drive has no such
 precondition: neither `files.update` nor its media upload documents an ETag / `If-Match` check or a
 `412` response in the Drive API v3 reference. `GoogleDriveStorage.upload` therefore reads the current
-`version` and compares it before writing, which leaves a window between the read and the write. When its
-name query finds no file — `files.list` can lag behind a write — it reads the file the expected revision names
-by its id instead, and never creates one, so the lag cannot turn a revision-checked write into a second file. To
+`version` and compares it before writing, which leaves a window between the read and the write. It reads
+the file the expected revision names by its id, since the name query — `files.list` can lag behind a write — may miss
+that file or show it as it was, and never creates one, so the lag cannot turn a revision-checked write into a second
+file, nor send it into a file renamed since. To
 re-check whether this still holds, look in the official `files.update` reference (and its media upload)
 for an ETag / `If-Match` precondition or a documented `412`.
 
@@ -585,7 +586,26 @@ the content, so two files with one name are the same file.
 - **The pre-delta stub** (`keryx.db.gz`): a build older than delta sync can overwrite the stub with its full
   database. The legacy watch notices the changed revision, merges that database (recording what it changes, so
   it reaches every device as deltas) and puts the stub back. If the older build's overwrite and the stub's
-  replacement land in the same window, that one write of the older build is lost. This lasts only as long as
+  replacement land in the same window, that one write of the older build is lost. The window also reaches a file a
+  reset renamed because it was too large to download ("Resetting (Archiving) Cloud Data" in
+  [sync-architecture.md](sync-architecture.md)): Drive writes by file id, so a write another device or an older build
+  had already checked against the file before the rename lands in the archive and replaces what it kept (a stub, say).
+  The reverse holds too: contents an older build writes into the
+  same file between the reset's last look at it and the rename go into the archive, unmerged, and are recovered by hand;
+  so do those written into another file of the name while a migration renames it (see below). Dropbox's move takes no
+  revision either, but its answer shows that the contents changed, and the file is moved back for the next look at it; there
+  they stay in the archive only when the move back fails, another file has taken the name by then, or the app is stopped
+  between the two moves. Such a file can be reached by
+  a late write as well: a stub another device had already checked against it replaces what the renamed file kept. That
+  device had merged what it checked, so only what an older build wrote after the check is lost, as in the case above.
+  Two devices that reset at the same time can also both rename the file, on Dropbox as well: it then ends under the second
+  name, with its contents intact. Moving it by its path instead of its id would avoid that on Dropbox, but could archive,
+  unmerged, a file an older build has written there since.
+  Archiving a copy instead would need room for a second file of over 1 GiB, and would miss what is written between the
+  copy and the removal of the original. Another file of the same name, which two older builds creating it at once can leave,
+  is taken in before the stub is placed ("Migration from the Pre-Delta Format"), but not one the listing does not show
+  yet, nor one left where v0.30.0 had already placed the stub: what only that file holds reaches the others when the
+  device that wrote it syncs again, and otherwise stays in it, to be recovered by hand. This lasts only as long as
   builds older than delta sync are still syncing to the same Drive; the stub and the watch go away at v1.0.0.
   This case is an exception to sync resting only on what every cloud storage offers ("Only what every cloud storage
   offers" under "Design Philosophy" in [sync-architecture.md](sync-architecture.md)): keeping that write needs the
@@ -1955,3 +1975,197 @@ before its lookup by name does not close the copy that could not be recorded: th
 never tell the file gone (it stays even if the app stops after the lookup answered "none" and before the mark is
 cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
 receive before leaving and the receive afterwards end.
+
+## Sync: a cache cleanup made while disconnected deletes articles on every device
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a device that ran without a cloud provider connected (or, on Windows and Linux, whose
+credential store could not be opened at startup, which reads as not connected; a store that opens but reports a read error
+counts as connected, so the cleanup waits for a sync), had articles expire by its own `cached_at`, and is connected (again)
+later.
+
+### Symptom
+
+With no provider connected, the startup cleanup judges articles by what this device alone has seen. If it had not
+refreshed a feed for longer than the retention period while other devices had, it soft-deletes articles those devices
+still see. Once it is connected, the deletions are sent and win over the others' rows by their stamp
+(`deleted_updated_at`), so the articles disappear there too. Starred articles stay visible, and the latest 10 per feed
+as this device knew them are not deleted. The rows and their bodies stay in each device's database.
+
+### Why it is not closed
+
+The merge decides a deletion by its stamp alone. The tombstone does not say up to when the deleting device had seen
+the article in its feed, so a receiver cannot tell "expired everywhere" from "expired only for the sender". Not cleaning up
+while disconnected would leave a device used without a cloud growing without bound.
+
+### What a real fix would need
+
+A tombstone made by a cleanup carrying the `cached_at` it was judged by, and a merge rule by which a later `cached_at`
+on another device undoes it — a change to the transport format and the deletion group's rule.
+
+## Google Drive: a failed first send can allow a cache cleanup before another device's data is seen
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs all of: Google Drive with no sync data in it yet, a device whose first full send fails, another device
+that creates the sync data during that send, a lookup by name that does not show it yet, and a cache cleanup due at this start.
+
+### Symptom
+
+The cleanup deletes articles past the retention period by what this device knows, though the other device saw them in
+their feed more recently. The deletion reaches every device. Starred articles and the latest 10 per feed are kept.
+
+### Diagnosis
+
+A sync whose first full send fails counts as having received everything only while there is still no pointer ("Sync Target
+Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). On Google Drive a lookup by name can miss a
+file for a while after it is created, so "no pointer" does not prove that there is none. A pointer whose revision or
+reservation this device knows is looked up by that instead; another device's new one is not known here.
+
+Not counting such a sync on Google Drive would close it, but a device whose first send is too large could then never clean
+up, and so never send: it has nothing to receive that would count instead.
+
+### What a real fix would need
+
+Either a lookup on Google Drive that proves a file absent, or the merge rule described under "Sync: a cache cleanup made while
+disconnected deletes articles on every device" above, by which a later `cached_at` on another device undoes a cleanup's deletion.
+
+## Sync: the body of an article seen again is missing where no updated device has it
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs an article that a cache cleanup deleted and that is then seen again (starred by a device that did not know
+of the deletion, or undeleted), and a device that never had its body.
+
+### Symptom
+
+The cloud's files leave out the body of a deleted, unstarred article 30 days after its deletion, or at once where a file
+would otherwise be too large ("Bodies of hidden articles" in
+[sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)). Once it is seen again, the devices that have the body
+send it. If every one of them runs an earlier build, which does not, or never syncs again after the change arrives, a device that
+joined after the body had left the cloud shows the article with its title only. Its star, read state and link are right,
+and the devices that have the body keep it.
+
+### Why it is not closed
+
+Keeping those bodies in the cloud is what made its data grow until no device could sync. The body reaches the device as soon as one
+that has it syncs with an updated build, or if the feed still carries the article when that device refreshes it.
+
+### What a real fix would need
+
+Bodies stored in the cloud apart from the rows (one file per article or per batch, fetched on demand), so that keeping
+one costs nothing to the devices that do not need it — a new transport format.
+
+## Sync: a feed subscribed at another feed's former URL is merged with it
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — the merge cannot tell a reused URL from a shared one. Needs a feed that moved by a permanent redirect,
+a different feed served later at the URL it left, and a device that has not yet received the move when it meets the second one.
+
+### Symptom
+
+Two unrelated feeds become one row on every device. It keeps the URL, title and folder of whichever version is newer; the articles
+of both end up in it, with their read and star state and tags. From then on only that one URL is refreshed, so the other
+feed's new articles stop arriving, and subscribing to it again under its old id leads back to the merged row.
+
+### Diagnosis
+
+Feed `a` moves from X to Y on device 1. Another feed is then served at X, and device 1 or a third device subscribes to it as
+`b`. Device 2 still holds `a@X`. When it merges a file with `b@X`, two ids hold one URL at once, which is exactly what makes a feed
+identity edge (`FeedIdentitySql.recordUrlEdges`; a fold does the same, `ReduceSql.feedUrlEdges`). That `a` had already left X
+is not known there yet. The edge set only grows, so the merge is never undone once the move arrives.
+
+### Ruled out
+
+- **Dropping the edge once the move arrives.** An edge another device has acted on cannot be taken back without the
+  result depending on arrival order, which breaks convergence.
+- **Not merging on a shared URL.** `feeds.url` is `UNIQUE`, and the same feed under two ids is the common case.
+
+### What a real fix would need
+
+Synced evidence of when a feed held which URL (a stamped URL history per feed), so that a collision counts only when both
+held the URL at the same time — a transport format change and a redesign of feed identity discovery, as in
+"Sync: a feed identity collision no device observes leaves two feeds".
+
+## Cloud sync: a sync file larger than a provider takes in one upload cannot be sent
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a compressed sync file above the provider's limit for a single upload request.
+
+### Symptom
+
+The sync fails with the ordinary storage error on every attempt, or a fold is given up every time and the deltas pile up.
+Nothing is lost: the unsent changes stay in the outbox and receiving goes on, but this device's changes do not reach the others.
+
+### Diagnosis
+
+Every provider's upload is one request. Keryx refuses a file only above its own limit (`MAX_SYNC_DB_SIZE_BYTES`), while the
+providers' documented limits for such a request are lower:
+
+| Provider | Request | Documented limit |
+| --- | --- | --- |
+| OneDrive | `PUT …:/content` | 250 MB |
+| Google Drive | `uploadType=multipart` / `media` | 5 MB |
+| Dropbox | `files/upload` | not confirmed |
+
+How far Google Drive accepts more than it documents has not been measured. The limits apply to the compressed file. Leaving out the bodies of hidden articles
+([sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)) keeps the files smaller, and a shorter retention period makes them
+smaller still.
+
+### What a real fix would need
+
+Uploading in parts through each provider's upload session (OneDrive's `createUploadSession`, Google Drive's resumable upload,
+Dropbox's `upload_session`), keeping the write guards (revision check, create-only) that a single request gives today.
+
+## Sync: a change to a row whose feed or tag was missing is not sent when it arrives
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs an article or a tag link in the local database whose feed or tag does not exist there, which foreign keys
+rule out; only a row written while they were not enforced, by an early desktop version, could be one. None has been observed.
+
+### Symptom
+
+Such a row is left out of what the device sends (step 1 of "Sending" in [sync-architecture.md](sync-architecture.md)) and counts as sent.
+Should another device's change later bring the missing feed or tag, the article or tag link appears on this device only,
+until it makes a full send (when it joins again, or after a reset).
+
+### Why it is not closed
+
+Before, the row failed every export, which kept all of the device's changes from being sent. Keeping its outbox entry instead would
+make every sync try to send again with nothing to send.
+
+### What a real fix would need
+
+A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
+
+## Sync: a device with too much to send cannot clean up while a retired generation is damaged
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs all of: a pointer naming a retired generation, a file of that generation unusable or gone for good, a
+device whose full send is too large, and no other device that can replace the generation. Nothing is lost; the device cannot send.
+
+### Symptom
+
+Shortening the retention period and restarting the app, as the error asks, changes nothing: no cleanup runs.
+
+### Diagnosis
+
+The full send that would replace the retired generation fails, so the pointer keeps naming it and every sync receives from it anew
+before leaving it. That receive finds the same damage each time, so no sync counts as having received everything
+("Sync Target Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). A gap in a
+device's deltas looks the same whether a listing lags or the file is gone for good, so counting the sync could
+delete articles the other devices still see.
+
+### Workaround
+
+Disconnect from the cloud storage, restart the app (a device that is not connected cleans up without a sync) and connect again.
+Doing so accepts what "Sync: a cache cleanup made while disconnected deletes articles on every device" above describes.
+
+### What a real fix would need
+
+Evidence that tells a file gone for good from one a listing does not show yet, kept in the cloud storage.

@@ -255,49 +255,98 @@ class DropboxStorageTest {
         assertIs<CloudStorageException>(r.exception)
     }
 
+    /** Answers the revision check of a rename, then the move with [move]. */
+    private fun renameStorage(rev: String = "r1", bodies: MutableList<String> = mutableListOf(), move: MockRequestHandler) = storage { request ->
+        bodies += request.url.encodedPath + " " + (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+        if (request.url.encodedPath.endsWith("/get_metadata")) respond("""{"id":"id:F1","rev":"$rev"}""", HttpStatusCode.OK) else move(request)
+    }
+
     @Test
-    fun renamePostsMoveV2WithBothPaths() = runTest {
-        var capturedPath: String? = null
-        var capturedBody: String? = null
-        val s = storage { request ->
-            capturedPath = request.url.encodedPath
-            capturedBody = (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
-            respond("{}", HttpStatusCode.OK)
-        }
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
-        assertEquals("/2/files/move_v2", capturedPath)
+    fun renameMovesTheFileReadByItsId() = runTest {
+        val bodies = mutableListOf<String>()
+        val s = renameStorage(bodies = bodies) { respond("{}", HttpStatusCode.OK) }
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1"))
         assertEquals(
-            """{"from_path":"$CLOUD_DB_PATH","to_path":"/keryx-20260811-103000.db.bak","autorename":false}""",
-            capturedBody,
+            listOf(
+                """/2/files/get_metadata {"path":"$CLOUD_DB_PATH"}""",
+                """/2/files/move_v2 {"from_path":"id:F1","to_path":"/keryx-20260811-103000.db.bak","autorename":false}""",
+            ),
+            bodies,
         )
     }
 
     @Test
+    fun renameOfAFileWithAnotherRevisionIsAConflictAndMovesNothing() = runTest {
+        val bodies = mutableListOf<String>()
+        val s = renameStorage(rev = "r2", bodies = bodies) { respond("{}", HttpStatusCode.OK) }
+        assertIs<SyncConflictException>(assertIs<Result.Err>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1")).exception)
+        assertEquals(1, bodies.size)
+    }
+
+    @Test
     fun renameTreatsAnAbsentSourceAsSuccess() = runTest {
-        val s = storage {
-            respond("""{"error_summary":"from_lookup/not_found/..."}""", HttpStatusCode.Conflict)
+        val absent = storage { respond("""{"error_summary":"path/not_found/..."}""", HttpStatusCode.Conflict) }
+        assertIs<Result.Ok<Unit>>(absent.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1"))
+        val goneMeanwhile = renameStorage { respond("""{"error_summary":"from_lookup/not_found/..."}""", HttpStatusCode.Conflict) }
+        assertIs<Result.Ok<Unit>>(goneMeanwhile.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1"))
+    }
+
+    /** An older build writes the file between the check and the move: moved back, for the next sync to merge. */
+    @Test
+    fun renameMovesBackContentsWrittenAfterTheCheck() = runTest {
+        for (backAnswer in listOf(HttpStatusCode.OK, HttpStatusCode.Conflict, HttpStatusCode.BadRequest)) {
+            val moves = mutableListOf<String>()
+            val s = storage { request ->
+                val body = (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+                if (request.url.encodedPath.endsWith("/get_metadata")) {
+                    return@storage respond("""{"id":"id:F1","rev":"r1","content_hash":"checked"}""", HttpStatusCode.OK)
+                }
+                moves += body
+                when {
+                    moves.size == 1 -> respond("""{"metadata":{".tag":"file","id":"id:F1","rev":"r3","content_hash":"newer"}}""", HttpStatusCode.OK)
+                    backAnswer == HttpStatusCode.Conflict -> respond("""{"error_summary":"to/conflict/file/..."}""", backAnswer)
+                    else -> respond("{}", backAnswer)
+                }
+            }
+            val failure = assertIs<Result.Err>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1")).exception
+            if (backAnswer == HttpStatusCode.BadRequest) assertIs<CloudStorageException>(failure) else assertIs<SyncConflictException>(failure)
+            assertEquals(
+                listOf(
+                    """{"from_path":"id:F1","to_path":"/keryx-20260811-103000.db.bak","autorename":false}""",
+                    """{"from_path":"id:F1","to_path":"$CLOUD_DB_PATH","autorename":false}""",
+                ),
+                moves,
+            )
         }
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Ok<Unit>>(r)
+    }
+
+    /** The move gives the file a new revision, which says nothing about its contents. */
+    @Test
+    fun renameLeavesUnchangedContentsWhereTheyWereMoved() = runTest {
+        var moves = 0
+        val s = storage { request ->
+            if (request.url.encodedPath.endsWith("/get_metadata")) {
+                respond("""{"id":"id:F1","rev":"r1","content_hash":"checked"}""", HttpStatusCode.OK)
+            } else {
+                moves++
+                respond("""{"metadata":{".tag":"file","id":"id:F1","rev":"r2","content_hash":"checked"}}""", HttpStatusCode.OK)
+            }
+        }
+        assertIs<Result.Ok<Unit>>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1"))
+        assertEquals(1, moves)
     }
 
     @Test
     fun renameSurfacesADestinationConflict() = runTest {
-        val s = storage {
-            respond("""{"error_summary":"to/conflict/file/..."}""", HttpStatusCode.Conflict)
-        }
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Err>(r)
-        assertIs<CloudStorageException>(r.exception)
+        val s = renameStorage { respond("""{"error_summary":"to/conflict/file/..."}""", HttpStatusCode.Conflict) }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1")).exception)
     }
 
     @Test
     fun renameMapsAuthFailure() = runTest {
-        val s = storage { respondError(HttpStatusCode.Unauthorized) }
-        val r = s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak")
-        assertIs<Result.Err>(r)
-        assertIs<CloudAuthException>(r.exception)
+        for (s in listOf(storage { respondError(HttpStatusCode.Unauthorized) }, renameStorage { respondError(HttpStatusCode.Unauthorized) })) {
+            assertIs<CloudAuthException>(assertIs<Result.Err>(s.rename(CLOUD_DB_PATH, "/keryx-20260811-103000.db.bak", "r1")).exception)
+        }
     }
 
     @Test

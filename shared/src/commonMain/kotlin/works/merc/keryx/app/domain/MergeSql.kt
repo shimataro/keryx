@@ -463,15 +463,16 @@ object MergeSql {
      * collisions recorded as edges, then the same three parts for feeds and articles), folders, feeds,
      * the folder merge and the other three `mergeFeed*`, tags,
      * articles (with the `ks_search_pending` / `ks_search_awaiting_body` registrations around it),
-     * feed_tags, global_settings, and finally main's own rows' identity edges again.
+     * feed_tags, global_settings, main's own rows' identity edges again, and finally — for a transport file — the articles
+     * the merge exposed are queued with their bodies ([HiddenArticleSql.resendStatements]).
      */
-    private fun statements(preDelta: Boolean): List<String> =
+    private fun statements(preDelta: Boolean, folded: Boolean = false): List<String> =
         recordCloudRowEdges + recordMainRowEdges + V2IdentitySql.statements + FeedIdentitySql.statements(preDelta) +
             folders + listOf(
             feeds, mergeFeedFolder(preDelta), mergeFeedSortOrder, mergeFeedCustomTitle, mergeFeedDeletedAt,
         ) + tags + listOf(
             registerChangedBodies, registerAwaitingBodies, articles, registerNewBodies, feedTags, globalSettings,
-        ) + recordMainRowEdges
+        ) + recordMainRowEdges + (if (preDelta) emptyList() else HiddenArticleSql.resendStatements(cloud = true, folded = folded))
 
     /**
      * The merge statements for a pre-delta database migrated to the current local schema
@@ -487,4 +488,11 @@ object MergeSql {
      * [mergeFeedFolder]).
      */
     val transport: List<String> = recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false)
+
+    /**
+     * [transport] for a receive's fold of several files, on which `TransportFiles.recordHeld` was run: which bodies of
+     * exposed articles the cloud keeps is judged by the single files ([HiddenArticleSql.HELD]).
+     */
+    val transportFolded: List<String> =
+        recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false, folded = true)
 }

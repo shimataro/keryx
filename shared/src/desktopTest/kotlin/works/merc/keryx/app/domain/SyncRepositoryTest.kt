@@ -14,6 +14,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.SETTINGS_TAB_DATA
+import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.AppNotificationLevel
@@ -41,7 +43,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
-import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -521,13 +523,13 @@ class SyncRepositoryTest {
         val (name, bytes) = SyncFiles.transportFile(TransportMeta(gen, TransportFileKind.DELTA, other, 1, now), feedRow("fy"))
         cloud.put(name.fileName, bytes)
         cloud.downloadHook = { if (it == name.fileName) cloud.files.remove(it) }
-        val receivedBefore = a.state(SYNC_STATE_KS_RECEIVED_AT)
+        val receivedBefore = a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT)
         now += 1
 
         a.syncOk()
 
         assertFalse(a.db.hasFeed("fy"))
-        assertEquals(receivedBefore, a.state(SYNC_STATE_KS_RECEIVED_AT), "a receive that missed a file is not complete")
+        assertEquals(receivedBefore, a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT), "a receive that missed a file is not complete")
         assertTrue(a.db.sync_bookkeepingQueries.cursorAll().executeAsList().none { it.device == other })
     }
 
@@ -546,7 +548,7 @@ class SyncRepositoryTest {
         cloud.plantDelta(gen, x, 1, feedRow("fx1"))
         a.syncOk()
         assertTrue(a.db.hasFeed("fx1"))
-        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_AT) != null, "a received recently, so its receive is not stale")
+        assertTrue(a.state(SYNC_STATE_KS_RECEIVED_SERVER_AT) != null, "a received recently, so its receive is not stale")
 
         val d2 = cloud.plantDelta(gen, x, 2, feedRow("fx2"))
         val d3 = cloud.plantDelta(gen, x, 3, feedRow("fx3"))
@@ -1768,6 +1770,446 @@ class SyncRepositoryTest {
 
         assertNull(b.repo.lastSyncError.value)
         assertFalse(b.repo.lastSyncAuthFailed.value)
+    }
+
+    /** A row whose feed does not exist (written while foreign keys were not enforced) must not stop every send. */
+    @Test
+    fun anOrphanedArticleDoesNotKeepADeviceFromSending() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+        a.driver.execute(null, TransportFixtures.article("orphan", "no-such-feed", content = "x"), 0)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk() // the full send of the join
+        a.driver.execute(null, "UPDATE articles SET is_read = 1, read_at = 5 WHERE id = 'orphan'", 0)
+        a.db.insertFeed("fa2", now = 2)
+        a.syncOk() // a delta
+
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("fa") && b.db.hasFeed("fa2"))
+        assertNull(b.db.articlesQueries.getById("orphan").executeAsOneOrNull())
+        assertNotNull(a.db.articlesQueries.getById("orphan").executeAsOneOrNull(), "kept where it is")
+    }
+
+    /** What was left out for want of its feed or tag goes out once that arrives, whichever send left it out. */
+    @Test
+    fun anOrphanIsSentOnceWhatItNeedsArrives() = runTest {
+        for (joined in listOf(false, true)) {
+            for (sameUrl in listOf(false, true)) {
+                val cloud = FakeCloudStorage()
+                val a = device("a", cloud)
+                val b = device("b", cloud)
+                b.syncOk()
+                a.db.insertFeed("fa", now = 1)
+                if (joined) a.syncOk()
+                a.driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+                a.driver.execute(null, TransportFixtures.article("orphan", "late", guid = "g", content = "x"), 0)
+                for (tag in listOf("t", "u")) a.driver.execute(null, TransportFixtures.feedTag("late", tag), 0)
+                a.driver.execute(null, "PRAGMA foreign_keys = ON", 0)
+                a.syncOk()
+                assertTrue(a.outbox().isEmpty())
+
+                // Under a url of a's own feed, the late feed and what belongs to it move to another id as they arrive.
+                val url = if (sameUrl) a.db.feedsQueries.getById("fa").executeAsOne().url else "https://late"
+                b.driver.execute(null, TransportFixtures.feed("late", url = url), 0)
+                for (tag in listOf("t", "u")) b.driver.execute(null, TransportFixtures.tag(tag, tag), 0)
+                b.syncOk()
+                var queued = 0
+                a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_RECORD) queued = TransportFixtures.rows(a.file, "SELECT 1 FROM sync_outbox WHERE tbl = 'feed_tags'").size }
+                a.syncOk()
+                a.repo.testHook = null
+                assertEquals(2, queued, "each tag assignment once")
+                repeat(2) { listOf(b, a).forEach { it.syncOk() } }
+
+                val label = "joined: $joined, same url: $sameUrl"
+                for (d in listOf(a, b)) {
+                    assertEquals(listOf("x"), TransportFixtures.rows(d.file, "SELECT content FROM articles WHERE guid = 'g'"), "$label, ${d.label}")
+                    assertEquals(1, TransportFixtures.rows(d.file, "SELECT 1 FROM feed_tags WHERE tag_id = 't'").size, "$label, ${d.label}")
+                }
+                val written = cloud.written.size
+                repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+                assertEquals(written, cloud.written.size, "$label: nothing more to send")
+            }
+        }
+    }
+
+    // ---- Files too large for a device to accept ----
+
+    private fun bigArticle(id: String, feed: String, bytes: Int, deletedAt: Long? = null) =
+        TransportFixtures.article(id, feed, content = "x".repeat(bytes), deletedAt = deletedAt, deletedUpdatedAt = deletedAt)
+
+    /** Exactly the limit is sent; a byte more is not, nothing is lost, and shortening the retention gets out of it. */
+    @Test
+    fun aSendLargerThanTheLimitIsRefusedUntilTheArticlesAreCleanedUp() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        a.driver.execute(null, bigArticle("big", "fa", 300_000), 0)
+        var size = 0L
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_RECORD) size = File(a.tempDir, "ks-send.db").length()
+        }
+        a.repo.maxSendBytes = 100_000
+        val before = cloud.names()
+        val refused = assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertTrue(refused.message.orEmpty().contains("100000"))
+        assertEquals(ErrorKind.CLOUD_DATA_TOO_LARGE, a.repo.lastSyncError.value)
+        assertEquals(
+            AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_DATA),
+            a.notificationCenter.items.value.single { it.text == NotificationText.SyncFailed(ErrorKind.CLOUD_DATA_TOO_LARGE) }.action,
+        )
+        assertEquals(before, cloud.names(), "nothing was uploaded")
+        assertTrue(a.outbox().isNotEmpty(), "the change is still to be sent")
+        assertFalse(a.repo.autoSyncSuspended.value)
+
+        a.repo.maxSendBytes = size - 1
+        assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+
+        // The cleanup deletes the article: its body is no longer part of what is sent, though deleted only now.
+        a.driver.execute(null, "UPDATE articles SET deleted_at = $now, deleted_updated_at = $now WHERE id = 'big'", 0)
+        a.repo.maxSendBytes = 200_000
+        a.syncOk()
+        assertNull(a.repo.lastSyncError.value)
+        assertTrue(a.outbox().isEmpty())
+    }
+
+    @Test
+    fun aSendOfExactlyTheLimitGoesOut() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        a.driver.execute(null, bigArticle("big", "fa", 300_000), 0)
+        a.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEND_RECORD) a.repo.maxSendBytes = File(a.tempDir, "ks-send.db").length()
+        }
+        a.syncOk()
+        assertTrue(a.outbox().isEmpty())
+    }
+
+    /** A base nobody could take is not made, and the deltas it would have replaced keep reaching every device. */
+    @Test
+    fun aFoldLargerThanTheLimitIsSkippedAndTheDeltasStillArrive() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        // Each send fits, their fold does not.
+        a.repo.maxSendBytes = 450_000
+        for (i in 1..2) {
+            a.driver.execute(null, bigArticle("big$i", "fa", 300_000), 0)
+            a.syncOk()
+        }
+        val written = cloud.written.mapNotNull(TransportFileName::parse)
+        val largest = written.filter { it.kind == TransportFileKind.BASE }.mapNotNull { cloud.bytesOf(it.fileName) }
+            .maxOf { SyncFiles.query(it, "SELECT COUNT(*) FROM articles WHERE content IS NOT NULL").single().single()!!.toInt() }
+        assertTrue(largest < 2, "no base holds both articles")
+
+        // It is not tried again at every sync: the inputs would be downloaded and folded for nothing.
+        a.db.insertFeed("fa2", now = 3)
+        var prepared = 0
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_BASE_UPLOAD) prepared++ }
+        a.syncOk()
+        assertEquals(0, prepared)
+
+        val b = device("b", cloud)
+        b.repo.maxSendBytes = 450_000
+        b.syncOk()
+        assertTrue(b.db.hasFeed("fa2"))
+        for (i in 1..2) assertNotNull(b.db.articlesQueries.getById("big$i").executeAsOne().content)
+
+        // After a restart it is tried again; within the limit now, it succeeds.
+        a.restart()
+        a.db.insertFeed("fa3", now = 4)
+        val bases = cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
+        a.syncOk()
+        assertTrue(cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE } > bases)
+    }
+
+    /** The 30 days a deleted article's body stays are not waited for where a file would be too large. */
+    @Test
+    fun theBodiesOfArticlesJustDeletedAreLeftOutOfAFileTooLargeWithThem() = runTest {
+        val cloud = FakeCloudStorage()
+        fun bodies(kind: TransportFileKind) = cloud.written.filter { TransportFileName.parse(it)?.kind == kind }
+            .sumOf { name -> cloud.bytesOf(name)?.let { SyncFiles.query(it, "SELECT id FROM articles WHERE content IS NOT NULL").size } ?: 0 }
+        // The first device's full send, as a base.
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.driver.execute(null, bigArticle("old", "fa", 300_000, deletedAt = now), 0)
+        a.repo.maxSendBytes = 200_000
+        a.syncOk()
+        assertEquals(0, bodies(TransportFileKind.BASE))
+        val known = SyncBaseCache.decode(a.state(SYNC_STATE_KS_BASES)).keys
+        assertTrue(known.isNotEmpty() && cloud.names().containsAll(known), "the refused base is not on record")
+
+        // A joining device's full send, and an ordinary delta.
+        val b = device("b", cloud)
+        b.db.insertFeed("fb", now = 2)
+        b.driver.execute(null, bigArticle("oldB", "fb", 300_000, deletedAt = now), 0)
+        b.repo.maxSendBytes = 200_000
+        b.syncOk()
+        b.driver.execute(null, bigArticle("oldB2", "fb", 300_000, deletedAt = now), 0)
+        b.syncOk()
+        assertTrue(b.outbox().isEmpty())
+        assertEquals(0, bodies(TransportFileKind.DELTA))
+        assertEquals(3, TransportFixtures.rows(b.file, "SELECT id FROM articles").size)
+    }
+
+    /** The copy of the whole database a full send is made from does not wait for the upload, which may take an hour. */
+    @Test
+    fun theCopyForAFullSendIsGoneBeforeTheUpload() = runTest {
+        val a = device("a", FakeCloudStorage())
+        a.db.insertFeed("fa", now = 1)
+        var left: Boolean? = null
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) left = File(a.tempDir, "ks-full-copy.db").exists() }
+        a.syncOk()
+        assertEquals(false, left)
+    }
+
+    /** What a new generation's first base carries is not queued to be sent once more. */
+    @Test
+    fun aNewGenerationSendsItsIdentitiesAndExposedBodiesOnce() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.driver.execute(null, "INSERT INTO ks_feed_edge (a, b) VALUES ('fa', 'fb')", 0)
+        a.driver.execute(null, TransportFixtures.article("x", "fa", content = "c", isStarred = 1, starredAt = 100, deletedAt = 90, deletedUpdatedAt = 90), 0)
+        repeat(2) { a.syncOk() }
+        assertEquals(listOf(TransportFileKind.BASE), cloud.written.mapNotNull { TransportFileName.parse(it)?.kind })
+    }
+
+    /** As above for a fold: each delta fits with the body it carries, their base only without them. */
+    @Test
+    fun aFoldTooLargeWithTheBodiesOfArticlesJustDeletedIsMadeWithoutThem() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        a.repo.maxSendBytes = 450_000
+        for (i in 1..2) {
+            a.driver.execute(null, bigArticle("big$i", "fa", 300_000, deletedAt = now), 0)
+            a.syncOk()
+        }
+        a.db.insertFeed("fa2", now = 3)
+        a.syncOk()
+        val base = cloud.written.last { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
+        assertEquals(
+            listOf(listOf("big1", null), listOf("big2", null)),
+            SyncFiles.query(checkNotNull(cloud.bytesOf(base)), "SELECT id, content FROM articles ORDER BY id"),
+        )
+    }
+
+    private fun SyncDevice.feedEdges() = TransportFixtures.rows(file, "SELECT a, b FROM ks_feed_edge ORDER BY a, b")
+
+    private fun SyncDevice.liveFeeds() = TransportFixtures.rows(file, "SELECT id, url FROM feeds WHERE deleted_at IS NULL ORDER BY id")
+
+    /**
+     * A feed moves off a url and another device subscribes the url anew. No device that saw both in order meets a
+     * collision, but the fold of a joining device can, in which case it must tell the others: they would keep two feeds
+     * where it has one. Done both ways round, so that one pair collides whichever device's deltas are folded first.
+     */
+    @Test
+    fun aFeedIdentityOnlyAJoiningDevicesFoldFindsReachesTheOthers() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.driver.execute(null, TransportFixtures.feed("p", url = "https://x"), 0)
+        a.driver.execute(null, TransportFixtures.feed("r", url = "https://w"), 0)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        a.driver.execute(null, "UPDATE feeds SET url = 'https://y', updated_at = 500 WHERE id = 'p'", 0)
+        a.syncOk()
+        b.syncOk()
+        b.driver.execute(null, TransportFixtures.feed("q", url = "https://x", updatedAt = 600), 0)
+        b.driver.execute(null, "UPDATE feeds SET url = 'https://z', updated_at = 600 WHERE id = 'r'", 0)
+        b.syncOk()
+        a.syncOk()
+        a.driver.execute(null, TransportFixtures.feed("s", url = "https://w", updatedAt = 700), 0)
+        a.syncOk()
+        b.syncOk()
+        assertEquals(emptyList(), a.feedEdges() + b.feedEdges(), "precondition: neither met a collision")
+
+        val n = device("n", cloud)
+        n.syncOk()
+        assertTrue(n.feedEdges().isNotEmpty(), "precondition: the joining device's fold did")
+        // Not left to the others finding it from the rows by themselves, which here they happen to.
+        val sent = cloud.written.last { TransportFileName.parse(it)?.device == n.state(SYNC_STATE_KS_DEVICE_ID) }
+        assertEquals(n.feedEdges(), SyncFiles.query(checkNotNull(cloud.bytesOf(sent)), "SELECT a, b FROM feed_edges").map { it.joinToString("|") })
+        repeat(2) { listOf(a, b, n).forEach { it.syncOk() } }
+        for (d in listOf(a, b)) {
+            assertEquals(n.feedEdges(), d.feedEdges(), d.label)
+            assertEquals(n.liveFeeds(), d.liveFeeds(), d.label)
+        }
+    }
+
+    /** An earlier build left such an identity out when it joined: it is sent once after the update. */
+    @Test
+    fun aFeedIdentityNeverSentByAnEarlierBuildIsSentOnce() = runTest {
+        // Never caught up in this generation; or caught up, and then joined again by an earlier build.
+        for (before in listOf("DELETE FROM sync_state WHERE key = 'ks_catch_up_queued'", "UPDATE sync_state SET value = substr(value, 1, instr(value, '|')) || 'the id before' WHERE key = 'ks_catch_up_queued'")) {
+            identityNeverSentIsSentOnce(before)
+        }
+    }
+
+    private suspend fun TestScope.identityNeverSentIsSentOnce(before: String) {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.db.insertFeed("fb", now = 1)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.syncOk()
+        a.driver.execute(null, "UPDATE sync_capture SET enabled = 0", 0)
+        a.driver.execute(null, "INSERT INTO ks_feed_edge (a, b) VALUES ('fa', 'fb')", 0)
+        a.driver.execute(null, "UPDATE sync_capture SET enabled = 1", 0)
+        assertEquals("${a.state(SYNC_STATE_KS_GENERATION)}|${a.deviceId()}", a.state("ks_catch_up_queued"))
+        a.driver.execute(null, before, 0)
+
+        repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+        assertEquals(listOf("fa|fb"), b.feedEdges())
+        val written = cloud.written.size
+        repeat(2) { listOf(a, b).forEach { it.syncOk() } }
+        assertEquals(written, cloud.written.size, "nothing more to send")
+        assertTrue(a.outbox().isEmpty() && b.outbox().isEmpty())
+    }
+
+    /** A cloud an earlier build made too large with bodies nobody sees is made small again by a reset. */
+    @Test
+    fun aResetLeavesTheBodiesOfHiddenArticlesBehind() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.driver.execute(null, bigArticle("old", "fa", 300_000, deletedAt = 5), 0)
+        a.syncOk()
+        a.repo.maxSendBytes = 200_000
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+        assertNotNull(a.db.articlesQueries.getById("old").executeAsOne().content, "the device keeps its own")
+    }
+
+    /** A transfer may take an hour: a disconnect stops the sync running it, and one queued behind it, without waiting. */
+    @Test
+    fun aDisconnectStopsTheSyncsInsteadOfWaitingForTheirTransfers() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val b = device("b", cloud)
+        b.db.insertFeed("fb", now = 2)
+        cloud.downloadGate = CompletableDeferred() // never completed
+        val results = mutableListOf<Result<Unit>>()
+        val syncing = List(2) { launch { results += b.repo.sync() } }
+        runCurrent()
+        val downloads = cloud.downloadCount
+
+        b.repo.clearSyncFailureState()
+
+        runCurrent()
+        assertTrue(syncing.all { it.isCompleted && !it.isCancelled }, "the callers go on")
+        assertEquals(List(2) { Result.Ok(Unit) }, results.toList())
+        assertEquals(downloads, cloud.downloadCount, "the queued sync did not start a transfer of its own")
+        assertEquals(0L, b.capture().enabled)
+        assertNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        assertNull(b.repo.lastSyncError.value)
+        assertEquals(SyncPhase.IDLE, b.repo.syncPhase.value)
+
+        // Connected again, the change that sync was to send still reaches the others.
+        cloud.downloadGate = null
+        b.syncOk()
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fb"))
+        assertTrue(b.db.hasFeed("fa"))
+    }
+
+    @Test
+    fun aDisconnectStopsAnUploadAndAReset() = runTest {
+        for (reset in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val a = device("a", cloud)
+            a.syncOk()
+            a.db.insertFeed("fa", now = 1)
+            val reached = CompletableDeferred<Unit>()
+            a.repo.testHook = { point, _ ->
+                if (point == SyncHookPoint.AFTER_SEND_UPLOAD) {
+                    reached.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                }
+            }
+            var result: Result<Unit>? = null
+            val running = launch { result = if (reset) a.repo.resetCloudData() else a.repo.sync() }
+            reached.await()
+
+            a.repo.clearSyncFailureState()
+            running.join()
+
+            assertFalse(running.isCancelled)
+            assertEquals(!reset, result is Result.Ok, "a reset that did not finish is no success")
+            assertNull(a.repo.lastSyncError.value)
+            a.repo.testHook = null
+            a.syncOk()
+            val b = device("b", cloud)
+            b.syncOk()
+            assertTrue(b.db.hasFeed("fa"), "reset: $reset")
+        }
+    }
+
+    /**
+     * A reset asked for while a disconnect or a switch holds the lock (it revokes the credentials over the network) was
+     * meant for the connection that is going: it touches neither that one nor the one that took its place.
+     */
+    @Test
+    fun aResetAskedForDuringADisconnectOrASwitchDoesNothing() = runTest {
+        for (switched in listOf(false, true)) {
+            val old = FakeCloudStorage()
+            val new = FakeCloudStorage()
+            val a = device("a", old)
+            a.db.insertFeed("fa", now = 1)
+            a.syncOk()
+            device("b", new).syncOk()
+            val before = old.names() to new.names()
+            var current: CloudStorage? = old
+            a.cloudOverride = { current }
+            val holding = CompletableDeferred<Unit>()
+            val goOn = CompletableDeferred<Unit>()
+            val leaving = launch {
+                a.repo.clearSyncFailureState {
+                    holding.complete(Unit)
+                    goOn.await()
+                    current = new.takeIf { switched }
+                }
+            }
+            holding.await()
+            var result: Result<Unit>? = null
+            val reset = launch { result = a.repo.resetCloudData() }
+            runCurrent()
+            assertNull(result, "the reset was meant to wait")
+
+            goOn.complete(Unit)
+            leaving.join()
+            reset.join()
+
+            assertIs<CloudStorageException>(assertIs<Result.Err>(result).exception)
+            assertEquals(before, old.names() to new.names(), "switched: $switched")
+            assertNull(a.repo.lastSyncError.value)
+            assertTrue(a.notificationCenter.items.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun aFailureOrCancellationOfTheSyncItselfIsNotTakenForADisconnect() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        cloud.downloadHook = null
+        cloud.metadataHook = { error("a bug") }
+        assertEquals("a bug", assertFailsWith<IllegalStateException> { a.repo.sync() }.message)
+        cloud.metadataHook = { CompletableDeferred<Unit>().await() }
+        val syncing = launch { a.repo.sync() }
+        runCurrent()
+        syncing.cancelAndJoin()
+        assertTrue(syncing.isCancelled)
+        cloud.metadataHook = null
+        a.syncOk()
     }
 
     @Test

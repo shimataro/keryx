@@ -1,5 +1,8 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
@@ -27,6 +30,7 @@ import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -220,6 +224,41 @@ class SyncDeferralWarningTest {
 
         assertFalse(a.repo.syncDeferredForNetwork.value)
         a.assertNoWarning()
+    }
+
+    /** Also when the bookkeeping cannot be cleared; but a connect that fails there leaves the connection, and its warning. */
+    @Test
+    fun aDisconnectThatFailsToClearTheBookkeepingWithdrawsTheWarning() = slowTest {
+        val net = neverOnMetered()
+        val a = synced(net)
+        now += SYNC_DEFERRAL_WARNING_MS
+        net.set(METERED)
+        a.automatic()
+        a.assertOneWarning()
+        a.driver.execute(null, "CREATE TRIGGER fail_clear BEFORE DELETE ON sync_state BEGIN SELECT RAISE(ABORT, 'disk full'); END", 0)
+
+        assertFails { a.repo.clearSyncFailureState { error("not reached") } }
+        a.assertOneWarning()
+        assertTrue(a.repo.syncDeferredForNetwork.value)
+
+        assertTrue(assertFails { a.repo.clearSyncFailureState(changeEvenIfNotCleared = true) }.message.orEmpty().contains("disk full"))
+        assertFalse(a.repo.syncDeferredForNetwork.value)
+        a.assertNoWarning()
+    }
+
+    /** A sync of the new connection that is deferred while the connection changes keeps its deferral. */
+    @Test
+    fun aDeferralRaisedWhileTheConnectionChangesIsNotDroppedWithTheOldOne() = slowTest {
+        val net = neverOnMetered()
+        val a = synced(net)
+        net.set(METERED)
+        coroutineScope {
+            a.repo.clearSyncFailureState {
+                // Runs on the spot until it is deferred, or until it waits for the change to end.
+                launch(Dispatchers.Unconfined) { a.automatic() }
+            }
+        }
+        assertTrue(a.repo.syncDeferredForNetwork.value)
     }
 
     /** A successful reset records `last_synced_at` as a completed sync does, so the warning goes. */

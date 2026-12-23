@@ -1,5 +1,10 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.data.remote.ParsedArticle
 import works.merc.keryx.app.domain.TransportFixtures.DEV_A
 import works.merc.keryx.app.domain.TransportFixtures.DEV_B
 import works.merc.keryx.app.domain.TransportFixtures.DEV_C
@@ -339,6 +344,38 @@ class SyncAlgebraTest {
         val local = localDb(feed("f1"), article("a1", "f1", updatedAt = 950, bodyAt = 100, content = "old body", isRead = 1, readAt = 950))
         merge(local, newer)
         assertEquals("new body|500|1|0|950", body(local))
+    }
+
+    @Test
+    fun aDeviceThatFetchedOnlyAnExcerptAgreesWithTheOthers() {
+        // One device refreshes after the feed went from full text to excerpts; the other does not.
+        val refreshed = localDb(feed("f1"), article("a1", "f1", guid = "g1", updatedAt = 100, content = "full text"))
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${refreshed.absolutePath}")
+        try {
+            val repo = ArticleRepository(KeryxDatabase(driver), FtsSearch(driver), SyncScheduler {}, Clock { 900L })
+            repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "New title", summary = "excerpt", url = "https://a/a1")))
+        } finally {
+            driver.close()
+        }
+        val row = "SELECT content, summary, title, body_updated_at FROM articles WHERE guid = 'g1'"
+        val stored = TransportFixtures.rows(refreshed, row)
+
+        // What it sends, merged by a device that still holds the full text, gives that device the same row.
+        val other = localDb(feed("f1"), article("a1", "f1", guid = "g1", updatedAt = 100, content = "full text"))
+        val (content, summary, title, stamp) = stored.single().split("|")
+        merge(
+            other,
+            transportFile(
+                deltaName(DEV_A, 3), feed("f1"),
+                article(
+                    "a1", "f1", guid = "g1", updatedAt = 900, bodyAt = stamp.toLong(), title = title,
+                    content = content.takeIf { it != "null" }, summary = summary.takeIf { it != "null" },
+                ),
+            ),
+        )
+        assertEquals(stored, TransportFixtures.rows(other, row))
+        assertEquals("full text", content)
+        assertEquals("New title", title)
     }
 
     @Test

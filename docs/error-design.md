@@ -191,7 +191,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, `CloudDataTooLargeException`: a sync file larger than a device accepts, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
@@ -228,12 +228,20 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     attempts and the waits after them stays within `CLOUD_TRANSIENT_RETRY_BUDGET_MS` (10 s, the connect timeout).
     Retrying pays off only for a failure that comes quickly, so an attempt that ran into the 10 s connect or 60 s request
     timeout is not retried; a started retry runs under the normal timeouts (so a retried large download can finish), so a
-    failing read can take about 70 s instead of 60 s before it is reported and releases the sync's mutex. Rate-limit
+    failing read can take about 10 s longer than a single attempt could before it is reported and releases the sync's mutex. Rate-limit
     waits do not count towards the budget. A **write** is never retried this way: one that timed out or got a 5xx may
     already have been carried out, and running it again could mistake the device's own write for another device's (a
     revision-checked pointer write would see its own new revision); its retry is the next sync's. Once a read gives up,
     or for a write, the failure is a plain `CloudStorageException` (the marker `CloudTransientException` never leaves
     `data/cloud`). Rate-limit and transient retries are counted separately.
+  - **How long a transfer may take, every provider** (`data/cloud/CloudFileTransfer.kt`): the 60 s request timeout holds
+    for every request except those that carry the contents of a sync data file (a delta, a base, a pre-delta database),
+    which can be hundreds of megabytes. Those may take up to `CLOUD_TRANSFER_TIMEOUT_MS` (1 h) as long as data keeps
+    moving. A download is given up after `CLOUD_TRANSFER_STALL_TIMEOUT_MS` (60 s) without any, an upload after
+    `CLOUD_UPLOAD_STALL_TIMEOUT_MS` (5 min): what the connection took can sit in buffers for minutes on a slow uplink. A download's stall is the
+    engine's socket timeout (`fileDownloadTimeout`); an upload's is watched by the bytes the connection takes
+    (`uploadFile`), since CIO counts a socket nothing is *read* from as idle and would cut off an upload that is moving.
+    The pointer and the markers (`.json`) keep the 60 s: a pointer write must be over soon (`KS_ORPHAN_SETTLE_MS`).
   - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
     message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
     as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
@@ -355,7 +363,7 @@ Status labels that are not messages (a notification's level, such as "Error") ar
 | --- | --- | --- |
 | `OpenUrl(url)` | New-version notification, when no in-app update path applies here (`UpdatePlan.OpenReleasePage`/`NotOffered` — see "In-App Update" in [background-update.md](background-update.md)) | Opens the release page in the external browser |
 | `ShowFeedDetail(feedId)` | Feed gone (410) / URL changed (301/308). The 410 entry is coalesced, since a gone feed is still refreshed every cycle: it stays one entry per feed (keyed on its title, so a rename starts a new one). A URL change is reported once, as it happens | Selects that feed in the feed list (same as clicking it there). At a narrow width it advances to that feed's article list without opening the drawer, which a background notification must not do unprompted (`ui/home/HomePaneLayout.kt`'s `paneForFeedDetail`) |
-| `ShowSettingsTab(tabId)` | Sync errors (`SchemaVersionException` → `updates`, everything else → `cloud_sync`); a sync deferred for the network while the last completed sync is a day old or more (`NotificationText.SyncDeferredLong`, a coalesced `WARNING` — see "Network Gate" in [sync-architecture.md](sync-architecture.md) for when it is withdrawn) (`cloud_sync`); a new-version notification when an in-app update path applies here (`updates`) | Opens the settings dialog on that tab (on Android, directly on that category's screen rather than the category list). The `cloud_sync` tab shows `SyncRepository.lastSyncError` as the failure reason, and — when that reason is an authentication failure (`SyncRepository.lastSyncAuthFailed`) — offers the connected provider a **reconnect** action in place of its reset-sync-data one; the `updates` tab auto-checks for an update when opened |
+| `ShowSettingsTab(tabId)` | Sync errors (`SchemaVersionException` → `updates`, `CloudDataTooLargeException` → `data`, where the retention period is, everything else → `cloud_sync`); a sync deferred for the network while the last completed sync is a day old or more (`NotificationText.SyncDeferredLong`, a coalesced `WARNING` — see "Network Gate" in [sync-architecture.md](sync-architecture.md) for when it is withdrawn) (`cloud_sync`); a new-version notification when an in-app update path applies here (`updates`) | Opens the settings dialog on that tab (on Android, directly on that category's screen rather than the category list). The `cloud_sync` tab shows `SyncRepository.lastSyncError` as the failure reason, and — when that reason is an authentication failure (`SyncRepository.lastSyncAuthFailed`) — offers the connected provider a **reconnect** action in place of its reset-sync-data one; the `updates` tab auto-checks for an update when opened |
 | `ShowInfoDialog(detail)` | macOS translocated warning | Shows an explanatory dialog (cause + fix) without navigating |
 | `ShowInfoDialog(detail)` | A feed refresh that reached none of the feeds it covered — every one timed out or got no response at all (`RefreshCycleRunner`, via `reportRefreshOutcome`'s `isUnreachable`) — most likely offline. A feed that answered with an error (an HTTP status, 404/410, an unreadable body) does not count: checking the connection would not help, and the feed list already flags it. Coalesced, so a refresh that keeps failing stays one entry. A manual refresh that joins an automatic cycle whose refresh already ended unreachable (`RefreshCycleRunner.joinAutomaticCycle`) posts it again, since the entry may have been dismissed while that cycle synced and the joining action shows the same failure as its result | Shows an explanatory dialog (cause + fix) without navigating |
 | `ShowInfoDialog(detail)` | Token save left the tokens in the plaintext file (`CloudSession`) — `TokenStorage.save()` returned `TokenSaveOutcome.PLAINTEXT_FILE`, because the OS secure credential store was unreachable or (Android) because a secure write succeeded but a stale plaintext copy could not be deleted | Shows an explanatory dialog (cause + fix) without navigating |
@@ -377,6 +385,7 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
 | `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
+| `CloudDataTooLargeException` (the file to send is larger than `MAX_SYNC_DB_SIZE_BYTES`) | ✅\*\* (keeps failing until a shorter retention period (or unstarring articles) and a cleanup make it small enough: the next launch cleans up once its sync has received everything, which it cannot while the pointer still names a damaged retired generation ([known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)), and a cleanup keeps each feed's latest 10 articles; receiving goes on, and the unsent changes stay in the outbox) | ✅ |
 | `SyncConflictException` | ✅ (internal) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |

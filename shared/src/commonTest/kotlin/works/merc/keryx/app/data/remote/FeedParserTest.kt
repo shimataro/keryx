@@ -7,6 +7,23 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class FeedParserTest {
+    /** Taken for the content, an excerpt would replace the full text stored from an earlier fetch. */
+    @Test
+    fun anAtomEntryWithOnlyASummaryHasNoContent() {
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>F</title>
+              <entry><title>E</title><id>1</id><summary>the summary</summary></entry>
+              <entry><title>E</title><id>2</id><summary>the summary</summary><content></content></entry>
+            </feed>
+        """.trimIndent()
+
+        val articles = assertNotNull(FeedParser.detectAndParse(xml)).articles
+
+        assertEquals(listOf(null, null), articles.map { it.content })
+        assertEquals(listOf("the summary", "the summary"), articles.map { it.summary })
+    }
+
     @Test
     fun parsesRss2() {
         val xml = """

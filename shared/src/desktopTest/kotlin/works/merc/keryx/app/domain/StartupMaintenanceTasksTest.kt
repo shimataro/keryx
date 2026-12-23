@@ -16,6 +16,7 @@ import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -73,12 +74,18 @@ class StartupMaintenanceTasksTest {
         )
         val articleRepository = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, clock, Dispatchers.Unconfined)
         val activityCenter = ActivityCenter()
+        val syncRepository = SyncRepository(
+            driver = driver, db = db, ftsManager = FtsManager(driver), cloudProvider = { null }, clock = clock,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), activityCenter = activityCenter,
+            notificationCenter = NotificationCenter(), localDbPath = "unused", tempDir = "unused",
+        )
         return koinApplication {
             modules(
                 module {
                     single { settingsRepository }
                     single { articleRepository }
                     single { activityCenter }
+                    single { syncRepository }
                     single<Clock> { clock }
                 },
             )
@@ -178,12 +185,12 @@ class StartupMaintenanceTasksTest {
             koin.get<SettingsRepository>().setCacheRetentionDays(1)
             koin.get<SettingsRepository>().completeSetup()
 
-            // The later steps (refreshCycle/updateCheck/ftsRebuild) all need dependencies this
+            // The other steps (refreshCycle/updateCheck/ftsRebuild) all need dependencies this
             // test's Koin never registers (RefreshCycleRunner, FtsManager, SelfUpdateCheckSupport,
             // ...), so each throws — but runMaintenanceStep swallows that per-step, and this test
-            // only asserts on the first step's own effect: reaching the end and observing it proves
-            // the gate passed and the sequence actually started running step by step. The cycle's
-            // own order and stage isolation are covered by RefreshCycleRunnerTest.
+            // only asserts on the cleanup's own effect: with no provider connected it runs although
+            // the cycle before it failed. The cycle's own order and stage isolation are covered by
+            // RefreshCycleRunnerTest, and the cleanup with a provider connected by CacheCleanupSyncTest.
             runStartupMaintenance(koin)
 
             assertEquals(now, koin.get<SettingsRepository>().getLocalSettings().lastCacheCleanupAt)

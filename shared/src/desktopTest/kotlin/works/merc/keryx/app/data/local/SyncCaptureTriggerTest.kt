@@ -230,6 +230,25 @@ class SyncCaptureTriggerTest {
         )
     }
 
+    /** An edit leaves the row's own stamp (`updated_at`) alone, and must be sent all the same. */
+    @Test
+    fun aRenameRecolorOrReorderIsRecordedThoughTheRowStampStays() {
+        db.insertTag("t1", "T", now = 1)
+        db.insertFolder("d1", "D", now = 1)
+        enableCapture()
+
+        db.tagsQueries.updateName(name = "T2", now = 5, id = "t1")
+        db.tagsQueries.updateColor(color = "#ff0000", now = 5, id = "t1")
+        db.foldersQueries.updateName(name = "D2", now = 5, id = "d1")
+        db.foldersQueries.updateSortOrder(sort_order = 3, now = 5, id = "d1")
+
+        val tag = listOf<Any?>("tags", "t1", null, 0L)
+        val folder = listOf<Any?>("folders", "d1", null, 0L)
+        assertEquals(listOf(tag, tag, folder, folder), recorded())
+        assertEquals(1L, db.tagsQueries.getById("t1").executeAsOne().updated_at)
+        assertEquals(1L, db.foldersQueries.getById("d1").executeAsOne().updated_at)
+    }
+
     /**
      * A feed's folder is sent as its raw assignment (ks_feed_folder_raw), so a local move — which
      * writes the raw row — is recorded once as the feed's own entry, while a re-resolution caused by a

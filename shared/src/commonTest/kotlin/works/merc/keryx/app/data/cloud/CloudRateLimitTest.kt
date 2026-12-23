@@ -16,6 +16,7 @@ import works.merc.keryx.app.core.CLOUD_RETRY_BACKOFF_MS
 import works.merc.keryx.app.core.CLOUD_RETRY_JITTER_MS
 import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_RETRIES
 import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudStorageException
@@ -172,11 +173,12 @@ class CloudRateLimitTest {
     @Test
     fun aFailureThatWaitingCannotFixIsNotRetriedEvenForARead() = runTest {
         var calls = 0
-        withCloudCredential<String, Unit>({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
+        val result = withCloudCredential<String, Unit>({ Result.Ok("tok") }, "P", retryTransient = true, random = noJitter) {
             calls++
-            error("Downloaded body exceeds the limit")
+            throw CloudDownloadTooLargeException("Downloaded body exceeds the limit")
         }
         assertEquals(1, calls)
+        assertIs<CloudDownloadTooLargeException>(assertIs<Result.Err>(result).exception)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.cloud
 
+import io.ktor.client.request.preparePost
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.CloudStorageFullException
+import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
@@ -67,21 +69,28 @@ class DropboxStorage(
      * @return A result containing the downloaded revision, or a storage error.
      */
     override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> = withToken(retryTransient = true) { token ->
-        val response = client.post("$contentBase/2/files/download") {
+        // `preparePost` + `execute` streams the body: a plain `post` would read the whole file into memory before
+        // `writeBodyToFile` copies it to disk and checks its size.
+        client.preparePost("$contentBase/2/files/download") {
+            fileDownload(path)
             bearerAuth(token)
             header("Dropbox-API-Arg", buildJsonObject { put("path", path) }.toString())
-        }
+        }.execute { response -> saveDownload(response, destPath) }
+    }
+
+    /** Streams a successful download [response] to [destPath], or maps a failed one. */
+    private suspend fun saveDownload(response: HttpResponse, destPath: String): Result<CloudFileMeta> {
         if (!response.status.isSuccess()) {
-            return@withToken mapError(response)
+            return mapError(response)
         }
         val resultHeader = response.headers["dropbox-api-result"]
-            ?: return@withToken Result.Err(CloudStorageException("Missing Dropbox-API-Result header"))
+            ?: return Result.Err(CloudStorageException("Missing Dropbox-API-Result header"))
         val rev = json.topLevelString(resultHeader, "rev")
-            ?: return@withToken Result.Err(CloudStorageException("Missing rev in metadata"))
+            ?: return Result.Err(CloudStorageException("Missing rev in metadata"))
         // Read the rev before the body: the metadata rides in a header, so a failure to parse it
         // costs nothing, whereas streaming first would write a file we then throw away.
         response.writeBodyToFile(destPath, MAX_SYNC_DB_SIZE_BYTES)
-        Result.Ok(CloudFileMeta(rev))
+        return Result.Ok(CloudFileMeta(rev))
     }
 
     /**
@@ -159,10 +168,12 @@ class DropboxStorage(
             put("autorename", false)
             if (strictConflict) put("strict_conflict", true)
         }.toString()
-        return client.post("$contentBase/2/files/upload") {
-            bearerAuth(token)
-            header("Dropbox-API-Arg", arg)
-            setBody(FileUploadContent(sourcePath))
+        return uploadFile(path, FileUploadContent(sourcePath)) { body ->
+            client.post("$contentBase/2/files/upload") {
+                bearerAuth(token)
+                header("Dropbox-API-Arg", arg)
+                body()
+            }
         }
     }
 
@@ -249,25 +260,45 @@ class DropboxStorage(
     /**
      * Renames (moves) a file, without overwriting an existing destination.
      *
+     * A move takes no revision, so contents written between the check of [rev] and the move are moved too. The move's own
+     * answer tells (`content_hash`): the file is then moved back, and the result is a conflict like that of a revision
+     * that did not match. Only if it cannot be moved back does it stay at [to].
+     *
      * @param from The current Dropbox path.
      * @param to The destination Dropbox path.
+     * @param rev The revision of the file to move; a conflict when the path holds another one.
      * @return A successful result when the file is moved or the source is already absent;
      * otherwise, a mapped storage error (including an occupied destination).
      */
-    override suspend fun rename(from: String, to: String): Result<Unit> = withToken { token ->
+    override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = withToken { token ->
+        // Moved by its id, so that another file at the path by then is left alone.
+        val found = postJson(token, "$apiBase/2/files/get_metadata", buildJsonObject { put("path", from) })
+        if (found.status.value == 409) return@withToken found.okIfConflictBodyContains("path/not_found", absent = Unit)
+        if (!found.status.isSuccess()) return@withToken mapError(found)
+        val body = found.bodyAsText()
+        val id = json.topLevelString(body, "id") ?: return@withToken Result.Err(CloudStorageException("Missing id in metadata"))
+        if (json.topLevelString(body, "rev") != rev) return@withToken Result.Err(SyncConflictException())
         // move_v2 with autorename=false is a plain rename: it never silently creates "(1)"
         // copies, so an occupied destination surfaces as a conflict instead of being papered over.
-        val response = postJson(
-            token,
-            "$apiBase/2/files/move_v2",
-            buildJsonObject {
-                put("from_path", from)
-                put("to_path", to)
-                put("autorename", false)
-            },
-        )
+        val response = move(token, id, to)
         when {
-            response.status.isSuccess() -> Result.Ok(Unit)
+            response.status.isSuccess() -> {
+                val before = json.topLevelString(body, "content_hash")
+                val moved = (json.parseToJsonElement(response.bodyAsText()) as? JsonObject)?.get("metadata") as? JsonObject
+                val after = (moved?.get("content_hash") as? JsonPrimitive)?.contentOrNull
+                if (before == null || after == null || before == after) return@withToken Result.Ok(Unit)
+                Log.warn(CLOUD_LOG_TAG, "Dropbox moved contents written after the check; moving them back")
+                val back = move(token, id, from)
+                when {
+                    back.status.isSuccess() -> Result.Err(SyncConflictException())
+                    // Another file has the name by now, or the moved one is gone: the caller looks at what is there.
+                    back.status.value == 409 -> {
+                        Log.warn(CLOUD_LOG_TAG, "Dropbox could not move them back; they stay in the archive")
+                        Result.Err(SyncConflictException())
+                    }
+                    else -> mapError(back)
+                }
+            }
             // "from_lookup/not_found" is the source being absent — idempotent success. Matching
             // the tagged path (rather than a bare "not_found") keeps a "to/conflict" or
             // "to/malformed_path" error from being swallowed as success.
@@ -275,6 +306,17 @@ class DropboxStorage(
             else -> mapError(response)
         }
     }
+
+    /** Moves the file [id] to [to], never under another name than that. */
+    private suspend fun move(token: String, id: String, to: String): HttpResponse = postJson(
+        token,
+        "$apiBase/2/files/move_v2",
+        buildJsonObject {
+            put("from_path", id)
+            put("to_path", to)
+            put("autorename", false)
+        },
+    )
 
     /**
      * Lists the app folder's files whose name starts with [prefix] through `files/list_folder`,

@@ -90,10 +90,11 @@ import app.cash.sqldelight.db.SqlDriver
  * main can hold (`MergeFailureClassifier`).
  *
  * **Subscription state stays plain last-write-wins** ([SyncLww.FEED_DELETION]): a feed folded with a
- * tombstone that carries a newer `deleted_updated_at` comes out unsubscribed — a fresh subscription has
- * no stamp. This is intentional: two devices holding one URL under the same id already behave so (an
- * unsubscribe propagates over a fresh subscribe), and the identity step only puts rows of one feed on
- * one id, so it must not invent a different rule. Only the local merge of a refresh's redirect
+ * tombstone that carries a newer `deleted_updated_at` comes out unsubscribed, and one subscribed after
+ * the tombstone's stamp stays subscribed (every subscription is stamped; one made by a version that did
+ * not has none and loses to any tombstone). Two devices holding one URL under the same id behave the
+ * same, and the identity step only puts rows of one feed on one id, so it must not invent a different
+ * rule. Only the local merge of a refresh's redirect
  * (`FeedRepository.applyFetch`) revives the merged feed when the user still had either side, as an
  * explicit, stamped re-subscribe.
  *
@@ -526,18 +527,21 @@ internal object FeedIdentitySql {
      * after [V2IdentitySql], so tag ids are already canonical when the feeds' links move.
      */
     fun statements(preDelta: Boolean): List<String> =
-        recordUrlEdges + canonical + cloudFeedFold(preDelta) + articleCanonical(cloud = true) + cloudArticleFold + mainRekey
+        recordUrlEdges + canonical + cloudFeedFold(preDelta) + articleCanonical(cloud = true) + cloudArticleFold +
+            // Read back by MergeSql.transport; a pre-delta merge runs with capture on, which queues what it changes itself.
+            (if (preDelta) emptyList() else HiddenArticleSql.snapshotStatements(cloud = true)) + mainRekey
 
     /**
      * The main-only identity step, for a database with no cloud file attached: the canonical ids from
      * the edges main holds, and main re-keyed onto them. Wrapped in `sync_merging`, so, as in a delta
-     * merge, the re-key itself records nothing in the outbox — every device that holds the same edges
-     * reaches the same rows — while a newly added edge is still recorded (`ks_capture_feed_edge_insert`
+     * merge, the re-key itself records nothing in the outbox (but an article it exposes, [HiddenArticleSql]) — every
+     * device that holds the same edges reaches the same rows — while a newly added edge is still recorded (`ks_capture_feed_edge_insert`
      * has no `sync_merging` guard), which is what brings the other devices to the same merge.
      */
     val localStatements: List<String> =
         listOf("INSERT INTO main.sync_merging (flag) VALUES (1)") +
-            canonical + articleCanonical(cloud = false) + mainRekey +
+            canonical + articleCanonical(cloud = false) + HiddenArticleSql.snapshotStatements(cloud = false) + mainRekey +
+            HiddenArticleSql.resendStatements(cloud = false) +
             listOf("DELETE FROM main.sync_merging")
 
     /**

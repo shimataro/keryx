@@ -87,7 +87,8 @@ final class StartupGate<Started, Failure> {
         waiters.remove(at: index).waiter.continuation.resume(returning: false)
     }
 
-    /// Resumes, in arrival order, every waiter `isDone` selects.
+    /// Resumes every waiter `isDone` selects. Which of them runs first is not guaranteed: a resumed task
+    /// goes through the global executor before it is back on the main actor, whatever the order here.
     private func resume(where isDone: (Waiter) -> Bool) {
         let done = waiters.filter { isDone($0.waiter) }
         waiters.removeAll { isDone($0.waiter) }

@@ -13,6 +13,7 @@ const val LOCAL_SETTINGS_FILE_NAME = "local_settings.json"
  * `SettingsNavigation.swift` maps from.
  */
 const val SETTINGS_TAB_CLOUD_SYNC = "cloud_sync"
+const val SETTINGS_TAB_DATA = "data"
 const val SETTINGS_TAB_UPDATES = "updates"
 
 /**
@@ -95,7 +96,8 @@ const val CLOUD_DB_BACKUP_SUFFIX = ".db.gz.bak"
 /**
  * Prefix of the archives earlier versions made (`/keryx-20260811-103000.db.gz.bak`, the same
  * [CLOUD_DB_BACKUP_SUFFIX]). Those versions promised to keep them, so they are recognized only to be
- * told apart from this version's, and never deleted.
+ * told apart from this version's, and never deleted. This version writes the form for a file it renames
+ * (`keptCloudBackupPath`), whose age cannot be relied on.
  */
 const val CLOUD_DB_LEGACY_BACKUP_PREFIX = "/keryx-"
 
@@ -175,7 +177,7 @@ const val CLOUD_TRANSIENT_MAX_RETRIES = 2
  * admitted retry runs under the HTTP client's ordinary timeouts, since a large download that failed
  * quickly needs its full time to succeed on the retry. So the retries make a failing read report —
  * and release the sync's mutex — at most about this long later than a single attempt could
- * (`REQUEST_TIMEOUT_MS`), and no read waits out a timeout more than once.
+ * (`REQUEST_TIMEOUT_MS`, or `CLOUD_TRANSFER_TIMEOUT_MS` for a sync data file), and no read waits out a timeout more than once.
  */
 const val CLOUD_TRANSIENT_RETRY_BUDGET_MS = 10_000L
 
@@ -213,7 +215,7 @@ const val KS_DELTA_GRACE_MS = 7 * MILLIS_PER_DAY
 /**
  * A device whose last receive is older than [KS_DELTA_GRACE_MS] minus this margin fetches the bases
  * of its generation, since a delta it never saw may have been garbage-collected meanwhile. The
- * margin covers listing delay and clock differences between devices.
+ * margin covers listing delay. Both ages are the server's, whatever the device's clock says.
  */
 const val KS_RECEIVE_STALE_MARGIN_MS = MILLIS_PER_DAY
 
@@ -238,11 +240,18 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
+ * How long after its deletion the body of a deleted, unstarred article stays in the files this device writes: a device
+ * that joins meanwhile has it should the article be seen again. Counted from `articles.deleted_at` to the file's creation
+ * time, and not waited for where a file would otherwise be too large. See `HiddenArticleSql`.
+ */
+const val KS_HIDDEN_BODY_GRACE_MS = 30 * MILLIS_PER_DAY
+
+/**
  * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
  * pointed at by nothing and unmarked, a file of which is older than the pointer ("Orphaned generations" under "Stale
  * Generations and Archives" in `docs/sync-architecture.md`). A generation still being created has its pointer write
- * revision-checked right after its check, within one request's time; this wait, far longer than any request
- * ([REQUEST_TIMEOUT_MS]), lets such a write land first, so a sync never receives from or marks a generation that is
+ * revision-checked right after its check, within one request's time; this wait, far longer than a pointer write may
+ * take ([REQUEST_TIMEOUT_MS]: the pointer never gets [CLOUD_TRANSFER_TIMEOUT_MS]), lets such a write land first, so a sync never receives from or marks a generation that is
  * about to become current. Only delays when an orphan's changes reach the other devices: its files stay until a device
  * that received them marks it.
  */
@@ -335,6 +344,26 @@ const val FAVICON_RETRY_INTERVAL_MS = MILLIS_PER_DAY
 
 /** HTTP request timeout for the shared client (distinct from [CONNECTION_TIMEOUT_MS], the connect phase). */
 const val REQUEST_TIMEOUT_MS = 60_000L
+
+/**
+ * The most time one transfer of a sync data file (a delta, a base, the pre-delta database) may take, instead of
+ * [REQUEST_TIMEOUT_MS]: such a file can be hundreds of megabytes, and a transfer cut off on a slow line would be cut off
+ * again by every later sync. Bounded all the same, so that a server trickling bytes cannot hold the sync for good.
+ */
+const val CLOUD_TRANSFER_TIMEOUT_MS = 60 * 60 * 1000L
+
+/**
+ * How long a download under [CLOUD_TRANSFER_TIMEOUT_MS] may receive no data at all before it counts as stuck.
+ */
+const val CLOUD_TRANSFER_STALL_TIMEOUT_MS = 60_000L
+
+/**
+ * How long an upload under [CLOUD_TRANSFER_TIMEOUT_MS] may hand no data to the connection — the wait for the answer after
+ * its last byte included — before it counts as stuck. Longer than a download's, because the connection takes data in
+ * bursts: the HTTP client and the system hold a few megabytes that are still on their way out while nothing more is taken,
+ * which on a slow uplink alone takes minutes (4 MB at 14 KB/s in this time).
+ */
+const val CLOUD_UPLOAD_STALL_TIMEOUT_MS = 5 * 60 * 1000L
 
 /**
  * Per-chunk socket timeout for an in-app update download
@@ -456,8 +485,36 @@ const val SYNC_STATE_KS_POINTER_REV_EARLIER = "ks_pointer_rev"
  */
 const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
 
-/** When this device last completed a receive (Unix millis, its own clock). */
-const val SYNC_STATE_KS_RECEIVED_AT = "ks_received_at"
+/**
+ * The server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<Unix millis>`:
+ * it counts only for that generation and identity, since an earlier build's join does not remove it.
+ */
+const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
+
+/**
+ * The generation and identity (`<generation>|<device id>`) under which this device has queued once what an earlier build
+ * left unsent: the bodies of exposed articles (`HiddenArticleSql`) and feed identity edges (`DeltaExportSql.edgeStatements`).
+ */
+const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
+
+/**
+ * The rows this device's sends left out because their feed or tag was not here (JSON; `DeltaExportSql.LeftOut`), to be sent
+ * once it is.
+ */
+const val SYNC_STATE_KS_LEFT_OUT = "ks_left_out"
+
+/**
+ * Followed by an article's id: the state in which this build last saw it exposed (`HiddenArticleSql`), its body then sent,
+ * queued, or kept by the cloud. An earlier build writes none of these, so an exposed article in another state is one it
+ * may have left unsent.
+ */
+const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
+
+/**
+ * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing
+ * once that clock was set. Never read here, and removed when [SYNC_STATE_KS_RECEIVED_SERVER_AT] is written.
+ */
+const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"

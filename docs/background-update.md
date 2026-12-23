@@ -169,15 +169,15 @@ counterpart to desktop's `runStartupTasks`, minus the macOS-specific translocati
 has no Android equivalent). It runs five steps, each in isolation (`runMaintenanceStep`) so one
 throwing — e.g. `maybeRebuildFtsIndex` hitting `FtsManager`'s `busy_timeout` — does not skip the rest:
 
-1. `cleanUpArticleCacheIfDue` (see below).
-2. The initial cloud sync — same gate and position as desktop's `runStartupTasks`.
-3. The feed refresh and its new-article notification (steps 2 and 3 run as one sync-first
+1. The initial cloud sync — same gate and position as desktop's `runStartupTasks`.
+2. The feed refresh and its new-article notification (steps 1 and 2 run as one sync-first
    `RefreshCycleRunner.run` cycle)
+3. The cache cleanup, `cleanUpArticleCacheAfterCycle` (see below).
 4. `checkForUpdateAndNotify`
 5. `maybeRebuildFtsIndex`
 
-(Steps 3-5 are the same three maintenance functions `FeedRefreshWorker` runs — see below — minus the
-sync step already covered by step 2.)
+(Steps 2, 4 and 5 are the same three maintenance functions `FeedRefreshWorker` runs — see below — minus the
+sync step already covered by step 1.)
 
 This deliberately lives in the *Activity*, not `Application.onCreate`: the latter also runs when
 `WorkManager` wakes the process to run `FeedRefreshWorker`, and running the full startup sequence on
@@ -575,7 +575,7 @@ Each feed is also tracked in memory (`FeedRepository.refreshingFeedIds`) from th
 
 ## Startup Tasks (`runStartupTasks` / `runAndroidStartupTasks`)
 
-The shared five-step maintenance sequence itself — cache cleanup, initial cloud sync, feed refresh,
+The shared five-step maintenance sequence itself — initial cloud sync, feed refresh, cache cleanup,
 update check, FTS heal — lives in one place, commonMain's `domain/StartupMaintenanceTasks.kt`'s
 `runStartupMaintenance`, not duplicated per platform. Desktop's `runStartupTasks`
 (`desktopMain/StartupTasks.kt`) just adds two desktop-specific steps ahead of it — warning about a
@@ -585,14 +585,16 @@ previous in-app update install — then calls `runStartupMaintenance` for the re
 same `runStartupMaintenance` call in a `MaintenanceGate` (once per process, never alongside the worker: it waits for a running one) instead (see
 its own KDoc for why):
 
-1. Cache cleanup (`cleanUpArticleCacheIfDue`, if 24+ hours since last run).
-2. If a cloud provider is connected, initial sync (`SyncRepository.sync(SyncTrigger.AUTOMATIC)`) —
+1. If a cloud provider is connected, initial sync (`SyncRepository.sync(SyncTrigger.AUTOMATIC)`) —
    Dropbox / OneDrive / Google Drive on desktop; on Android the same three, with Google Drive
    only where Play services is available. Startup doesn't bypass the `SyncTrigger.AUTOMATIC` gate
    described above either: while `autoSyncSuspended` is true, this call downloads, merges and
    uploads nothing.
-3. Feed refresh and its new-article notification. Steps 2 and 3 run as one `RefreshCycleRunner.run`
+2. Feed refresh and its new-article notification. Steps 1 and 2 run as one `RefreshCycleRunner.run`
    cycle in `SYNC_THEN_REFRESH` order, so the gap between them still counts as busy.
+3. Cache cleanup (`cleanUpArticleCacheAfterCycle`, if 24+ hours since last run). While a provider is or was
+   connected during the sequence, only if a sync has received the cloud's changes in it: see "Cache Cleanup" in
+   [db-schema.md](db-schema.md). A skipped cleanup is tried again at the next startup.
 4. Update check on the automatic/background schedule (`checkForUpdateAndNotify`).
 5. FTS full rebuild (`maybeRebuildFtsIndex`, only if 24+ hours since last run **and** idle; see below).
 

@@ -400,6 +400,18 @@ class StaleCloudFilesTest {
     }
 
     /** [StaleCloudFiles.deletable] on five settled names of a retired generation, going on after [after]. */
+    /** The newest marker decides, one of unknown age could be it, and the current generation is judged like any other. */
+    @Test
+    fun aGenerationIsRetiredForTheGracePeriodOnceItsNewestMarkerIs() {
+        assertFalse(StaleCloudFiles.retiredForGracePeriod(emptyList(), old))
+        assertTrue(StaleCloudFiles.retiredForGracePeriod(listOf(marker(old)), old))
+        assertFalse(StaleCloudFiles.retiredForGracePeriod(listOf(marker(old)), current))
+        assertFalse(StaleCloudFiles.retiredForGracePeriod(listOf(marker(old, age = grace - 1)), old))
+        assertFalse(StaleCloudFiles.retiredForGracePeriod(listOf(marker(old), resetMarker(old, current, age = grace - 1)), old))
+        assertFalse(StaleCloudFiles.retiredForGracePeriod(listOf(marker(old), resetMarker(old, current, age = null)), old))
+        assertTrue(StaleCloudFiles.retiredForGracePeriod(listOf(receipt(old, current)), old))
+    }
+
     private fun deletableAfter(names: List<String>, after: String?, limit: Int = 3): List<String> =
         StaleCloudFiles.deletable(entries(*names.toTypedArray()) + marker(old) + pointer(), current, pointerRev, limit, after)
 

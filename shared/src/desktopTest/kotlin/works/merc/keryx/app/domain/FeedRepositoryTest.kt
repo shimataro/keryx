@@ -45,6 +45,7 @@ import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.putValidators
 import works.merc.keryx.app.insertFeedTag
+import works.merc.keryx.app.platform.DatabaseMerger
 import works.merc.keryx.app.setFeedFetchState
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertTag
@@ -802,6 +803,54 @@ class FeedRepositoryTest {
         }
     }
 
+    @Test
+    fun aNewSubscriptionIsStampedAndAddingItAgainLeavesTheStampAlone(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            var now = 1000L
+            val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) }, clock = Clock { now })
+            fun stamp() = db.feedsQueries.getByUrl("https://ex.com/feed").executeAsOne().deleted_updated_at
+
+            repo.subscribeFeed("https://ex.com/feed")
+            assertEquals(1000L, stamp())
+
+            now = 2000L
+            repo.subscribeFeed("https://ex.com/feed") // still subscribed: nothing about the subscription changed
+            assertEquals(1000L, stamp())
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * Another device unsubscribed the feed long ago; this one, which has not seen that, subscribes to it now. Both
+     * orders of the merge keep the later action: the subscription here, or the unsubscribe when that came after.
+     */
+    @Test
+    fun aNewSubscriptionAndAnotherDevicesUnsubscribeResolveToTheLaterOne(): Unit = runBlocking {
+        for ((unsubscribedAt, subscribed) in listOf(500L to true, 1500L to false)) {
+            for (intoSubscriber in listOf(true, false)) {
+                val (subscriber, subscriberDriver, subscriberDb) = fileDb()
+                newRepo(subscriberDb, subscriberDriver, fetcherWith { respond(RSS, HttpStatusCode.OK) }).subscribeFeed("https://ex.com/feed")
+                val id = subscriberDb.feedsQueries.getByUrl("https://ex.com/feed").executeAsOne().id
+                subscriberDriver.close()
+                val (other, otherDriver, otherDb) = fileDb()
+                otherDb.insertFeed(id, now = 100L, url = "https://ex.com/feed")
+                otherDb.feedsQueries.softDelete(unsubscribedAt, unsubscribedAt, unsubscribedAt, id)
+                otherDriver.close()
+
+                val (local, cloud) = if (intoSubscriber) subscriber to other else other to subscriber
+                DatabaseMerger.merge(local.absolutePath, cloud.absolutePath, 1L, MergeSql.all)
+
+                assertEquals(
+                    listOf("$subscribed"),
+                    TransportFixtures.rows(local, "SELECT CASE WHEN deleted_at IS NULL THEN 'true' ELSE 'false' END FROM feeds"),
+                    "unsubscribed at $unsubscribedAt, merged into ${if (intoSubscriber) "the subscriber" else "the other device"}",
+                )
+            }
+        }
+    }
+
     /**
      * An unsubscribe and a resubscribe within the same millisecond still order strictly on
      * deleted_updated_at, so the sync merge's strict last-write-wins carries each over the one before.
@@ -812,6 +861,7 @@ class FeedRepositoryTest {
         try {
             val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) }, clock = Clock { 1000L })
             val id = (repo.subscribeFeed("https://ex.com/feed") as Result.Ok<Feeds>).value.id
+            val afterSubscribe = db.feedsQueries.getById(id).executeAsOne().deleted_updated_at!!
 
             repo.unsubscribeFeed(id)
             val afterUnsubscribe = db.feedsQueries.getById(id).executeAsOne().deleted_updated_at!!
@@ -820,7 +870,8 @@ class FeedRepositoryTest {
             repo.unsubscribeFeed(id)
             val afterSecondUnsubscribe = db.feedsQueries.getById(id).executeAsOne().deleted_updated_at!!
 
-            assertEquals(1000L, afterUnsubscribe)
+            assertEquals(1000L, afterSubscribe)
+            assertTrue(afterUnsubscribe > afterSubscribe)
             assertTrue(afterResubscribe > afterUnsubscribe)
             assertTrue(afterSecondUnsubscribe > afterResubscribe)
         } finally {
