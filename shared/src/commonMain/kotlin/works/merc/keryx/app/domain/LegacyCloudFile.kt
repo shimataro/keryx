@@ -88,7 +88,7 @@ internal class LegacyCloudFile(
         /** The revisions of the other files of the name, one that cannot be merged included. */
         val copies = mutableSetOf<String>()
 
-        /** Whether, as far as the last [takeIn] or [finish] saw, no file is left that is not merged. */
+        /** Whether the last [takeIn] merged every file it found or, once [finish] has run, that checked that none is left. */
         var complete = false
     }
 
@@ -270,9 +270,9 @@ internal class LegacyCloudFile(
         try {
             // Before the stub: once it is in place, no device looks for other files of the name any more. Before the
             // archive too, which a sync failing here would otherwise upload again each time.
+            // Until the stub's revision check has passed: this may end at any step before it, not knowing what changed since.
             handoff.complete = false
             if (!renameCopies(cloud, merged.rev, handoff.copies).valueOrElse { return it }) return Result.Ok(Settled.COPIES_UNKNOWN)
-            handoff.complete = true
             if (stubRev() == null) {
                 if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
                 backup(cloud, merged.gzPath).valueOrElse { return it }
@@ -282,6 +282,7 @@ internal class LegacyCloudFile(
             testHook()?.invoke(SyncHookPoint.BEFORE_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
             return when (val written = cloud.upload(CLOUD_DB_GZ_PATH, stubGz, expectedRev = merged.rev)) {
                 is Result.Ok -> {
+                    handoff.complete = true
                     testHook()?.invoke(SyncHookPoint.AFTER_STUB_UPLOAD, CLOUD_DB_GZ_PATH)
                     db.sync_stateQueries.upsert(SYNC_STATE_KS_LEGACY_STUB_REV, written.value.rev)
                     Log.info(TAG, "Placed the pre-delta stub (rev ${written.value.rev})")
@@ -289,7 +290,6 @@ internal class LegacyCloudFile(
                 }
                 is Result.Err -> if (written.exception is SyncConflictException) {
                     Log.info(TAG, "Sync: the pre-delta file changed before the stub replaced it; the next sync takes it in")
-                    handoff.complete = false
                     Result.Ok(Settled.DONE)
                 } else {
                     Log.error(TAG, "Sync: placing the pre-delta stub failed: ${written.exception.message}")

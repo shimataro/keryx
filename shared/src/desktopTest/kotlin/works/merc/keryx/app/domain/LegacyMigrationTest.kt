@@ -1402,6 +1402,45 @@ class LegacyMigrationTest {
         }
     }
 
+    /** The removal ends before the stub's revision check would have found the main file written again. */
+    @Test
+    fun aRemovalThatEndsBeforeCheckingTheMainFileDoesNotCountAsReceived() = slowTest {
+        for (case in listOf("the archive fails", "the stub cannot be prepared")) {
+            val (cloud, _) = legacyCloud()
+            val a = device("a-$case", cloud)
+            var written = false
+            a.repo.testHook = { point, _ ->
+                if (point == SyncHookPoint.AFTER_RECEIVE && !written) {
+                    written = true
+                    cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("again")))
+                }
+            }
+            if (case == "the archive fails") {
+                a.cloudOverride = {
+                    object : CloudStorage by cloud {
+                        override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> =
+                            if (cloudBackupForm(cloudFileName(path)) != null) {
+                                Result.Err(CloudStorageException("offline"))
+                            } else {
+                                cloud.create(path, sourcePath, reserved)
+                            }
+                    }
+                }
+            } else {
+                a.breakStubPreparation()
+            }
+
+            assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+            assertTrue(written)
+            assertEquals(0, a.repo.completedReceives.value.count, case)
+
+            a.cloudOverride = null
+            a.syncOk()
+            assertTrue(a.db.hasFeed("again"))
+            assertEquals(1, a.repo.completedReceives.value.count, case)
+        }
+    }
+
     /** A copy written after the others were taken in, and before they are renamed, is merged by the next sync first. */
     @Test
     fun aCopyWrittenBeforeTheRenamesIsMergedByTheNextSync() = slowTest {

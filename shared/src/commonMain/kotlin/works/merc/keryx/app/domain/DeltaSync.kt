@@ -786,8 +786,8 @@ internal class DeltaSync(
             // Not after a receive that knows it missed something, here or in a generation left: the cache cleanup would
             // judge articles without it. The send below does not wait for it.
             val receivedEverything = receivedAll && !missedElsewhere && needsUpdate == null && receivedAllTrailing(cloud, listing)
-            // With pre-delta files to remove, only once that is done, which looks at them again and may find one not merged —
-            // or once this sync ends without getting there.
+            // With pre-delta files to remove, only once all of that is done, which looks at them again and may find one not
+            // merged — or once this sync ends without a send, and so without getting there.
             val countAfterLegacy = receivedEverything && handoff.absorbed != null
             if (receivedEverything && !countAfterLegacy) onReceived()
             queueCatchUpOnce(generation)
