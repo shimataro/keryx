@@ -224,6 +224,8 @@ internal class LegacyCloudFile(
      * ([prepareStub]). The stub's revision is recorded only after
      * the upload succeeded, so a crash in between makes the next sync download the stub and record it.
      *
+     * [takenIn] is what [absorbOtherCopies] has taken in already.
+     *
      * [bulkTransferAllowed] is asked right before each download of the file and before its archive is
      * uploaded; once it says no, this stops with [Settled.DEFERRED] before that
      * transfer, leaving the cloud file as it is — the next sync allowed to transfer it looks at it
@@ -232,6 +234,7 @@ internal class LegacyCloudFile(
     suspend fun finish(
         cloud: CloudStorage,
         merged: Absorbed?,
+        takenIn: MutableSet<String> = mutableSetOf(),
         bulkTransferAllowed: suspend () -> Boolean = { true },
     ): Result<Settled> {
         var current: Absorbed? = merged
@@ -248,7 +251,7 @@ internal class LegacyCloudFile(
             }
             // Before the stub: once it is in place, no device looks for other files of the name any more. Before the
             // archive too, which a sync failing here would otherwise upload again each time.
-            absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }.takeIf { it != Settled.DONE }?.let { return Result.Ok(it) }
+            absorbOtherCopies(cloud, current.rev, takenIn, bulkTransferAllowed).valueOrElse { return it }.takeIf { it != Settled.DONE }?.let { return Result.Ok(it) }
             if (stubRev() == null) {
                 if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
                 backup(cloud, current.gzPath).valueOrElse { return it }
@@ -280,7 +283,7 @@ internal class LegacyCloudFile(
                         }
                         // Another file may be the one found by name now, which makes the one merged before another copy,
                         // perhaps written again since.
-                        absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }.takeIf { it != Settled.DONE }?.let { return Result.Ok(it) }
+                        absorbOtherCopies(cloud, current.rev, takenIn, bulkTransferAllowed).valueOrElse { return it }.takeIf { it != Settled.DONE }?.let { return Result.Ok(it) }
                     }
                 }
             }
@@ -308,8 +311,18 @@ internal class LegacyCloudFile(
      * copy is returned, and the next sync starts over (merging again changes nothing). Not so a failure to list them:
      * whether there are any is then unknown, so `keryx.db.gz` stays as it is and the rest of the sync, which does not need
      * it, goes on ([Settled.COPIES_UNKNOWN]); the next sync looks again.
+     *
+     * [takenIn] collects the revisions looked at, which are not downloaded again. Without [rename] the copies keep their
+     * name: before a first full send, no other device could get at what a renamed one holds should that send never
+     * succeed.
      */
-    suspend fun absorbOtherCopies(cloud: CloudStorage, mergedRev: String, bulkTransferAllowed: suspend () -> Boolean): Result<Settled> {
+    suspend fun absorbOtherCopies(
+        cloud: CloudStorage,
+        mergedRev: String,
+        takenIn: MutableSet<String>,
+        bulkTransferAllowed: suspend () -> Boolean,
+        rename: Boolean = true,
+    ): Result<Settled> {
         // Nothing to look for, so no listing whose failure would hold the migration up.
         if (!cloud.permitsDuplicateNames) return Result.Ok(Settled.DONE)
         val name = cloudFileName(CLOUD_DB_GZ_PATH)
@@ -319,21 +332,27 @@ internal class LegacyCloudFile(
         }.filter { it.name == name }
         for (entry in listed.filterNot { cloud.isSameFile(it.rev, mergedRev) }) {
             val rev = cloud.metadataListed(entry).valueOrElse { return it }?.rev ?: continue
-            if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
-            val takenIn = when (val found = absorb(cloud, entry.copy(rev = rev))) {
-                is Result.Ok -> when (val file = found.value) {
-                    Found.Absent -> continue
-                    Found.Stub -> true
-                    is Found.Full -> {
-                        discard(file.file)
-                        true
+            if (rev !in takenIn) {
+                if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
+                when (val found = absorb(cloud, entry.copy(rev = rev))) {
+                    is Result.Ok -> when (val file = found.value) {
+                        Found.Absent -> continue
+                        Found.Stub -> takenIn += rev
+                        is Found.Full -> {
+                            takenIn += file.file.rev
+                            discard(file.file)
+                        }
+                    }
+                    is Result.Err -> when (found.exception) {
+                        is CloudDownloadTooLargeException, is CloudDataIncompatibleException -> {
+                            Log.warn(TAG, "Sync: another pre-delta file cannot be merged: ${found.exception.message}")
+                            takenIn += rev
+                        }
+                        else -> return found
                     }
                 }
-                is Result.Err -> when (found.exception) {
-                    is CloudDownloadTooLargeException, is CloudDataIncompatibleException -> false
-                    else -> return found
-                }
             }
+            if (!rename) continue
             setPhase(SyncPhase.ARCHIVING)
             val path = keptCloudBackupPath(clock.nowMillis(), Random.nextInt(1, KEPT_BACKUP_NUMBER_MAX + 1))
             val renamed = cloud.rename(CLOUD_DB_GZ_PATH, path, rev)
@@ -342,7 +361,7 @@ internal class LegacyCloudFile(
                 if (renamed.exception !is SyncConflictException) return renamed
                 return Result.Err(CloudStorageException("Another pre-delta file changed while it was taken in"))
             }
-            Log.info(TAG, "Sync: renamed another pre-delta file (merged: $takenIn)")
+            Log.info(TAG, "Sync: renamed another pre-delta file")
         }
         return Result.Ok(Settled.DONE)
     }

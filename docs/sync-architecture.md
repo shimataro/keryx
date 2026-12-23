@@ -2763,7 +2763,8 @@ of Google Drive could not be listed, or a sync that ends before the legacy watch
 transport format 3 — could not take it in): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
-to receive from the generations left before it ends, and a sync with too much to send that also met a file awaiting an update
+to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
+absent, since a device that has replaced it meanwhile may have sent what this one has not received —, and a sync with too much to send that also met a file awaiting an update
 asks for the update, which has to come first (what this leaves open is in
 [known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)). A
 self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
@@ -2808,8 +2809,10 @@ running this version that finds no pointer but a `keryx.db.gz`:
 **Other files of the name.** Google Drive can hold several files named `keryx.db.gz` (two older builds creating it at
 once, the loser's delete failing), and a lookup by name finds only the one with the lowest id. Before step 3, a sync
 that found a full database there therefore (on no other storage: a name holds one file) lists the name and takes in each other file listed (told apart by its id) the same way,
-with capture on, then renames it (if a check just before still finds the revision read; otherwise the sync fails as a
-transient failure and the next one starts over). A file the listing does not show yet, and a write that lands between
+with capture on, then renames it (a migration takes them in already with step 1, so that its first base carries them, and
+only renames them here: a first send that fails leaves every file where another device finds it). The rename needs a check
+just before to still find the revision read; otherwise the sync fails as a
+transient failure and the next one starts over. A file the listing does not show yet, and a write that lands between
 that check and the rename, are not taken in: see "Google Drive: an upload can overwrite another device's upload
 unnoticed" in [known-issues.md](known-issues.md). It gets the earlier builds' form of name, which no build deletes: what was merged from it is
 not sent yet, and a renamed file's age is not reliable. One that cannot be taken in — too large to download, or

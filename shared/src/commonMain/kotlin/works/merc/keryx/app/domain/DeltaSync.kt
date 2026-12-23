@@ -482,9 +482,13 @@ internal class DeltaSync(
             } || base.covered.keys.mapNotNull(TransportFileName::parse).any { it.fileName !in applied }
     }
 
-    /** A full pre-delta database a sync attempt merged, until [LegacyCloudFile.finish] takes it over. */
+    /** What a sync attempt has done with the pre-delta files, until [LegacyCloudFile.finish] takes it over. */
     private class LegacyHandoff {
+        /** The full database merged. */
         var absorbed: LegacyCloudFile.Absorbed? = null
+
+        /** The revisions of the other files of the name taken in ([LegacyCloudFile.absorbOtherCopies]). */
+        val takenIn = mutableSetOf<String>()
     }
 
     /**
@@ -602,7 +606,14 @@ internal class DeltaSync(
                 if (legacy.changed(cloud).valueOrElse { return it }) {
                     if (!bulkTransferAllowed()) return deferred("the pre-delta file")
                     val found = legacy.absorb(cloud).valueOrElse { return it }
-                    if (found is LegacyCloudFile.Found.Full) handoff.absorbed = found.file
+                    if (found is LegacyCloudFile.Found.Full) {
+                        handoff.absorbed = found.file
+                        // The other files of the name too, so that the first base carries them, and a sync whose full
+                        // send fails has received them. They are renamed only after that send ([LegacyCloudFile.finish]).
+                        noteUnlessDone(
+                            legacy.absorbOtherCopies(cloud, found.file.rev, handoff.takenIn, bulkTransferAllowed, rename = false),
+                        )
+                    }
                 }
                 val own = ownGeneration()
                 if (own != null) {
@@ -631,10 +642,7 @@ internal class DeltaSync(
                 sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse {
                     // Nothing else to receive in a current generation: no pointer names one. Not done when the send
                     // succeeds: the pointer may still be lost to another device, whose data the next attempt receives.
-                    // But the other pre-delta files, which [LegacyCloudFile.finish] never gets to take in now, may hold
-                    // what the cache cleanup must not judge articles without.
-                    handoff.absorbed?.let { noteUnlessDone(legacy.absorbOtherCopies(cloud, it.rev, bulkTransferAllowed)) }
-                    return receiveAfterFailedReplacement(cloud, it, bulkTransferAllowed)
+                    return receiveAfterFailedReplacement(cloud, it, pointerRev = null, bulkTransferAllowed)
                 }
                 when (val created = createPointer(cloud, fresh)) {
                     // Another device created the pointer first: the next read sees its generation
@@ -686,7 +694,7 @@ internal class DeltaSync(
         // The migration's archive and stub, or — every sync — the legacy watch ("Migration").
         val merged = handoff.absorbed
         handoff.absorbed = null
-        when (legacy.finish(cloud, merged, bulkTransferAllowed).valueOrElse { return it }) {
+        when (legacy.finish(cloud, merged, handoff.takenIn, bulkTransferAllowed).valueOrElse { return it }) {
             LegacyCloudFile.Settled.DONE -> Unit
             LegacyCloudFile.Settled.DEFERRED -> return deferred("the pre-delta file")
             LegacyCloudFile.Settled.COPIES_UNKNOWN -> missedElsewhere = true
@@ -1131,20 +1139,29 @@ internal class DeltaSync(
      * send must not hold that receive up: a send may keep failing because there is too much to send, which only a cache
      * cleanup changes, and the cleanup must not judge articles without what those files hold. What it merges is in the
      * full send of the next attempt. Best effort ([receiveTrailing]). Returns the failure to end the sync with.
+     *
+     * [pointerRev] is the revision of the pointer that was to be replaced, `null` when there was none. A pointer that is
+     * another by now, written by a device faster than this failed send, may name a base this sync has not received: the
+     * sync then does not count, and the next one receives it.
      */
     private suspend fun receiveAfterFailedReplacement(
         cloud: CloudStorage,
         failure: Result.Err,
+        pointerRev: String?,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result.Err {
+        suspend fun pointerUnchanged() = when (val current = cloud.metadata(SYNC_POINTER_PATH)) {
+            is Result.Ok -> current.value?.rev == pointerRev
+            is Result.Err -> false
+        }
         if (trailingRecord().isEmpty()) {
-            if (!missedElsewhere) onReceived()
+            if (!missedElsewhere && pointerUnchanged()) onReceived()
             return failure
         }
         val generation = checkNotNull(ownGeneration()) { "No generation" }
         val listing = list(cloud, generation).valueOrElse { return failure }
         val needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
-        if (!missedElsewhere && needsUpdate == null && receivedAllTrailing(cloud, listing)) onReceived()
+        if (!missedElsewhere && needsUpdate == null && receivedAllTrailing(cloud, listing) && pointerUnchanged()) onReceived()
         return failure.orUpdateFirst(needsUpdate)
     }
 
@@ -1830,7 +1847,7 @@ internal class DeltaSync(
             retireAfterReceive = markAfterReceive,
             liveGenerations = setOfNotNull(read.generation),
         ).valueOrElse {
-            return receiveAfterFailedReplacement(cloud, it, bulkTransferAllowed)
+            return receiveAfterFailedReplacement(cloud, it, expectedRev, bulkTransferAllowed)
         }
         return when (replaced) {
             Replaced.Won -> {
@@ -1914,7 +1931,7 @@ internal class DeltaSync(
         }
         // This sync ends with the move, before the legacy watch every other sync makes, and may count as having received
         // everything. Best effort: the move does not need it, and the next sync makes it again.
-        noteUnlessDone(legacy.finish(cloud, merged = null, bulkTransferAllowed))
+        noteUnlessDone(legacy.finish(cloud, merged = null, bulkTransferAllowed = bulkTransferAllowed))
         // A transient failure of the receive fails the sync, and the marker waits for every file to be received: the
         // generation is sound, and its marker would start the 30 days after which any device deletes its files.
         return repairRetiredGeneration(

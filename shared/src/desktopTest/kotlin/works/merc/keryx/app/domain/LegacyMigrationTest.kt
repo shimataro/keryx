@@ -1275,11 +1275,50 @@ class LegacyMigrationTest {
         assertTrue(a.db.hasFeed("two"))
         assertEquals(1, a.repo.completedReceives.value.count)
 
-        a.cloudOverride = null
-        a.syncOk()
+        // Nothing of it was published, so should this device never sync again, another one must still find both.
+        assertEquals(2, drive.files.values.count { it.name == CLOUD_DB_GZ_NAME })
         val b = driveDevice("b", drive)
         b.syncOk()
         assertTrue(b.db.hasFeed("one") && b.db.hasFeed("two"))
+    }
+
+    /** What the first base carries is not downloaded again to be renamed after it. */
+    @Test
+    fun aCopyTakenInBeforeTheFirstBaseIsDownloadedOnce() = slowTest {
+        val drive = DriveEmulator()
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        val two = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        var downloads = 0
+        drive.failMediaOf = { if (it == two) downloads++; false }
+        val a = driveDevice("a", drive)
+        a.syncOk()
+        assertEquals(1, downloads)
+        assertEquals(CloudBackupForm.LEGACY, cloudBackupForm(drive.files.getValue(two).name))
+        assertEquals(1, drive.files.values.count { cloudBackupForm(it.name) == CloudBackupForm.LEGACY })
+    }
+
+    /** Another device creates the pointer while this one's first full send is failing. */
+    @Test
+    fun aFailedFirstSendDoesNotCountAsReceivedOnceAnotherDeviceHasSent() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        b.db.insertFeed("fromB")
+        a.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
+                    b.syncOk()
+                    return Result.Err(CloudStorageException("offline"))
+                }
+            }
+        }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertEquals(0, a.repo.completedReceives.value.count)
+
+        a.cloudOverride = null
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fromB"))
+        assertEquals(1, a.repo.completedReceives.value.count)
     }
 
     /** The stub must land on the unusable file although the lookup by name still shows the renamed one. */

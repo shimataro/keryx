@@ -416,6 +416,39 @@ class ChainedVectorSyncTest {
         assertTrue(cloud.transportNames().filter { it.generation == current }.all { it.hash.length == 32 })
     }
 
+    /** Another device moves first while this one's full send for the same move is failing. */
+    @Test
+    fun aFailedMoveDoesNotCountAsReceivedOnceAnotherDeviceHasMoved() = slowTest {
+        for (otherMoves in listOf(true, false)) {
+            val cloud = FakeCloudStorage()
+            val a = device("a", cloud)
+            val b = device("b", cloud)
+            a.db.insertFeed("fa", now = now)
+            a.syncOk()
+            b.syncOk()
+            a.syncOk()
+            downgradeToFormatThree(cloud, listOf(a, b))
+            b.db.insertFeed("fromB", now = now)
+            var moved = false
+            a.cloudOverride = {
+                object : CloudStorage by cloud {
+                    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> {
+                        if (otherMoves && !moved) b.syncOk()
+                        moved = true
+                        return Result.Err(CloudStorageException("offline"))
+                    }
+                }
+            }
+            val receives = a.repo.completedReceives.value.count
+            assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+            assertTrue(moved)
+            assertEquals(receives + if (otherMoves) 0 else 1, a.repo.completedReceives.value.count, "other moves: $otherMoves")
+            a.cloudOverride = null
+            a.syncOk()
+            assertEquals(otherMoves, a.db.hasFeed("fromB"))
+        }
+    }
+
     /** The move ends the sync before the legacy watch of every other sync, but counts as having received everything. */
     @Test
     fun aMoveCountsAsReceivedOnlyOnceAnOlderBuildsWriteIsTakenIn() = slowTest {

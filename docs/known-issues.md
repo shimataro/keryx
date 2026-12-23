@@ -2115,6 +2115,31 @@ make every sync try to send again with nothing to send.
 
 A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
 
+## Sync: a pre-delta file is replaced before what was merged from it is sent
+
+**Triage**: `Fixable with a redesign`, `Expires over time`
+
+**Status**: open. It takes a build older than delta sync that still writes `keryx.db.gz`, and two devices that never sync
+again.
+
+### Symptom
+
+A sync that finds a full database at `keryx.db.gz` merges it, replaces it by the stub (and, on Google Drive, renames the
+other files of the name), and sends what it merged only later in the same sync ("Migration from the Pre-Delta Format" in
+[sync-architecture.md](sync-architecture.md)). Should the sync end in between and that device never sync again, what
+only that file held reaches no other device by itself: only the device that wrote it still has it, and sends it once it
+is updated and syncs. A renamed file, and the original pre-delta database, are kept in the cloud storage and can be
+recovered by hand (the database for about 30 days); a later write of an older build that the stub replaced is not kept.
+
+A migration's first base is not affected: it is sent before anything is replaced or renamed.
+
+### What a real fix would need
+
+Replacing and renaming the files only once a send has carried what was merged from them. That splits the legacy watch
+into two steps of "Sync Flow", one before the receive and one after the send, and needs rules for every sync that ends in
+between: a failed or deferred send, a repair, and a file that changed meanwhile, which must be merged by the next sync
+rather than replaced. The stub and the watch go away at v1.0.0.
+
 ## Sync: a device with too much to send cannot clean up while a retired generation is damaged
 
 **Triage**: `Fixable with a redesign`

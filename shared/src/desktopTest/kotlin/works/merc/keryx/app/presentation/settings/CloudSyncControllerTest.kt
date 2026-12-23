@@ -1455,8 +1455,9 @@ class CloudSyncControllerTest {
             gate.complete(Unit)
         }
         awaitConditionBlocking { controller.canSyncNow.value }
-        // One sync's worth; a second sync queued behind the mutex would double this.
-        assertEquals(2, metadataCalls.get())
+        // One sync's worth (the pointer, the pre-delta file, and the pointer again once the send has failed); a second
+        // sync queued behind the mutex would double this.
+        assertEquals(3, metadataCalls.get())
     }
 
     /**
