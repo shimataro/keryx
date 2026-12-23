@@ -1322,10 +1322,12 @@ class LegacyMigrationTest {
         a.syncOk()
         cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("late")))
         a.cloudOverride = { failingDeltas(cloud) }
+        val receives = a.repo.completedReceives.value.count
 
         assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
 
         assertTrue(a.db.hasFeed("late"))
+        assertEquals(receives + 1, a.repo.completedReceives.value.count, "received everything, though it could not send")
         assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
         val b = device("b", cloud)
         b.syncOk()
@@ -1355,6 +1357,49 @@ class LegacyMigrationTest {
         val b = driveDevice("b", drive)
         b.syncOk()
         assertTrue(b.db.hasFeed("one") && b.db.hasFeed("two"))
+    }
+
+    /** A file found unmerged only after the send may hold anything, so the cache cleanup must wait for the next sync. */
+    @Test
+    fun aSyncThatFindsAnUnmergedFileAfterItsSendDoesNotCountAsReceived() = slowTest {
+        for (case in listOf("a new copy", "the main file", "the listing fails")) {
+            val drive = DriveEmulator()
+            val main = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+            val a = driveDevice("a", drive)
+            val storage = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
+            var received = false
+            a.cloudOverride = {
+                object : CloudStorage by storage {
+                    override suspend fun list(prefix: String) =
+                        if (received && case == "the listing fails" && prefix == CLOUD_DB_GZ_NAME) {
+                            Result.Err(CloudStorageException("listing failed"))
+                        } else {
+                            storage.list(prefix)
+                        }
+                }
+            }
+            a.repo.testHook = { point, _ ->
+                if (point == SyncHookPoint.AFTER_RECEIVE && !received) {
+                    received = true
+                    when (case) {
+                        "a new copy" -> drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+                        "the main file" -> drive.files.getValue(main).apply {
+                            content = PreDeltaFiles.database(PreDeltaFiles.feed("two"))
+                            version++
+                        }
+                    }
+                }
+            }
+
+            a.syncOk()
+            assertTrue(received)
+            assertEquals(0, a.repo.completedReceives.value.count, case)
+
+            a.cloudOverride = null
+            a.syncOk()
+            assertEquals(1, a.repo.completedReceives.value.count, case)
+            assertEquals(case != "the listing fails", a.db.hasFeed("two"), case)
+        }
     }
 
     /** A copy written after the others were taken in, and before they are renamed, is merged by the next sync first. */

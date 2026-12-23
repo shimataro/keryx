@@ -88,7 +88,7 @@ internal class LegacyCloudFile(
         /** The revisions of the other files of the name, one that cannot be merged included. */
         val copies = mutableSetOf<String>()
 
-        /** Whether every file found was looked at, by the last [takeIn]. */
+        /** Whether, as far as the last [takeIn] or [finish] saw, no file is left that is not merged. */
         var complete = false
     }
 
@@ -270,7 +270,9 @@ internal class LegacyCloudFile(
         try {
             // Before the stub: once it is in place, no device looks for other files of the name any more. Before the
             // archive too, which a sync failing here would otherwise upload again each time.
+            handoff.complete = false
             if (!renameCopies(cloud, merged.rev, handoff.copies).valueOrElse { return it }) return Result.Ok(Settled.COPIES_UNKNOWN)
+            handoff.complete = true
             if (stubRev() == null) {
                 if (!bulkTransferAllowed()) return Result.Ok(Settled.DEFERRED)
                 backup(cloud, merged.gzPath).valueOrElse { return it }
@@ -287,6 +289,7 @@ internal class LegacyCloudFile(
                 }
                 is Result.Err -> if (written.exception is SyncConflictException) {
                     Log.info(TAG, "Sync: the pre-delta file changed before the stub replaced it; the next sync takes it in")
+                    handoff.complete = false
                     Result.Ok(Settled.DONE)
                 } else {
                     Log.error(TAG, "Sync: placing the pre-delta stub failed: ${written.exception.message}")

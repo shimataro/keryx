@@ -785,11 +785,21 @@ internal class DeltaSync(
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
             // Not after a receive that knows it missed something, here or in a generation left: the cache cleanup would
             // judge articles without it. The send below does not wait for it.
-            if (receivedAll && !missedElsewhere && needsUpdate == null && receivedAllTrailing(cloud, listing)) onReceived()
+            val receivedEverything = receivedAll && !missedElsewhere && needsUpdate == null && receivedAllTrailing(cloud, listing)
+            // With pre-delta files to remove, only once that is done, which looks at them again and may find one not merged —
+            // or once this sync ends without getting there.
+            val countAfterLegacy = receivedEverything && handoff.absorbed != null
+            if (receivedEverything && !countAfterLegacy) onReceived()
             queueCatchUpOnce(generation)
             queueLeftOut()
-            if (sendIsFull() && !bulkTransferAllowed()) return deferred("a full send", DeferralStage.FULL_SEND)
-            val sent = send(cloud, generation, exceptPath).valueOrElse { return it.orUpdateFirst(needsUpdate) }
+            if (sendIsFull() && !bulkTransferAllowed()) {
+                if (countAfterLegacy) onReceived()
+                return deferred("a full send", DeferralStage.FULL_SEND)
+            }
+            val sent = send(cloud, generation, exceptPath).valueOrElse {
+                if (countAfterLegacy) onReceived()
+                return it.orUpdateFirst(needsUpdate)
+            }
             // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
             // is left at the path first ([TransportFiles.createEmpty]).
             exceptPath?.let(::deleteDbBestEffort)
@@ -797,7 +807,9 @@ internal class DeltaSync(
             if (sent != null) listing.deltaNames += sent
             // Only now that what was merged from the pre-delta files has gone out with a send, or before with a first base:
             // until then they are the only copy another device can find.
-            if (legacy.finish(cloud, handoff, bulkTransferAllowed).valueOrElse { return it } == LegacyCloudFile.Settled.DEFERRED) {
+            val finished = legacy.finish(cloud, handoff, bulkTransferAllowed)
+            if (countAfterLegacy && handoff.complete) onReceived()
+            if (finished.valueOrElse { return it } == LegacyCloudFile.Settled.DEFERRED) {
                 return deferred("archiving the pre-delta file")
             }
             // Only now that what the trailing receive merged has gone out with the send.
