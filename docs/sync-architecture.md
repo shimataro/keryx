@@ -2760,7 +2760,8 @@ where none is to be expected: no pointer ever named the generation, or it was re
 to be received from any generation left earlier (a failed download, a base held back on a metered network, a file awaiting an
 update; one found unusable is not waited for), or pre-delta data that may not all be merged (the other `keryx.db.gz` files
 of Google Drive could not be listed, or a sync that ends before the legacy watch — a failed first send, a move from
-transport format 3 — could not take it in, or removing them after the send ended without having checked that no file is left unmerged, one that no sync can merge, kept under another name, aside): otherwise one that was off for
+transport format 3 — could not take it in, or removing them after the send ended before the stub's revision check passed;
+another file of the name that no sync can merge is not waited for, renamed yet or not): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
 to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
@@ -2792,7 +2793,8 @@ running this version that finds no pointer but a `keryx.db.gz`:
    device migrated first), this is an ordinary join.
    Steps 3 and 4 come only after the sync's send ("Sync Flow", step 4), so that what was merged has gone out before the
    file goes: a sync that ends earlier, on a device that then never syncs again, leaves the file where another device
-   finds it. (After a move from transport format 3 or a self-repair, which end the sync, that is the next sync's.) They touch only what was merged: a file changed or added since is left, with the rest, to the next sync.
+   finds it. (After a move from transport format 3 or a self-repair, which end the sync, that is the next sync's.) They touch only
+   what this sync looked at: a file found changed or added since is left to the next sync.
 3. Uploads the downloaded file as `keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak` under a new id (`create`; any
    failure, a conflict included — the name is never one already taken — ends the sync before step 4, and the next one
    tries again under another id) — a manual way back, which a later sync deletes once
@@ -2814,11 +2816,11 @@ once, the loser's delete failing), and a lookup by name finds only the one with 
 database there therefore (on no other storage: a name holds one file) lists the name and merges each other file listed
 (told apart by its id) together with it, with capture on. A copy a migration merges before its first base goes out with
 that base; one found only afterwards (the listing failed before) goes out with the sync's later send. After the send, and
-before step 3, the sync lists the name again and renames the other files, if every one of them is still at a revision it
-merged; otherwise it leaves them all, `keryx.db.gz` included, to the next sync. One that changes only while they are being
-renamed is left, with the rest, to the next sync, and those renamed before it stay renamed. Whether `keryx.db.gz` itself changed is
-checked only by step 4: the others are renamed all the same, since what was merged from them has been sent, and one that could not be merged is
-kept (below). A file the listing does not show yet, and a write
+before step 3, the sync lists the name again and renames the other files, if every one of them is still at the
+revision it took in (or found it cannot, below); otherwise it leaves them all, `keryx.db.gz` included, to the next sync.
+Each rename checks the revision once more: one it finds changed is left, with the rest, to the next sync, and those
+renamed before it stay renamed. Whether `keryx.db.gz` itself changed is checked only by step 4; the others are renamed
+all the same. A file the listing does not show yet, and a write
 that lands between the check just before a rename and the rename, are not taken in: see "Google Drive: an upload can
 overwrite another device's upload unnoticed" in [known-issues.md](known-issues.md). A renamed file gets the earlier
 builds' form of name, which no build deletes: it may be one that could not be merged, and a renamed file's age is not
@@ -2843,7 +2845,7 @@ the stub's upload but before its revision is recorded, the watch downloads the s
 step 3 is made by whichever runs it — the migration or the legacy watch — **while this device has no stub revision
 recorded**: until then the full database is the original pre-delta data (an interrupted migration's, or one another
 device left half done). A full database found after a stub was known is an older build's later write; it is merged
-but not archived. A file that changes before the stub replaces it is left to the next sync, however often that happens.
+but not archived. A file found changed before the stub replaces it is left to the next sync, however often that happens.
 
 **An unusable `keryx.db.gz`.** A `keryx.db.gz` that fails validation (corrupt, or a full database that cannot be
 merged) fails the migration and the legacy watch alike with `CloudDataIncompatibleException`, on every sync. The
