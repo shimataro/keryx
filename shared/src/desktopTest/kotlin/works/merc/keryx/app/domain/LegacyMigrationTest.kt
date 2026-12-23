@@ -1405,7 +1405,7 @@ class LegacyMigrationTest {
     /** The removal ends before the stub's revision check would have found the main file written again. */
     @Test
     fun aRemovalThatEndsBeforeCheckingTheMainFileDoesNotCountAsReceived() = slowTest {
-        for (case in listOf("the archive fails", "the stub cannot be prepared")) {
+        for (case in listOf("the archive fails", "the stub cannot be prepared", "the stub's upload fails")) {
             val (cloud, _) = legacyCloud()
             val a = device("a-$case", cloud)
             var written = false
@@ -1415,20 +1415,24 @@ class LegacyMigrationTest {
                     cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("again")))
                 }
             }
-            if (case == "the archive fails") {
-                a.cloudOverride = {
-                    object : CloudStorage by cloud {
-                        override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> =
-                            if (cloudBackupForm(cloudFileName(path)) != null) {
-                                Result.Err(CloudStorageException("offline"))
-                            } else {
-                                cloud.create(path, sourcePath, reserved)
-                            }
-                    }
+            a.cloudOverride = {
+                object : CloudStorage by cloud {
+                    override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> =
+                        if (case == "the archive fails" && cloudBackupForm(cloudFileName(path)) != null) {
+                            Result.Err(CloudStorageException("offline"))
+                        } else {
+                            cloud.create(path, sourcePath, reserved)
+                        }
+
+                    override suspend fun upload(path: String, sourcePath: String, expectedRev: String?): Result<CloudFileMeta> =
+                        if (case == "the stub's upload fails" && path == CLOUD_DB_GZ_PATH) {
+                            Result.Err(CloudStorageException("offline"))
+                        } else {
+                            cloud.upload(path, sourcePath, expectedRev)
+                        }
                 }
-            } else {
-                a.breakStubPreparation()
             }
+            if (case == "the stub cannot be prepared") a.breakStubPreparation()
 
             assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
             assertTrue(written)
