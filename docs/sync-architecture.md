@@ -1594,7 +1594,9 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    sync fails with it, changing nothing in the cloud, and the next sync starts the move again from the pointer. Only
    unusable cloud data (`CloudDataIncompatibleException`) is left to the receive afterwards, as for every receive
    before leaving ("The receive" under "Never pointed at again"), and a file of a newer transport schema fails the sync
-   and asks for an update.
+   and asks for an update. Before that receive it runs the legacy watch ("Migration from the Pre-Delta Format"), which
+   the sync would otherwise end without; a failure of it does not hold up the move, but the sync then does not count as
+   having received everything ("Sync Target Article Range").
 4. It replaces the generation: its full state is uploaded as the base of a new format-4 generation, and the pointer is
    written over the one it read with a revision check, with `"replaced":null`, so every other device in the old
    generation receives from it before leaving it, and goes on receiving from it afterwards ("Receiving afterwards"
@@ -2756,7 +2758,9 @@ in a device's deltas, a listed file already gone, no base seen, or, where the sy
 that one not received (a failed receive or listing, a file awaiting an update, the same gaps; no base seen does not count
 where none is to be expected: no pointer ever named the generation, or it was retired 30 days ago or more), or a file still
 to be received from any generation left earlier (a failed download, a base held back on a metered network, a file awaiting an
-update; one found unusable is not waited for): otherwise one that was off for
+update; one found unusable is not waited for), or pre-delta data that may not all be merged (the other `keryx.db.gz` files
+of Google Drive could not be listed, or a sync that ends before the legacy watch — a failed first send, a move from
+transport format 3 — could not take it in): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
 to receive from the generations left before it ends, and a sync with too much to send that also met a file awaiting an update
@@ -2811,7 +2815,7 @@ unnoticed" in [known-issues.md](known-issues.md). It gets the earlier builds' fo
 not sent yet, and a renamed file's age is not reliable. One that cannot be taken in — too large to download, or
 unusable — is renamed the same way and does not fail the sync. If the listing itself fails, nothing tells whether there
 are other files: `keryx.db.gz` is left as it is, without an archive or the stub, the rest of the sync goes on, and the next
-one looks again. A reset
+one looks again; meanwhile no cache cleanup runs ("Sync Target Article Range"). A reset
 that puts the stub in place leaves the other files as they are: it merges nothing.
 
 The stub is recognized by content, not by name or size: `user_version` 1000 and no tables. A file of any other newer

@@ -18,6 +18,7 @@ import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import works.merc.keryx.app.FakeTokenStorage
 import works.merc.keryx.app.InMemoryFaviconMissStore
+import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
@@ -25,8 +26,10 @@ import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
+import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
+import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.remote.FaviconResolver
@@ -303,6 +306,33 @@ class CacheCleanupSyncTest {
             cloud.clearQueues()
             cloud.listingHides = { false }
         }
+    }
+
+    /** A star may be in another file of the pre-delta name only, and nothing tells while those cannot be listed. */
+    @Test
+    fun preDeltaFilesThatCannotBeListedSkipTheCleanup(): Unit = runBlocking {
+        val (_, b) = twoSyncedDevices()
+        now += 35 * MILLIS_PER_DAY
+        cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("older")))
+        var listingFails = true
+        b.sync.cloudOverride = {
+            object : CloudStorage by cloud {
+                override val permitsDuplicateNames = true
+                override suspend fun list(prefix: String) =
+                    if (listingFails && prefix == cloudFileName(CLOUD_DB_GZ_PATH)) Result.Err(CloudStorageException("offline")) else cloud.list(prefix)
+            }
+        }
+
+        b.start()
+
+        assertNull(b.sync.repo.lastSyncError.value, "the sync itself goes on")
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+
+        listingFails = false
+        b.start()
+        assertEquals(PROTECTED, b.alive())
+        assertEquals(now, b.lastCleanup())
     }
 
     /** What a sent last is in a generation b has left, and b's download of it fails: b's sync succeeds all the same. */

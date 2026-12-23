@@ -1249,6 +1249,39 @@ class LegacyMigrationTest {
         assertTrue(PreDeltaFiles.isStub(drive.files.values.single { it.name == CLOUD_DB_GZ_NAME }.content))
     }
 
+    /** The first full send fails, so the sync ends before the stub, yet may count as having received everything. */
+    @Test
+    fun aFailedFirstSendCountsAsReceivedOnlyOnceEveryCopyIsTakenIn() = slowTest {
+        val drive = DriveEmulator()
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        val a = driveDevice("a", drive)
+        val storage = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
+        var listingFails = true
+        a.cloudOverride = {
+            object : CloudStorage by storage {
+                override suspend fun list(prefix: String) =
+                    if (listingFails && prefix == CLOUD_DB_GZ_NAME) Result.Err(CloudStorageException("listing failed")) else storage.list(prefix)
+                override suspend fun create(path: String, sourcePath: String, reserved: String?): Result<CloudFileMeta> = Result.Err(CloudStorageException("too large"))
+            }
+        }
+
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertTrue(a.db.hasFeed("one"))
+        assertEquals(0, a.repo.completedReceives.value.count, "the other copy may hold anything")
+
+        listingFails = false
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertTrue(a.db.hasFeed("two"))
+        assertEquals(1, a.repo.completedReceives.value.count)
+
+        a.cloudOverride = null
+        a.syncOk()
+        val b = driveDevice("b", drive)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("one") && b.db.hasFeed("two"))
+    }
+
     /** The stub must land on the unusable file although the lookup by name still shows the renamed one. */
     @Test
     fun aResetOnGoogleDriveReplacesAnUnusableCopyThatALaggingListingHides() = slowTest {
