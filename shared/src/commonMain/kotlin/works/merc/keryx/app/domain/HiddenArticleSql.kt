@@ -152,17 +152,29 @@ internal object HiddenArticleSql {
             "AND ${sameIn("kc", alias, STATE_COLUMNS + BODY_COLUMNS)}" +
             (if (folded) " AND kc.id IN (SELECT h.id FROM cloud.$HELD h)" else "") + "))"
 
-    /** Creates [HELD] in a receive's fold (`main`). */
-    const val createHeldStatement: String = "CREATE TABLE IF NOT EXISTS main.$HELD (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID"
+    /** `ks_exposed_not_held`: the exposed articles with a body of the fold that no file looked at so far holds whole. */
+    private const val NOT_HELD = "ks_exposed_not_held"
 
-    /** How many exposed articles with a body the fold (`main`) has that no file looked at so far holds whole. */
-    val notHeldCount: String =
-        "SELECT COUNT(*) FROM main.articles a WHERE ${exposed("a")} AND ${hasBody("a")} AND a.id NOT IN (SELECT id FROM main.$HELD)"
+    /**
+     * Creates [HELD] in a receive's fold (`main`), and lists its exposed articles with a body — few — so that the fold's
+     * articles are gone through once, not for every file ([holdStatements]).
+     */
+    val prepareHeldStatements: List<String> = listOf(
+        "CREATE TABLE IF NOT EXISTS main.$HELD (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID",
+        "CREATE TEMP TABLE $NOT_HELD (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID",
+        "INSERT INTO $NOT_HELD (id) SELECT a.id FROM main.articles a WHERE ${exposed("a")} AND ${hasBody("a")}",
+    )
 
-    /** Notes in [HELD] the articles the file attached as `src` holds as the finished fold (`main`) has them. */
-    val holdStatement: String =
-        "INSERT OR IGNORE INTO main.$HELD (id) SELECT a.id FROM main.articles a JOIN src.articles s ON s.id = a.id " +
-            "WHERE ${exposed("a")} AND ${hasBody("a")} AND ${sameIn("s", "a", STATE_COLUMNS + BODY_COLUMNS)}"
+    /** How many articles are left in the list of [prepareHeldStatements]. */
+    const val notHeldCount: String = "SELECT COUNT(*) FROM $NOT_HELD"
+
+    /** Moves to [HELD] the listed articles the file attached as `src` holds as the finished fold (`main`) has them. */
+    val holdStatements: List<String> = listOf(
+        // CROSS JOIN keeps the order: from the short list, by primary key, into the two article tables.
+        "INSERT INTO main.$HELD (id) SELECT n.id FROM $NOT_HELD n CROSS JOIN src.articles s ON s.id = n.id " +
+            "CROSS JOIN main.articles a ON a.id = n.id WHERE ${sameIn("s", "a", STATE_COLUMNS + BODY_COLUMNS)}",
+        "DELETE FROM $NOT_HELD WHERE id IN (SELECT id FROM main.$HELD)",
+    )
 
     /** Whether a full send may leave out the article row of [except], a fold of several files, that equals its own. */
     fun leftOutByFullSend(except: String): String =

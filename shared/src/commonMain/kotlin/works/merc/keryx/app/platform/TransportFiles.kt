@@ -302,14 +302,14 @@ object TransportFiles {
      */
     fun recordHeld(accumulatorPath: String, inputPaths: List<String>) {
         TransportConnections.open(accumulatorPath, TransportOpenMode.READ_WRITE).use { connection ->
-            connection.exec(HiddenArticleSql.createHeldStatement)
+            HiddenArticleSql.prepareHeldStatements.forEach(connection::exec)
             for (path in inputPaths) {
                 val left = connection.queryRows(HiddenArticleSql.notHeldCount).single().single()?.toLongOrNull()
                 if (left == 0L) return
                 // ATTACH must run outside a transaction.
                 connection.exec("ATTACH DATABASE '${path.replace("'", "''")}' AS src")
                 try {
-                    connection.exec(HiddenArticleSql.holdStatement)
+                    HiddenArticleSql.holdStatements.forEach(connection::exec)
                 } finally {
                     runCatching { connection.exec("DETACH DATABASE src") }
                 }
