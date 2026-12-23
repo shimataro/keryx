@@ -1974,8 +1974,9 @@ receive before leaving and the receive afterwards end.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. Needs a device that ran without a cloud provider connected (or whose credential store could not be
-read at startup, which reads as not connected), had articles expire by its own `cached_at`, and is connected (again)
+**Status**: open. Needs a device that ran without a cloud provider connected (or, on Windows and Linux, whose
+credential store could not be opened at startup, which reads as not connected; a store that opens but reports a read error
+counts as connected, so the cleanup waits for a sync), had articles expire by its own `cached_at`, and is connected (again)
 later.
 
 ### Symptom
