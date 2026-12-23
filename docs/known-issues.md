@@ -595,6 +595,9 @@ the content, so two files with one name are the same file.
   so do those written into another file of the name while a migration renames it (see below). Such a file can be reached by
   a late write as well: a stub another device had already checked against it replaces what the renamed file kept. That
   device had merged what it checked, so only what an older build wrote after the check is lost, as in the case above.
+  Two devices that reset at the same time can also both rename the file, on Dropbox as well: it then ends under the second
+  name, with its contents intact. Moving it by its path instead of its id would avoid that on Dropbox, but could archive,
+  unmerged, a file an older build has written there since.
   Archiving a copy instead would need room for a second file of over 1 GiB, and would miss what is written between the
   copy and the removal of the original. Another file of the same name, which two older builds creating it at once can leave,
   is taken in before the stub is placed ("Migration from the Pre-Delta Format"), but not one the listing does not show

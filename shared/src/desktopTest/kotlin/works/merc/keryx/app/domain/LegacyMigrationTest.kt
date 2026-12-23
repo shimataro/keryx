@@ -1216,6 +1216,39 @@ class LegacyMigrationTest {
         assertTrue(a.db.hasFeed("two"))
     }
 
+    /** Without the listing nothing tells whether there are other copies, so the stub waits, but the sync itself does not. */
+    @Test
+    fun aFailedListingOfTheCopiesHoldsUpOnlyTheStub() = slowTest {
+        val drive = DriveEmulator()
+        val one = drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("one")))
+        val original = drive.files.getValue(one).content
+        drive.put(CLOUD_DB_GZ_NAME, PreDeltaFiles.database(PreDeltaFiles.feed("two")))
+        val a = driveDevice("a", drive)
+        val storage = GoogleDriveStorage(drive.client(), accessTokenProvider = { Result.Ok("tok") })
+        a.cloudOverride = {
+            object : CloudStorage by storage {
+                override suspend fun list(prefix: String) =
+                    if (prefix == CLOUD_DB_GZ_NAME) Result.Err(CloudStorageException("listing failed")) else storage.list(prefix)
+            }
+        }
+        a.syncOk()
+        assertTrue(a.db.hasFeed("one"))
+        assertContentEquals(original, drive.files.getValue(one).content, "the file is left as it is")
+        assertTrue(drive.files.values.none { cloudBackupForm(it.name) != null }, "nothing is archived")
+        // The rest of the sync went on: another device gets what this one has, though it cannot list the copies either.
+        a.db.insertFeed("own", now = 1)
+        a.syncOk()
+        val b = driveDevice("b", drive)
+        b.cloudOverride = a.cloudOverride
+        b.syncOk()
+        assertTrue(b.db.hasFeed("own"))
+
+        a.cloudOverride = null
+        a.syncOk()
+        assertTrue(a.db.hasFeed("two"))
+        assertTrue(PreDeltaFiles.isStub(drive.files.values.single { it.name == CLOUD_DB_GZ_NAME }.content))
+    }
+
     /** The stub must land on the unusable file although the lookup by name still shows the renamed one. */
     @Test
     fun aResetOnGoogleDriveReplacesAnUnusableCopyThatALaggingListingHides() = slowTest {

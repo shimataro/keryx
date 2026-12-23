@@ -2809,7 +2809,9 @@ transient failure and the next one starts over). A file the listing does not sho
 that check and the rename, are not taken in: see "Google Drive: an upload can overwrite another device's upload
 unnoticed" in [known-issues.md](known-issues.md). It gets the earlier builds' form of name, which no build deletes: what was merged from it is
 not sent yet, and a renamed file's age is not reliable. One that cannot be taken in — too large to download, or
-unusable — is renamed the same way and does not fail the sync. A reset
+unusable — is renamed the same way and does not fail the sync. If the listing itself fails, nothing tells whether there
+are other files: `keryx.db.gz` is left as it is, without an archive or the stub, the rest of the sync goes on, and the next
+one looks again. A reset
 that puts the stub in place leaves the other files as they are: it merges nothing.
 
 The stub is recognized by content, not by name or size: `user_version` 1000 and no tables. A file of any other newer
@@ -2905,7 +2907,16 @@ use (corrupt, a full database failing validation, one whose content cannot be re
    in between) → back to step 1, at most `SYNC_MAX_RETRY` times, after which the reset fails transiently.
 
 Nothing in it is merged: a reset replaces the cloud data by this device's state, and the archive keeps the file
-recoverable by hand until a later sync deletes it once it is 30 days old (a renamed one stays). Existing `.bak` archives and a valid stub are left alone by the reset. Each step is decided again from the
+recoverable by hand until a later sync deletes it once it is 30 days old (a renamed one stays). Existing `.bak` archives and a valid stub are left alone by the reset, with two exceptions
+for a renamed file, where the storage checks nothing with the write itself:
+
+- **On Google Drive the reset cannot verify that the renamed file keeps its contents.** It is the original file under
+  another name, not a copy, so a write that another device or an older build had checked before the rename can still
+  replace them.
+- **On Google Drive and Dropbox its name can change once more**, when two devices reset at the same time and both rename
+  it. The contents stay: look for the file under any name of the form above.
+
+Both are in [known-issues.md](known-issues.md), "Google Drive: an upload can overwrite another device's upload unnoticed". Each step is decided again from the
 cloud, so a crash anywhere converges: before the stub's upload, the legacy watch still fails the next sync and the
 next reset finishes the job (archiving again under its own name); after the upload but before its revision is
 recorded, the next sync's legacy watch downloads the stub and records it.

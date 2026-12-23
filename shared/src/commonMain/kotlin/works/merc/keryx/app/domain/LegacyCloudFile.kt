@@ -233,9 +233,7 @@ internal class LegacyCloudFile(
             }
             // Before the stub: once it is in place, no device looks for other files of the name any more. Before the
             // archive too, which a sync failing here would otherwise upload again each time.
-            if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
-                return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
-            }
+            absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }.outcome?.let { return Result.Ok(it) }
             if (stubRev() == null) {
                 if (!bulkTransferAllowed()) return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
                 backup(cloud, current.gzPath).valueOrElse { return it }
@@ -267,9 +265,7 @@ internal class LegacyCloudFile(
                         }
                         // Another file may be the one found by name now, which makes the one merged before another copy,
                         // perhaps written again since.
-                        if (!absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }) {
-                            return Result.Ok(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE))
-                        }
+                        absorbOtherCopies(cloud, current.rev, bulkTransferAllowed).valueOrElse { return it }.outcome?.let { return Result.Ok(it) }
                     }
                 }
             }
@@ -294,17 +290,21 @@ internal class LegacyCloudFile(
      *
      * A copy that no sync could take in (too large to download, or unusable) does not fail the sync: nothing but this
      * looks at it. A failure to look at, merge or rename a
-     * copy is returned, and the next sync starts over (merging again changes nothing). `false` when [bulkTransferAllowed]
-     * said no to a download.
+     * copy is returned, and the next sync starts over (merging again changes nothing). Not so a failure to list them:
+     * whether there are any is then unknown, so `keryx.db.gz` stays as it is and the rest of the sync, which does not need
+     * it, goes on ([OtherCopies.UNKNOWN]); the next sync looks again.
      */
-    private suspend fun absorbOtherCopies(cloud: CloudStorage, mergedRev: String, bulkTransferAllowed: suspend () -> Boolean): Result<Boolean> {
+    private suspend fun absorbOtherCopies(cloud: CloudStorage, mergedRev: String, bulkTransferAllowed: suspend () -> Boolean): Result<OtherCopies> {
         // Nothing to look for, so no listing whose failure would hold the migration up.
-        if (!cloud.permitsDuplicateNames) return Result.Ok(true)
+        if (!cloud.permitsDuplicateNames) return Result.Ok(OtherCopies.TAKEN_IN)
         val name = cloudFileName(CLOUD_DB_GZ_PATH)
-        val listed = cloud.list(name).valueOrElse { return it }.filter { it.name == name }
+        val listed = cloud.list(name).valueOrElse {
+            Log.warn(TAG, "Sync: listing the other pre-delta files failed; the stub waits for a later sync: ${it.exception.message}")
+            return Result.Ok(OtherCopies.UNKNOWN)
+        }.filter { it.name == name }
         for (entry in listed.filterNot { cloud.isSameFile(it.rev, mergedRev) }) {
             val rev = cloud.metadataListed(entry).valueOrElse { return it }?.rev ?: continue
-            if (!bulkTransferAllowed()) return Result.Ok(false)
+            if (!bulkTransferAllowed()) return Result.Ok(OtherCopies.DEFERRED)
             val takenIn = when (val found = absorb(cloud, entry.copy(rev = rev))) {
                 is Result.Ok -> when (val file = found.value) {
                     Found.Absent -> continue
@@ -329,7 +329,19 @@ internal class LegacyCloudFile(
             }
             Log.info(TAG, "Sync: renamed another pre-delta file (merged: $takenIn)")
         }
-        return Result.Ok(true)
+        return Result.Ok(OtherCopies.TAKEN_IN)
+    }
+
+    /** What [absorbOtherCopies] came to; [outcome] is what [finish] ends with at once, `null` when it goes on to the stub. */
+    private enum class OtherCopies(val outcome: SyncOutcome?) {
+        /** None is left (that the listing shows). */
+        TAKEN_IN(null),
+
+        /** A download was not allowed. */
+        DEFERRED(SyncOutcome.DeferredForBulkTransfer(DeferralStage.RECEIVE)),
+
+        /** They could not be listed. */
+        UNKNOWN(SyncOutcome.Completed),
     }
 
     /**
