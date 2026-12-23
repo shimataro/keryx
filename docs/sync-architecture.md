@@ -2760,7 +2760,7 @@ where none is to be expected: no pointer ever named the generation, or it was re
 to be received from any generation left earlier (a failed download, a base held back on a metered network, a file awaiting an
 update; one found unusable is not waited for), or pre-delta data that may not all be merged (the other `keryx.db.gz` files
 of Google Drive could not be listed, or a sync that ends before the legacy watch — a failed first send, a move from
-transport format 3 — could not take it in, or removing them after the send ended without having checked that no file is left unmerged): otherwise one that was off for
+transport format 3 — could not take it in, or removing them after the send ended without having checked that no file is left unmerged, one that no sync can merge, kept under another name, aside): otherwise one that was off for
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
 to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
@@ -2815,7 +2815,8 @@ database there therefore (on no other storage: a name holds one file) lists the 
 (told apart by its id) together with it, with capture on. A copy a migration merges before its first base goes out with
 that base; one found only afterwards (the listing failed before) goes out with the sync's later send. After the send, and
 before step 3, the sync lists the name again and renames the other files, if every one of them is still at a revision it
-merged; otherwise it leaves them all, `keryx.db.gz` included, to the next sync. Whether `keryx.db.gz` itself changed is
+merged; otherwise it leaves them all, `keryx.db.gz` included, to the next sync. One that changes only while they are being
+renamed is left, with the rest, to the next sync, and those renamed before it stay renamed. Whether `keryx.db.gz` itself changed is
 checked only by step 4: the others are renamed all the same, since what was merged from them has been sent, and one that could not be merged is
 kept (below). A file the listing does not show yet, and a write
 that lands between the check just before a rename and the rename, are not taken in: see "Google Drive: an upload can
