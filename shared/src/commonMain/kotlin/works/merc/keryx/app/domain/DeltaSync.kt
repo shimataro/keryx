@@ -1145,8 +1145,8 @@ internal class DeltaSync(
      *
      * [pointerRev] is the revision of the pointer that was to be replaced, `null` when there was none. A pointer that is
      * another by now, written by a device faster than this failed send, may name a base this sync has not received: the
-     * sync then does not count, and the next one receives it. One just created may still be missed (Google Drive's lookup
-     * by name can lag); that is no different from one created right after this check, which nothing here could see either.
+     * sync then does not count, and the next one receives it. One just created may still be missed, since Google
+     * Drive's lookup by name can lag (`docs/known-issues.md`).
      */
     private suspend fun receiveAfterFailedReplacement(
         cloud: CloudStorage,

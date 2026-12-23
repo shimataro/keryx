@@ -2004,6 +2004,33 @@ while disconnected would leave a device used without a cloud growing without bou
 A tombstone made by a cleanup carrying the `cached_at` it was judged by, and a merge rule by which a later `cached_at`
 on another device undoes it — a change to the transport format and the deletion group's rule.
 
+## Google Drive: a failed first send can allow a cache cleanup before another device's data is seen
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs all of: Google Drive with no sync data in it yet, a device whose first full send fails, another device
+that creates the sync data during that send, a lookup by name that does not show it yet, and a cache cleanup due at this start.
+
+### Symptom
+
+The cleanup deletes articles past the retention period by what this device knows, though the other device saw them in
+their feed more recently. The deletion reaches every device. Starred articles and the latest 10 per feed are kept.
+
+### Diagnosis
+
+A sync whose first full send fails counts as having received everything only while there is still no pointer ("Sync Target
+Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). On Google Drive a lookup by name can miss a
+file for a while after it is created, so "no pointer" does not prove that there is none. A pointer whose revision or
+reservation this device knows is looked up by that instead; another device's new one is not known here.
+
+Not counting such a sync on Google Drive would close it, but a device whose first send is too large could then never clean
+up, and so never send: it has nothing to receive that would count instead.
+
+### What a real fix would need
+
+Either a lookup on Google Drive that proves a file absent, or the merge rule described under "Sync: a cache cleanup made while
+disconnected deletes articles on every device" above, by which a later `cached_at` on another device undoes a cleanup's deletion.
+
 ## Sync: the body of an article seen again is missing where no updated device has it
 
 **Triage**: `Fixable with a redesign`

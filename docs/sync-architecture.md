@@ -2765,7 +2765,9 @@ another file of the name that no sync can merge is not waited for, renamed yet o
 longer than the retention period would delete articles the others still see. The receive counts whether or not the send
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
 to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
-absent, since a device that has replaced it meanwhile may have sent what this one has not received; one Google Drive's lagging lookup misses is no different from one written right after the check —, and a sync with too much to send that also met a file awaiting an update
+absent, since a device that has replaced it meanwhile may have sent what this one has not received (Google
+Drive's lookup by name can miss one just created: see "Google Drive: a failed first send can allow a cache cleanup before
+another device's data is seen" in [known-issues.md](known-issues.md)) —, and a sync with too much to send that also met a file awaiting an update
 asks for the update, which has to come first (what this leaves open is in
 [known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)). A
 self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
