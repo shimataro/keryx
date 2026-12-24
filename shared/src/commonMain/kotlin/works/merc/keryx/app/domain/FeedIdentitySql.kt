@@ -422,6 +422,17 @@ internal object FeedIdentitySql {
         ON CONFLICT(id) DO UPDATE SET
             $mainArticleFoldAssignments
         """.trimIndent(),
+        // The rows are folded two at a time, so the text the final row names can have lost to another body on the way:
+        // taken from the row that holds it, which is deleted below. CROSS JOIN looks each article up by its id.
+        """
+        UPDATE $ARTICLE_MAIN_FOLD
+        SET content = a.content, summary = ${RowFold.articleSummary("a")}, held_body_hash = a.held_body_hash
+        FROM $ARTICLE_SURVIVOR sv CROSS JOIN main.articles a ON a.id = sv.id
+        WHERE sv.survivor_id = $ARTICLE_MAIN_FOLD.id
+          AND $ARTICLE_MAIN_FOLD.held_body_hash IS NOT $ARTICLE_MAIN_FOLD.body_hash
+          AND a.held_body_hash = $ARTICLE_MAIN_FOLD.body_hash
+          AND ${RowFold.hasText("a")}
+        """.trimIndent(),
         "DELETE FROM main.ks_search_pending WHERE rowid IN (SELECT a.rowid FROM $ARTICLE_SURVIVOR sv " +
             "JOIN main.articles a ON a.id = sv.id WHERE sv.id <> sv.survivor_id)",
         "DELETE FROM main.articles WHERE id IN (SELECT id FROM $ARTICLE_SURVIVOR WHERE id <> survivor_id)",

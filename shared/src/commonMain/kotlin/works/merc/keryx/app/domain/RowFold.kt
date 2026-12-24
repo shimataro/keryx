@@ -73,6 +73,8 @@ internal object RowFold {
     /**
      * The body's text of two rows of a full database, where the text held can be another one than the row names
      * (`held_body_hash`): the named one if either row holds it, else the text there is, so nothing readable is dropped.
+     * It looks at two rows only: of three or more, the named text can be dropped before the row naming it is folded in, and
+     * [FeedIdentitySql] then takes it from the rows themselves.
      */
     private val HELD_TEXT_ASSIGNMENTS: List<String> = run {
         val name = "(CASE WHEN $BODY_WINS THEN excluded.body_hash ELSE body_hash END)"

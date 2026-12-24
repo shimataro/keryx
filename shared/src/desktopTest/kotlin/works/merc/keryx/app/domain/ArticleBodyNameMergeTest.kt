@@ -120,6 +120,30 @@ class ArticleBodyNameMergeTest {
         assertEquals("ap1|old|2|${hash("new")}|${hash("old")}", body(local(newWithoutText, old)))
     }
 
+    /** Folded two at a time, a body in between can win over the text that the last one names again. */
+    @Test
+    fun severalLocalArticlesFoldedIntoOneKeepTheNamedTextWhicheverIsFoldedFirst() {
+        val edges = transportFile(deltaName(DEV_A, 1), "INSERT INTO feed_edges (a, b) VALUES ('fp', 'fq'), ('fq', 'fr')")
+        val feeds = arrayOf(feed("fp", url = url), feed("fq", url = "https://feed/q"), feed("fr", url = "https://feed/r"))
+        fun merged(rows: List<String>) = body(localDb(*feeds, *rows.toTypedArray()).also { merge(it, edges) })
+
+        // The rows are folded in the order of their ids; the one stored last survives.
+        for (feedIds in permutations(listOf("fp", "fq", "fr"))) {
+            val (first, between, last) = feedIds
+            val named = article("a$first", first, guid = "g1", updatedAt = 100, content = "x")
+            val other = article("a$between", between, guid = "g1", updatedAt = 200, content = "y")
+            val nameOnly = article("a$last", last, guid = "g1", updatedAt = 300, namesContent = "x")
+            for (stored in permutations(listOf(named, other, nameOnly))) {
+                assertEquals(held("afp", "x"), merged(stored), "$feedIds, stored as $stored")
+            }
+            // With the named text on none of them, a text there is stays readable under its own name.
+            val unknown = article("a$last", last, guid = "g1", updatedAt = 300, namesContent = "z")
+            val (_, text, _, name, heldName) = merged(listOf(named, other, unknown)).split("|")
+            assertEquals(hash("z"), name)
+            assertEquals(hash(text), heldName)
+        }
+    }
+
     @Test
     fun aLocalBodyThatHasNoNameYetIsNotLostToARowWithoutOne() {
         val local = localDb(
