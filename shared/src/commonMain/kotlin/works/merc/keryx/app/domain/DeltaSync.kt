@@ -2430,7 +2430,7 @@ internal class DeltaSync(
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
-        refreshBodyLocations(cloud, bulkTransferAllowed = { true })
+        refreshBodyLocations(cloud, bulkTransferAllowed)
         join(generation, pointerRev = null, leaving = leaving)
         sendFirstBase(cloud, generation, bulkTransferAllowed, bodiesSince).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)
