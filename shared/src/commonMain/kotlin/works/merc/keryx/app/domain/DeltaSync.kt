@@ -4613,8 +4613,8 @@ internal class DeltaSync(
         val until = db.sync_bookkeepingQueries.lastOutboxSeq().executeAsOne().seq ?: 0L
         val usable = reusable(listing.bodyFiles).toMutableSet()
         var uploads = 0
-        // The file is larger than its rows: pages are not full, and the feeds and tags have indexes. How much, one delta tells the next.
-        var target = sendLimits.unpacked / 4 * 3
+        // How much fits, one delta tells the next.
+        var target = sendLimits.mostRowBytes
         while (db.sync_bookkeepingQueries.outboxNonEmptyUpTo(until).executeAsOne()) {
             currentCoroutineContext().ensureActive()
             gate.pass().valueOrElse { return it }
@@ -4650,7 +4650,8 @@ internal class DeltaSync(
     /**
      * Writes the next delta to [plain], of as much of the outbox as fits [sendLimits]; `null` for an empty outbox. How much
      * that is, is estimated from the rows, about [firstTarget] bytes, and then judged by the file: one that came out too large
-     * is built again of less. Returned with the bytes that fitted.
+     * is built again of less. Returned with the bytes to begin the next with
+     * ([SendLimits.next]).
      */
     private fun buildDelta(plain: String, meta: TransportMeta, usable: Set<BodyFileName>, firstTarget: Long): Result<Pair<DeltaExport, Long>?> {
         val limits = sendLimits
@@ -4659,8 +4660,8 @@ internal class DeltaSync(
             while (true) {
                 val export = DeltaExporter.exportDelta(localDbPath, plain, meta, DeltaScope(target, limits.inlineBody, usable)) ?: return Result.Ok(null)
                 if (export.bodiesNeeded.isNotEmpty() || export.keys <= 1) return Result.Ok(export to target)
-                val excess = limits.excessOf(plain)
-                if (excess <= 1.0) return Result.Ok(export to target)
+                val excess = limits.excessOf(plain, exact = target < limits.mostRowBytes)
+                if (excess <= 1.0) return Result.Ok(export to limits.next(target, excess))
                 target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
             }
         } catch (e: CancellationException) {
@@ -4884,8 +4885,8 @@ internal class DeltaSync(
         val limits = sendLimits
         val parts = mutableListOf<BasePart>()
         var after: String? = null
-        // The file is larger than its rows; how much, one segment tells the next.
-        var target = limits.unpacked / 4 * 3
+        // How much fits, one segment tells the next.
+        var target = limits.mostRowBytes
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -4911,6 +4912,7 @@ internal class DeltaSync(
                 cloud.createOnce(name.fileName, gz).valueOrElse { return it }
                 testHook?.invoke(SyncHookPoint.AFTER_SEGMENT_UPLOAD, name.fileName)
                 onUploaded(name)
+                target = limits.next(target, excess)
                 parts += BasePart(name, fileSize(gz), export.rows)
                 after = export.lastId
             }
