@@ -123,7 +123,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
   downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
   all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
-- Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`). The text is stored and shown;
+- Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`, started by the commit that stored it, whatever
+  becomes of the reader that asked). The text is stored and shown;
   the next `indexMissing()` makes it searchable.
 
 Fetching the body of an opened article (`SyncRepository.fetchBody`) is a user's request, so its failure is shown: the reader names the cause and the next

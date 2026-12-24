@@ -340,7 +340,7 @@ by name or a failed download's lookup by name finds — so the receive that leav
 whose ordinary download failed and that its own listing and lookup by name then miss; a file leaves the value once it is in `sync_applied`
 or covered by a base this device has merged, in the transaction of the receive that drops stale names from `sync_applied` (a sync that
 changes nothing writes nothing); one naming another generation is ignored; see "Receiving
-afterwards" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
+afterwards" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from the commit of a sync merge, or of article bodies fetched, which counts its value up, until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
 
