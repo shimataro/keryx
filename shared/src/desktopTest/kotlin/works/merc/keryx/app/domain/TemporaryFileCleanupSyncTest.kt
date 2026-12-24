@@ -488,18 +488,20 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * b's first sync makes the full send, which leaves out every row it has just received and so has none, and its
-     * exported file cannot be removed: the empty send is committed all the same, with nothing uploaded.
+     * b has queued only a key whose row is gone, so its send has no row, and its exported file cannot be removed: the empty
+     * send is committed all the same, with nothing uploaded.
      */
     @Test
     fun anEmptySendIsCommittedWhenItsFileCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val (_, b) = firstDeviceSynced(cloud)
+        b.syncOk()
+        b.driver.execute(null, "INSERT INTO sync_outbox (tbl, pk) VALUES ('feeds', 'gone')", 0)
         val blocker = File(b.tempDir, "ks-send.db-journal")
         b.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_RECORD && !blocker.exists()) blockRemoval(blocker) }
         b.syncOk()
         assertTrue(blocker.isDirectory, "the removal did fail")
-        assertEquals(0L, b.capture().full_pending, "the full send is committed")
+        assertTrue(b.outbox().isEmpty(), "the send is committed")
         val self = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
         assertTrue(cloud.written.mapNotNull(TransportFileName::parse).none { it.device == self }, "nothing of b's uploaded: ${cloud.written}")
         assertTrue(b.db.hasFeed("fa"))

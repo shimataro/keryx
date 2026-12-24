@@ -292,7 +292,8 @@ object OwnListedRecord {
  *
  * @property highWaterSeq `S`, or `null` when the send covered no outbox entry (a full send from an
  * empty outbox).
- * @property full whether it is the full send that clears `sync_capture.full_pending`.
+ * @property full whether it carries what this device held when it joined (`sync_capture.full_pending`), and so may wait for a network
+ * that allows bulk transfers.
  */
 data class SendAttempt(val number: Long, val name: TransportFileName, val highWaterSeq: Long?, val full: Boolean) {
     fun encode(): String = "$number|${name.fileName}|${highWaterSeq ?: ""}|${if (full) 1 else 0}"

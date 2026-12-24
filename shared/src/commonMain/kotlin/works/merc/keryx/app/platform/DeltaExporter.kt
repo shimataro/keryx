@@ -167,9 +167,7 @@ object DeltaExporter {
     /**
      * Writes a full send to [destPath] (replacing it), carrying [meta], from [snapshotPath] — a
      * [copyForFullSend] copy, never the live database: every synced row with its body, plus the rows
-     * they reference. When [exceptPath] (a validated transport file of the current version, e.g. the
-     * base just merged) is given, a row identical on every transport column to that file's row is left
-     * out ([DeltaExportSql.fullStatements]). It may also be a receive's fold of several files.
+     * they reference ([DeltaExportSql.fullStatements]).
      *
      * @param vector the `ks_vector` rows to write in the same transaction — a full send uploaded as a
      * base (the first device's, a reset's) covers its own delta `1` this way, its chain entry made by
@@ -183,18 +181,13 @@ object DeltaExporter {
         snapshotPath: String,
         destPath: String,
         meta: TransportMeta,
-        exceptPath: String?,
         vector: List<VectorHead> = emptyList(),
     ): FullExport {
         require(vector.all { TransportFileName.isSyncId(it.device) && it.seq >= 1 && TransportChain.isChain(it.chain) }) { "Malformed vector" }
-        val attachments = buildList {
-            add(DeltaExportSql.SOURCE to snapshotPath)
-            if (exceptPath != null) add(DeltaExportSql.EXCEPT to exceptPath)
-        }
         return checkNotNull(
-            writeTransportFile(destPath, meta, attachments) { connection ->
+            writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to snapshotPath)) { connection ->
                 val s = connection.highWaterMark()
-                DeltaExportSql.fullStatements(withExcept = exceptPath != null).forEach(connection::exec)
+                DeltaExportSql.fullStatements.forEach(connection::exec)
                 for (head in vector) {
                     connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }

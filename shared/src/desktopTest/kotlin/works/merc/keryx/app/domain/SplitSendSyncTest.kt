@@ -335,6 +335,79 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(text(1, 200_000), b.content("large"))
     }
 
+    // ---- Joining ----
+
+    /** What a joining device holds goes out as any change does, in deltas of limited size, without what the cloud has. */
+    @Test
+    fun aJoiningDeviceSendsWhatTheCloudLacksInSeveralDeltas() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = started("a", cloud)
+        repeat(20) { a.exec(article("shared${it + 10}", "f", content = text(it, 8_000))) }
+        a.syncOk()
+        later()
+        val b = plainDevice("b", cloud)
+        b.exec(feed("f"))
+        repeat(20) { b.exec(article("shared${it + 10}", "f", content = text(it, 8_000))) }
+        repeat(40) { b.exec(article("own${it + 10}", "f", content = text(100 + it, 8_000))) }
+        val known = cloud.names().toSet()
+        b.syncOk()
+        val deltas = cloud.deltas(known)
+        assertTrue(deltas.size > 1)
+        assertEquals((10 until 50).map { "own$it" }, deltas.flatMap { cloud.articles(it) }.sorted())
+        assertEquals(0L, b.capture().full_pending)
+        assertTrue(b.outbox().isEmpty())
+        later()
+        a.syncOk()
+        assertEquals(text(139, 8_000), a.content("own49"))
+    }
+
+    @Test
+    fun aDeviceThatJoinsWithNothingNewSendsNothing() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = started("a", cloud)
+        a.exec(article("a1", "f", content = "one"))
+        a.exec("INSERT INTO ks_v2_edge (kind, v2_id, id) VALUES ('tag', 'q', 't1')")
+        a.syncOk()
+        later()
+        val b = plainDevice("b", cloud)
+        b.exec("INSERT INTO ks_v2_edge (kind, v2_id, id) VALUES ('tag', 'q', 't1')")
+        val known = cloud.written.size
+        b.syncOk()
+        assertEquals(known, cloud.written.size)
+        assertEquals(0L, b.capture().full_pending)
+    }
+
+    /** Until all of it is sent, the rest waits for a network that allows large transfers, however the send was stopped. */
+    @Test
+    fun theRestOfAnInterruptedJoinIsStillALargeTransfer() = runTest {
+        val cloud = FakeCloudStorage()
+        started("a", cloud)
+        later()
+        var commits = 0
+        var metered = false
+        val b = device(
+            "b", cloud, compactionAllowed = { false },
+            hook = { point, _ -> if (point == SyncHookPoint.AFTER_SEND_COMMIT && ++commits == 2) throw SimulatedCrash() },
+            automaticSyncScopeFlow = { kotlinx.coroutines.flow.flowOf(if (metered) AutoSyncScope.NO_BULK_TRANSFER else AutoSyncScope.FULL) },
+        ).also { it.sendLimits = LIMITS }
+        repeat(60) { b.exec(article("own${it + 10}", "f", content = text(it, 8_000))) }
+        b.exec(feed("f"))
+        assertFailsWith<SimulatedCrash> { b.repo.sync() }
+        assertEquals(1L, b.capture().full_pending)
+        val sent = cloud.written.size
+        b.restart()
+        metered = true
+        later()
+        b.repo.sync(SyncTrigger.AUTOMATIC)
+        assertEquals(sent, cloud.written.size, "it waits")
+        metered = false
+        later()
+        b.syncOk()
+        assertEquals(0L, b.capture().full_pending)
+        val ids = cloud.deltas().filter { it.device == b.state(SYNC_STATE_KS_DEVICE_ID) }.flatMap { cloud.articles(it) }
+        assertEquals((10 until 70).map { "own$it" }, ids.sorted())
+    }
+
     /** A device that has not fetched a body yet, and resets the cloud data, passes on where the body is. */
     @Test
     fun aFullSendSaysWhereTheBodiesNotHeldAre() = runTest {

@@ -37,8 +37,9 @@ package works.merc.keryx.app.domain
  *
  * **Left alone:** a key with no cloud row (or one the file holds only under an alias the merge did not map
  * onto it); an article whose id the file does not hold itself, only under larger ids folded onto it (the
- * canonical article id is the smallest id present, so it must reach the cloud — see [articles]); identity edge entries (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`), which are sent by
- * design; and the pre-delta merge (`MergeSql.all`) — `keryx.db.gz` never reaches a device that receives only
+ * canonical article id is the smallest id present, so it must reach the cloud — see [articles]); feed edge entries
+ * (`feed_edges`), since the receive's fold adds the URL collisions it sees itself ([ReduceSql.feedUrlEdges]), so an edge in
+ * it may be in no file of the cloud — while a tag or folder edge it carries is in one, or follows from a row in one; and the pre-delta merge (`MergeSql.all`) — `keryx.db.gz` never reaches a device that receives only
  * deltas, so a row equal to it must still be sent.
  *
  * The cloud sources are the ones the merge reads: [V2IdentitySql.cloudTable] for tags and folders,
@@ -196,7 +197,12 @@ object OutboxPruneSql {
         condition = equalOn(columnsOf("global_settings"), setOf("key")),
     )
 
+    /** The tag and folder identity edges the file carries too. */
+    private val v2Edges: List<String> = listOf("folder_v2_edges", "tag_v2_edges").map { edges ->
+        "DELETE FROM main.sync_outbox WHERE tbl = '$edges' AND (pk, pk2) IN (SELECT e.v2_id, e.id FROM cloud.$edges e)"
+    }
+
     /** The statements, deletions before the downgrade (a deleted key needs no downgrade). */
     val statements: List<String> =
-        listOf(folders, feeds, tags, articles, downgradeArticles, feedTags, globalSettings)
+        listOf(folders, feeds, tags, articles, downgradeArticles, feedTags, globalSettings) + v2Edges
 }
