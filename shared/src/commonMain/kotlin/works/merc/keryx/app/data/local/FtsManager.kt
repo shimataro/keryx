@@ -121,7 +121,10 @@ class FtsManager internal constructor(
      * Once it has a body its marker is dropped and it is indexed like any new row. One that never
      * gets a body (the feed item has none) is indexed by the next [rebuildIndex].
      *
-     * Content edits to *existing* rows (e.g. a feed re-publishing edited text, or a sync merge
+     * An article [rebuildIndex] indexed by its title alone, its body not being here yet
+     * (`ks_search_title_only`), is taken out of the index once the body is and indexed anew with its text.
+     *
+     * Other content edits to *existing* rows (e.g. a feed re-publishing edited text, or a sync merge
      * changing a body — whose `search_text` is recomputed here) are not re-indexed — that row keeps
      * its old tokens until the next full [rebuildIndex] (the daily healing pass). This is the
      * accepted "temporarily stale" trade-off; the row still matches its previous tokens, so search
@@ -129,6 +132,31 @@ class FtsManager internal constructor(
      */
     suspend fun indexMissing(): Unit = indexWriteMutex.withLock {
         recomputePendingSearchText()
+        // One transaction, so a search never misses a row that is being indexed anew.
+        transacter.transaction {
+            takeOutTitleOnly()
+            indexNew()
+        }
+    }
+
+    /**
+     * Takes the rows of `ks_search_title_only` whose body is here by now out of the index: an external-content
+     * `'delete'` has to give exactly what was indexed, which is what the table keeps. A row still pending waits.
+     */
+    private fun takeOutTitleOnly() {
+        driver.execute(
+            null,
+            """
+                INSERT INTO articles_fts(articles_fts, rowid, title, search_text)
+                SELECT 'delete', t.rowid, t.title, '' FROM ks_search_title_only t
+                WHERE $TITLE_ONLY_BODY_HERE;
+            """.trimIndent(),
+            0,
+        )
+        driver.execute(null, "DELETE FROM ks_search_title_only AS t WHERE $TITLE_ONLY_BODY_HERE;", 0)
+    }
+
+    private fun indexNew() {
         driver.execute(
             null,
             """
@@ -341,9 +369,9 @@ class FtsManager internal constructor(
      *
      * Articles waiting for a body (`ks_search_awaiting_body`, see [indexMissing]) are indexed with
      * their title and `''`, and the table is cleared in the same transaction, so an article whose feed
-     * item genuinely has no body becomes searchable by its title within a day. If a body still arrives
-     * after that, the row keeps its earlier tokens until the next rebuild — see "Delta sync: a row's
-     * search tokens are not replaced when its text changes" in `docs/known-issues.md`.
+     * item genuinely has no body becomes searchable by its title within a day. Those naming a body that is
+     * not here (`articles.body_hash`) are kept in `ks_search_title_only`, from which [indexMissing] indexes them
+     * anew once it is.
      */
     suspend fun rebuildIndex(): Unit = indexWriteMutex.withLock {
         recomputePendingSearchText()
@@ -361,11 +389,28 @@ class FtsManager internal constructor(
             // 'rebuild' indexed every article, the bodiless ones a merge inserted included, so none is
             // waiting any more.
             driver.execute(null, "DELETE FROM ks_search_awaiting_body;", 0)
+            driver.execute(null, "DELETE FROM ks_search_title_only;", 0)
+            driver.execute(
+                null,
+                """
+                    INSERT INTO ks_search_title_only (rowid, title)
+                    SELECT a.rowid, a.title FROM articles a
+                    WHERE a.body_hash IS NOT NULL AND a.held_body_hash IS NOT a.body_hash
+                      AND a.content IS NULL AND a.summary IS NULL AND a.search_text = ''
+                      AND a.rowid NOT IN (SELECT rowid FROM ks_search_pending);
+                """.trimIndent(),
+                0,
+            )
         }
     }
 
     internal companion object {
         private const val TAG = "FtsManager"
+
+        /** For a row `t` of `ks_search_title_only`: its article has a body, with its `search_text` computed. */
+        private const val TITLE_ONLY_BODY_HERE =
+            "t.rowid IN (SELECT a.rowid FROM articles a WHERE a.rowid = t.rowid AND (a.content IS NOT NULL OR a.summary IS NOT NULL)) " +
+                "AND t.rowid NOT IN (SELECT rowid FROM ks_search_pending)"
 
         /** Most pending rows read, converted and written per transaction by [recomputePendingSearchText]. */
         private const val PENDING_BATCH_SIZE = 200
