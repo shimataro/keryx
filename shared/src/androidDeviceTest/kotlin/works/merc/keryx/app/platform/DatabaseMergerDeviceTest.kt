@@ -90,7 +90,7 @@ class DatabaseMergerDeviceTest {
             OutboxPruneFixture.TRANSPORT_STATEMENTS.forEach { c.exec(it) }
         }
 
-        DatabaseMerger.mergeTransport(localFile.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+        DatabaseMerger.mergeTransport(localFile.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements())
 
         SQLiteDatabase.openOrCreateDatabase(localFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
             assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, db.rows(OutboxPruneFixture.OUTBOX_QUERY))

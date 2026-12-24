@@ -22,6 +22,7 @@ import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
@@ -699,7 +700,7 @@ internal class DeltaSync(
                 // Joining a new generation as its first device means a full send as its base.
                 if (!bulkTransferAllowed()) return deferred("creating a generation")
                 val fresh = newId()
-                refreshBodyLocations(cloud, bulkTransferAllowed)
+                refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
                 join(fresh, pointerRev = null, leaving = leaving)
                 sendFirstBase(cloud, fresh, bulkTransferAllowed).valueOrElse {
                     // Nothing else to receive in a current generation: no pointer names one. Not done when the send
@@ -745,7 +746,7 @@ internal class DeltaSync(
                     } else {
                         retireOwnGenerationIfNeverPointedAt(cloud)
                     }
-                    refreshBodyLocations(cloud, bulkTransferAllowed)
+                    refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
                     join(pointer.generation, pointer.rev, leaving = leaving, pointerFormat = pointer.format)
                     joining = true
                 } else if (!resumeAttempt(cloud, generation, bulkTransferAllowed).valueOrElse { return it }) {
@@ -1814,7 +1815,11 @@ internal class DeltaSync(
             cloud,
             listing.bodyFiles,
             mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.FETCHING_BODIES) } },
-            reread = { rereadBodyLocations(cloud, listing, downloads, bulkTransferAllowed) },
+            reread = {
+                rereadBodyLocations(cloud, listing, downloads, bulkTransferAllowed)
+                    .onErr { Log.warn(TAG, "Sync: reading where the bodies are failed; the next sync tries again: ${it.message}") }
+                    .valueOrNull == true
+            },
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
@@ -1839,53 +1844,58 @@ internal class DeltaSync(
      * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base this has not been done
      * for, and from those of its segments, and returns whether it did: a device that merged every change through deltas never
      * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
-     * there is left for a later sync, as is any failure (logged): the bodies wait either way.
+     * there, or unusable (logged), is left for a later sync; any other failure is returned.
      */
     private suspend fun rereadBodyLocations(
         cloud: CloudStorage,
         listing: Listing,
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
-    ): Boolean {
+    ): Result<Boolean> {
         // Without a body file there is nothing a place could name.
-        if (listing.bodyFiles.isEmpty()) return false
+        if (listing.bodyFiles.isEmpty()) return Result.Ok(false)
         val listed = (listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         val read = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it in listed }
-        val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return false
-        if (!bulkTransferAllowed()) return false
-        val files = when (val result = placesOf(cloud, base, read, listing, downloads, bulkTransferAllowed)) {
-            is Result.Ok -> result.value ?: return false
-            is Result.Err -> {
-                Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
-                return false
+        val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return Result.Ok(false)
+        if (!bulkTransferAllowed()) return Result.Ok(false)
+        fun failed(failure: Result.Err): Result<Boolean> = when (failure.exception) {
+            // Trying again would find the same.
+            is CloudDataIncompatibleException, is SchemaVersionException, is CloudDownloadTooLargeException -> {
+                Log.warn(TAG, "Sync: base $base cannot say where its bodies are: ${failure.exception.message}")
+                Result.Ok(false)
             }
+            else -> failure
         }
+        val files = placesOf(cloud, base, read, listing, downloads, bulkTransferAllowed).valueOrElse { return failed(it) } ?: return Result.Ok(false)
         for (file in files) {
-            mergeTransportFile(checkNotNull(downloads.pathFor(file)), listOf(MergeSql.recordBodyLocations)).valueOrElse {
-                Log.warn(TAG, "Sync: recording where base $base has its bodies failed; the next sync tries again: ${it.exception.message}")
-                return false
-            }
+            mergeTransportFile(checkNotNull(downloads.pathFor(file)), listOf(MergeSql.recordBodyLocations)).valueOrElse { return failed(it) }
         }
         setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + files.map { it.fileName }).joinToString(","))
-        return true
+        return Result.Ok(true)
     }
 
     /**
      * Before this device leaves its generation for another: finds out where the bodies it does not hold are now, if not all of
      * their places are listed ([rereadBodyLocations]). What it sends into the other generation names the places it knows,
-     * and a body whose file nothing there names is deleted with the generation left. Best effort: only the bodies of
-     * articles no other device sends either can miss out.
+     * and a body whose file nothing there names is deleted with the generation left. So this device stays where it is while the
+     * network forbids reading them ([BulkSendStopped]) or reading them fails; only a base that is unusable or not all there
+     * is passed over, since waiting for it could take forever.
      */
-    private suspend fun refreshBodyLocations(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean) {
-        val own = ownGeneration() ?: return
-        if (!bodyFetcher.lacksPlace(emptySet())) return
-        val listing = list(cloud, own).valueOrElse { return }
+    private suspend fun refreshBodyLocations(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean): Result<Unit> {
+        val own = ownGeneration() ?: return Result.Ok(Unit)
+        if (!bodyFetcher.lacksPlace(emptySet())) return Result.Ok(Unit)
+        val listing = list(cloud, own).valueOrElse { return it }
         val downloads = Downloads(tempDir, "ks-places")
+        var refused = false
         try {
             while (bodyFetcher.lacksPlace(listing.bodyFiles.keys)) {
                 currentCoroutineContext().ensureActive()
-                if (!rereadBodyLocations(cloud, listing, downloads, bulkTransferAllowed)) return
+                val read = rereadBodyLocations(cloud, listing, downloads) { bulkTransferAllowed().also { if (!it) refused = true } }
+                    .valueOrElse { return it }
+                if (refused) return Result.Err(BulkSendStopped(DeferralStage.RECEIVE))
+                if (!read) break
             }
+            return Result.Ok(Unit)
         } finally {
             downloads.deleteAllBestEffort()
         }
@@ -2154,7 +2164,7 @@ internal class DeltaSync(
             } else {
                 retireOwnGenerationIfNeverPointedAt(cloud)
             }
-            refreshBodyLocations(cloud, bulkTransferAllowed)
+            refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
             join(pointer.generation, pointer.rev, leaving = leaving, pointerFormat = pointer.format)
         }
         // This sync ends with the move, before the legacy watch every other sync makes, and may count as having received
@@ -2442,7 +2452,12 @@ internal class DeltaSync(
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
-        refreshBodyLocations(cloud, bulkTransferAllowed)
+        val refreshed = refreshBodyLocations(cloud, bulkTransferAllowed)
+        if (refreshed is Result.Err) {
+            // A reset is the way out of cloud data that cannot be read, so it does not wait for it.
+            if (finishOnWin == null) return refreshed
+            Log.warn(TAG, "Reset: reading where the bodies are failed: ${refreshed.exception.message}")
+        }
         join(generation, pointerRev = null, leaving = leaving)
         sendFirstBase(cloud, generation, bulkTransferAllowed, bodiesSince).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)
@@ -3885,7 +3900,7 @@ internal class DeltaSync(
                     }
                     seq
                 }.filter { (device, seq) -> seq > (cursor[device] ?: 0L) }
-                mergeFolded(accumulator, merged, cursorUpdates).valueOrElse { return it }
+                mergeFolded(accumulator, merged, cursorUpdates, listing).valueOrElse { return it }
             } else if (state(SYNC_STATE_INDEX_PENDING) != null) {
                 // An earlier merge committed but its indexing failed: retry it now.
                 finishIndexing().valueOrElse { return it }
@@ -3939,7 +3954,7 @@ internal class DeltaSync(
         val applied = appliedNames()
         val missing = TransportFiles.segments(path).filter { it.fileName !in applied }
         if (missing.isEmpty()) return Result.Ok(SegmentsReceived.ALL)
-        mergeTransportFile(path, MergeSql.transport + OutboxPruneSql.statements).valueOrElse { return it }
+        mergeTransportFile(path, MergeSql.transport + pruneStatements(path, listing)).valueOrElse { return it }
         for (names in missing.chunked(KS_DOWNLOAD_CONCURRENCY)) {
             if (!bulkTransferAllowed()) return Result.Ok(SegmentsReceived.DEFERRED)
             val fetched = fetchDeltas(cloud, names, listing, downloads).valueOrElse { return it }
@@ -3956,7 +3971,7 @@ internal class DeltaSync(
                 testHook?.invoke(SyncHookPoint.BEFORE_SEGMENT_MERGE, name.fileName)
                 // A parsed name: lowercase hex, digits, '-' and '.' only.
                 val record = "INSERT OR IGNORE INTO main.sync_applied (name) VALUES ('${name.fileName}')"
-                mergeTransportFile(segment, MergeSql.transport + OutboxPruneSql.statements + record).valueOrElse { return it }
+                mergeTransportFile(segment, MergeSql.transport + pruneStatements(segment, listing) + record).valueOrElse { return it }
                 // Recorded as merged: neither copy is needed again.
                 downloads.discard(name)
                 evictCached(name)
@@ -4343,11 +4358,11 @@ internal class DeltaSync(
      * redundant ([OutboxPruneSql]), records what it merged and marks the
      * search index as behind ([SYNC_STATE_INDEX_PENDING]) — then the post-commit steps (step 5).
      */
-    private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>): Result<Unit> {
+    private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>, listing: Listing): Result<Unit> {
         val statements = buildList {
             addAll(MergeSql.transport)
             // Local changes the merge has overwritten or matched are not sent again.
-            addAll(OutboxPruneSql.statements)
+            addAll(pruneStatements(accumulator, listing))
             for (name in merged.distinct()) {
                 // Only names that parsed (lowercase hex, digits, '-' and '.') reach SQL.
                 checkNotNull(TransportFileName.parse(name)) { "Malformed name" }
@@ -4363,6 +4378,10 @@ internal class DeltaSync(
         }
         return mergeTransportFile(accumulator, statements)
     }
+
+    /** [OutboxPruneSql] for the transport file at [path], given the body files [listing] shows. */
+    private fun pruneStatements(path: String, listing: Listing): List<String> =
+        OutboxPruneSql.statements(gone = BaseExporter.namedBodyFiles(path).mapNotNull(BodyFileName::parse).filter { it !in listing.bodyFiles })
 
     /** Merges the transport file at [path] of this device's generation with [statements], as a merge ([mergeFolded]). */
     private suspend fun mergeTransportFile(path: String, statements: List<String>): Result<Unit> {
@@ -4985,13 +5004,15 @@ internal class DeltaSync(
      * Steps 3–4 of "Sending": uploads [pending] under [attempt]'s name and commits what it covered. A failure leaves
      * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
      * sends the same file again (step 0) — or, once it is too old for that, a new one, as is the case when the body files it
-     * names may be gone by now ([mayNameBodyFiles]).
+     * names may be gone by now ([mayNameBodyFiles]): asked before the upload, and again after it, which can stand still
+     * itself (waiting out a rate limit, a device asleep). What went up then is merged by the others, but not taken for sent here.
      */
     private suspend fun uploadAndCommit(cloud: CloudStorage, attempt: SendAttempt, pending: String): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
         if (!mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
         cloud.createOnce(name, pending).valueOrElse { return it }
+        if (!mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
         testHook?.invoke(SyncHookPoint.AFTER_SEND_UPLOAD, name)
         db.transaction {
             attempt.highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
@@ -5222,6 +5243,8 @@ internal class DeltaSync(
             testHook?.invoke(SyncHookPoint.BEFORE_BASE_UPLOAD, name.fileName)
             // The bodies the deltas carried are in files nothing in the cloud names yet.
             if (!mayNameBodyFiles(listing.listedAt)) return Result.Err(bodyFilesTooOld())
+            // Not asked again after the upload, unlike a send ([uploadAndCommit]): the texts are still in the deltas, and no
+            // device deletes one on the account of a base whose body files are not all listed ([Listing.hasBodies]).
             when (val created = cloud.create(cloudPathOf(name.fileName), gz)) {
                 is Result.Ok -> Unit
                 // Taken as "already there" (the same name is the same content) without a lookup, unlike a send's
