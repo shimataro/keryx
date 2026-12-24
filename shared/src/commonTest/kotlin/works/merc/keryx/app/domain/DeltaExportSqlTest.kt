@@ -25,7 +25,7 @@ class DeltaExportSqlTest {
     @Test
     fun aDeltaReadsOnlyOutboxEntriesUpToTheHighWaterMark() {
         val outboxReads = delta.filter { "sync_outbox" in it }
-        assertEquals(9, outboxReads.size, "one per synced table, and one per identity edge table")
+        assertEquals(8, outboxReads.size, "one per synced table but the articles, and one per identity edge table")
         for (statement in outboxReads) {
             assertTrue("seq <= 42" in statement, statement)
             assertFalse(Regex("seq\\s*(>|<(?!=))").containsMatchIn(statement), statement)
@@ -37,7 +37,7 @@ class DeltaExportSqlTest {
         val articles = delta.single { it.startsWith("INSERT INTO main.articles") }
         assertTrue("CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM ks_located), 0) THEN a.content ELSE NULL END AS content" in articles, articles)
         assertTrue("CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM ks_located), 0) THEN a.summary ELSE NULL END AS summary" in articles, articles)
-        assertTrue("MAX(heavy) AS heavy" in articles && "GROUP BY pk" in articles, articles)
+        assertTrue("SELECT pk, heavy FROM ks_send_key WHERE tbl = 'articles' AND first <= 42" in articles, articles)
         // Every other column, the body's stamp included, is copied as stored.
         assertTrue("a.body_updated_at" in articles, articles)
     }

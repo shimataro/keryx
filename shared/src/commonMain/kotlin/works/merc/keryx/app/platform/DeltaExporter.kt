@@ -40,11 +40,13 @@ data class NeededBody(val articleId: String, val hash: String, val size: Long)
  * @property maxBytes about how large the file may become; one key is always taken, however large.
  * @property inlineBodyBytes the largest body a delta carries itself.
  * @property usablePacks the body files a delta may name as the place of a body.
+ * @property maxEntries how many outbox entries are looked at, so that a delta costs by what it takes and not by what waits.
  */
 data class DeltaScope(
     val maxBytes: Long = Long.MAX_VALUE,
     val inlineBodyBytes: Long = Long.MAX_VALUE,
     val usablePacks: Set<BodyFileName> = emptySet(),
+    val maxEntries: Int = 20_000,
 )
 
 /**
@@ -97,9 +99,9 @@ object DeltaExporter {
     ): DeltaExport? {
         require(meta.kind == TransportFileKind.DELTA) { "An ordinary delta must be a delta" }
         return writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to localDbPath)) { connection ->
-            val last = connection.highWaterMark() ?: return@writeTransportFile null
+            val last = connection.highWaterMark(scope.maxEntries) ?: return@writeTransportFile null
             afterHighWaterMark()
-            DeltaExportSql.preparationStatements(scope.usablePacks).forEach(connection::exec)
+            DeltaExportSql.preparationStatements(last, scope.usablePacks).forEach(connection::exec)
             val part = connection.firstPart(last, scope, scope.maxBytes - (SystemFileSystem.metadataOrNull(Path(destPath))?.size ?: 0L))
             if (part.bodiesNeeded.isNotEmpty()) return@writeTransportFile part
             DeltaExportSql.deltaStatements(part.highWaterSeq).forEach(connection::exec)
@@ -109,7 +111,7 @@ object DeltaExporter {
     }
 
     /**
-     * How far into the outbox, whose last entry is [last], a delta of about [maxBytes] of rows reaches: `S`, just before the
+     * How far into the outbox, looked at up to the entry [last], a delta of about [maxBytes] of rows reaches: `S`, just before the
      * first entry of the first key that no longer fits, and the keys before it. Or, if any of them needs its body in a body
      * file first, those bodies.
      */
@@ -204,8 +206,9 @@ object DeltaExporter {
         }
     }
 
-    internal fun TransportConnection.highWaterMark(): Long? =
-        queryRows(DeltaExportSql.HIGH_WATER_MARK_QUERY).firstOrNull()?.firstOrNull()?.toLong()
+    /** The `seq` of the last outbox entry, or of the [maxEntries]th; `null` for an empty outbox. */
+    internal fun TransportConnection.highWaterMark(maxEntries: Int = Int.MAX_VALUE): Long? =
+        queryRows(DeltaExportSql.highWaterMarkQuery(maxEntries)).firstOrNull()?.firstOrNull()?.toLong()
 
     /**
      * `PRAGMA busy_timeout` through [TransportConnection.queryRows]: the pragma returns a row, which

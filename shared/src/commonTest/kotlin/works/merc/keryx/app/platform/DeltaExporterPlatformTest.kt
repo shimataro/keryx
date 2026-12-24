@@ -87,6 +87,21 @@ class DeltaExporterPlatformTest {
         assertEquals(2L to 2, whole.highWaterSeq to whole.keys)
     }
 
+    /** Only the first entries are looked at, but a later heavy one of the same article counts. */
+    @Test
+    fun aDeltaLooksAtNoMoreEntriesThanAskedFor() {
+        val live = liveDb(
+            *rows,
+            "INSERT INTO sync_outbox (tbl, pk) VALUES ('feeds', 'f1')",
+            "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)",
+        )
+        val dest = newPath("ks-delta-")
+        val first = assertNotNull(DeltaExporter.exportDelta(live, dest, meta(TransportFileKind.DELTA), DeltaScope(maxEntries = 1)))
+        assertEquals(1L to 1, first.highWaterSeq to first.keys)
+        assertEquals(listOf(listOf<String?>("a1", "1")), query(dest, "SELECT id, content IS NOT NULL FROM articles"))
+        assertEquals(3L, assertNotNull(DeltaExporter.exportDelta(live, dest, meta(TransportFileKind.DELTA), DeltaScope(maxEntries = 3))).highWaterSeq)
+    }
+
     @Test
     fun aBodyTooLargeForTheDeltaIsNamedInsteadOfWriting() {
         val heavy = "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)"

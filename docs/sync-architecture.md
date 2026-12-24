@@ -816,8 +816,9 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      after it carries a `seq > S` and goes into the next delta.
    - **Limited size.** A delta takes the outbox in order, as much as fits `SendLimits`, and what is left goes into the next
      one, each committed before the next is built, so an interruption leaves only what has not been sent. How much fits is
-     estimated from the rows and then judged by the file: one too large is built again of less. Each delta is closed by
-     itself (check 9). What fits one delta, as nearly every sync does, is one upload.
+     estimated from the rows and then judged by the file: one too large is built again of less, and the next
+     delta starts from what fitted. At most `DeltaScope.maxEntries` outbox entries are looked at for one, so that a long outbox
+     (a join's) is not gone through anew for each. Each delta is closed by itself (check 9). What fits one delta, as nearly every sync does, is one upload.
    - **Rows left behind.** When a body to upload is changed again and again while it is uploaded
      (`MAX_BODY_UPLOADS_PER_DELTA`, 5 times), its row and those after it stay in the outbox for the next sync. Such a sync
      (`SyncOutcome.LeftRowsToSend`) finishes nothing that waits for the send: it leaves the pre-delta file in place, places no
