@@ -2,10 +2,10 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
@@ -84,7 +84,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun aFoldWritesOnlyWhatTheDeltasHold() = runTest {
+    fun aFoldWritesOnlyWhatTheDeltasHold() = slowTest {
         val cloud = FakeCloudStorage()
         val a = folder("a", cloud)
         a.library(40)
@@ -125,7 +125,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** A newer row in a new segment wins over the older one in a segment taken over, in either order. */
     @Test
-    fun anEditedArticleIsInTwoSegmentsAndTheNewerWins() = runTest {
+    fun anEditedArticleIsInTwoSegmentsAndTheNewerWins() = slowTest {
         val cloud = FakeCloudStorage()
         val a = folder("a", cloud)
         a.library(10)
@@ -148,7 +148,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** A delta may hold the only copy of a text until the body file it was moved to is seen to be there. */
     @Test
-    fun aBaseLackingABodyFileIsNoReasonToDeleteAnything() = runTest {
+    fun aBaseLackingABodyFileIsNoReasonToDeleteAnything() = slowTest {
         for (damage in listOf("none", "missing", "partial")) {
             val cloud = FakeCloudStorage()
             val a = folder("a", cloud)
@@ -171,7 +171,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** The size of a body file a delta names is learned from a listing that shows it; until then the base holds nothing up. */
     @Test
-    fun aBodyFileNotListedYetIsSizedByALaterFold() = runTest {
+    fun aBodyFileNotListedYetIsSizedByALaterFold() = slowTest {
         val cloud = FakeCloudStorage()
         val a = reader("a", cloud)
         a.library(2)
@@ -194,7 +194,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun smallSegmentsBecomeOne() = runTest {
+    fun smallSegmentsBecomeOne() = slowTest {
         val cloud = FakeCloudStorage()
         val a = folder("a", cloud)
         a.library(3)
@@ -214,9 +214,88 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals((0 until 3).map { text(it, 8_000) }, (0 until 3).map { b.content("a${it + 100}") })
     }
 
+    /** The small segments a fold made one of go with the bases that named them; so do those of a fold that never finished. */
+    @Test
+    fun segmentsNoBaseNamesAreDeletedOnceSeenSoForAWhile() = slowTest {
+        val cloud = FakeCloudStorage()
+        var stop = false
+        val a = folder("a", cloud) { at, _ -> if (stop && at == SyncHookPoint.BEFORE_BASE_UPLOAD) { stop = false; throw SimulatedCrash() } }
+        a.library(3)
+        a.syncOk()
+        val known = cloud.segments().toSet()
+        a.sendArticles(cloud, 1)
+        stop = true
+        a.fold()
+        val orphan = (cloud.segments() - known).single()
+        repeat(6) {
+            a.sendArticles(cloud, 1, from = it + 1)
+            a.fold()
+        }
+        fun unnamed() = cloud.segments().map { it.fileName } - cloud.of(TransportFileKind.BASE).flatMap { cloud.partsOf(it.fileName) }.toSet()
+        assertTrue(orphan.fileName in unnamed())
+        // The bases replaced go, which leaves their small segments unnamed: these, old as they are, wait from now on.
+        now += 2 * KS_DELTA_GRACE_MS
+        a.fold()
+        a.fold()
+        assertTrue(orphan.fileName !in cloud.names(), "seen unnamed long enough")
+        assertTrue(unnamed().isNotEmpty(), "seen unnamed, not yet deleted")
+        now += KS_DELTA_GRACE_MS
+        a.fold()
+        assertEquals(emptyList(), unnamed())
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals((0 until 7).map { text(500 + it) }, (0 until 7).map { b.content("n$it") })
+    }
+
+    /** A listing that misses a base says nothing about the segments it names, however long it does. */
+    @Test
+    fun aBaseTheListingMissesKeepsItsSegments() = slowTest {
+        val cloud = FakeCloudStorage()
+        val hidden = mutableSetOf<String>()
+        val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud) { name -> name in hidden } } }
+        a.library(3)
+        a.syncOk()
+        a.fold()
+        val segments = cloud.segments()
+        hidden += cloud.newestBase()
+        repeat(4) {
+            now += KS_DELTA_GRACE_MS + 60_000
+            a.fold()
+        }
+        assertEquals(segments, cloud.segments())
+        hidden.clear()
+        now += KS_DELTA_GRACE_MS + 60_000
+        a.fold()
+        assertEquals(segments, cloud.segments())
+    }
+
+    /** A base this device has not read yet may name any segment: it is read before one is judged unnamed. */
+    @Test
+    fun aBaseNotReadYetIsReadBeforeASegmentIsTakenForUnnamed() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(3)
+        a.syncOk()
+        val b = folder("b", cloud)
+        b.syncOk()
+        // b folds; a, which has received the change itself, never needs b's base.
+        a.sendArticles(cloud, 1)
+        b.fold()
+        val segments = cloud.segments()
+        assertEquals(2, segments.size)
+        a.foldLimits = FoldLimits(due = Long.MAX_VALUE)
+        repeat(3) {
+            later()
+            a.fold()
+            now += 5 * MILLIS_PER_DAY
+        }
+        a.fold()
+        assertEquals(segments, cloud.segments())
+    }
+
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */
     @Test
-    fun anInterruptedFoldStartsAgainWithTheTextsItUploaded() = runTest {
+    fun anInterruptedFoldStartsAgainWithTheTextsItUploaded() = slowTest {
         for (point in listOf(SyncHookPoint.BEFORE_BODY_UPLOAD, SyncHookPoint.BEFORE_SEGMENT_UPLOAD, SyncHookPoint.AFTER_SEGMENT_UPLOAD, SyncHookPoint.BEFORE_BASE_UPLOAD)) {
             val cloud = FakeCloudStorage()
             var stop = false
@@ -243,7 +322,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** What two devices fold at once is folded into one by the next. */
     @Test
-    fun basesFoldedAtOnceBecomeOne() = runTest {
+    fun basesFoldedAtOnceBecomeOne() = slowTest {
         val cloud = FakeCloudStorage()
         val a = folder("a", cloud)
         a.library(5)
@@ -269,7 +348,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun aFoldTakesInALimitedAmountAtOnce() = runTest {
+    fun aFoldTakesInALimitedAmountAtOnce() = slowTest {
         val cloud = FakeCloudStorage()
         val a = folder("a", cloud)
         a.library(5)
@@ -291,7 +370,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun aFoldIsDueByNumberOrSize() = runTest {
+    fun aFoldIsDueByNumberOrSize() = slowTest {
         val cloud = FakeCloudStorage()
         val a = folder("a", cloud)
         a.library(1)
@@ -318,7 +397,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** The network turns metered while the fold uploads: it stops there, and a later one finishes. */
     @Test
-    fun aFoldStopsOnceTheNetworkNoLongerAllowsIt() = runTest {
+    fun aFoldStopsOnceTheNetworkNoLongerAllowsIt() = slowTest {
         for (point in listOf(SyncHookPoint.AFTER_BODY_UPLOAD, SyncHookPoint.AFTER_SEGMENT_UPLOAD)) {
             val cloud = FakeCloudStorage()
             var turn = false
