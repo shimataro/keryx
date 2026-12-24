@@ -1,7 +1,6 @@
 package works.merc.keryx.app.platform
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
-import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.MergeSql
@@ -283,74 +282,32 @@ class DeltaExporterTest {
         article("plain", "f1", content = "c"),
     )
 
-    /** Made when the article deleted at 200 has been hidden for just long enough. */
-    private val longAfter = meta(createdAt = 200 + KS_HIDDEN_BODY_GRACE_MS)
-
     private fun bodies(file: String): List<String> = TransportFixtures.rows(File(file), "SELECT id, content, summary FROM articles ORDER BY id")
 
+    /** A body is sent with the change that made it, visible article or not, and with no other change. */
     @Test
-    fun aDeltaLeavesOutAHiddenBodyAndAlwaysCarriesAnExposedOne() {
+    fun whetherAnArticleIsVisibleDoesNotDecideWhetherItsBodyIsSent() {
         val local = TransportFixtures.localDb(*visibilityRows)
-        // Only light entries: read changes.
         exec(local, "UPDATE sync_capture SET enabled = 1", "UPDATE articles SET is_read = 1, read_at = 300")
         val light = newPath()
-        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, light, longAfter))
-        assertEquals(listOf("hidden|null|null", "plain|null|null", "starred|c|null", "undeleted|null|s"), bodies(light))
-
+        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, light, meta()))
+        assertEquals(listOf("hidden|null|null", "plain|null|null", "starred|null|null", "undeleted|null|null"), bodies(light))
         exec(local, "UPDATE articles SET title = 'new', body_updated_at = 400")
         val heavy = newPath()
-        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, heavy, longAfter))
-        assertEquals(listOf("hidden|null|null", "plain|c|null", "starred|c|null", "undeleted|null|s"), bodies(heavy))
-    }
+        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, heavy, meta()))
+        val all = listOf("hidden|c|null", "plain|c|null", "starred|c|null", "undeleted|null|s")
+        assertEquals(all, bodies(heavy))
 
-    @Test
-    fun aFullSendLeavesOutHiddenBodiesAndNothingElse() {
-        val local = TransportFixtures.localDb(*visibilityRows)
         val copy = newPath("ks-copy-")
         DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, longAfter, exceptPath = null)
-        assertEquals(listOf("hidden|null|null", "plain|c|null", "starred|c|null", "undeleted|null|s"), bodies(full))
-
-        // Nothing differs from a base without the hidden body, nor from an earlier build's base that still carries it.
-        val earlier = newPath()
-        DeltaExporter.exportFull(copy, earlier, longAfter, exceptPath = null)
-        exec(File(earlier), "UPDATE articles SET content = 'c' WHERE id = 'hidden'")
-        for (base in listOf(full, earlier)) {
-            val rest = newPath()
-            assertEquals(0L, DeltaExporter.exportFull(copy, rest, longAfter, exceptPath = base).rowCounts["articles"], base)
-        }
-        // A base that has a starred article without its body gets it.
-        exec(File(full), "UPDATE articles SET content = NULL WHERE id = 'starred'")
+        DeltaExporter.exportFull(copy, full, meta(), exceptPath = null)
+        assertEquals(all, bodies(full))
+        // A base that has an article without its body gets it.
+        exec(File(full), "UPDATE articles SET content = NULL WHERE id = 'hidden'")
         val rest = newPath()
-        DeltaExporter.exportFull(copy, rest, longAfter, exceptPath = full)
-        assertEquals(listOf("starred|c|null"), bodies(rest))
-    }
-
-    @Test
-    fun aHiddenBodyIsLeftOutOnceDeletedForThirtyDaysOrWhenAskedTo() {
-        val local = TransportFixtures.localDb(*visibilityRows)
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
-        exec(local, "UPDATE sync_capture SET enabled = 1", "UPDATE articles SET is_read = 1, read_at = 300")
-        val justBefore = meta(createdAt = longAfter.createdAt - 1)
-        fun delta(meta: TransportMeta, without: Boolean = false) =
-            newPath().also { assertNotNull(DeltaExporter.exportDelta(local.absolutePath, it, meta, without)) }.let(::bodies)
-        fun full(meta: TransportMeta, without: Boolean = false, except: String? = null) =
-            newPath().also { DeltaExporter.exportFull(copy, it, meta, except, withoutHiddenBodies = without) }
-
-        assertEquals("hidden|null|null", delta(justBefore).first(), "the deletion alone: the body is in an earlier file")
-        exec(local, "UPDATE articles SET title = 'new', body_updated_at = 400")
-        assertEquals("hidden|c|null", delta(justBefore).first())
-        assertEquals("hidden|null|null", delta(longAfter).first())
-        assertEquals("hidden|null|null", delta(justBefore, without = true).first())
-
-        assertEquals("hidden|c|null", bodies(full(justBefore)).first())
-        assertEquals("hidden|null|null", bodies(full(longAfter)).first())
-        assertEquals("hidden|null|null", bodies(full(longAfter.copy(createdAt = longAfter.createdAt + 1))).first())
-        assertEquals("hidden|null|null", bodies(full(justBefore, without = true)).first())
-        assertEquals(emptyList(), bodies(full(justBefore, except = full(justBefore))))
-        assertEquals(emptyList(), bodies(full(longAfter, except = full(justBefore))))
+        DeltaExporter.exportFull(copy, rest, meta(), exceptPath = full)
+        assertEquals(listOf("hidden|c|null"), bodies(rest))
     }
 
     @Test

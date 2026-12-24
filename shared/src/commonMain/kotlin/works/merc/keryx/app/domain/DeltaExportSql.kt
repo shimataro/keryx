@@ -120,14 +120,14 @@ object DeltaExportSql {
     /**
      * An ordinary delta up to the high-water mark [s]: the **current** row of every key with an
      * outbox entry `seq <= s`, then [closureStatements]. An article with no `heavy = 1` entry up to
-     * [s] is written as a light row, unless it is exposed, and one hidden since [bodyCutoff] or before always is
-     * ([HiddenArticleSql]) — `content` and `summary` NULL, every other column as stored, the body's name included: the
-     * receiver keeps the text it holds until the one named arrives.
+     * [s] is written as a light row — `content` and `summary` NULL, every other column as stored, the body's name included:
+     * the cloud has that body, since the change that made it was sent with it, and the receiver keeps the text it holds
+     * until the one named arrives.
      *
      * A key whose row does not exist (never expected: synced rows are never physically deleted) is
      * simply not written.
      */
-    fun deltaStatements(s: Long, bodyCutoff: Long): List<String> {
+    fun deltaStatements(s: Long): List<String> {
         require(s >= 0) { "Negative high-water mark" }
         return buildList {
             for (name in listOf("folders", "feeds", "tags")) {
@@ -137,7 +137,7 @@ object DeltaExportSql {
                         "SELECT ${columns(spec)} FROM ${source(name)} WHERE id IN (${outboxKeys(name, s)})",
                 )
             }
-            add(deltaArticles(s, bodyCutoff))
+            add(deltaArticles(s))
             val feedTags = table("feed_tags")
             add(
                 "INSERT INTO main.feed_tags (${columns(feedTags)}) " +
@@ -169,12 +169,11 @@ object DeltaExportSql {
     } + ("INSERT OR IGNORE INTO main.$FEED_EDGES (a, b) " +
         "SELECT pk, pk2 FROM $SOURCE.sync_outbox WHERE tbl = '$FEED_EDGES' AND seq <= $s")
 
-    private fun deltaArticles(s: Long, bodyCutoff: Long): String {
+    private fun deltaArticles(s: Long): String {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
             when (it) {
-                in LIGHT_NULL_COLUMNS ->
-                    "CASE WHEN ${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.bodyLeftOut(bodyCutoff, "a")}) THEN a.$it ELSE NULL END AS $it"
+                in LIGHT_NULL_COLUMNS -> "CASE WHEN k.heavy = 1 THEN a.$it ELSE NULL END AS $it"
                 else -> "a.$it"
             }
         }
@@ -187,21 +186,14 @@ object DeltaExportSql {
     }
 
     /**
-     * A full send: every synced row of the source, with bodies (but those of articles hidden since [bodyCutoff] or before,
-     * [HiddenArticleSql]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
+     * A full send: every synced row of the source, with bodies, then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
      * column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
-     * compares NULLs as equal) — the receivers already get it from that file. With [exceptFolded] that file is a receive's
-     * fold of several, and an exposed article none of them holds whole is sent all the same ([HiddenArticleSql.HELD]).
+     * compares NULLs as equal) — the receivers already get it from that file.
      */
-    fun fullStatements(withExcept: Boolean, bodyCutoff: Long, exceptFolded: Boolean = false): List<String> = buildList {
+    fun fullStatements(withExcept: Boolean): List<String> = buildList {
         for (spec in TransportSchema.SYNCED_TABLES) {
-            // Both sides as this device writes them, so a base that still carries a hidden body changes nothing.
-            val selected = spec.columnNames.joinToString(", ") {
-                if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "${HiddenArticleSql.strippedBody(it, bodyCutoff)} AS $it" else it
-            }
-            val except = if (withExcept) " EXCEPT SELECT $selected FROM $EXCEPT.${spec.name}" else ""
-            val kept = if (exceptFolded && spec.name == "articles") " WHERE ${HiddenArticleSql.leftOutByFullSend(EXCEPT)}" else ""
-            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM ${source(spec.name)}$except$kept")
+            val except = if (withExcept) " EXCEPT SELECT ${columns(spec)} FROM $EXCEPT.${spec.name}" else ""
+            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}$except")
         }
         addAll(closureStatements)
         addAll(edgeStatements(withExcept))

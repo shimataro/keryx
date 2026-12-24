@@ -1,14 +1,11 @@
 package works.merc.keryx.app.platform
 
-import kotlinx.io.files.Path
-import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.LEGACY_STUB_USER_VERSION
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.domain.BaseCoverage
 import works.merc.keryx.app.domain.CoverageState
 import works.merc.keryx.app.domain.CoveredName
 import works.merc.keryx.app.domain.DeltaExportSql
-import works.merc.keryx.app.domain.HiddenArticleSql
 import works.merc.keryx.app.domain.MergeSchema
 import works.merc.keryx.app.domain.ReduceSql
 import works.merc.keryx.app.domain.SeenCopy
@@ -314,28 +311,6 @@ object TransportFiles {
     }
 
     /**
-     * Notes in the receive's fold at [accumulatorPath] which exposed articles one of the files folded into it,
-     * [inputPaths], holds whole ([HiddenArticleSql.HELD]). Run once the last file is folded in; the fold is then no
-     * longer a transport file to upload.
-     */
-    fun recordHeld(accumulatorPath: String, inputPaths: List<String>) {
-        TransportConnections.open(accumulatorPath, TransportOpenMode.READ_WRITE).use { connection ->
-            HiddenArticleSql.prepareHeldStatements.forEach(connection::exec)
-            for (path in inputPaths) {
-                val left = connection.queryRows(HiddenArticleSql.notHeldCount).single().single()?.toLongOrNull()
-                if (left == 0L) return
-                // ATTACH must run outside a transaction.
-                connection.exec("ATTACH DATABASE '${path.replace("'", "''")}' AS src")
-                try {
-                    HiddenArticleSql.holdStatements.forEach(connection::exec)
-                } finally {
-                    runCatching { connection.exec("DETACH DATABASE src") }
-                }
-            }
-        }
-    }
-
-    /**
      * Completes a base folded with `extendVector = false`, in one transaction on one connection ([CoverageState.finalize]):
      *
      * - each device's chain is extended over the covered deltas that continue it without a gap, **counting only
@@ -351,7 +326,6 @@ object TransportFiles {
      *   unlisted delta ([ServerSeen.Unlisted]);
      * - `ks_seen` keeps only the names the fold's listing showed, and the checkpoints only the heads of the bases it
      *   showed ([listedHeads]; `null` keeps them all);
-     * - the bodies of articles hidden long enough before the base's creation time are dropped ([dropHiddenBodies]);
      * - tables a platform's connection adds to a file it opens for writing (requery's
      *   `android_metadata`) are dropped, as [DeltaExporter] does.
      *
@@ -370,40 +344,14 @@ object TransportFiles {
      * @param listedHeads every head (`ks_vector` row) of every base the fold's listing showed.
      */
     fun finalizeBase(path: String, serverModified: Map<String, Long?>, listedHeads: Set<VectorHead>? = null) {
-        var createdAt = 0L
         TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
             check(connection.userVersion() == TransportSchema.VERSION) { "The base is not a current transport file" }
             connection.transaction {
-                createdAt = checkNotNull(connection.createdAt()) { "The base has no creation time" }
+                val createdAt = checkNotNull(connection.createdAt()) { "The base has no creation time" }
                 writeState(connection, readState(connection, "main").finalize(createdAt, serverModified, listedHeads))
-            }
-        }
-        dropHiddenBodies(path, HiddenArticleSql.cutoff(createdAt))
-    }
-
-    /**
-     * Drops the bodies of the articles of the new base at [path] hidden since [cutoff] or before
-     * ([HiddenArticleSql.bodyLeftOut]; [HiddenArticleSql.ALL] for every hidden one) and, if there were any, rewrites the
-     * file without the space they took. The last write to the file, and [finalizeBase]'s last step; only a base that is
-     * still too large is given to it again.
-     */
-    fun dropHiddenBodies(path: String, cutoff: Long) {
-        val compacted = "$path.compact"
-        var stripped = false
-        TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
-            connection.transaction {
-                stripped = (connection.queryRows(HiddenArticleSql.strippableCount(cutoff)).firstOrNull()?.firstOrNull()?.toLongOrNull() ?: 0L) > 0L
-                if (stripped) connection.exec(HiddenArticleSql.stripStatement(cutoff))
                 DeltaExportSql.platformCleanupStatements.forEach(connection::exec)
             }
-            // Into a new file, not in place: an in-place VACUUM builds its copy in memory on Android (SQLITE_TEMP_STORE).
-            if (stripped) {
-                FileIO.delete(compacted)
-                FileIO.delete("$compacted-journal")
-                connection.exec(DeltaExportSql.vacuumInto(compacted))
-            }
         }
-        if (stripped) SystemFileSystem.atomicMove(Path(compacted), Path(path))
     }
 
     /**
