@@ -52,6 +52,7 @@ import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.UpdateException
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.syncErrorKind
@@ -147,7 +148,11 @@ class SyncRepository(
     /** How many [clearSyncFailureState] calls want [mutex] or hold it; see [untilTornDown]. */
     private val teardowns = MutableStateFlow(0)
 
-    /** How many times [clearSyncFailureState] has changed the connection; written under [mutex]. See [resetCloudData]. */
+    /**
+     * Grows when [clearSyncFailureState] begins to change the connection and again when it is done; written under
+     * [connectionMutex], inside [mutex]. Work over a connection is stopped, or its outcome disbelieved, once this is no
+     * longer what it was when the work began: see [resetCloudData] and [fetchBody].
+     */
     private val connectionChanges = MutableStateFlow(0)
 
     /** Held, inside [mutex], while the connection changes; see [withConnectionHeld]. */
@@ -360,16 +365,25 @@ class SyncRepository(
     /**
      * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device
      * ([Articles.isBodyMissing]), at once: beside a running sync, and on any network, since the user asked for it. Returns
-     * `null` once it is stored, else why it could not be had; the next sync tries again either way. A disconnect stops it.
+     * `null` once it is stored, else why it could not be had; the next sync tries again either way.
+     *
+     * A disconnect, connect or switch stops it, and what it found over the old connection is not told: the credentials being
+     * revoked, say, answer like an expired sign-in. It then begins again with the connection there is once the change is
+     * done — it waits for that change alone, never for a sync.
      */
     suspend fun fetchBody(hash: String): BodyProblem? {
-        // Read first: a change between the two then stops the fetch rather than going unseen.
-        val connection = connectionChanges.value
-        val cloud = cloudProvider() ?: return BodyProblem.NOT_CONNECTED
-        val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash, onStored = ::indexOpenedBody) } ?: return BodyProblem.NOT_CONNECTED
-        return when (fetched) {
-            is Result.Ok -> if (fetched.value) null else BodyProblem.NOT_FOUND
-            is Result.Err -> if (fetched.exception is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE
+        while (true) {
+            val (connection, cloud) = connectionMutex.withLock { connectionChanges.value to cloudProvider() }
+            if (cloud == null) return BodyProblem.NOT_CONNECTED
+            val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash, onStored = ::indexOpenedBody) }
+            if (fetched is Result.Ok && fetched.value) return null
+            // Changed before anything of the old connection was touched, so a failure that change caused is always seen here.
+            if (fetched == null || connectionChanges.value != connection) continue
+            return when {
+                fetched is Result.Ok -> BodyProblem.NOT_FOUND
+                fetched.errorOrNull is CloudAuthException -> BodyProblem.SIGN_IN_NEEDED
+                else -> BodyProblem.UNREACHABLE
+            }
         }
     }
 
@@ -453,6 +467,7 @@ class SyncRepository(
         try {
             mutex.withLock {
                 connectionMutex.withLock {
+                    connectionChanges.update { it + 1 }
                     _lastSyncError.value = null
                     _lastSyncAuthFailed.value = false
                     _autoSyncSuspended.value = false

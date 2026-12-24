@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.ArticleBody
@@ -357,6 +358,73 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         reached.await()
         c.repo.clearSyncFailureState { c.connected = false }
         assertEquals(BodyProblem.NOT_CONNECTED, fetch.await())
+    }
+
+    private fun SyncDevice.learnPlace(pack: BodyFileName) =
+        driver.execute(null, "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('${storedBody("needle").hash}', 0, 1, '${pack.fileName}')", 0)
+
+    /** The request is answered while the credentials are being revoked, before the fetch has heard that the connection goes. */
+    @Test
+    fun aDisconnectIsNotTakenForAnExpiredSignIn() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        val revoked = CompletableDeferred<Unit>()
+        cloud.downloadHook = { name ->
+            if (name == pack.fileName) {
+                cloud.queueDownload(Result.Err(CloudAuthException("revoked")))
+                cloud.queueMetadata(Result.Err(CloudAuthException("revoked")))
+                backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    c.repo.clearSyncFailureState { revoked.await(); c.connected = false }
+                }
+            }
+        }
+        val fetch = async { c.repo.fetchBody(storedBody("needle").hash) }
+        testScheduler.runCurrent()
+        assertTrue(fetch.isActive, "what the reader shows waits for what the connection becomes")
+        revoked.complete(Unit)
+        assertEquals(BodyProblem.NOT_CONNECTED, fetch.await())
+    }
+
+    /** The article is opened when the new credentials are in place but the connect has not ended yet. */
+    @Test
+    fun anArticleOpenedWhileAConnectIsEndingIsFetchedOverTheNewConnection() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        c.connected = false
+        val selected = CompletableDeferred<Unit>()
+        val written = CompletableDeferred<Unit>()
+        val downloaded = CompletableDeferred<Unit>()
+        cloud.downloadHook = { name -> if (name == pack.fileName) downloaded.await() }
+        val connect = async {
+            c.repo.clearSyncFailureState {
+                c.connected = true
+                c.learnPlace(pack)
+                selected.complete(Unit)
+                written.await()
+            }
+        }
+        selected.await()
+        val fetch = async { c.repo.fetchBody(storedBody("needle").hash) }
+        testScheduler.runCurrent()
+        written.complete(Unit)
+        connect.await()
+        testScheduler.runCurrent()
+        downloaded.complete(Unit)
+        assertNull(fetch.await())
+        assertEquals("needle", c.content("a1"))
+    }
+
+    @Test
+    fun aFetchStoppedByASwitchIsMadeAgainOverTheNewConnection() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        val reached = CompletableDeferred<Unit>()
+        cloud.downloadHook = { name -> if (name == pack.fileName && reached.complete(Unit)) awaitCancellation() }
+        val fetch = async { c.repo.fetchBody(storedBody("needle").hash) }
+        reached.await()
+        c.repo.clearSyncFailureState { c.learnPlace(pack) }
+        assertNull(fetch.await())
+        assertEquals("needle", c.content("a1"))
     }
 
     @Test
