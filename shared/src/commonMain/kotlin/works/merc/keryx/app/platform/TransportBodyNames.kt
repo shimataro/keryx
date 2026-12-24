@@ -15,9 +15,6 @@ import works.merc.keryx.app.domain.ArticleBodyPiecesSql
 internal object TransportBodyNames {
     private const val PAGE_SIZE = 500
 
-    /** Most body bytes read in one row, and in one query of several rows. */
-    private const val CHUNK_BYTES = 256 * 1024
-
     private const val BODY = ArticleBodyPiecesSql.BODY
 
     /** [nameMissing] for the database at [path], if its articles have the columns; otherwise nothing is done. */
@@ -29,7 +26,7 @@ internal object TransportBodyNames {
     }
 
     /** Names every body of [connection]'s `articles` that has no name. Run it inside a transaction. */
-    fun nameMissing(connection: TransportConnection, pageSize: Int = PAGE_SIZE, chunkBytes: Int = CHUNK_BYTES) {
+    fun nameMissing(connection: TransportConnection, pageSize: Int = PAGE_SIZE, chunkBytes: Int = BLOB_CHUNK_BYTES) {
         var after = Long.MIN_VALUE
         while (true) {
             val page = connection.queryRows(
