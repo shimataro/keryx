@@ -771,6 +771,15 @@ const val READER_HEADER_FIRST_GRACE_MS = 50L
 const val OPENED_BODY_FETCH_DELAY_MS = 200L
 
 /**
+ * How long to wait before reading the row of an article whose text is awaited again, once reading it failed (a merge holding
+ * the database, say); doubled after each further failure up to [OPENED_BODY_REREAD_MAX_MS].
+ */
+const val OPENED_BODY_REREAD_INITIAL_MS = 1_000L
+
+/** The longest wait of [OPENED_BODY_REREAD_INITIAL_MS]. */
+const val OPENED_BODY_REREAD_MAX_MS = 30_000L
+
+/**
  * How long the article reader's document may take to parse before the reader shows its loading
  * indicator — see `presentation/article/ReaderLoadingIndicator`. Short enough that a slow network
  * gets visible feedback, long enough that an ordinary load never flashes the bar.
