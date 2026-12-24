@@ -193,6 +193,9 @@ const val KS_SMALL_SEGMENTS_AT_ONCE = 16
  */
 const val KS_REWRITE_ROWS_FACTOR = 2
 
+/** A fold writing every segment anew puts what is left of a body file into new ones once less than 1/this of it is in use. */
+const val KS_REPACK_FRACTION = 2
+
 /** How many times a cloud operation is run again after the provider rate-limited it. */
 const val CLOUD_RATE_LIMIT_MAX_RETRIES = 3
 
@@ -569,6 +572,12 @@ const val SYNC_STATE_KS_UNREFERENCED = "ks_unreferenced"
 
 /** How many articles the segments held when this device last wrote all of them anew ([KS_REWRITE_ROWS_FACTOR]). */
 const val SYNC_STATE_KS_REWRITTEN_ROWS = "ks_rewritten_rows"
+
+/**
+ * The body files (comma-separated) that bases name and that are gone, whose bodies this device has put into others as far
+ * as they could be had, so that it does that once for each.
+ */
+const val SYNC_STATE_KS_LOST_BODY_FILES = "ks_lost_body_files"
 
 /**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing

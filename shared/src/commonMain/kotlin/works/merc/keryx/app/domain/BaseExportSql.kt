@@ -60,10 +60,68 @@ object BaseExportSql {
         "UPDATE main.articles SET content = NULL, summary = NULL WHERE content IS NOT NULL OR summary IS NOT NULL",
     ) + merged.map { "DELETE FROM main.ks_part WHERE name = '${it.fileName}'" }
 
+    /** In what a fold that writes every segment anew has made one of: the bodies put into other body files. */
+    private const val MOVED = "ks_moved"
+
+    /** Temp: for each body wholly in body files that are there, into how many pieces the one copy kept is cut. */
+    private const val CUT = "ks_cut"
+
+    private fun names(files: Collection<BodyFileName>) = files.joinToString { "'${it.fileName}'" }
+
     /**
-     * Run after [foldStatements] when every segment was folded in, so that the articles are all there are: a body file none
-     * of them has a text in is named no more.
+     * Run after [foldStatements] when every segment was folded in, so that the articles are all there are: of each body they
+     * name only one place per piece is kept, in the files of [present], and no place of any other body. A body not wholly
+     * in those keeps all its places.
      */
+    fun chooseStatements(present: Collection<BodyFileName>): List<String> = DeltaExportSql.usableStatements(present) + listOf(
+        "CREATE TABLE main.$MOVED (hash TEXT NOT NULL PRIMARY KEY)",
+        "DELETE FROM main.body_locations WHERE hash NOT IN (SELECT body_hash FROM main.articles WHERE body_hash IS NOT NULL)",
+        "CREATE TEMP TABLE $CUT (hash TEXT NOT NULL PRIMARY KEY, count INTEGER NOT NULL) WITHOUT ROWID",
+        "INSERT INTO $CUT (hash, count) SELECT hash, MIN(count) FROM (SELECT hash, count FROM main.body_locations " +
+            "WHERE pack IN (SELECT pack FROM ${DeltaExportSql.USABLE}) GROUP BY hash, count HAVING COUNT(DISTINCT seq) = count) GROUP BY hash",
+        "DELETE FROM main.body_locations WHERE hash IN (SELECT hash FROM $CUT) AND (hash, seq, count, pack) NOT IN " +
+            "(SELECT l.hash, l.seq, l.count, MIN(l.pack) FROM main.body_locations l JOIN $CUT c ON c.hash = l.hash AND c.count = l.count " +
+            "WHERE l.pack IN (SELECT pack FROM ${DeltaExportSql.USABLE}) GROUP BY l.hash, l.seq, l.count)",
+    )
+
+    /**
+     * After [chooseStatements], per body file, how many of its pieces are in use, without those a body has only a part of
+     * its pieces in: such a body cannot be moved on this file's account alone.
+     */
+    const val PIECES_IN_USE_QUERY: String =
+        "SELECT pack, COUNT(*) FROM main.body_locations GROUP BY pack HAVING pack NOT IN (SELECT pack FROM main.body_locations " +
+            "WHERE hash IN (SELECT hash FROM main.body_locations GROUP BY hash HAVING COUNT(DISTINCT pack) > 1 OR COUNT(*) <> MAX(count)))"
+
+    /** The bodies with a place in one of [files]. */
+    fun bodiesInQuery(files: Collection<BodyFileName>): String =
+        "SELECT DISTINCT hash FROM main.body_locations WHERE pack IN (${names(files)}) ORDER BY hash"
+
+    /** After [chooseStatements], the bodies not wholly in files that are there and with a place in one of [lost]. */
+    fun lostBodiesQuery(lost: Collection<BodyFileName>): String =
+        "SELECT DISTINCT hash FROM main.body_locations WHERE pack IN (${names(lost)}) AND hash NOT IN (SELECT hash FROM $CUT) ORDER BY hash"
+
+    fun carriedBodiesQuery(hashes: List<String>): String =
+        "SELECT body_hash, body_kind, hex(CAST(COALESCE(content, summary) AS BLOB)) FROM articles " +
+            "WHERE body_hash IN (${hashes.joinToString { "'$it'" }}) AND (content IS NOT NULL OR summary IS NOT NULL)"
+
+    fun movedStatement(hashes: List<String>): String =
+        "INSERT OR IGNORE INTO main.$MOVED (hash) VALUES " + hashes.joinToString { "('$it')" }
+
+    /**
+     * Replaces the places of the bodies recorded by [movedStatement] by those in [usable]; one not wholly in those keeps the
+     * places it has.
+     */
+    fun moveStatements(usable: Collection<BodyFileName>): List<String> = DeltaExportSql.usableStatements(usable) + listOf(
+        "DELETE FROM main.$MOVED WHERE hash NOT IN (SELECT l.hash FROM $SOURCE.ks_body_location l " +
+            "WHERE l.hash IN (SELECT hash FROM main.$MOVED) AND l.pack IN (SELECT pack FROM ${DeltaExportSql.USABLE}) " +
+            "GROUP BY l.hash, l.count HAVING COUNT(DISTINCT l.seq) = l.count)",
+        "DELETE FROM main.body_locations WHERE hash IN (SELECT hash FROM main.$MOVED)",
+        "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +
+            "FROM $SOURCE.ks_body_location l WHERE l.hash IN (SELECT hash FROM main.$MOVED) " +
+            "AND l.pack IN (SELECT pack FROM ${DeltaExportSql.USABLE})",
+    )
+
+    /** Run last when every segment was folded in: a body file none of the articles has a text in is named no more. */
     const val UNUSED_BODY_FILES_STATEMENT: String =
         "DELETE FROM main.ks_body_file WHERE name NOT IN " +
             "(SELECT pack FROM main.body_locations WHERE hash IN (SELECT body_hash FROM main.articles))"

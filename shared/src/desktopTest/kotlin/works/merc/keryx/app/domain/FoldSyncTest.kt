@@ -2,10 +2,15 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudFileMeta
+import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
@@ -146,26 +151,49 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(1L, b.db.articlesQueries.getById("a104").executeAsOne().is_read)
     }
 
-    /** A delta may hold the only copy of a text until the body file it was moved to is seen to be there. */
+    /**
+     * A delta may hold the only copy of a text until the body file it was moved to is seen to be there: nothing goes on a
+     * base's account that lacks one, and the next fold puts the text into another.
+     */
     @Test
     fun aBaseLackingABodyFileIsNoReasonToDeleteAnything() = slowTest {
-        for (damage in listOf("none", "missing", "partial")) {
+        for (damage in listOf("none", "missing", "partial")) for (held in listOf(true, false)) {
+            val case = "$damage, held: $held"
             val cloud = FakeCloudStorage()
             val a = folder("a", cloud)
             a.library(10)
             a.syncOk()
-            val first = cloud.newestBase()
             val packs = cloud.packs().toSet()
             val deltas = a.sendArticles(cloud, 2)
             a.fold()
             val pack = (cloud.packs() - packs).single().fileName
+            // The base whose vector covers them.
+            now += 2 * KS_DELTA_GRACE_MS
+            a.exec("INSERT INTO global_settings (key, value, updated_at) VALUES ('k', 'v', $now)")
+            a.syncOk()
+            a.fold()
             when (damage) {
                 "missing" -> cloud.files.remove(pack)
                 "partial" -> cloud.files.computeIfPresent(pack) { _, f -> FakeCloudStorage.StoredFile(f.bytes.copyOf(50), f.rev, 0, f.modifiedAt) }
             }
+            if (!held) {
+                a.exec("INSERT INTO sync_merging DEFAULT VALUES")
+                a.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id LIKE 'n%'")
+                a.exec("DELETE FROM sync_merging")
+            }
+            a.foldLimits = FoldLimits(due = Long.MAX_VALUE)
+            repeat(2) {
+                now += 2 * KS_DELTA_GRACE_MS
+                a.fold()
+            }
+            assertEquals(if (damage == "none") emptyList() else deltas, deltas.filter { it in cloud.of(TransportFileKind.DELTA) }, case)
+
+            a.foldLimits = FoldLimits(due = 1)
             a.collect()
-            assertEquals(if (damage == "none") emptyList() else deltas, deltas.filter { it in cloud.of(TransportFileKind.DELTA) }, damage)
-            assertEquals(damage != "none", first in cloud.names(), damage)
+            assertEquals(emptyList(), deltas.filter { it in cloud.of(TransportFileKind.DELTA) }, case)
+            val b = reader("b", cloud)
+            b.syncOk()
+            assertEquals((0 until 2).map { text(500 + it) }, (0 until 2).map { b.content("n$it") }, case)
         }
     }
 
@@ -347,6 +375,137 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf(13, 1, 1, 1), made)
     }
 
+    /** What [cloud] says its newest base has the articles' texts in. */
+    private fun FakeCloudStorage.namedPacks() = query(newestBase(), "SELECT name FROM ks_body_file ORDER BY name")
+
+    /** Replaces every row there is, so that the next fold but one writes them all anew. */
+    private suspend fun SyncDevice.replaceRows(rounds: Int) = repeat(rounds) {
+        exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
+        later()
+        syncOk()
+        fold()
+    }
+
+    /** A body file of which little is in use goes: what is left of it moves, and only that is uploaded. */
+    @Test
+    fun whatIsLeftOfABodyFileMovesOnceLittleOfItIsInUse() = slowTest {
+        for (edited in listOf(5, 6, 7)) {
+            val cloud = FakeCloudStorage()
+            val downloaded = mutableListOf<String>()
+            cloud.downloadHook = { downloaded += it }
+            val a = folder("a", cloud)
+            a.sendLimits = SendLimits(packed = 150_000, unpacked = 240_000, inlineBody = 5_000)
+            a.library(12, bytes = 300)
+            a.syncOk()
+            val first = cloud.packs().single()
+            assertEquals(12, first.pieces)
+            repeat(edited) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+            later()
+            a.syncOk()
+            a.fold()
+            val second = (cloud.packs() - first).single()
+            a.replaceRows(2)
+            if (edited <= 6) {
+                assertEquals(listOf(first, second).map { it.fileName }.sorted(), cloud.namedPacks(), "$edited")
+                assertTrue(first.fileName !in downloaded, "$edited")
+            } else {
+                val moved = (cloud.packs() - first - second).single()
+                assertEquals(5, moved.pieces)
+                assertEquals(listOf(second, moved).map { it.fileName }.sorted(), cloud.namedPacks())
+                assertEquals(1, downloaded.count { it == first.fileName })
+                assertTrue(second.fileName !in downloaded)
+                // Nothing names the first file, so a device joining does not need it.
+                cloud.files.remove(first.fileName)
+            }
+            val b = reader("b", cloud)
+            b.syncOk()
+            assertEquals((0 until 12).map { text(if (it < edited) 900 + it else it, 300) }, (0 until 12).map { b.content("a${it + 100}") }, "$edited")
+        }
+    }
+
+    /** What is in use is what the cloud's articles name: a change not sent yet must not cost the others the text it replaces. */
+    @Test
+    fun anUnsentEditDoesNotTakeABodyOutOfUse() = slowTest {
+        val cloud = FakeCloudStorage()
+        var edit: (() -> Unit)? = null
+        val a = folder("a", cloud) { at, _ -> if (at == SyncHookPoint.BEFORE_SEGMENT_UPLOAD) edit?.also { edit = null }?.invoke() }
+        a.library(12, bytes = 300)
+        a.syncOk()
+        val first = cloud.packs().single()
+        a.replaceRows(1)
+        a.exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
+        later()
+        a.syncOk()
+        edit = { repeat(12) { a.edit("a${it + 100}", text(900 + it, 300), at = now) } }
+        a.fold()
+        a.replaceRows(1)
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals((0 until 12).map { text(900 + it, 300) }, (0 until 12).map { b.content("a${it + 100}") })
+        assertTrue(first in cloud.packs())
+    }
+
+    /** A file that cannot be had for now, and one with a part of a body whose rest is elsewhere, stay as they are. */
+    @Test
+    fun aBodyThatCannotBeMovedStaysWhereItIs() = slowTest {
+        for (case in listOf("unreachable", "in two files")) {
+            val cloud = FakeCloudStorage()
+            val a = folder("a", cloud)
+            a.db.insertFeed("f", now = 1)
+            val big = if (case == "in two files") 300_000 else 300
+            a.sendLimits = SendLimits(packed = 250_000, unpacked = 330_000, inlineBody = 5_000)
+            repeat(11) { a.exec(article("a${it + 100}", "f", content = text(it, 300))) }
+            a.exec(article("a111", "f", content = text(11, big)))
+            a.syncOk()
+            val first = cloud.packs().toSet()
+            assertEquals(if (big > 300) 2 else 1, first.size)
+            repeat(11) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+            later()
+            a.syncOk()
+            a.fold()
+            if (case == "unreachable") a.cloudOverride = { Unreachable(cloud, first.map { it.fileName }) }
+            val downloaded = mutableListOf<String>()
+            cloud.downloadHook = { downloaded += it }
+            a.replaceRows(2)
+            assertTrue(downloaded.none { BodyFileName.parse(it) != null }, case)
+            assertTrue(cloud.namedPacks().containsAll(first.map { it.fileName }), case)
+            val b = reader("b", cloud)
+            b.syncOk()
+            assertEquals(text(11, big), b.content("a111"), case)
+        }
+    }
+
+    /** A body file that is gone is made anew by a device holding the texts, once; one holding none changes nothing. */
+    @Test
+    fun aBodyFileThatIsGoneIsMadeAnewByADeviceHoldingItsTexts() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(5)
+        a.syncOk()
+        val gone = cloud.packs()
+        val b = folder("b", cloud)
+        gone.forEach { cloud.files.remove(it.fileName) }
+        b.syncOk()
+        assertEquals(null, b.content("a100"))
+
+        b.sendArticles(cloud, 1)
+        b.fold()
+        assertTrue(cloud.namedPacks().containsAll(gone.map { it.fileName }), "b holds none of them")
+        b.sendArticles(cloud, 1, from = 1)
+        assertEquals(1, cloud.partsOf(cloud.newestBase()).size)
+        b.fold()
+        assertEquals(2, cloud.partsOf(cloud.newestBase()).size, "b does not try again")
+
+        a.syncOk()
+        a.sendArticles(cloud, 1, from = 2)
+        a.fold()
+        assertTrue(cloud.namedPacks().all { it in cloud.names() })
+        val c = reader("c", cloud)
+        c.syncOk()
+        assertEquals((0 until 5).map { text(it, 8_000) }, (0 until 5).map { c.content("a${it + 100}") })
+        assertEquals((0 until 3).map { text(500 + it) }, (0 until 3).map { c.content("n$it") })
+    }
+
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */
     @Test
     fun anInterruptedFoldStartsAgainWithTheTextsItUploaded() = slowTest {
@@ -468,6 +627,15 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             a.fold()
             assertEquals(2, cloud.of(TransportFileKind.BASE).size, "$point")
         }
+    }
+
+    /** [inner] with the files [names] listed but not to be downloaded. */
+    private class Unreachable(private val inner: CloudStorage, private val names: List<String>) : CloudStorage by inner {
+        override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> =
+            if (path.removePrefix("/") in names) Result.Err(CloudStorageException("offline")) else inner.download(path, destPath)
+
+        override suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: suspend (rev: String) -> Unit): Result<CloudFileMeta> =
+            if (entry.name in names) Result.Err(CloudStorageException("offline")) else inner.downloadListed(entry, destPath, onFound)
     }
 
     private companion object {

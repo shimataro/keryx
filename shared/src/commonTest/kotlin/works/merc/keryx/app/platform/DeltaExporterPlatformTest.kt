@@ -114,7 +114,7 @@ class DeltaExporterPlatformTest {
         assertEquals(listOf(hash to 4L), BaseExporter.leftovers(snapshot))
         assertEquals("body", BaseExporter.readLeftovers(snapshot, listOf(hash)).single().bytes.decodeToString())
         assertFailsWith<IllegalStateException> { BaseExporter.placeLeftovers(snapshot, live, emptySet()) }
-        val pack = BodyFileName(1, hash)
+        val pack = BodyFileName(1, 1, hash)
         TransportConnections.open(live, TransportOpenMode.READ_WRITE).use {
             it.exec("INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('$hash', 0, 1, '${pack.fileName}')")
         }
