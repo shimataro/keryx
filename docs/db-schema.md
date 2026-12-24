@@ -386,7 +386,7 @@ External content mode keeps only the index, referencing `articles.search_text` f
 - **Never DROP `articles_fts` on the live DB.** It never leaves the device: transport files are built from the
   synced tables only — see "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
 - After feed refresh or sync merge, `FtsManager.indexMissing()` **incrementally indexes only unindexed new
-  articles**. Never use a full `'rebuild'` on a hot path — it is `O(total indexed text)` and too heavy to run there.
+  articles**, in short transactions so that other writers and searches get in between. Never use a full `'rebuild'` on a hot path — it is `O(total indexed text)` and too heavy to run there.
 - Full rebuild (`rebuildIndex()` = `'rebuild'`) runs only in the daily idle pass (`local_settings.lastFtsRebuiltAt`
   24h gate + `ActivityCenter` idle), to rebuild stale existing rows whose body text changed since incremental
   indexing.

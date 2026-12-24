@@ -2,7 +2,9 @@ package works.merc.keryx.app.data.local
 
 import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import works.merc.keryx.app.core.HtmlText
@@ -34,6 +36,8 @@ import works.merc.keryx.app.core.runCatchingUnlessCancelled
  * small body.
  * @param pendingBatchMaxBytes Most body bytes read into one pending batch ([PENDING_BATCH_MAX_BYTES] in
  * production); a test seam so a batch can be cut short by the budget with small bodies.
+ * @param indexBatchMaxBytes Most text indexed in one transaction ([INDEX_BATCH_MAX_BYTES] in production); a test seam.
+ * @param betweenIndexBatches Test seam: runs between two of [indexMissing]'s transactions.
  */
 class FtsManager internal constructor(
     private val driver: SqlDriver,
@@ -41,6 +45,8 @@ class FtsManager internal constructor(
     private val toPlainText: (String) -> String,
     inlineBodyMaxBytes: Long = ArticleBodyReader.INLINE_BODY_MAX_BYTES,
     private val pendingBatchMaxBytes: Long = PENDING_BATCH_MAX_BYTES,
+    private val indexBatchMaxBytes: Long = INDEX_BATCH_MAX_BYTES,
+    private val betweenIndexBatches: suspend () -> Unit = {},
 ) {
     constructor(driver: SqlDriver) : this(driver, beforePendingWrite = {}, toPlainText = HtmlText::toPlainText)
 
@@ -121,6 +127,11 @@ class FtsManager internal constructor(
      * Once it has a body its marker is dropped and it is indexed like any new row. One that never
      * gets a body (the feed item has none) is indexed by the next [rebuildIndex].
      *
+     * The rows are indexed in transactions of at most [INDEX_BATCH_ROWS] rows and [INDEX_BATCH_MAX_BYTES] of text, with a
+     * pause between two ([INDEX_BATCH_PAUSE_MS]): after a first sync there can be tens of thousands, and one transaction
+     * would lock out every other writer, and searches, for longer than they wait (`busy_timeout`). An interruption leaves
+     * whole batches indexed, and the next call goes on with the rest.
+     *
      * An article [rebuildIndex] indexed by its title alone, its body not being here yet
      * (`ks_search_title_only`), is taken out of the index once the body is and indexed anew with its text.
      *
@@ -132,45 +143,92 @@ class FtsManager internal constructor(
      */
     suspend fun indexMissing(): Unit = indexWriteMutex.withLock {
         recomputePendingSearchText()
-        // One transaction, so a search never misses a row that is being indexed anew.
-        transacter.transaction {
-            takeOutTitleOnly()
-            indexNew()
+        var first = true
+        // Rows only: they are listed once, not once a batch, and what is indexed is read in the batch's own transaction.
+        for (rowids in rowsToIndex().chunked(INDEX_BATCH_ROWS)) {
+            for (batch in cutBySize(rowids)) {
+                if (!first) {
+                    delay(INDEX_BATCH_PAUSE_MS)
+                    betweenIndexBatches()
+                }
+                first = false
+                indexBatch(batch)
+            }
         }
+        dropArrivedBodies()
+    }
+
+    /** The rows [indexMissing] has to index, in rowid order. */
+    private fun rowsToIndex(): List<Long> = rows(
+        """
+            SELECT a.rowid FROM articles a WHERE $TO_INDEX
+            UNION SELECT t.rowid FROM ks_search_title_only t WHERE $TITLE_ONLY_BODY_HERE
+            ORDER BY 1;
+        """.trimIndent(),
+    ) { it.getLong(0)!! }
+
+    /** Cuts [rowids] into parts of at most [indexBatchMaxBytes] of text each, or one larger row alone. */
+    private fun cutBySize(rowids: List<Long>): List<List<Long>> {
+        val sizes = rows("SELECT rowid, LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(search_text AS BLOB)) FROM articles WHERE rowid IN (${rowids.joinToString(",")});") {
+            it.getLong(0)!! to it.getLong(1)!!
+        }.toMap()
+        val parts = mutableListOf(mutableListOf<Long>())
+        var bytes = 0L
+        for (rowid in rowids) {
+            val size = sizes[rowid] ?: 0L
+            if (parts.last().isNotEmpty() && bytes + size > indexBatchMaxBytes) {
+                parts += mutableListOf<Long>()
+                bytes = 0
+            }
+            parts.last() += rowid
+            bytes += size
+        }
+        return parts
     }
 
     /**
-     * Takes the rows of `ks_search_title_only` whose body is here by now out of the index: an external-content
-     * `'delete'` has to give exactly what was indexed, which is what the table keeps. A row still pending waits.
+     * Indexes those of [rowids] that still need it, in one transaction, so that a search never misses a row that is being
+     * indexed anew and each row is either wholly done or found again by the next call. Other writers may have run since the
+     * rows were listed, so every condition is checked again here and the text is the row's current one.
+     *
+     * The rows of `ks_search_title_only` are taken out of the index first: an external-content `'delete'` has to give exactly
+     * what was indexed, which is what that table keeps. A row still pending waits.
      */
-    private fun takeOutTitleOnly() {
+    private fun indexBatch(rowids: List<Long>) = transacter.transaction {
+        val batch = rowids.joinToString(",")
         driver.execute(
             null,
             """
                 INSERT INTO articles_fts(articles_fts, rowid, title, search_text)
                 SELECT 'delete', t.rowid, t.title, '' FROM ks_search_title_only t
-                WHERE $TITLE_ONLY_BODY_HERE;
+                WHERE t.rowid IN ($batch) AND $TITLE_ONLY_BODY_HERE;
             """.trimIndent(),
             0,
         )
-        driver.execute(null, "DELETE FROM ks_search_title_only AS t WHERE $TITLE_ONLY_BODY_HERE;", 0)
-    }
-
-    private fun indexNew() {
+        driver.execute(null, "DELETE FROM ks_search_title_only AS t WHERE t.rowid IN ($batch) AND $TITLE_ONLY_BODY_HERE;", 0)
         driver.execute(
             null,
             """
                 INSERT INTO articles_fts(rowid, title, search_text)
                 SELECT a.rowid, a.title, a.search_text FROM articles a
-                WHERE a.rowid NOT IN (SELECT id FROM articles_fts_docsize)
-                  AND a.rowid NOT IN (SELECT rowid FROM ks_search_pending)
-                  AND (a.content IS NOT NULL OR a.summary IS NOT NULL
-                       OR a.id NOT IN (SELECT id FROM ks_search_awaiting_body));
+                WHERE a.rowid IN ($batch) AND $TO_INDEX;
             """.trimIndent(),
             0,
         )
-        // A body has arrived (a merge, or this device's own refresh): the row no longer waits, and the
-        // statement above already indexed it unless it is pending, in which case a later call does.
+    }
+
+    private fun <T> rows(sql: String, map: (SqlCursor) -> T): List<T> = driver.executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor -> QueryResult.Value(buildList { while (cursor.next().value) add(map(cursor)) }) },
+        parameters = 0,
+    ).value
+
+    /**
+     * Drops the `ks_search_awaiting_body` rows whose body has arrived (a merge, or this device's own refresh). Such a row no
+     * longer waits whether or not its marker is there ([TO_INDEX]): one that was not indexed by this call is by a later one.
+     */
+    private fun dropArrivedBodies() {
         driver.execute(
             null,
             """
@@ -411,6 +469,27 @@ class FtsManager internal constructor(
         private const val TITLE_ONLY_BODY_HERE =
             "t.rowid IN (SELECT a.rowid FROM articles a WHERE a.rowid = t.rowid AND (a.content IS NOT NULL OR a.summary IS NOT NULL)) " +
                 "AND t.rowid NOT IN (SELECT rowid FROM ks_search_pending)"
+
+        /** For a row `a` of `articles`: it is not indexed, and nothing it waits for is missing. */
+        private const val TO_INDEX =
+            "a.rowid NOT IN (SELECT id FROM articles_fts_docsize) " +
+                "AND a.rowid NOT IN (SELECT rowid FROM ks_search_pending) " +
+                "AND (a.content IS NOT NULL OR a.summary IS NOT NULL OR a.id NOT IN (SELECT id FROM ks_search_awaiting_body))"
+
+        /** Most rows [indexMissing] indexes in one transaction, whatever their size. */
+        private const val INDEX_BATCH_ROWS = 500
+
+        /**
+         * Most text [indexMissing] indexes in one transaction; a larger article is indexed alone. Small, since indexing is slow:
+         * 1 MiB takes a desktop about half a second, and up to 2 when FTS5 merges its segments along the way.
+         */
+        const val INDEX_BATCH_MAX_BYTES = 1024L * 1024
+
+        /**
+         * How long the database is left alone between two batches. A connection waiting for a lock does not queue for it but
+         * tries again at most every 100 ms (SQLite's busy handler), so without a pause longer than that it could miss every gap.
+         */
+        const val INDEX_BATCH_PAUSE_MS = 120L
 
         /** Most pending rows read, converted and written per transaction by [recomputePendingSearchText]. */
         private const val PENDING_BATCH_SIZE = 200
