@@ -487,6 +487,18 @@ class ArticleRepository(
         return prepared.newCount
     }
 
+    /**
+     * Whether [insertPrepared] just left the title or another such column of some article of [prepared] as it was, since the
+     * article awaits its text (`articles.insert`): the feed must be fetched in full again once that is here.
+     */
+    internal fun heldBackAnyOf(prepared: PreparedArticles): Boolean =
+        articles.anyAwaitsText().executeAsOne() && prepared.rows.any { (_, p) ->
+            articles.holdsBackHeader(
+                feed_id = prepared.feedId, guid = p.guid, url = p.url ?: "", title = p.title ?: "", author = p.author,
+                published_at = p.publishedAtMillis, thumbnail_url = p.thumbnailUrl,
+            ).executeAsOne()
+        }
+
     /** The result of [prepareParsed]: rows ready to insert, plus the count of genuinely new ones. */
     internal data class PreparedArticles(
         val feedId: String,

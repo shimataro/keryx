@@ -563,7 +563,9 @@ between two checks.
 `FeedFetcher` sends `If-None-Match` (ETag) / `If-Modified-Since` (Last-Modified), and returns empty on 304 (no new articles). Updated ETag / Last-Modified values are saved in the `feeds` table.
 
 A 304 answer is flagged as `FetchedFeed.notModified`, and `FeedRepository` then leaves the stored
-validators alone, so the next poll sends the same conditional headers again.
+validators alone, so the next poll sends the same conditional headers again. It also leaves them alone while a visible
+article of the feed that awaits its text ("Bodies" in [sync-architecture.md](sync-architecture.md)) could not take a new title or other
+header value the feed gave: answered 304 from then on, it would keep the old one.
 
 Every `feeds` write on the refresh path is also guarded on the value actually changing. The
 article-list query joins `feeds`, so SQLDelight re-runs it on any `feeds` write; a refresh where

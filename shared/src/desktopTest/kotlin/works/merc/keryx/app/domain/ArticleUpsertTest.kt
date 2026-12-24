@@ -125,19 +125,31 @@ class ArticleUpsertTest {
             val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { now })
             db.insertFeed("f1")
             fun stored() = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
-            fun fetch(title: String, content: String? = null, summary: String? = null, url: String? = "u") {
+            fun header() = stored().let { listOf(it.title, it.url, it.author, it.published_at, it.thumbnail_url) }
+            fun values(tag: String, at: Long) = listOf(tag, "u$tag", "author $tag", at, "thumbnail $tag")
+            fun fetch(tag: String, at: Long, content: String? = null, summary: String? = null) {
                 now += 100
-                repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = title, content = content, summary = summary, url = url)))
+                repo.upsertParsed(
+                    "f1",
+                    listOf(
+                        ParsedArticle(
+                            guid = "g1", title = tag, content = content, summary = summary, url = "u$tag", author = "author $tag",
+                            publishedAtMillis = at, thumbnailUrl = "thumbnail $tag",
+                        ),
+                    ),
+                )
             }
-            fetch("A", summary = "old")
+            fetch("A", 1, summary = "old")
             val named = ArticleBody.hashOf("named", null)
             driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = '$named', body_updated_at = 5000", 0)
 
-            fetch("B", summary = "excerpt", url = "v")
-            assertEquals(listOf("A", "u", named, 5000L), stored().let { listOf(it.title, it.url, it.body_hash, it.body_updated_at) })
+            fetch("B", 2, summary = "excerpt")
+            assertEquals(values("A", 1), header())
+            assertEquals(listOf(named, 5000L), stored().let { listOf(it.body_hash, it.body_updated_at) })
 
-            fetch("C", content = "named")
-            assertEquals(listOf("C", named, named, 5001L), stored().let { listOf(it.title, it.body_hash, it.held_body_hash, it.body_updated_at) })
+            fetch("C", 3, content = "named")
+            assertEquals(values("C", 3), header())
+            assertEquals(listOf(named, named, 5001L), stored().let { listOf(it.body_hash, it.held_body_hash, it.body_updated_at) })
         } finally {
             driver.close()
         }
