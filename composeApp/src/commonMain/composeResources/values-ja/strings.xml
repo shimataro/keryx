@@ -150,6 +150,11 @@
     <string name="article_unstar">スターを外す</string>
     <string name="article_loading">記事を読み込み中</string>
     <string name="article_no_content">本文がありません</string>
+    <!-- 本文がクラウドストレージにしかなく、取得できなかった記事で、本文の代わりにリーダーに表示する。 -->
+    <string name="article_body_not_connected">この記事の本文はこの端末にありません。設定の「クラウド同期」でクラウドストレージに接続すると取得できます。ブラウザーで記事を開くこともできます。</string>
+    <string name="article_body_sign_in_needed">クラウドストレージの認証の有効期限が切れたため、本文を取得できませんでした。設定の「クラウド同期」で連携し直してから、記事を選び直してください。</string>
+    <string name="article_body_unreachable">クラウドストレージから応答がないため、本文を取得できませんでした。インターネット接続を確認してから、記事を選び直してください。</string>
+    <string name="article_body_not_found">この記事の本文がクラウドストレージに見つかりませんでした。「今すぐ同期」を実行すると、ほかの端末に残っていれば表示されます。ブラウザーで記事を開くこともできます。</string>
     <string name="article_no_title">タイトルなし</string>
     <!-- Article states announced by screen readers on an article-list row. -->
     <string name="article_state_unread">未読</string>
@@ -254,6 +259,7 @@
     <string name="settings_cloud_phase_checking">クラウドを確認しています…</string>
     <string name="settings_cloud_phase_downloading">ダウンロードしています…</string>
     <string name="settings_cloud_phase_merging">データを統合しています…</string>
+    <string name="settings_cloud_phase_fetching_bodies">記事の本文をダウンロードしています…</string>
     <string name="settings_cloud_phase_indexing">検索インデックスを更新しています…</string>
     <string name="settings_cloud_phase_preparing">アップロードを準備しています…</string>
     <string name="settings_cloud_phase_uploading">アップロードしています…</string>

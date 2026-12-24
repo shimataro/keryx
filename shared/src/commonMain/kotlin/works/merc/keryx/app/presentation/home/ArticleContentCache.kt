@@ -14,6 +14,7 @@ import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.data.local.isVisible
 import works.merc.keryx.app.domain.ArticleReaderRow
+import works.merc.keryx.app.domain.isBodyMissing
 import works.merc.keryx.app.domain.toReaderRow
 
 private const val TAG = "ArticleContentCache"
@@ -64,7 +65,7 @@ class ArticleContentCache(
 
     /**
      * Ids whose latest lookup ended without a row — it failed, found nothing, or found the row no
-     * longer visible (deleted and not starred) — and for which no new lookup has started since, so the
+     * longer visible (deleted and not starred) or without its text ([isBodyMissing]) — and for which no new lookup has started since, so the
      * page showing one no longer waits for a body that is not coming (`readerPageBodyPending`). An id
      * leaves it when a [request] starts a new lookup for it (the page waits again while that runs),
      * once its row lands ([rows]), and on [clear]; it is added back if that new lookup also ends
@@ -91,6 +92,16 @@ class ArticleContentCache(
      * `HomeViewModel.requestArticleContent`, which a future caller could invoke off [scope].
      */
     private val generation = MutableStateFlow(0)
+
+    /**
+     * Holds [article], whose text a lookup of its page did not find here and which has been fetched since — or whose
+     * lookup is still out, and may have read the row before. Nothing for an article no page asked for.
+     */
+    fun arrived(article: Articles) {
+        if (article.id !in _unavailable.value && article.id !in inFlight.value) return
+        _rows.update { trimmedToCacheLimit(it + (article.id to article.toReaderRow()), limit) }
+        _unavailable.update { it - article.id }
+    }
 
     /**
      * Loads [id]'s body, unless it is already held or already loading.
@@ -140,7 +151,9 @@ class ArticleContentCache(
             // A sync merge can leave the row no longer visible (deleted and not starred) between the
             // page composing and this returning; rendering it would put deleted content back on screen,
             // the same thing HomeViewModel.selectArticle's own guard prevents for the selection.
-            if (full == null || !full.isVisible) {
+            // One whose text is not on this device has nothing to hold ready either: it is fetched once the
+            // article is selected, and [arrived] then adds it.
+            if (full == null || !full.isVisible || full.isBodyMissing) {
                 _unavailable.update { it + id }
                 return@launch
             }

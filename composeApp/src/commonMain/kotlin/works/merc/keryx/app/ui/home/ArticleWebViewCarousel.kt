@@ -24,6 +24,7 @@ import works.merc.keryx.app.domain.ArticleReaderRow
 import works.merc.keryx.app.presentation.article.ArticleHtmlTheme
 import works.merc.keryx.app.presentation.home.ReaderContent
 import works.merc.keryx.app.presentation.home.readerPageBodyPending
+import works.merc.keryx.app.presentation.home.readerPageProblem
 
 /**
  * How many physical [ArticleWebView] instances the reader keeps alive at a narrow layout — one
@@ -166,11 +167,13 @@ internal fun ArticleWebViewSlot(
     // A page without its body keeps the loading indicator up until the body lands or its lookup ends
     // without one (the shared rule both pagers follow).
     val bodyPending = readerPageBodyPending(row.id, hasBody = full != null, unavailable, readerContent, selectedId)
-    val document = remember(theme, row, full, bylineFeedName, bylineFaviconUrl, strings, bodyPending) {
+    val problemText = readerPageProblem(row.id, readerContent)?.let(strings.bodyProblemTexts::get)
+    val document = remember(theme, row, full, bylineFeedName, bylineFaviconUrl, strings, bodyPending, problemText) {
         readerDocument(
             theme, row, full, bylineFeedName, bylineFaviconUrl,
             strings.noTitleText, strings.noContentText, strings.openInBrowserTooltip,
             bodyPending = bodyPending,
+            problemText = problemText,
         )
     }
     // A page the user has not swiped to is held ready, not shown. It must not be reachable by a
