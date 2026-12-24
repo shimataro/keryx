@@ -967,7 +967,7 @@ class SyncSimulationTest {
     /**
      * One field group's version. [value] is what the oracle compares at the end. [lead] and [tie] are the
      * group's columns as [SyncLww.rank] orders them: [lead] before the stamp (an article body's
-     * "has content", "has any body" flags), [tie] after it (the group's value columns in `LwwGroup`
+     * kind), [tie] after it (the group's value columns in `LwwGroup`
      * order, as raw `Long` / `String` / null), so a stamp tie is settled the way the merge settles it.
      */
     private data class Group(
@@ -1050,20 +1050,20 @@ class SyncSimulationTest {
         for (
             r in rows(
                 "SELECT id, read_at, is_read, starred_at, is_starred, deleted_updated_at, deleted_at IS NULL, " +
-                    "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at FROM articles",
+                    "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at, " +
+                    "body_kind, body_hash FROM articles",
             )
         ) {
             // The star and the deletion are two independent groups (SyncLww.ARTICLE_STAR / ARTICLE_DELETION).
             add(Group("article ${r[0]} read", r[1]?.toLong(), r[2]!!, tie = listOf(r[2]?.toLong())))
             add(Group("article ${r[0]} star", r[3]?.toLong(), r[4]!!, tie = listOf(r[4]?.toLong())))
             add(Group("article ${r[0]} deleted", r[5]?.toLong(), r[6]!!, tie = listOf(r[17]?.toLong())))
-            // The body group ranks content, then any body, before the stamp, and a summary as NULL once
-            // there is content (SyncLww.rank with bodyFirst).
+            // The body group ranks the body's kind before the stamp, and the body by its hash (SyncLww.ARTICLE_BODY).
             add(
                 Group(
                     "article ${r[0]} body", r[7]?.toLong(), "${r[8]}|${r[9]}",
-                    lead = listOf(r[8] != null, r[8] != null || r[9] != null),
-                    tie = listOf(r[8], if (r[8] != null) null else r[9], r[10], r[11], r[12], r[13]?.toLong(), r[14], r[15], r[16]),
+                    lead = listOf(r[18]?.toLong()),
+                    tie = listOf(r[19], r[10], r[11], r[12], r[13]?.toLong(), r[14], r[15], r[16]),
                 ),
             )
         }
@@ -1135,7 +1135,7 @@ class SyncSimulationTest {
         const val VISIBLE = "(deleted_at IS NULL OR is_starred = 1)"
 
         /** The most columns a [groups] query reads. */
-        const val GROUP_COLUMNS = 18
+        const val GROUP_COLUMNS = 20
 
         /** RFC 822 weekday names, starting from 2024-01-01 (a Monday). */
         val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
