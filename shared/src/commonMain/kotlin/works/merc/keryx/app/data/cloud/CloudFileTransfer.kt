@@ -23,10 +23,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
+import kotlinx.io.RawSink
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CLOUD_TRANSFER_STALL_TIMEOUT_MS
 import works.merc.keryx.app.core.CLOUD_TRANSFER_TIMEOUT_MS
@@ -127,13 +129,20 @@ private fun isDataFile(path: String): Boolean = !path.endsWith(".json")
  * @param maxBytes Upper bound on the written size. Throws [CloudDownloadTooLargeException] before writing a chunk that would
  * cross it — a defense against an oversized (or incompressible-archive) cloud file exhausting
  * disk before any content validation runs.
+ * @param open Opens the file; replaced by tests only.
  * @throws IOException When the body ended early: the connection failed, or fewer bytes came than the response declared.
  * Neither ends the loop below with an error of its own, and a file cut short must never be taken for the cloud's.
+ * @throws CloudDownloadNotSavedException When the file could not be written.
  */
-internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Long) {
+internal suspend fun HttpResponse.writeBodyToFile(
+    destPath: String,
+    maxBytes: Long,
+    open: (String) -> RawSink = { SystemFileSystem.sink(Path(it)) },
+) {
     val channel = bodyAsChannel()
     var total = 0L
-    SystemFileSystem.sink(Path(destPath)).buffered().use { sink ->
+    val sink = savingLocally { open(destPath).buffered() }
+    try {
         while (true) {
             val packet = channel.readRemaining(IO_CHUNK_BYTES.toLong())
             if (packet.exhausted()) break
@@ -142,8 +151,13 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
             if (total > maxBytes) {
                 throw CloudDownloadTooLargeException("Downloaded body exceeds the $maxBytes-byte limit")
             }
-            sink.write(bytes)
+            savingLocally { sink.write(bytes) }
         }
+        // Writes out what is still buffered, so it can fail as any write can.
+        savingLocally { sink.close() }
+    } catch (e: Throwable) {
+        runCatching { sink.close() }
+        throw e
     }
     // A channel closed by a failure between two reads just reads as ended.
     channel.closedCause?.let { cause ->
@@ -156,6 +170,13 @@ internal suspend fun HttpResponse.writeBodyToFile(destPath: String, maxBytes: Lo
     val encoded = encoding.isNotEmpty() && !encoding.equals("identity", ignoreCase = true)
     val declared = contentLength()
     if (declared != null && (total < declared || (total > declared && !encoded))) throw IOException("Download ended after $total of $declared bytes")
+}
+
+/** Runs [action], which touches the destination file alone, telling its failure apart from the connection's: both are [IOException]s. */
+private inline fun <T> savingLocally(action: () -> T): T = try {
+    action()
+} catch (e: IOException) {
+    throw CloudDownloadNotSavedException("The download could not be saved: ${e.message}")
 }
 
 /**

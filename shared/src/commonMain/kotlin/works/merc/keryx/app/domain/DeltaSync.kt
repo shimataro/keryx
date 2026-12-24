@@ -1819,7 +1819,7 @@ internal class DeltaSync(
     }
 
     /** Fetches the body [hash] of an article the user opened ([BodyFetcher.fetchOne]); may run beside a sync. */
-    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStored: () -> Unit): Result<Boolean> =
+    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStored: () -> Unit): BodyProblem? =
         bodyFetcher.fetchOne(cloud, hash, onStored)
 
     /**

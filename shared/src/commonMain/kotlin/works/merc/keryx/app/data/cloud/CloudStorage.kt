@@ -19,6 +19,7 @@ import works.merc.keryx.app.core.CLOUD_RATE_LIMIT_MAX_WAIT_MS
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_MAX_RETRIES
 import works.merc.keryx.app.core.CLOUD_TRANSIENT_RETRY_BUDGET_MS
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudRateLimitedException
 import works.merc.keryx.app.core.CloudTransientException
@@ -242,6 +243,8 @@ private suspend fun <C : Any, T> runWithCredential(
         // one) — rethrow so it unwinds silently instead of being mis-logged as a sync error.
         throw e
     } catch (e: CloudDownloadTooLargeException) {
+        Result.Err(e)
+    } catch (e: CloudDownloadNotSavedException) {
         Result.Err(e)
     } catch (e: IOException) {
         // A dropped connection or a timeout (Ktor's request/connect timeouts and Darwin's request

@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -52,7 +53,6 @@ import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.UpdateException
-import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.map
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.syncErrorKind
@@ -375,15 +375,10 @@ class SyncRepository(
         while (true) {
             val (connection, cloud) = connectionMutex.withLock { connectionChanges.value to cloudProvider() }
             if (cloud == null) return BodyProblem.NOT_CONNECTED
-            val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash, onStored = ::indexOpenedBody) }
-            if (fetched is Result.Ok && fetched.value) return null
-            // Changed before anything of the old connection was touched, so a failure that change caused is always seen here.
-            if (fetched == null || connectionChanges.value != connection) continue
-            return when {
-                fetched is Result.Ok -> BodyProblem.NOT_FOUND
-                fetched.errorOrNull is CloudAuthException -> BodyProblem.SIGN_IN_NEEDED
-                else -> BodyProblem.UNREACHABLE
-            }
+            val answer = CompletableDeferred<BodyProblem?>()
+            untilConnectionChanges(connection) { answer.complete(engine.fetchOpenedBody(cloud, hash, onStored = ::indexOpenedBody)) }
+            // Grows before anything of the old connection is touched, so a failure the change caused is always seen here.
+            if (answer.isCompleted && (answer.await() == null || connectionChanges.value == connection)) return answer.await()
         }
     }
 

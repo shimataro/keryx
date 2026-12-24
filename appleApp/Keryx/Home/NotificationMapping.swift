@@ -53,6 +53,8 @@ func bodyProblemMessage(_ problem: BodyProblem) -> String {
     case .signInNeeded: return L("article_body_sign_in_needed")
     case .unreachable: return L("article_body_unreachable")
     case .notFound: return L("article_body_not_found")
+    case .localFault: return L("article_body_local_fault")
+    case .newerVersion: return L("article_body_newer_version")
     }
 }
 

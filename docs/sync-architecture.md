@@ -883,7 +883,7 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   like any other, and the cloud has it, even if no device that ever held it still syncs.
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
   metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
-  (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found) and what to do. A disconnect, connect or switch stops the fetch, and what it met
+  (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found, a fault of this device, a file of a newer version) and what to do. A disconnect, connect or switch stops the fetch, and what it met
   over the old connection is not told (credentials being revoked answer like an expired sign-in): once that change is done it begins again
   with the connection there is, or says that there is none.
 - **A text that is not what its name says** would make every receiver refuse the body file holding it: a sender that finds one while

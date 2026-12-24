@@ -14,12 +14,14 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -345,6 +347,32 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf("a1"), c.wanting(), "the next sync goes on trying")
         c.connected = false
         assertEquals(BodyProblem.NOT_CONNECTED, c.repo.fetchBody(hash))
+    }
+
+    @Test
+    fun aFaultOfThisDeviceIsNotTakenForAMissingText() = runTest {
+        val cloud = newCloud()
+        val (c, _) = withoutText(cloud, Net())
+        val hash = storedBody("needle").hash
+        cloud.queueDownload(Result.Err(CloudDownloadNotSavedException("No space left on device")))
+        assertEquals(BodyProblem.LOCAL_FAULT, c.repo.fetchBody(hash), "the download cannot be written")
+
+        File(c.tempDir, "ks-opened-body-2-0.db/x").mkdirs()
+        assertEquals(BodyProblem.LOCAL_FAULT, c.repo.fetchBody(hash), "the file cannot be unpacked")
+
+        c.driver.execute(null, "CREATE TRIGGER refuse BEFORE UPDATE OF held_body_hash ON articles BEGIN SELECT RAISE(ABORT, 'locked'); END", 0)
+        assertEquals(BodyProblem.LOCAL_FAULT, c.repo.fetchBody(hash), "the text cannot be stored")
+        c.driver.execute(null, "DROP TRIGGER refuse", 0)
+        assertNull(c.repo.fetchBody(hash))
+    }
+
+    @Test
+    fun aTextInAFileOfANewerFormatAsksForAnUpdate() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        cloud.files.remove(pack.fileName)
+        c.learnPlace(cloud.plantBodies(2, storedBody("needle") to null, version = TransportSchema.VERSION + 1))
+        assertEquals(BodyProblem.NEWER_VERSION, c.repo.fetchBody(storedBody("needle").hash))
     }
 
     /** A disconnect does not wait for the download, and the download does not outlive it. */
