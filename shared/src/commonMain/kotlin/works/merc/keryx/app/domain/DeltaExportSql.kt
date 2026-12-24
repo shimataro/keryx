@@ -3,17 +3,17 @@ package works.merc.keryx.app.domain
 import kotlinx.serialization.Serializable
 
 /**
- * The SQL [works.merc.keryx.app.platform.DeltaExporter] runs to build a delta or a full send — see
+ * The SQL [works.merc.keryx.app.platform.DeltaExporter] runs to build a delta — see
  * "Sending" in `docs/sync-architecture.md`.
  *
  * Every statement runs on one connection whose `main` is the new, empty transport file
  * ([works.merc.keryx.app.platform.TransportFiles.createEmpty]) with the source database — the live
- * database for a delta, a `VACUUM INTO` copy of it for a full send — attached as [SOURCE]. Only the transport columns
+ * one — attached as [SOURCE]. Only the transport columns
  * ([TransportSchema.SYNCED_TABLES]) are copied, listed explicitly, so `search_text`, the fetch
  * state and the bookkeeping never leave the device. A feed's `folder_id` / `folder_updated_at` are
  * the one exception to "as stored": they are taken from its raw assignment (see [source]).
  *
- * Both kinds end with [closureStatements]: every row a written row references (a feed's folder, an
+ * It ends with [closureStatements] (as a new generation's first base does, [BaseExportSql]): every row a written row references (a feed's folder, an
  * article's feed, a `feed_tags` row's feed and tag) is written too, so the file passes "Validating
  * Cloud Files" check 9 and the receiving merge never finds a referenced row missing. An article or `feed_tags`
  * row whose feed or tag the source itself lacks is left out ([orphans]).
@@ -33,13 +33,6 @@ object DeltaExportSql {
     fun attach(path: String, alias: String): String = "ATTACH DATABASE '${path.replace("'", "''")}' AS $alias"
 
     fun detach(alias: String): String = "DETACH DATABASE $alias"
-
-    /**
-     * `VACUUM INTO` of the connection's `main` into [destPath] — the full send's copy of the live
-     * database. It refuses to write to an existing file, so the caller deletes [destPath] first; SQLite
-     * has no bind parameter for the target either, so quotes are escaped.
-     */
-    fun vacuumInto(destPath: String): String = "VACUUM INTO '${destPath.replace("'", "''")}'"
 
     /**
      * The outbox high-water mark `S` of the source: `MAX(sync_outbox.seq)`, NULL (no row) when the
@@ -168,31 +161,47 @@ object DeltaExportSql {
         "SELECT pk, pk2 FROM $SOURCE.sync_outbox WHERE tbl = '$FEED_EDGES' AND seq <= $s")
 
     /** Temp: the body files a delta may name as the place of a body ([preparationStatements]). */
-    private const val USABLE = "ks_usable_pack"
+    internal const val USABLE = "ks_usable_pack"
 
-    /** Temp: the bodies of heavy outbox entries whose every piece is in a file of [USABLE]. */
-    private const val LOCATED = "ks_located"
+    /** Temp: the bodies asked about ([locatedStatement]) whose every piece is in a file of [USABLE]. */
+    internal const val LOCATED = "ks_located"
 
     /** Temp: every outbox key once, by its first entry's `seq`, `heavy` if any entry is. */
     private const val SEND_KEY = "ks_send_key"
 
     /** Run before [deltaStatements] and [keyQuery], in the same transaction; [usable] are the body files that may be named. */
     fun preparationStatements(usable: Collection<BodyFileName>): List<String> = buildList {
-        add("CREATE TEMP TABLE $USABLE (pack TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
-        for (names in usable.chunked(200)) add("INSERT INTO $USABLE (pack) VALUES " + names.joinToString { "('${it.fileName}')" })
-        add("CREATE TEMP TABLE $LOCATED (hash TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        addAll(usableStatements(usable))
         add(
-            "INSERT OR IGNORE INTO $LOCATED (hash) SELECT l.hash FROM $SOURCE.ks_body_location l JOIN $USABLE u ON u.pack = l.pack " +
-                "WHERE l.hash IN (SELECT a.body_hash FROM $SOURCE.articles a WHERE a.id IN " +
-                "(SELECT pk FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND heavy = 1)) " +
-                "GROUP BY l.hash, l.count HAVING COUNT(DISTINCT l.seq) = l.count",
+            locatedStatement(
+                "SELECT a.body_hash FROM $SOURCE.articles a WHERE a.id IN (SELECT pk FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND heavy = 1)",
+            ),
         )
         add("CREATE TEMP TABLE $SEND_KEY (first INTEGER PRIMARY KEY, tbl TEXT, pk TEXT, pk2 TEXT, heavy INTEGER)")
         add("INSERT INTO $SEND_KEY SELECT MIN(seq), tbl, pk, pk2, MAX(heavy) FROM $SOURCE.sync_outbox GROUP BY tbl, pk, pk2")
     }
 
+    /** Creates [USABLE], filled with [usable], and [LOCATED], empty. */
+    internal fun usableStatements(usable: Collection<BodyFileName>): List<String> = buildList {
+        add("CREATE TEMP TABLE $USABLE (pack TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        for (names in usable.chunked(200)) add("INSERT INTO $USABLE (pack) VALUES " + names.joinToString { "('${it.fileName}')" })
+        add("CREATE TEMP TABLE $LOCATED (hash TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+    }
+
+    /** Fills [LOCATED] with those of the bodies [hashes] selects that are in files of [USABLE]. */
+    internal fun locatedStatement(hashes: String): String =
+        "INSERT OR IGNORE INTO $LOCATED (hash) SELECT l.hash FROM $SOURCE.ks_body_location l JOIN $USABLE u ON u.pack = l.pack " +
+            "WHERE l.hash IN ($hashes) GROUP BY l.hash, l.count HAVING COUNT(DISTINCT l.seq) = l.count"
+
+    /** Every synced row of the source, the articles without their texts. */
+    internal val allRowsWithoutTexts: List<String> get() = TransportSchema.SYNCED_TABLES.map { spec ->
+        val from = if (spec.name == "articles") "$SOURCE.articles" else source(spec.name)
+        val selected = spec.columnNames.joinToString(", ") { if (spec.name == "articles" && it in LIGHT_NULL_COLUMNS) "NULL" else it }
+        "INSERT INTO main.${spec.name} (${columns(spec)}) SELECT $selected FROM $from"
+    }
+
     /** The bytes the columns of the row of [table] in [alias] take, about. */
-    private fun rowBytes(table: String, alias: String, except: Set<String> = emptySet()): String =
+    internal fun rowBytes(table: String, alias: String, except: Set<String> = emptySet()): String =
         table(table).columnNames.filterNot { it in except }.joinToString(" + ", "200 + ") { "COALESCE(LENGTH(CAST($alias.$it AS BLOB)), 0)" }
 
     /**
@@ -230,12 +239,6 @@ object DeltaExportSql {
             "(SELECT pk FROM $SEND_KEY WHERE tbl = 'articles' AND heavy = 1)) " +
             "AND (l.hash NOT IN (SELECT hash FROM $LOCATED) OR l.pack IN (SELECT pack FROM $USABLE))"
 
-    /** In a full send: every place this device knows of the bodies the written articles name without carrying their text. */
-    private const val FULL_BODY_LOCATIONS: String =
-        "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +
-            "FROM $SOURCE.ks_body_location l WHERE l.hash IN (SELECT m.body_hash FROM main.articles m " +
-            "WHERE m.body_hash IS NOT NULL AND m.content IS NULL AND m.summary IS NULL)"
-
     private fun deltaArticles(s: Long): String {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
@@ -254,22 +257,9 @@ object DeltaExportSql {
     }
 
     /**
-     * A full send: every synced row of the source, with bodies or, for those not held, their places
-     * ([FULL_BODY_LOCATIONS]), then [closureStatements], then the identity edges ([edgeStatements]).
-     */
-    val fullStatements: List<String> get() = buildList {
-        for (spec in TransportSchema.SYNCED_TABLES) {
-            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}")
-        }
-        add(FULL_BODY_LOCATIONS)
-        addAll(closureStatements)
-        addAll(edgeStatements)
-    }
-
-    /**
      * Every identity edge of the source's `ks_v2_edge`, split by kind into `folder_v2_edges` /
-     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges`. Written in full by a full
-     * send, a new generation's first base. The v2→v3 re-key creates its edges while capture is
+     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges`. Written in full by a
+     * new generation's first base. The v2→v3 re-key creates its edges while capture is
      * still off, and a device that joins queues every edge it has ([JoinQueueSql]), so those reach the cloud that way. An
      * edge a pre-delta merge adds to a device that has already joined is recorded in the outbox
      * (`ks_capture_v2_edge_insert`) and rides in the next ordinary delta ([capturedEdgeStatements]); a

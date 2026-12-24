@@ -15,7 +15,6 @@ import works.merc.keryx.app.insertTag
 import works.merc.keryx.app.setFeedFetchState
 import works.merc.keryx.app.stampArticleDeleted
 import works.merc.keryx.app.platform.DatabaseMerger
-import works.merc.keryx.app.platform.DeltaExporter
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import java.io.File
 import kotlin.test.Test
@@ -1377,14 +1376,8 @@ class SyncMergerTest {
         val bFile = migratedRenamedDevice("device-b-", oldTagId, oldFolderId, "Work", "WorkDir", stamp = 100, assignChildren = false)
 
         // A sends every synced row as a base, as a full send does; the transport file carries v2_id.
-        val snapshot = File.createTempFile("device-a-snapshot-", ".db").apply { deleteOnExit() }
-        DeltaExporter.copyForFullSend(aFile.absolutePath, snapshot.absolutePath)
         val base = File.createTempFile("device-a-base-", ".db").apply { delete(); deleteOnExit() }
-        DeltaExporter.exportFull(
-            snapshot.absolutePath,
-            base.absolutePath,
-            TransportMeta(TransportFixtures.GEN, TransportFileKind.BASE, TransportFixtures.DEV_A, 1, 1_000),
-        )
+        TransportFixtures.firstBase(aFile, base.absolutePath, TransportMeta(TransportFixtures.GEN, TransportFileKind.BASE, TransportFixtures.DEV_A, 1, 1_000))
         if (stripFolderV2Ids) {
             java.sql.DriverManager.getConnection("jdbc:sqlite:${base.absolutePath}").use { conn ->
                 conn.createStatement().use { st ->

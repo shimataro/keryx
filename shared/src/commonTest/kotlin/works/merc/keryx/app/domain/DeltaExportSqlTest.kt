@@ -13,7 +13,7 @@ class DeltaExportSqlTest {
 
     @Test
     fun everyKindCopiesOnlyTheTransportColumns() {
-        for (statement in delta + DeltaExportSql.fullStatements) {
+        for (statement in delta + BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements) {
             assertFalse("search_text" in statement, statement)
             assertFalse("etag" in statement || "error_count" in statement, statement)
         }
@@ -49,8 +49,8 @@ class DeltaExportSqlTest {
         // then the identity edges recorded in the outbox, and where the bodies not carried are
         assertTrue("INTO main.body_locations" in delta.last(), delta.last())
         assertTrue(delta.dropLast(1).takeLast(3).all { "sync_outbox" in it && "_edges" in it })
-        // A full send then writes the identity edges, which reference nothing.
-        assertEquals(closure + DeltaExportSql.edgeStatements, DeltaExportSql.fullStatements.takeLast(closure.size + 3))
+        // A first base then writes the identity edges, which reference nothing.
+        assertEquals(closure + DeltaExportSql.edgeStatements, BaseExportSql.snapshotStatements(emptySet()).takeLast(closure.size + 3))
         assertTrue(closure[0].startsWith("INSERT INTO main.feeds"))
         assertTrue(closure[1].startsWith("INSERT INTO main.tags"))
         assertTrue(closure[2].startsWith("INSERT INTO main.folders"))
@@ -63,7 +63,7 @@ class DeltaExportSqlTest {
     }
 
     @Test
-    fun onlyAFullSendCarriesEveryIdentityEdge() {
+    fun onlyAFirstBaseCarriesEveryIdentityEdge() {
         // A delta reads ks_v2_edge only in its closure (the folder edges its references need, and the
         // rows of those identities), never the whole table; besides that it carries the edges recorded
         // in the outbox up to its high-water mark.
@@ -88,8 +88,8 @@ class DeltaExportSqlTest {
     }
 
     @Test
-    fun aFullSendDoesNotDependOnTheOutbox() {
-        assertTrue(DeltaExportSql.fullStatements.none { "sync_outbox" in it })
+    fun aFirstBaseDoesNotDependOnTheOutbox() {
+        assertTrue((BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements).none { "sync_outbox" in it })
     }
 
     @Test
@@ -104,8 +104,6 @@ class DeltaExportSqlTest {
     @Test
     fun pathsAreQuotedAndTablesChecked() {
         assertEquals("ATTACH DATABASE '/tmp/it''s.db' AS src", DeltaExportSql.attach("/tmp/it's.db", DeltaExportSql.SOURCE))
-        assertEquals("VACUUM INTO '/tmp/it''s.db'", DeltaExportSql.vacuumInto("/tmp/it's.db"))
-        assertEquals("VACUUM INTO '/tmp/copy.db'", DeltaExportSql.vacuumInto("/tmp/copy.db"))
         assertFailsWith<IllegalArgumentException> { DeltaExportSql.countQuery("sync_outbox") }
         assertFailsWith<IllegalArgumentException> { DeltaExportSql.deltaStatements(-1) }
     }

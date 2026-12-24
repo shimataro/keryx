@@ -1929,13 +1929,13 @@ class SyncRepositoryTest {
         assertTrue(cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE } > bases)
     }
 
-    /** The copy of the whole database a full send is made from does not wait for the upload, which may take an hour. */
+    /** The snapshot a first base is cut from does not outlive the files made from it. */
     @Test
-    fun theCopyForAFullSendIsGoneBeforeTheUpload() = runTest {
+    fun theSnapshotOfAFirstBaseIsGoneBeforeTheBaseIsUploaded() = runTest {
         val a = device("a", FakeCloudStorage())
         a.db.insertFeed("fa", now = 1)
         var left: Boolean? = null
-        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) left = File(a.tempDir, "ks-full-copy.db").exists() }
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) left = File(a.tempDir, "ks-first-base.db").exists() }
         a.syncOk()
         assertEquals(false, left)
     }

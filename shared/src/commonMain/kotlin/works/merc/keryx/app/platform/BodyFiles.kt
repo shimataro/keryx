@@ -33,17 +33,21 @@ object BodyFiles {
     }
 
     /** Adds the pieces of [body] from [fromSeq] until [untilSeq] to the file at [path]; a piece already there stays. */
-    fun add(path: String, body: StoredBody, fromSeq: Long = 0, untilSeq: Long = pieceCount(body.bytes.size)) {
-        require(HASH.matches(body.hash)) { "Not a body's hash" }
-        val count = pieceCount(body.bytes.size)
+    fun add(path: String, body: StoredBody, fromSeq: Long = 0, untilSeq: Long = pieceCount(body.bytes.size)) =
+        addAll(path, (fromSeq until minOf(untilSeq, pieceCount(body.bytes.size))).map { body to it })
+
+    /** Adds [pieces] — each a body and which piece of it — to the file at [path]; one already there stays. */
+    fun addAll(path: String, pieces: List<Pair<StoredBody, Long>>) {
+        require(pieces.all { (body, _) -> isHash(body.hash) }) { "Not a body's hash" }
         TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
             connection.transaction {
-                for (seq in fromSeq until minOf(untilSeq, count)) {
+                for ((body, seq) in pieces) {
                     val from = seq.toInt() * BodyFileSchema.PIECE_BYTES
                     val data = body.bytes.copyOfRange(from, minOf(from + BodyFileSchema.PIECE_BYTES, body.bytes.size))
                     connection.exec(
                         "INSERT OR IGNORE INTO bodies (hash, kind, size, seq, count, data) VALUES " +
-                            "('${body.hash}', ${body.kind}, ${body.bytes.size}, $seq, $count, X'${if (data.isEmpty()) "00" else data.toHexString()}')",
+                            "('${body.hash}', ${body.kind}, ${body.bytes.size}, $seq, ${pieceCount(body.bytes.size)}, " +
+                            "X'${if (data.isEmpty()) "00" else data.toHexString()}')",
                     )
                 }
                 // Android's own table (DeltaExportSql.platformCleanupStatements): it carries the device's locale.
@@ -141,6 +145,9 @@ object BodyFiles {
         }
         return StoredBody(first.hash, first.kind, bytes)
     }
+
+    /** Whether [value] is well-formed as a body's hash, and so safe to embed in SQL. */
+    internal fun isHash(value: String): Boolean = HASH.matches(value)
 
     private val HASH = Regex("^[0-9a-f]{${ArticleBody.HASH_HEX_DIGITS}}$")
 

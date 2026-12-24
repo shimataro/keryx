@@ -371,6 +371,7 @@ object TransportFiles {
                 checkpoints = state.checkpoints,
                 createdAt = createdAt,
                 format = connection.metaValue("main", TransportSchema.MetaKeys.FORMAT)?.toLongOrNull(),
+                parts = connection.queryRows("SELECT name, size FROM ks_part ORDER BY name").associate { it[0].orEmpty() to it[1]!!.toLong() },
             )
         }
 
