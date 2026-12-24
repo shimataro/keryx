@@ -13,7 +13,7 @@ class DeltaExportSqlTest {
 
     @Test
     fun everyKindCopiesOnlyTheTransportColumns() {
-        for (statement in delta + DeltaExportSql.fullStatements(withExcept = true)) {
+        for (statement in delta + DeltaExportSql.fullStatements) {
             assertFalse("search_text" in statement, statement)
             assertFalse("etag" in statement || "error_count" in statement, statement)
         }
@@ -50,12 +50,7 @@ class DeltaExportSqlTest {
         assertTrue("INTO main.body_locations" in delta.last(), delta.last())
         assertTrue(delta.dropLast(1).takeLast(3).all { "sync_outbox" in it && "_edges" in it })
         // A full send then writes the identity edges, which reference nothing.
-        for (withExcept in listOf(false, true)) {
-            assertEquals(
-                closure + DeltaExportSql.edgeStatements(withExcept),
-                DeltaExportSql.fullStatements(withExcept).takeLast(closure.size + 3),
-            )
-        }
+        assertEquals(closure + DeltaExportSql.edgeStatements, DeltaExportSql.fullStatements.takeLast(closure.size + 3))
         assertTrue(closure[0].startsWith("INSERT INTO main.feeds"))
         assertTrue(closure[1].startsWith("INSERT INTO main.tags"))
         assertTrue(closure[2].startsWith("INSERT INTO main.folders"))
@@ -88,28 +83,13 @@ class DeltaExportSqlTest {
                 "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'tag'",
                 "INSERT INTO main.feed_edges (a, b) SELECT a, b FROM src.ks_feed_edge",
             ),
-            DeltaExportSql.edgeStatements(withExcept = false),
-        )
-        // With an except file, the tag and folder edges it carries are left out, as its identical rows are.
-        assertEquals(
-            listOf(
-                "INSERT OR IGNORE INTO main.folder_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'folder' " +
-                    "EXCEPT SELECT v2_id, id FROM ex.folder_v2_edges",
-                "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'tag' " +
-                    "EXCEPT SELECT v2_id, id FROM ex.tag_v2_edges",
-                "INSERT INTO main.feed_edges (a, b) SELECT a, b FROM src.ks_feed_edge",
-            ),
-            DeltaExportSql.edgeStatements(withExcept = true),
+            DeltaExportSql.edgeStatements,
         )
     }
 
     @Test
-    fun aFullSendExceptsOnlyWhenAskedTo() {
-        val plain = DeltaExportSql.fullStatements(withExcept = false)
-        val except = DeltaExportSql.fullStatements(withExcept = true)
-        assertTrue(plain.none { " EXCEPT " in it })
-        assertEquals(8, except.count { " EXCEPT SELECT " in it && "FROM ex." in it })
-        assertTrue(plain.none { "sync_outbox" in it })
+    fun aFullSendDoesNotDependOnTheOutbox() {
+        assertTrue(DeltaExportSql.fullStatements.none { "sync_outbox" in it })
     }
 
     @Test

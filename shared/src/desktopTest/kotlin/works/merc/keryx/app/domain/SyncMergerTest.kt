@@ -1384,7 +1384,6 @@ class SyncMergerTest {
             snapshot.absolutePath,
             base.absolutePath,
             TransportMeta(TransportFixtures.GEN, TransportFileKind.BASE, TransportFixtures.DEV_A, 1, 1_000),
-            exceptPath = null,
         )
         if (stripFolderV2Ids) {
             java.sql.DriverManager.getConnection("jdbc:sqlite:${base.absolutePath}").use { conn ->

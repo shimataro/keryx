@@ -920,14 +920,15 @@ class SyncSimulationTest {
 
     private fun checkOracle(sim: Sim, device: Device, seed: Int) {
         val current = groups(device).associateBy { it.key }
-        // A hidden article's body may be named without being held: it is then compared by its name.
+        // A hidden article's body may be named without being held, by this device or by the one that wrote it (moving
+        // the article to another id, say): it is then compared by its name.
         val unheld = device.sync.rows("SELECT id FROM articles WHERE $UNHELD AND NOT $VISIBLE").mapTo(mutableSetOf()) { "article $it body" }
         assertTrue(unheld.isEmpty() || device.sync.sendLimits != null, "seed $seed: ${device.sync.label} lacks $unheld")
         // A feed's folder group is its raw assignment (ks_feed_folder_raw), compared exactly: the newest
         // write survives whatever happened to the folder since.
         for ((key, expected) in sim.oracle) {
             val actual = current[key]
-            if (key in unheld) {
+            if (key in unheld || expected.second == UNHELD_TEXT) {
                 assertEquals(expected.first to sim.oracleGroups.getValue(key).tie, actual?.let { (it.stamp ?: -1L) to it.tie }, "seed $seed: ${device.sync.label}: $key names another body")
                 continue
             }
@@ -1034,7 +1035,7 @@ class SyncSimulationTest {
             r in rows(
                 "SELECT id, read_at, is_read, starred_at, is_starred, deleted_updated_at, deleted_at IS NULL, " +
                     "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at, " +
-                    "body_kind, body_hash FROM articles",
+                    "body_kind, body_hash, held_body_hash FROM articles",
             )
         ) {
             // The star and the deletion are two independent groups (SyncLww.ARTICLE_STAR / ARTICLE_DELETION).
@@ -1044,7 +1045,9 @@ class SyncSimulationTest {
             // The body group ranks the body's kind before the stamp, and the body by its hash (SyncLww.ARTICLE_BODY).
             add(
                 Group(
-                    "article ${r[0]} body", r[7]?.toLong(), "${r[8]}|${r[9]}",
+                    "article ${r[0]} body", r[7]?.toLong(),
+                    // The text is the version's only where it is the one the row names.
+                    if (r[19] == r[20]) "${r[8]}|${r[9]}" else UNHELD_TEXT,
                     lead = listOf(r[18]?.toLong()),
                     tie = listOf(r[19], r[10], r[11], r[12], r[13]?.toLong(), r[14], r[15], r[16]),
                 ),
@@ -1155,11 +1158,14 @@ class SyncSimulationTest {
         const val COLUMNS = 11
         const val VISIBLE = "(deleted_at IS NULL OR is_starred = 1)"
 
+        /** What a [Group] has for a body its device named without holding it. */
+        const val UNHELD_TEXT = "(not held)"
+
         /** An article whose row names a body this device does not hold. */
         const val UNHELD = "(body_hash IS NOT NULL AND held_body_hash IS NOT body_hash)"
 
         /** The most columns a [groups] query reads. */
-        const val GROUP_COLUMNS = 20
+        const val GROUP_COLUMNS = 21
 
         /** RFC 822 weekday names, starting from 2024-01-01 (a Monday). */
         val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

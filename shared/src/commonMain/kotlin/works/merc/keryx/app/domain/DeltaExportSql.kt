@@ -8,8 +8,7 @@ import kotlinx.serialization.Serializable
  *
  * Every statement runs on one connection whose `main` is the new, empty transport file
  * ([works.merc.keryx.app.platform.TransportFiles.createEmpty]) with the source database — the live
- * database for a delta, a `VACUUM INTO` copy of it for a full send — attached as [SOURCE] and, for a
- * full send, the file to leave out attached as [EXCEPT]. Only the transport columns
+ * database for a delta, a `VACUUM INTO` copy of it for a full send — attached as [SOURCE]. Only the transport columns
  * ([TransportSchema.SYNCED_TABLES]) are copied, listed explicitly, so `search_text`, the fetch
  * state and the bookkeeping never leave the device. A feed's `folder_id` / `folder_updated_at` are
  * the one exception to "as stored": they are taken from its raw assignment (see [source]).
@@ -25,9 +24,6 @@ object DeltaExportSql {
 
     /** The alias the source database is attached under. */
     const val SOURCE = "src"
-
-    /** The alias a full send's except-file is attached under. */
-    const val EXCEPT = "ex"
 
     private val tables: Map<String, TableSpec> = TransportSchema.SYNCED_TABLES.associateBy { it.name }
 
@@ -53,8 +49,7 @@ object DeltaExportSql {
 
     /**
      * The tables whose rows count towards a file's row counts: the synced tables, then the identity
-     * edge tables — so a full send that carries only edges is not taken for an empty one (and left
-     * unsent) while its synced rows are all identical to the except file's.
+     * edge tables — so a delta that carries only edges is not taken for an empty one (and left unsent).
      */
     private val countedTables: List<String> = (TransportSchema.SYNCED_TABLES + TransportSchema.EDGE_TABLES).map { it.name }
 
@@ -260,38 +255,32 @@ object DeltaExportSql {
 
     /**
      * A full send: every synced row of the source, with bodies or, for those not held, their places
-     * ([FULL_BODY_LOCATIONS]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a
-     * synced row identical on every transport column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
-     * compares NULLs as equal) — the receivers already get it from that file.
+     * ([FULL_BODY_LOCATIONS]), then [closureStatements], then the identity edges ([edgeStatements]).
      */
-    fun fullStatements(withExcept: Boolean): List<String> = buildList {
+    val fullStatements: List<String> get() = buildList {
         for (spec in TransportSchema.SYNCED_TABLES) {
-            val except = if (withExcept) " EXCEPT SELECT ${columns(spec)} FROM $EXCEPT.${spec.name}" else ""
-            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}$except")
+            add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}")
         }
         add(FULL_BODY_LOCATIONS)
         addAll(closureStatements)
-        addAll(edgeStatements(withExcept))
+        addAll(edgeStatements)
     }
 
     /**
      * Every identity edge of the source's `ks_v2_edge`, split by kind into `folder_v2_edges` /
-     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges` — the former less, with
-     * [withExcept], those the [EXCEPT] file carries. Never the feed edges: that file is this device's own fold, which adds
-     * the URL collisions it sees itself ([ReduceSql.feedUrlEdges]), so an edge in it may be in no file of the cloud. Written in full by full
-     * sends (and so by the bases uploaded from one). The v2→v3 re-key creates its edges while capture is
-     * still off, and every device makes a full send when it joins, so those reach the cloud that way. An
+     * `tag_v2_edges`, and of its `ks_feed_edge`, into `feed_edges`. Written in full by a full
+     * send, a new generation's first base. The v2→v3 re-key creates its edges while capture is
+     * still off, and a device that joins queues every edge it has ([JoinQueueSql]), so those reach the cloud that way. An
      * edge a pre-delta merge adds to a device that has already joined is recorded in the outbox
      * (`ks_capture_v2_edge_insert`) and rides in the next ordinary delta ([capturedEdgeStatements]); a
      * transport merge's edges come from a file the other devices receive too. An ordinary delta otherwise
      * carries only the edges its folder references need ([closureStatements]), and the feed edges in
      * its outbox. A feed edge is recorded in the outbox whenever it is added while capture is on, a
-     * merge's included, so the full send carries the edges added before this device joined.
+     * merge's included.
      */
-    fun edgeStatements(withExcept: Boolean): List<String> = EDGE_KIND_TABLES.map { (kind, edgeTable) ->
-        val except = if (withExcept) " EXCEPT SELECT v2_id, id FROM $EXCEPT.$edgeTable" else ""
+    val edgeStatements: List<String> get() = EDGE_KIND_TABLES.map { (kind, edgeTable) ->
         // OR IGNORE: the closure may already have written some of them (a folder reference's identity).
-        "INSERT OR IGNORE INTO main.$edgeTable (v2_id, id) SELECT v2_id, id FROM $SOURCE.ks_v2_edge WHERE kind = '$kind'$except"
+        "INSERT OR IGNORE INTO main.$edgeTable (v2_id, id) SELECT v2_id, id FROM $SOURCE.ks_v2_edge WHERE kind = '$kind'"
     } + "INSERT INTO main.$FEED_EDGES (a, b) SELECT a, b FROM $SOURCE.ks_feed_edge"
 
     /**
@@ -307,8 +296,7 @@ object DeltaExportSql {
      * carries the reference's identity — every folder edge of `ks_v2_edge` in its connected component —
      * and the folder rows this device holds in that component, so the receiver can resolve it (check 9
      * accepts a reference that reaches a folder row of the file through the file's edges). The edges
-     * first: the rows written after them would otherwise hide which references needed them. None of
-     * this is subject to a full send's except file, as no closure row is.
+     * first: the rows written after them would otherwise hide which references needed them.
      */
     val closureStatements: List<String> = run {
         val feeds = table("feeds")

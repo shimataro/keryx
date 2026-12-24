@@ -105,7 +105,7 @@ class DeltaExporterPlatformTest {
         val copy = newPath("ks-copy-")
         DeltaExporter.copyForFullSend(live, copy)
         val dest = newPath("ks-full-")
-        val export = DeltaExporter.exportFull(copy, dest, meta(TransportFileKind.BASE), exceptPath = null)
+        val export = DeltaExporter.exportFull(copy, dest, meta(TransportFileKind.BASE))
         assertEquals(1L, export.highWaterSeq)
         val name = TransportFileName(gen, TransportFileKind.BASE, dev, 1, 1_000, "0123456789ab")
         assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(name)))
