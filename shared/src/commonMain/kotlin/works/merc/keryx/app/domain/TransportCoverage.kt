@@ -97,6 +97,8 @@ data class BaseCoverage(
     val format: Long? = null,
     /** The segments it names (`ks_part`), each with its size in the cloud: part of the base as if it held their rows. */
     val parts: Map<String, Long> = emptyMap(),
+    /** The body files its articles have their texts in (`ks_body_file`), each with its size in the cloud, 0 when unknown. */
+    val bodyFiles: Map<String, Long> = emptyMap(),
     /**
      * Whether this base vouches only by its name and its [covered] names, its vector dropped ([byNameOnly]): a base of
      * an earlier transport format met in a generation of the current one. Never stored: set again as it is loaded.

@@ -174,8 +174,18 @@ const val KS_RECEIVE_MAX_BYTES = 64L * 1024 * 1024
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100
 
-/** Fold once the uncovered deltas reach this fraction of the largest base's size. */
-const val KS_COMPACT_MAX_DELTA_RATIO = 0.25
+/** Fold once the uncovered deltas take this many bytes in the cloud, however few they are. */
+const val KS_COMPACT_DELTA_BYTES = 8L * 1024 * 1024
+
+/** About how many bytes of deltas one fold takes in, as downloaded; the rest is left to the next one. */
+const val KS_COMPACT_MAX_INPUT_BYTES = 32L * 1024 * 1024
+
+/**
+ * A fold makes one segment of at least [KS_SMALL_SEGMENTS] and at most [KS_SMALL_SEGMENTS_AT_ONCE] small ones, small
+ * being below [KS_SEND_MAX_GZ_BYTES] divided by [KS_SMALL_SEGMENTS].
+ */
+const val KS_SMALL_SEGMENTS = 4
+const val KS_SMALL_SEGMENTS_AT_ONCE = 16
 
 /** How many times a cloud operation is run again after the provider rate-limited it. */
 const val CLOUD_RATE_LIMIT_MAX_RETRIES = 3

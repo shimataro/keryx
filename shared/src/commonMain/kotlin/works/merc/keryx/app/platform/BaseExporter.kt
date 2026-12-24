@@ -22,8 +22,8 @@ data class BaseSnapshot(val highWaterSeq: Long?, val leftOut: List<DeltaExportSq
 data class SegmentExport(val rows: Long, val lastId: String)
 
 /**
- * Builds the files of a new generation's first base ([BaseExportSql]). Everything is cut from one snapshot, so the files
- * together are the database as it was at one moment however long the uploads take.
+ * Builds the files of a base ([BaseExportSql]). Those of a new generation's first one are cut from one snapshot, so together
+ * they are the database as it was at one moment however long the uploads take; a fold's from the files folded into one.
  *
  * Blocking; call off the main thread.
  */
@@ -54,6 +54,13 @@ object BaseExporter {
             },
         )
     }
+
+    /**
+     * Makes a snapshot of the file at [path] a fold folded its inputs into, the segments [merged] among them: it can then be
+     * cut as [snapshot]'s, every text its articles carried being a leftover.
+     */
+    fun snapshotOfFold(path: String, merged: Collection<TransportFileName>) =
+        DeltaExporter.writeAttached(path, emptyList()) { connection -> BaseExportSql.foldStatements(merged).forEach(connection::exec) }
 
     /** The hashes of the texts [snapshot] kept beside, each with its size. */
     fun leftovers(snapshotPath: String): List<Pair<String, Long>> =
@@ -115,12 +122,19 @@ object BaseExporter {
         }
     }
 
-    /** Writes the base itself to [destPath] (replacing it): what the snapshot at [snapshotPath] holds beside the articles, and [parts]. */
-    fun directory(snapshotPath: String, destPath: String, meta: TransportMeta, parts: List<BasePart>) {
+    /**
+     * Writes the base itself to [destPath] (replacing it): what the snapshot at [snapshotPath] holds beside the articles, the
+     * segments [parts], and the body files its articles have their texts in, with their sizes as far as [sizes] knows them.
+     */
+    fun directory(snapshotPath: String, destPath: String, meta: TransportMeta, parts: List<BasePart>, sizes: Map<BodyFileName, Long>) {
         require(meta.kind == TransportFileKind.BASE) { "Not a base" }
         DeltaExporter.writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to snapshotPath)) { connection ->
             BaseExportSql.directoryStatements.forEach(connection::exec)
             parts.forEach { connection.exec(BaseExportSql.partStatement(it)) }
+            for (row in connection.queryRows(BaseExportSql.UNKNOWN_SIZE_QUERY)) {
+                val file = checkNotNull(BodyFileName.parse(row[0].orEmpty())) { "Malformed body file name" }
+                sizes[file]?.let { connection.exec(BaseExportSql.sizeStatement(file, it)) }
+            }
             DeltaExporter.finish(connection)
         }
     }

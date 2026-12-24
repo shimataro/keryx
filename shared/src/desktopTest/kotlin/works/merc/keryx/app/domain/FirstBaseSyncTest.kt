@@ -262,69 +262,6 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
-    /** A fold takes the segments over by name, neither downloading nor uploading them. */
-    @Test
-    fun aFoldNamesTheSegmentsOfTheBaseItFolds() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud, folds = true)
-        a.library(40)
-        a.syncOk()
-        val segments = cloud.segments()
-        val first = cloud.bases().single()
-        repeat(12) {
-            later()
-            a.exec(article("n$it", "f", content = text(500 + it, 3_000)))
-            a.syncOk()
-        }
-        assertEquals(segments, cloud.segments())
-        val folded = (cloud.bases() - first).maxBy { it.number }
-        assertEquals(segments.map { it.fileName }.sorted(), cloud.query(folded.fileName, "SELECT name FROM ks_part ORDER BY name"))
-        now += 2 * KS_DELTA_GRACE_MS
-        a.syncOk()
-        assertTrue(first !in cloud.bases(), "the folded base goes")
-        val b = plainDevice("b", cloud)
-        b.syncOk()
-        assertEquals((0 until 40).map { text(it, 8_000) }, (0 until 40).map { b.content("a${it + 100}") })
-        assertEquals((0 until 12).map { text(500 + it, 3_000) }, (0 until 12).map { b.content("n$it") })
-    }
-
-    /** The base is only its segments' directory: what counts for folding is all of it. */
-    @Test
-    fun aSmallChangeToALargeLibraryIsNotFolded() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud, folds = true)
-        a.library(1_500, bytes = 20)
-        a.syncOk()
-        repeat(3) {
-            later()
-            a.exec("UPDATE articles SET is_read = 1, read_at = 5 WHERE id = 'a${it + 100}'")
-            a.syncOk()
-        }
-        assertEquals(1, cloud.bases().size)
-    }
-
-    /** A device that was away receives the base another one folded, without the segments it wrote itself. */
-    @Test
-    fun aDeviceDoesNotDownloadItsOwnSegments() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud)
-        a.library(40)
-        a.syncOk()
-        val b = plainDevice("b", cloud, folds = true)
-        b.syncOk()
-        repeat(4) { round ->
-            repeat(12) { b.exec(article("n$round-$it", "f", content = text(500 + round * 20 + it, 3_000))) }
-            now += KS_DELTA_GRACE_MS + 60_000
-            b.syncOk()
-        }
-        val downloaded = mutableListOf<String>()
-        cloud.downloadHook = { downloaded += it }
-        a.syncOk()
-        assertTrue(downloaded.any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }, "${downloaded}")
-        assertEquals(emptyList(), downloaded.filter { TransportFileName.parseSegment(it) != null })
-        assertEquals(text(500, 3_000), a.content("n0-0"))
-    }
-
     /** A base a segment is missing from does not hold what it names, so nothing is deleted on its account. */
     @Test
     fun aBaseLackingASegmentIsNoReasonToDeleteAnything() = runTest {
@@ -359,8 +296,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
             a.syncOk()
             val newest = cloud.bases().maxBy { it.number }
             val named = cloud.query(newest.fileName, "SELECT name FROM ks_part")
-            assertTrue(cloud.names().containsAll(named), "missing: $missing")
-            assertEquals(missing, named.isEmpty())
+            assertTrue(named.isNotEmpty() && cloud.names().containsAll(named), "missing: $missing")
         }
     }
 

@@ -176,6 +176,13 @@ object TransportSchema {
         primaryKey = listOf("hash", "seq", "count", "pack"),
     )
 
+    /**
+     * `ks_body_file(name, size)` (version 4, bases only): the body files the articles of the base's segments have their
+     * texts in, each with its size in the cloud, 0 while that is not known. Not needed to receive the base; but nothing is
+     * deleted on its account until every one of them is there, since a delta it covers may hold the texts too.
+     */
+    val KS_BODY_FILE = TableSpec("ks_body_file", listOf(req("name", ID), req("size", COUNT)), primaryKey = listOf("name"))
+
     /** `ks_meta(key, value)`: the file's identity; keys are [MetaKeys]. */
     private val KS_META = TableSpec("ks_meta", listOf(req("key", ID), req("value", TEXT)), primaryKey = listOf("key"))
 
@@ -255,7 +262,7 @@ object TransportSchema {
     val META_TABLES: List<TableSpec> = listOf(KS_META, KS_VECTOR, KS_COVERED, KS_SEEN, KS_CHECKPOINT)
 
     /** What a file of the current version keeps in other files: a base's segments, and its articles' bodies. */
-    val PART_TABLES: List<TableSpec> = listOf(KS_PART, BODY_LOCATIONS)
+    val PART_TABLES: List<TableSpec> = listOf(KS_PART, BODY_LOCATIONS, KS_BODY_FILE)
 
     /**
      * The tag / folder identity edge tables (`folder_v2_edges`, `tag_v2_edges`), present (possibly
@@ -320,6 +327,7 @@ object TransportSchema {
                 createTable(KS_CHECKPOINT),
                 createTable(KS_PART),
                 createTable(BODY_LOCATIONS),
+                createTable(KS_BODY_FILE),
             ) + listOf("body_kind", "body_hash").map { name ->
                 "ALTER TABLE articles ADD COLUMN ${columnDefinition(ARTICLES_V4.columns.single { it.name == name })}"
             },

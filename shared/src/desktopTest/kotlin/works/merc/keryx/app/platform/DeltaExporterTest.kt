@@ -100,7 +100,7 @@ class DeltaExporterTest {
         val tables = query(File(dest), "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map { it[0] }
         assertEquals(
             listOf(
-                "articles", "body_locations", "feed_edges", "feed_tags", "feeds", "folder_v2_edges", "folders", "global_settings", "ks_checkpoint",
+                "articles", "body_locations", "feed_edges", "feed_tags", "feeds", "folder_v2_edges", "folders", "global_settings", "ks_body_file", "ks_checkpoint",
                 "ks_covered", "ks_meta", "ks_part", "ks_seen", "ks_vector", "tag_v2_edges", "tags",
             ),
             tables,
