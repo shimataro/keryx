@@ -143,6 +143,7 @@ class DatabaseMergerDeviceTest {
         // would fail).
         SQLiteDatabase.openOrCreateDatabase(cloudFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
             db.execSQL("DROP INDEX idx_articles_body_unhashed")
+            db.execSQL("DROP INDEX idx_articles_body_wanted")
             VERSION_3_TRIGGERS.forEach { db.execSQL("DROP TRIGGER $it") }
             VERSION_3_VIEWS.forEach { db.execSQL("DROP VIEW $it") }
             VERSION_3_TABLES.forEach { db.execSQL("DROP TABLE $it") }

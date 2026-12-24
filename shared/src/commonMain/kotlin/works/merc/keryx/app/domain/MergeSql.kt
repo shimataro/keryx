@@ -459,7 +459,7 @@ object MergeSql {
 
     /** Keeps where the file says the bodies of its articles are ([TransportSchema.BODY_LOCATIONS]). */
     // A getter: [transport] and [transportFolded] are initialized from it.
-    private val recordBodyLocations: String get() =
+    val recordBodyLocations: String get() =
         "INSERT OR IGNORE INTO main.ks_body_location (hash, seq, count, pack) SELECT hash, seq, count, pack FROM cloud.body_locations"
 
     /**

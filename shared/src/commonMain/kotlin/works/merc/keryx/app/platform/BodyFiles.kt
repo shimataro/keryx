@@ -108,6 +108,12 @@ object BodyFiles {
     fun readPiece(path: String, piece: BodyPiece): ByteArray? =
         TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { readPiece(it, piece) }
 
+    /** The body each of [bodies] — all of one body's pieces, in order — makes up in the file at [path], read one at a time. */
+    fun forEachBody(path: String, bodies: Collection<List<BodyPiece>>, action: (StoredBody) -> Unit) =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
+            for (pieces in bodies) read(connection, pieces)?.let(action)
+        }
+
     private fun readPiece(connection: TransportConnection, piece: BodyPiece): ByteArray? {
         check(HASH.matches(piece.hash)) { "Malformed hash" }
         val data = connection.queryRows(
