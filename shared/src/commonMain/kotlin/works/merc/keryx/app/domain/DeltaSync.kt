@@ -1939,7 +1939,7 @@ internal class DeltaSync(
     }
 
     /**
-     * The trailing receive's merge: one [DatabaseMerger.mergeTransport] transaction of [MergeSql.transport], the
+     * The trailing receive's merge: one [DatabaseMerger.mergeTransport] transaction of [MergeSql.transportPassedOn], the
      * trailing-receive [record] with the merged names seen, and [MARK_INDEX_PENDING_SQL] — **with capture on**: no
      * `sync_merging` row, so every row the merge changes enters the outbox and goes out as this device's change to the
      * current generation (the files merged belong to a generation no other device receives from any more), and
@@ -1953,7 +1953,7 @@ internal class DeltaSync(
         val encoded = checkNotNull(TrailingReceiveRecord.encode(trailingRecordFull().copy(seen = record))) { "An empty trailing-receive record" }
         val literal = encoded.replace("'", "''")
         val statements = buildList {
-            addAll(MergeSql.transport)
+            addAll(MergeSql.transportPassedOn)
             add(
                 "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_KS_TRAILING_RECEIVE', '$literal') " +
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

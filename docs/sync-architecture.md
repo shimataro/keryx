@@ -740,7 +740,8 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    after the identity steps folded its aliases onto the canonical id (for `feed_tags`, any cloud link that maps onto
    the key): when every column is equal (`IS`), every entry of the key is deleted. An article's body is compared by its name.
    A `heavy` entry sends a text, though, so it goes only once the cloud has that text too: in the row itself, or at a known
-   place of all of its pieces. A
+   place of all of its pieces; and an entry of an article whose text this device does not hold, which sends where the text
+   is, goes only once the file says every place this device knows, since the others may know none, or only a file that is gone. A
    `heavy` article entry left behind whose body group equals the cloud row's is turned light (`heavy = 0`). Only equality is tested, never a winner: a
    row equal to one in the cloud carries nothing the cloud's versions do not already add up to, and every receiver
    gets those (see "Design Philosophy"), so sending it would change nothing. So a
@@ -855,7 +856,9 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
 - **Where a text goes.** A delta carries a body of up to a quarter of its size limit with the row (`SendLimits.inlineBody`), so
   an ordinary change is one file, received whole. Larger ones go into body files first (`domain/BodyUploader`), each recorded in
   `ks_body_location` once it is in the cloud, so an interrupted upload goes on; the delta then says where they are. A
-  fold moves the bodies its deltas carry into body files. A device that names a body it does not hold passes on its place.
+  fold moves the bodies its deltas carry into body files. A device that names a body it does not hold passes on its places,
+  and one that learns of a new place from a generation it has left queues the article naming the body, since recording a place
+  changes no row (`MergeSql.transportPassedOn`).
 - **What a place is worth.** A body file is named as the place of a body only while the listing shows it and every copy is at
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
   the text is uploaded again.
