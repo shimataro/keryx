@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -168,17 +169,17 @@ internal class BodyFetcher(
 
     /**
      * Fetches the body [hash] alone, from the places known of it, and returns `null` once it is held (or no article wants
-     * it any more), else why it could not be had; a failure of this device's own is logged and told as one. The other bodies wanted that its file holds are stored as well.
-     * Safe to run beside a sync: what is stored is found by its hash, in one transaction, and both store the same.
+     * it any more), else why it could not be had; a failure of this device's own is logged and told as one. The other
+     * bodies wanted that its file holds are stored as well, behind it. Safe to run beside a sync: what is stored is found by its hash, in one transaction, and both store the same.
      *
-     * [onStored] is called right after each commit that stored something, before anyone hears of it: whoever asked may be
-     * cancelled by the very change it sees, so what has to follow a stored body must start there.
+     * [onStored] is called right after each commit that stored something, with the hashes, before anyone hears of it: whoever
+     * asked need not wait for the other bodies, and may be cancelled by the very change it sees.
      */
-    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: () -> Unit): BodyProblem? {
+    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? {
         val files = Files(cloud, emptyMap(), "ks-opened-body-${opened.updateAndGet { it + 1 }}")
         return try {
             runCatchingUnlessCancelled {
-                Pass(files, places(), mutableSetOf(), onStored).run(listOf(hash)) { true }
+                if (isWanted(hash)) Pass(files, places(hash), mutableSetOf(), onStored).run(listOf(hash)) { true }
                 if (isWanted(hash)) files.problem ?: BodyProblem.NOT_FOUND else null
             }.getOrElse { e ->
                 Log.warn(TAG, "An opened article's text could not be fetched; the next sync tries again", e)
@@ -241,14 +242,12 @@ internal class BodyFetcher(
         private val files: Files,
         private val places: Map<String, List<Place>>,
         private val settled: MutableSet<String>,
-        private val onStored: () -> Unit = {},
+        private val onStored: (Set<String>) -> Unit = {},
     ) {
         /** Set when no further file can be had now: the network does not allow it, or the storage is not reachable. */
         var stopped = false
             private set
 
-        /** Every body any article wants: one a file at hand holds is stored in a hidden article too, at no transfer. */
-        private val open = strings("SELECT body_hash FROM articles WHERE $WANTED;").toSet()
         private var stored = false
 
         suspend fun run(wanted: List<String>, mayTransfer: suspend () -> Boolean): Boolean {
@@ -268,23 +267,31 @@ internal class BodyFetcher(
         private suspend fun fetch(hash: String, mayTransfer: suspend () -> Boolean) {
             while (hash !in settled) {
                 val chosen = choose(places[hash].orEmpty(), files) ?: return
+                val fetched = mutableMapOf<BodyFileName, String>()
                 for (pack in chosen.map { it.pack }.distinct()) {
                     if (pack in files.unpacked) continue
                     stopped = !mayTransfer()
-                    if (stopped) return
-                    val path = files.get(pack) ?: break
-                    storeWhole(pack, path)
+                    if (stopped) break
+                    fetched[pack] = files.get(pack) ?: break
                 }
-                stopped = files.blocked
+                stopped = stopped || files.blocked
+                val complete = chosen.all { it.pack in files.unpacked }
+                if (complete && chosen.size > 1) storePieced(hash, chosen)
+                for ((pack, path) in fetched) storeWhole(pack, path, first = hash)
                 if (stopped) return
-                if (chosen.all { it.pack in files.unpacked } && hash !in settled) storePieced(hash, chosen)
+                if (complete && hash !in settled) storePieced(hash, chosen)
             }
         }
 
-        /** Stores every wanted body [pack] (unpacked at [path]) holds whole. */
-        private suspend fun storeWhole(pack: BodyFileName, path: String) {
-            val whole = wholeIn(path) { it in open && it !in settled }
-            forEachBatch(path, whole) { store(pack, it) }
+        /**
+         * Stores every wanted body [pack] (unpacked at [path]) holds whole, [first] on its own before the others. A hidden
+         * article's is stored too: it costs no transfer.
+         */
+        private suspend fun storeWhole(pack: BodyFileName, path: String, first: String) {
+            val pieces = wholeIn(path) { it !in settled }
+            val wanted = wantedOf(pieces.map { it.first().hash })
+            val (now, others) = pieces.filter { it.first().hash in wanted }.partition { it.first().hash == first }
+            for (bodies in listOf(now, others)) forEachBatch(path, bodies) { store(pack, it) }
         }
 
         /** Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand. */
@@ -302,6 +309,7 @@ internal class BodyFetcher(
         private suspend fun store(pack: BodyFileName, bodies: List<StoredBody>) {
             val sound = bodies.filter { body -> body.matches.also { if (!it) Log.warn(TAG, "Sync: a body in $pack is not the one ${body.hash} names") } }
             if (sound.isEmpty()) return
+            currentCoroutineContext().ensureActive()
             testHook()?.invoke(SyncHookPoint.BEFORE_BODY_STORE, pack.fileName)
             if (storeInRows(sound, onStored)) stored = true
             sound.mapTo(settled) { it.hash }
@@ -325,7 +333,7 @@ internal class BodyFetcher(
      * search index. Wrapped in `sync_merging`, so nothing is recorded in the outbox: every device can fetch the same.
      * Returns whether any row changed, having called [onStored] first if so.
      */
-    private fun storeInRows(bodies: List<StoredBody>, onStored: () -> Unit): Boolean {
+    private fun storeInRows(bodies: List<StoredBody>, onStored: (Set<String>) -> Unit): Boolean {
         val changed = transacter.transactionWithResult {
             driver.execute(null, "INSERT INTO sync_merging (flag) VALUES (1);", 0)
             var rows = 0L
@@ -350,15 +358,31 @@ internal class BodyFetcher(
             rows > 0
         }
         if (changed) {
-            onStored()
+            onStored(bodies.mapTo(mutableSetOf()) { it.hash })
             driver.notifyListeners("articles")
         }
         return changed
     }
 
-    /** The bodies visible articles want, the newest article's first. */
-    private fun wanted(): List<String> =
-        strings("SELECT body_hash FROM articles WHERE $WANTED AND ${articleVisibleSql()} ORDER BY published_at DESC, created_at DESC, id;").distinct()
+    /**
+     * The bodies visible articles want, the newest article's first. The index is named: for the order, SQLite would otherwise
+     * walk every article by `idx_articles_published`, through the text of each, at every sync that finds nothing to fetch.
+     */
+    private fun wanted(): List<String> = strings(
+        "SELECT body_hash FROM articles INDEXED BY idx_articles_body_wanted WHERE $WANTED AND ${articleVisibleSql()} " +
+            "ORDER BY published_at DESC, created_at DESC, id;",
+    ).distinct()
+
+    /** Those of [hashes] some article wants, a hidden one included. */
+    private fun wantedOf(hashes: List<String>): Set<String> = buildSet {
+        for (chunk in hashes.chunked(HASH_CHUNK)) {
+            addAll(
+                strings("SELECT DISTINCT body_hash FROM articles WHERE $WANTED AND body_hash IN (${chunk.joinToString { "?" }});", chunk.size) {
+                    chunk.forEachIndexed(::bindString)
+                },
+            )
+        }
+    }
 
     private fun isWanted(hash: String): Boolean = driver.executeQuery(
         null,
@@ -378,12 +402,13 @@ internal class BodyFetcher(
         }
     }
 
-    /** The places of every wanted body. */
-    private fun places(): Map<String, List<Place>> {
+    /** The places of every wanted body, or of [hash] alone. */
+    private fun places(hash: String? = null): Map<String, List<Place>> {
         val places = mutableMapOf<String, MutableList<Place>>()
         driver.executeQuery(
             null,
-            "SELECT hash, seq, count, pack FROM ks_body_location WHERE hash IN (SELECT body_hash FROM articles WHERE $WANTED);",
+            "SELECT hash, seq, count, pack FROM ks_body_location WHERE hash " +
+                if (hash != null) "= ?;" else "IN (SELECT body_hash FROM articles WHERE $WANTED);",
             { cursor ->
                 while (cursor.next().value) {
                     val pack = BodyFileName.parse(cursor.getString(3)!!) ?: continue
@@ -391,21 +416,25 @@ internal class BodyFetcher(
                 }
                 QueryResult.Unit
             },
-            0,
-        )
+            if (hash != null) 1 else 0,
+        ) { if (hash != null) bindString(0, hash) }
         return places
     }
 
-    private fun strings(sql: String): List<String> = driver.executeQuery(
+    private fun strings(sql: String, parameters: Int = 0, binders: SqlPreparedStatement.() -> Unit = {}): List<String> = driver.executeQuery(
         null,
         sql,
         { cursor -> QueryResult.Value(buildList { while (cursor.next().value) add(cursor.getString(0)!!) }) },
-        0,
+        parameters,
+        binders,
     ).value
 
     private companion object {
         const val TAG = "BodyFetcher"
         const val BATCH_MAX_BYTES = 4 * 1024 * 1024
+
+        /** Most hashes bound in one query. */
+        const val HASH_CHUNK = 500
 
         /** A row naming a body it does not hold; exactly the terms of `idx_articles_body_wanted`. */
         const val WANTED = "body_hash IS NOT NULL AND held_body_hash IS NOT body_hash"

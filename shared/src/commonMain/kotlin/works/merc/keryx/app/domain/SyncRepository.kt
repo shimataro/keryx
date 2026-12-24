@@ -375,17 +375,44 @@ class SyncRepository(
         while (true) {
             val (connection, cloud) = connectionMutex.withLock { connectionChanges.value to cloudProvider() }
             if (cloud == null) return BodyProblem.NOT_CONNECTED
-            val answer = CompletableDeferred<BodyProblem?>()
-            untilConnectionChanges(connection) { answer.complete(engine.fetchOpenedBody(cloud, hash, onStored = ::indexOpenedBody)) }
+            val problem = fetchBodyOver(connection, cloud, hash)
             // Grows before anything of the old connection is touched, so a failure the change caused is always seen here.
-            if (answer.isCompleted && (answer.await() == null || connectionChanges.value == connection)) return answer.await()
+            if (problem == null || connectionChanges.value == connection) return problem
         }
     }
 
     /**
-     * In the background: the reader that asked need not wait for it, nor is it cut short when that moves on — as it does the
-     * moment the stored text shows, which is why this starts from the commit rather than after the fetch.
+     * [fetchBody] over the [connection]th connection, [cloud]. It runs in [scope] and answers once the text is stored: the
+     * reader that asked moves on at that moment, and neither storing the other texts of the same file nor indexing them all
+     * may depend on it. A reader that moves on before that stops the fetch.
      */
+    private suspend fun fetchBodyOver(connection: Int, cloud: CloudStorage, hash: String): BodyProblem? {
+        val answer = CompletableDeferred<BodyProblem?>()
+        val work = scope.launch {
+            var stored = false
+            try {
+                untilConnectionChanges(connection) {
+                    answer.complete(
+                        engine.fetchOpenedBody(cloud, hash) { hashes ->
+                            stored = true
+                            if (hash in hashes) answer.complete(null)
+                        },
+                    )
+                }
+            } finally {
+                if (stored) indexOpenedBody()
+            }
+        }
+        // Stopped by a change of the connection, which the caller sees, or because the app is ending.
+        work.invokeOnCompletion { answer.complete(BodyProblem.UNREACHABLE) }
+        try {
+            return answer.await()
+        } finally {
+            if (!answer.isCompleted) work.cancel()
+        }
+    }
+
+    /** In a job of its own, so that a stopped [fetchBodyOver] still has what it stored indexed. */
     private fun indexOpenedBody() {
         scope.launch {
             runCatchingUnlessCancelled { engine.indexOpenedBody() }

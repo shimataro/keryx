@@ -1,5 +1,9 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -19,8 +23,14 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
+import works.merc.keryx.app.insert
+import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.platform.StoredBody
+import works.merc.keryx.app.platform.TransportConnections
+import works.merc.keryx.app.platform.TransportOpenMode
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -273,7 +283,8 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             if (point == SyncHookPoint.BEFORE_INDEX_MARK_CLEARED && armed) {
                 armed = false
                 assertNull(c.repo.fetchBody(storedBody("needle").hash))
-                // As an indexing that has taken the row from the pending ones, and is stopped before it indexed it.
+                // As an indexing stopped between converting the text and adding the row to the index.
+                c.driver.execute(null, "UPDATE articles SET search_text = 'needle' WHERE id = 'a1'", 0)
                 c.driver.execute(null, "DELETE FROM ks_search_pending", 0)
             }
         }.first
@@ -455,6 +466,71 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("needle", c.content("a1"))
     }
 
+    /** The text shows as soon as it is stored; the others its file holds, no further transfer, are stored behind it. */
+    @Test
+    fun theTextOfAnOpenedArticleIsStoredBeforeTheOthersOfItsFile() = runTest {
+        val cloud = newCloud()
+        val rest = CompletableDeferred<Unit>()
+        var stores = 0
+        val c = plainDevice("c", cloud, hook = { point, _ -> if (point == SyncHookPoint.BEFORE_BODY_STORE && ++stores == 2) rest.await() })
+        c.syncOk()
+        // The last in the order the file is read in.
+        val bodies = (1..4).map { storedBody("needle$it") }.sortedBy { it.hash }
+        val opened = bodies.last()
+        val pack = cloud.plantBodies(1, *bodies.map { it to null }.toTypedArray())
+        c.wantBodies(bodies, pack)
+
+        assertNull(c.repo.fetchBody(opened.hash))
+        testScheduler.runCurrent()
+        assertEquals(listOf(opened.bytes.decodeToString()), bodies.mapNotNull { c.content(it.hash) }, "nothing else was waited for")
+
+        rest.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(emptyList(), c.wanting())
+        assertEquals(4, (1..4).sumOf { c.searchIds("needle$it").size })
+        assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
+    }
+
+    /** Articles (each called by its body's hash) that name [bodies], kept in [pack], without holding them. */
+    private fun SyncDevice.wantBodies(bodies: List<StoredBody>, pack: BodyFileName) = db.transaction {
+        db.insertFeed("wanting")
+        for (body in bodies) {
+            db.articlesQueries.insert(
+                id = body.hash, feed_id = "wanting", guid = body.hash, url = "https://article/${body.hash}", title = "Title",
+                summary = null, content = null, author = null, published_at = 1, thumbnail_url = null, is_read = 0, read_at = null,
+                is_starred = 0, starred_at = null, cached_at = 0, search_text = "", updated_at = 0, created_at = 0,
+            )
+            driver.execute(null, "UPDATE articles SET body_kind = 1, body_hash = '${body.hash}' WHERE id = '${body.hash}'", 0)
+            driver.execute(null, "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('${body.hash}', 0, 1, '${pack.fileName}')", 0)
+        }
+    }
+
+    /** Fetching for one article, or for none, must not cost what the whole database holds. */
+    @Test
+    fun neitherWhatIsWantedNorAnOpenedArticleNeedsAWalkOverTheArticles() = runTest {
+        val cloud = newCloud()
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        val opened = storedBody("opened")
+        c.wantBodies(listOf(opened), cloud.plantBodies(1, opened to null))
+        c.wantBodies((1..300).map { storedBody("t$it") }, BodyFileName(2, 300, "0".repeat(TRANSPORT_HASH_HEX_DIGITS)))
+        val reads = CountingSqlDriver(c.driver)
+        val fetcher = BodyFetcher(reads, c.tempDir.absolutePath)
+
+        assertNull(fetcher.fetchOne(cloud, opened.hash) {})
+        assertTrue(reads.rows < 20, "${reads.rows} rows read")
+        fetcher.fetchWanted(cloud, emptyMap(), mayTransfer = { false })
+        fetcher.lacksPlace(emptySet())
+
+        val scans = reads.statements.filter { "articles" in it }.associateWith { sql ->
+            TransportConnections.open(c.file.absolutePath, TransportOpenMode.READ_ONLY).use { db ->
+                db.queryRows("EXPLAIN QUERY PLAN $sql").map { it[3].orEmpty() }
+            }
+        }.filterValues { plan -> plan.any { it.startsWith("SCAN articles") && "idx_articles_body_wanted" !in it || "idx_articles_published" in it } }
+        assertEquals(emptyMap(), scans)
+        assertTrue(reads.statements.any { "ORDER BY published_at" in it })
+    }
+
     @Test
     fun aBodyReplacedWhileItsFileIsReadIsLeftAlone() = runTest {
         val cloud = newCloud()
@@ -554,5 +630,31 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncOk()
         assertEquals(afterwards, cloud.downloadCount, "the base is not read again")
+    }
+}
+
+/** [delegate], keeping every statement run and counting the rows read. */
+private class CountingSqlDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+    val statements = mutableSetOf<String>()
+    var rows = 0
+
+    override fun <R> executeQuery(
+        identifier: Int?,
+        sql: String,
+        mapper: (SqlCursor) -> QueryResult<R>,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<R> {
+        statements += sql
+        return delegate.executeQuery(identifier, sql, { cursor ->
+            mapper(object : SqlCursor by cursor {
+                override fun next() = cursor.next().also { if (it.value) rows++ }
+            })
+        }, parameters, binders)
+    }
+
+    override fun execute(identifier: Int?, sql: String, parameters: Int, binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> {
+        statements += sql
+        return delegate.execute(identifier, sql, parameters, binders)
     }
 }

@@ -882,7 +882,7 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   device fetches it. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
   like any other, and the cloud has it, even if no device that ever held it still syncs.
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
-  metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
+  metered network too, since the user asked for it. That text is stored first, and shown, and the others wanted of the same file behind it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
   (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found, a fault of this device, a file of a newer version) and what to do. A disconnect, connect or switch stops the fetch, and what it met
   over the old connection is not told (credentials being revoked answer like an expired sign-in): once that change is done it begins again
   with the connection there is, or says that there is none.
