@@ -887,7 +887,8 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
 - **Fetching** (`domain/BodyFetcher`). After its send a sync fetches the bodies *visible* articles want, the newest first, file by
   file, and stores every wanted body a file holds. A body is found, checked and stored by its hash alone — never by article or feed id — in
   the rows still naming it, so a re-keyed article gets its own, and one edited meanwhile keeps the newer. Nothing of it
-  is recorded for sending. A body that cannot be had fails no sync: the article keeps wanting it, and the next one tries
+  is recorded for sending. The lists and counts are told once, when the texts are searchable, since none of them shows a text; an open article waiting for its own
+  is told of each (`SyncRepository.storedBodies`). A body that cannot be had fails no sync: the article keeps wanting it, and the next one tries
   again. With no usable place known, the listed bases and their segments are read again for their places, newest base first,
   each file on its own: what one says is used though another cannot be had.
   A file that is gone costs only itself. One the storage refuses, though it is not known to be gone, is passed over, and

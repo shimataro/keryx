@@ -1309,7 +1309,7 @@ landing, `selectFilter` and a lookup finding the row no longer visible clear the
 [sync-architecture.md](sync-architecture.md)). When such an article is selected, `HomeViewModel.obtainMissingBody` waits
 `OPENED_BODY_FETCH_DELAY_MS`, so that running through the list with J/K fetches nothing, and then asks `SyncRepository.fetchBody`. Until it answers the reader shows
 `Header` with `bodyPending` true; afterwards `showArrivedBody` shows the text, or `Header.problem` (`BodyProblem`) says
-why there is none and what to do. The article's row stays watched after a failure, one of this device's own included, so a text a later sync brings is still shown. Compose words it in `ui/i18n/BodyProblemMessages.kt`, SwiftUI in `NotificationMapping.swift`. A result for an article no longer
+why there is none and what to do. The article's row stays watched (after each write to `articles`, and each commit of fetched texts, `SyncRepository.storedBodies`) after a failure, one of this device's own included, so a text a later sync brings is still shown. Compose words it in `ui/i18n/BodyProblemMessages.kt`, SwiftUI in `NotificationMapping.swift`. A result for an article no longer
 selected is stored but changes nothing on screen, and a pager page picks it up through `ArticleContentCache.arrived`. Only the selected article is fetched, never a neighbour the
 pager keeps ready.
 

@@ -1417,7 +1417,8 @@ class HomeViewModel(
         if (!article.isBodyMissing) return
         articleContentCache.forget(article.id)
         missingBodyJob = viewModelScope.launch {
-            articleRepository.watchArticleByIdResolved(article.id, dispatcher)
+            syncRepository.storedBodies
+                .flatMapLatest { articleRepository.watchArticleByIdResolved(article.id, dispatcher) }
                 .distinctUntilChanged { a, b -> a?.body_hash == b?.body_hash && a?.isBodyMissing == b?.isBodyMissing }
                 // Below the comparison, so the row read again is always handled: the reason shown is then a new one.
                 .retryWhen { e, attempt ->
