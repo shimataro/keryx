@@ -49,6 +49,7 @@ class HomeViewModelMissingBodyTest {
 
     private lateinit var scheduler: TestCoroutineScheduler
     private lateinit var driver: FaultySqlDriver
+    private lateinit var dbPath: String
     private lateinit var db: KeryxDatabase
     private var fixture: HomeViewModelFixture? = null
 
@@ -66,7 +67,9 @@ class HomeViewModelMissingBodyTest {
     fun setUp() {
         scheduler = TestCoroutineScheduler()
         Dispatchers.setMain(StandardTestDispatcher(scheduler))
-        driver = FaultySqlDriver(fileDb(foreignKeys = true).second)
+        val (file, fileDriver, _) = fileDb(foreignKeys = true)
+        dbPath = file.absolutePath
+        driver = FaultySqlDriver(fileDriver)
         db = KeryxDatabase(driver)
         db.insertFeed("f1")
         for ((id, at) in listOf("a1" to 3000L, "a2" to 2000L, "a3" to 1000L)) insertWithoutText(id, "f1", guid = id, at)
@@ -81,7 +84,12 @@ class HomeViewModelMissingBodyTest {
             cached_at = 0L, search_text = "", updated_at = 0L, created_at = 0L,
         )
         driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = '${hash(textOf)}' WHERE id = '$id'", 0)
-        driver.execute(null, "INSERT OR IGNORE INTO ks_body_location (hash, seq, count, pack) VALUES ('${hash(textOf)}', 0, 1, '${pack(textOf)}')", 0)
+        placeOf(textOf)
+    }
+
+    /** What a receive tells: where the text [id] is. */
+    private fun placeOf(id: String) {
+        driver.execute(null, "INSERT OR IGNORE INTO ks_body_location (hash, seq, count, pack) VALUES ('${hash(id)}', 0, 1, '${pack(id)}')", 0)
     }
 
     @AfterTest
@@ -111,7 +119,7 @@ class HomeViewModelMissingBodyTest {
 
     private fun runVmTest(settingsDir: String? = null, body: suspend TestScope.(HomeViewModel) -> Unit) = runTest(scheduler) {
         try {
-            val made = newHomeViewModel(driver, db, settingsDir = settingsDir, cloudProvider = { check(!lookupFails) { "database is locked" }; storage.takeIf { connected } }, syncTempDir = AppDirs.tempDir()).also { fixture = it }
+            val made = newHomeViewModel(driver, db, settingsDir = settingsDir, cloudProvider = { check(!lookupFails) { "database is locked" }; storage.takeIf { connected } }, syncTempDir = AppDirs.tempDir(), localDbPath = dbPath).also { fixture = it }
             backgroundScope.launch { made.vm.articles.collect {} }
             testScheduler.runCurrent()
             body(made.vm)
@@ -263,6 +271,75 @@ class HomeViewModelMissingBodyTest {
         driver.failQuery = { false }
         testScheduler.advanceUntilIdle()
         assertEquals(text("a1"), assertIs<ReaderContent.Full>(vm.readerContent.value).article.content)
+    }
+
+    /** Texts are stored in a file at a time: one stored while the row could not be read ends the wait to read it again. */
+    @Test
+    fun aRowThatCouldNotBeReadIsReadAgainAfterAShortWaitEachTime() = runVmTest { vm ->
+        vm.selectArticle(vm.row("a1"))
+        testScheduler.advanceUntilIdle()
+        fun failOnceMore() {
+            driver.failQuery = { "ks_id_remap" in it && it.startsWith("SELECT articles.") }
+            driver.notifyListeners("articles")
+            testScheduler.runCurrent()
+            assertEquals(BodyProblem.LOCAL_FAULT, vm.header().problem)
+            driver.failQuery = { false }
+        }
+        repeat(6) {
+            failOnceMore()
+            testScheduler.advanceTimeBy(1_001)
+            assertEquals(true, vm.header().bodyPending, "read again after a second, failure ${it + 1}")
+            testScheduler.advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun aReasonFoundOverAnEarlierConnectionIsAskedAgainOverTheNewOne() = runVmTest { vm ->
+        connected = false
+        vm.selectArticle(vm.row("a1"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(BodyProblem.NOT_CONNECTED, vm.header().problem)
+        fixture!!.syncRepository.clearSyncFailureState { connected = true; placeOf("a1") }
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(pack("a1")), asked)
+        assertEquals(BodyProblem.UNREACHABLE, vm.header().problem)
+        fixture!!.syncRepository.clearSyncFailureState { connected = false }
+        testScheduler.advanceUntilIdle()
+        assertEquals(BodyProblem.NOT_CONNECTED, vm.header().problem)
+    }
+
+    /** Right after connecting nothing says yet where the text is. */
+    @Test
+    fun theTextIsAskedForAgainOnceTheFirstReceiveIsDone() {
+        driver.execute(null, "DELETE FROM ks_body_location", 0)
+        storage = FakeCloudStorage()
+        runVmTest { vm ->
+            vm.selectArticle(vm.row("a1"))
+            testScheduler.advanceUntilIdle()
+            assertEquals(BodyProblem.NOT_FOUND, vm.header().problem)
+            val pending = mutableListOf<Boolean>()
+            backgroundScope.launch { vm.readerContent.collect { if (it is ReaderContent.Header) pending += it.bodyPending } }
+            testScheduler.runCurrent()
+            repeat(2) {
+                assertEquals(Result.Ok(Unit), fixture!!.syncRepository.sync())
+                testScheduler.advanceUntilIdle()
+            }
+            assertEquals(listOf(false, true, false), pending, "once, not after every sync")
+        }
+    }
+
+    @Test
+    fun theHeaderFollowsTheRowWhileTheTextIsAwaited() = runVmTest { vm ->
+        vm.selectArticle(vm.row("a1"))
+        testScheduler.advanceUntilIdle()
+        vm.toggleStarSelected()
+        driver.execute(null, "UPDATE articles SET title = 'New title', url = 'https://article/new', published_at = 9 WHERE id = 'a1'", 0)
+        driver.notifyListeners("articles")
+        testScheduler.advanceUntilIdle()
+        val row = vm.header().row
+        assertEquals(Triple("New title", "https://article/new", 9L), Triple(row.title, row.url, row.published_at))
+        assertEquals(1L to 1L, row.is_read to row.is_starred)
+        assertEquals(listOf(pack("a1")), asked, "the text is not asked for again")
     }
 
     @Test

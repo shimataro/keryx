@@ -124,7 +124,7 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
   all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
 - Reading the row of a selected article whose text is awaited (`HomeViewModel.obtainMissingBody`), after a change to it. A failure shows
-  `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, for as long as the article stays selected;
+  `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, or until other texts are stored, for as long as the article stays selected;
   propagating it would end the app, and giving up would leave a text a later sync brings unseen.
 - Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`, started by the commit that stored it, whatever
   becomes of the reader that asked). The text is stored and shown;
@@ -132,7 +132,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 
 Fetching the body of an opened article (`SyncRepository.fetchBody`) is a user's request, so its failure is shown: the reader names the cause and the next
 step in place of the text (`BodyProblem`: `NOT_CONNECTED`, `SIGN_IN_NEEDED`, `UNREACHABLE`, `NOT_FOUND`, `LOCAL_FAULT`, `NEWER_VERSION`), and choosing the article again
-retries. `LOCAL_FAULT` covers whatever kept this device from saving the text — a full disk, or a DB access that failed, as when a merge held the write lock
+retries. So do a connect, disconnect or switch, and the first receive completed over the connection, which may tell where the text is: a reason found before says
+nothing about what holds since. `LOCAL_FAULT` covers whatever kept this device from saving the text — a full disk, or a DB access that failed, as when a merge held the write lock
 past `busy_timeout` —, which is logged rather than thrown: the article's header is on screen, and the next sync stores the text all the same. It posts no notification.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An

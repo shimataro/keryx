@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Log
@@ -1403,20 +1404,31 @@ class HomeViewModel(
      *
      * A failure of this device's own is logged and shown ([BodyProblem.LOCAL_FAULT]), and ends neither the fetch's turn at
      * the next change nor the wait for the text: whatever brings it later is shown (docs/error-design.md).
+     *
+     * A reason holds for the connection it was found over, and before anything was received over that, only until then: a
+     * connect, disconnect or switch, or the first completed receive (which may tell where the text is), asks again.
      */
     private fun obtainMissingBody(article: Articles) {
         missingBodyJob?.cancel()
         _missingBodyProblem.value = null
         if (!article.isBodyMissing) return
         missingBodyJob = viewModelScope.launch {
+            var storedBefore = 0
+            var failures = 0
             syncRepository.storedBodies
+                .onEach { storedBefore = it }
                 .flatMapLatest { articleRepository.watchArticleByIdResolved(article.id, dispatcher) }
+                .onEach { now ->
+                    failures = 0
+                    if (now != null && now.isBodyMissing) showRow(article.id, now)
+                }
                 .distinctUntilChanged { a, b -> a?.body_hash == b?.body_hash && a?.isBodyMissing == b?.isBodyMissing }
                 // Below the comparison, so the row read again is always handled: the reason shown is then a new one.
-                .retryWhen { e, attempt ->
+                .retryWhen { e, _ ->
                     Log.warn(TAG, "Reading the selected article failed; trying again", e)
                     _missingBodyProblem.value = currentArticleId(article.id) to BodyProblem.LOCAL_FAULT
-                    delay(missingBodyRereadWait(attempt))
+                    // Texts stored meanwhile may include this one.
+                    withTimeoutOrNull(missingBodyRereadWait(failures++)) { syncRepository.storedBodies.first { it != storedBefore } }
                     true
                 }
                 .transformWhile { now ->
@@ -1427,30 +1439,41 @@ class HomeViewModel(
                     val hash = now?.body_hash
                     when {
                         now == null -> Unit
-                        !now.isBodyMissing || hash == null -> showArrivedBody(article.id, now)
-                        else -> {
-                            _missingBodyProblem.value = null
-                            delay(OPENED_BODY_FETCH_DELAY_MS)
-                            val problem = runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.fetchBody(hash) } }
-                                .getOrElse { e ->
-                                    Log.warn(TAG, "Fetching the selected article's text failed", e)
-                                    BodyProblem.LOCAL_FAULT
-                                }
-                            _missingBodyProblem.value = problem?.let { currentArticleId(article.id) to it }
-                        }
+                        !now.isBodyMissing || hash == null -> showRow(article.id, now)?.let(articleContentCache::arrived)
+                        else -> fetchMissingBody(article.id, hash)
                     }
                 }
         }
     }
 
-    /** How long to wait before reading the row of [obtainMissingBody] again after [attempt] failures in a row before this one. */
-    private fun missingBodyRereadWait(attempt: Long): Long =
-        (OPENED_BODY_REREAD_INITIAL_MS shl attempt.coerceAtMost(5).toInt()).coerceAtMost(OPENED_BODY_REREAD_MAX_MS)
+    /** Fetches [hash], the text of the selected article [id], again whenever the reason it could not be had may no longer hold. */
+    private suspend fun fetchMissingBody(id: String, hash: String) {
+        while (true) {
+            _missingBodyProblem.value = null
+            delay(OPENED_BODY_FETCH_DELAY_MS)
+            // Before the fetch, so that a change during it is not missed.
+            val before = syncRepository.completedReceives.value
+            val problem = runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.fetchBody(hash) } }
+                .getOrElse { e ->
+                    Log.warn(TAG, "Fetching the selected article's text failed", e)
+                    BodyProblem.LOCAL_FAULT
+                } ?: return
+            _missingBodyProblem.value = currentArticleId(id) to problem
+            syncRepository.completedReceives.first { it.connection != before.connection || (before.count == 0 && it.count > 0) }
+        }
+    }
 
-    /** Shows [now], the row of the selected article [id] with its text, leaving its ids and its read and star state as shown. */
-    private fun showArrivedBody(id: String, now: Articles) {
-        val shown = _selectedArticle.value?.takeIf { it.id == currentArticleId(id) } ?: return
-        val arrived = now.copy(
+    /** How long to wait before reading the row of [obtainMissingBody] again after [failures] failures in a row before this one. */
+    private fun missingBodyRereadWait(failures: Int): Long =
+        (OPENED_BODY_REREAD_INITIAL_MS shl failures.coerceAtMost(5)).coerceAtMost(OPENED_BODY_REREAD_MAX_MS)
+
+    /**
+     * Shows [now], the row of the selected article [id] as it is by now, leaving its ids and its read and star state as shown.
+     * Returns what is shown then, `null` when the article is no longer the selected one.
+     */
+    private fun showRow(id: String, now: Articles): Articles? {
+        val shown = _selectedArticle.value?.takeIf { it.id == currentArticleId(id) } ?: return null
+        val updated = now.copy(
             id = shown.id,
             feed_id = shown.feed_id,
             is_read = shown.is_read,
@@ -1458,8 +1481,8 @@ class HomeViewModel(
             is_starred = shown.is_starred,
             starred_at = shown.starred_at,
         )
-        articleContentCache.arrived(arrived)
-        _selectedArticle.value = arrived
+        _selectedArticle.value = updated
+        return updated
     }
 
     fun selectNext() = moveSelection(1)
