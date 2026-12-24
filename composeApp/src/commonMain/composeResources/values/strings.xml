@@ -161,7 +161,7 @@
     <string name="article_body_sign_in_needed">Couldn\'t get this article\'s text because the sign-in to your cloud storage has expired. Reconnect in Settings ▸ Cloud Sync, then choose the article again.</string>
     <string name="article_body_unreachable">Couldn\'t get this article\'s text because your cloud storage did not respond. Check your internet connection, then choose the article again.</string>
     <string name="article_body_not_found">This article\'s text was not found in your cloud storage. Run "Sync Now" and it appears here if another device still has it, or open the article in the browser.</string>
-    <string name="article_body_local_fault">Couldn\'t save this article\'s text on this device. Check that it has free space, then choose the article again.</string>
+    <string name="article_body_local_fault">Couldn\'t save this article\'s text on this device. Choose the article again in a moment. If this keeps happening, check that the device has free space.</string>
     <string name="article_body_newer_version">This article\'s text was saved by a newer version of Keryx. Update Keryx, then choose the article again.</string>
     <string name="article_no_title">Untitled</string>
     <!-- Article states announced by screen readers on an article-list row. -->

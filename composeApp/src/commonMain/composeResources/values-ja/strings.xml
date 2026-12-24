@@ -155,7 +155,7 @@
     <string name="article_body_sign_in_needed">クラウドストレージの認証の有効期限が切れたため、本文を取得できませんでした。設定の「クラウド同期」で連携し直してから、記事を選び直してください。</string>
     <string name="article_body_unreachable">クラウドストレージから応答がないため、本文を取得できませんでした。インターネット接続を確認してから、記事を選び直してください。</string>
     <string name="article_body_not_found">この記事の本文がクラウドストレージに見つかりませんでした。「今すぐ同期」を実行すると、ほかの端末に残っていれば表示されます。ブラウザーで記事を開くこともできます。</string>
-    <string name="article_body_local_fault">この記事の本文をこの端末に保存できませんでした。端末の空き容量を確認してから、記事を選び直してください。</string>
+    <string name="article_body_local_fault">この記事の本文をこの端末に保存できませんでした。しばらくしてから記事を選び直してください。繰り返す場合は、端末の空き容量を確認してください。</string>
     <string name="article_body_newer_version">この記事の本文は新しいバージョンの Keryx で保存されています。Keryx を更新してから、記事を選び直してください。</string>
     <string name="article_no_title">タイトルなし</string>
     <!-- Article states announced by screen readers on an article-list row. -->
