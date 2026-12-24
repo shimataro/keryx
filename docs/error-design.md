@@ -103,23 +103,32 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   own as seen, unmerged (a fold of several files is merged again one file at a time), and anything else is logged as a
   transient failure for the next sync to try again.
 - Removing a sync's other temporary files (`DeltaSync`): its unpacked downloads at the end of a sync attempt, and the
-  fold file kept as the send's except-file once the send is done, when a clone forces a rejoin, and at the end of a sync
-  attempt (`syncAttempt`); its unpacked downloads at the end of a receive before leaving, and its fold file once its
+  files a send, a fold or a body upload was building (`syncAttempt`); its unpacked downloads at the end of a receive before leaving, and its fold file once its
   receive is done (`receiveBeforeLeaving`); a receive's fold file (`ks-receive.db`) when the receive did not finish (`receive`); a download's partial file
   (`<name>.part`, also as soon as the download fails, `downloadAndValidateUnchecked`) and an unpacked file that was not
   valid (`downloadAndValidate`, and before it is downloaded again: `validCached`, `downloadAndValidateUnchecked`), and the downloads a batch of delta
   downloads that was cancelled leaves (`fetchDeltas`); the local copy of the pointer, once downloaded or written
   (`downloadPointer`, `withPointerFile`); the unpacked copy a resumed send's saved file is checked through
-  (`pendingFileMatches`); a send's exported file (also one with no rows, committed without an upload), a full send's database copy, and a
-  saved file that could not be written (`sendDelta`, `sendFull`, `recordAndUpload`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
+  (`pendingFileMatches`); a send's exported file (also one with no rows, committed without an upload) and a
+  saved file that could not be written (`sendDeltas`, `recordAndUpload`); a first base's snapshot, segments and directory
+  (`sendFirstBase`); body files downloaded or being built (`BodyFetcher`, `BodyUploader`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
   a file that cannot be removed is logged and left, never thrown. Thrown from the cleanup, it would replace the failure
   already unwinding or about to be returned — a DB failure recording a copy a download reached, say, which must reach the caller as itself — or
   fail a sync that completed. A leftover is harmless: the downloads and fold files for the reasons given for the
   trailing receive's above; a `.part` is overwritten by the next download of its name and removed by the next attempt's
   pruning of the download cache (no listed name ends in `.part`); a pointer's or a checked send's local copy is
-  overwritten before it is next read; an export, a database copy and a fold file are deleted first by the next
+  overwritten before it is next read; an export, a snapshot, a segment, a body file being built and a fold file are deleted first by the next
   creation at their path, which fails what it creates should that deletion fail, so nothing is ever built on a leftover (a fold's compressed copy is overwritten by the next fold's); and a saved file no send records is never uploaded, and is overwritten by the next send of
   its number or removed by the next sync's sweep of saved files.
+- Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
+  downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
+  all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
+- Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`). The text is stored and shown;
+  the next `indexMissing()` makes it searchable.
+
+Fetching the body of an opened article (`SyncRepository.fetchBody`) is a user's request, so its failure is shown: the reader names the cause and the next
+step in place of the text (`BodyProblem`: `NOT_CONNECTED`, `SIGN_IN_NEEDED`, `UNREACHABLE`, `NOT_FOUND`), and choosing the article again
+retries. It posts no notification.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported
@@ -191,7 +200,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left, `CloudDataTooLargeException`: a sync file larger than a device accepts, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, shown as any storage error), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
@@ -243,7 +252,7 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     (`uploadFile`), since CIO counts a socket nothing is *read* from as idle and would cut off an upload that is moving.
     The pointer and the markers (`.json`) keep the 60 s: a pointer write must be over soon (`KS_ORPHAN_SETTLE_MS`).
   - **A full cloud storage, every provider** → `CloudStorageFullException` (`ErrorKind.CLOUD_STORAGE_FULL`, whose
-    message says to free up space): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
+    message says to free up space, and that a reset also removes what is no longer needed): Google Drive's 403 with reason `storageQuotaExceeded` (which would otherwise read
     as an authentication failure), Dropbox's 409 `path/insufficient_space`, and a 507 from OneDrive
     (`quotaLimitReached`) or Nextcloud. Dropbox reports a lost write guard with the same 409, told apart by its error
     tag (`path/conflict`): a full account must never become a `SyncConflictException`, which would tell a pointer
@@ -363,7 +372,7 @@ Status labels that are not messages (a notification's level, such as "Error") ar
 | --- | --- | --- |
 | `OpenUrl(url)` | New-version notification, when no in-app update path applies here (`UpdatePlan.OpenReleasePage`/`NotOffered` — see "In-App Update" in [background-update.md](background-update.md)) | Opens the release page in the external browser |
 | `ShowFeedDetail(feedId)` | Feed gone (410) / URL changed (301/308). The 410 entry is coalesced, since a gone feed is still refreshed every cycle: it stays one entry per feed (keyed on its title, so a rename starts a new one). A URL change is reported once, as it happens | Selects that feed in the feed list (same as clicking it there). At a narrow width it advances to that feed's article list without opening the drawer, which a background notification must not do unprompted (`ui/home/HomePaneLayout.kt`'s `paneForFeedDetail`) |
-| `ShowSettingsTab(tabId)` | Sync errors (`SchemaVersionException` → `updates`, `CloudDataTooLargeException` → `data`, where the retention period is, everything else → `cloud_sync`); a sync deferred for the network while the last completed sync is a day old or more (`NotificationText.SyncDeferredLong`, a coalesced `WARNING` — see "Network Gate" in [sync-architecture.md](sync-architecture.md) for when it is withdrawn) (`cloud_sync`); a new-version notification when an in-app update path applies here (`updates`) | Opens the settings dialog on that tab (on Android, directly on that category's screen rather than the category list). The `cloud_sync` tab shows `SyncRepository.lastSyncError` as the failure reason, and — when that reason is an authentication failure (`SyncRepository.lastSyncAuthFailed`) — offers the connected provider a **reconnect** action in place of its reset-sync-data one; the `updates` tab auto-checks for an update when opened |
+| `ShowSettingsTab(tabId)` | Sync errors (`SchemaVersionException` → `updates`, everything else → `cloud_sync`); a sync deferred for the network while the last completed sync is a day old or more (`NotificationText.SyncDeferredLong`, a coalesced `WARNING` — see "Network Gate" in [sync-architecture.md](sync-architecture.md) for when it is withdrawn) (`cloud_sync`); a new-version notification when an in-app update path applies here (`updates`) | Opens the settings dialog on that tab (on Android, directly on that category's screen rather than the category list). The `cloud_sync` tab shows `SyncRepository.lastSyncError` as the failure reason, and — when that reason is an authentication failure (`SyncRepository.lastSyncAuthFailed`) — offers the connected provider a **reconnect** action in place of its reset-sync-data one; the `updates` tab auto-checks for an update when opened |
 | `ShowInfoDialog(detail)` | macOS translocated warning | Shows an explanatory dialog (cause + fix) without navigating |
 | `ShowInfoDialog(detail)` | A feed refresh that reached none of the feeds it covered — every one timed out or got no response at all (`RefreshCycleRunner`, via `reportRefreshOutcome`'s `isUnreachable`) — most likely offline. A feed that answered with an error (an HTTP status, 404/410, an unreadable body) does not count: checking the connection would not help, and the feed list already flags it. Coalesced, so a refresh that keeps failing stays one entry. A manual refresh that joins an automatic cycle whose refresh already ended unreachable (`RefreshCycleRunner.joinAutomaticCycle`) posts it again, since the entry may have been dismissed while that cycle synced and the joining action shows the same failure as its result | Shows an explanatory dialog (cause + fix) without navigating |
 | `ShowInfoDialog(detail)` | Token save left the tokens in the plaintext file (`CloudSession`) — `TokenStorage.save()` returned `TokenSaveOutcome.PLAINTEXT_FILE`, because the OS secure credential store was unreachable or (Android) because a secure write succeeded but a stale plaintext copy could not be deleted | Shows an explanatory dialog (cause + fix) without navigating |
@@ -385,7 +394,6 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
 | `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
-| `CloudDataTooLargeException` (the file to send is larger than `MAX_SYNC_DB_SIZE_BYTES`) | ✅\*\* (keeps failing until a shorter retention period (or unstarring articles) and a cleanup make it small enough: the next launch cleans up once its sync has received everything, which it cannot while the pointer still names a damaged retired generation ([known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)), and a cleanup keeps each feed's latest 10 articles; receiving goes on, and the unsent changes stay in the outbox) | ✅ |
 | `SyncConflictException` | ✅ (internal) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |

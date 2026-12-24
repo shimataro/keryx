@@ -368,9 +368,10 @@ hotspot. Only macOS drawing the cursor so that its visible tip is the hotspot wo
 **Triage**: `Fixable with a redesign`
 
 **Status**: not fixed — closing it needs a redesign of the merge outside the scope of the change that
-found it (see "What a real fix would need"). Delta sync narrows it: an ordinary sync merges only the few rows
-that changed, so the long hold is now limited to the merges that apply a whole base — a device joining, or
-catching up after more than a week offline.
+found it (see "What a real fix would need"). It is limited in size where data is large: an ordinary sync merges only
+the few rows that changed, and a base is merged segment by segment, each at most a few MiB and in a transaction of its own
+("Receiving" in [sync-architecture.md](sync-architecture.md)). What can still hold the lock long is a receive of very many
+deltas no base covers yet, which are folded and merged at once, and the merge of a pre-delta database.
 
 ### Symptom
 
@@ -383,9 +384,9 @@ settings write handed off by the UI is reported as a local-write failure in the 
 
 `DatabaseMerger.merge` runs every `MergeSql` statement inside one transaction on its dedicated connection,
 so the write lock is held from the first statement to the commit or rollback, and the time grows with the
-number of rows merged. A delta holds only the rows changed since, so an ordinary merge is short; a base holds
-every synced row, so with enough articles — which an unlimited cache retention allows — merging it exceeds
-`busy_timeout`. A constraint failure whose verdict needs the deferred re-run (a FOREIGN KEY failure with
+number of rows merged. A segment or an ordinary receive is short. The deltas of one receive are folded into one
+file, though, and their number is bounded only by the folds other devices make; a pre-delta database holds every synced row. With
+enough of either, the merge exceeds `busy_timeout`. A constraint failure whose verdict needs the deferred re-run (a FOREIGN KEY failure with
 violations already in main, and on Android any constraint failure with violations already in main) holds
 it longer still, since the remaining statements run a second time; other constraint failures do not re-run
 (see "Merge Failure Classification" in [sync-architecture.md](sync-architecture.md)).
@@ -400,14 +401,14 @@ depend on them.
 - **A longer `busy_timeout`** only moves the size at which writes start failing, and makes every write
   that waits on the merge wait longer.
 - **WAL mode** lets readers run alongside the merge, but writers are still serialized behind it.
-- **Splitting a base merge into several transactions as it stands** would let a failure or a crash leave a
-  half-applied merge behind while `sync_applied` says nothing about it.
+- **Splitting such a merge as it stands** would let a failure or a crash leave a half-applied merge behind while
+  `sync_applied` says nothing about it. A base's segments avoid it by each recording its own name.
 
 ### What a real fix would need
 
-A base merge applied in bounded transactions that each leave the database consistent (foreign-key-safe
-order) and can be re-applied idempotently, with the base recorded in `sync_applied` only after the last one,
-so the lock is released between them and a merge interrupted at any point is simply completed by the next
+The deltas of a receive merged in bounded groups, each recorded in `sync_applied` with its own rows and leaving the
+database consistent (foreign-key-safe order), and a pre-delta database applied in bounded transactions, taken as merged only
+after the last one, so the lock is released between them and a merge interrupted at any point is simply completed by the next
 sync. It has to keep every guarantee in "Merge (`DatabaseMerger` + `MergeSql`)" and "Merge Failure
 Classification" in [sync-architecture.md](sync-architecture.md) — including the classification's
 in-transaction checks — and the FTS rule that the merge is followed by the `search_text` recomputation and
@@ -1078,10 +1079,8 @@ listing's server time alone, and the remaining bases dated by a clock running be
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: partly fixed. An article merged without its body is kept out of the index until the body arrives
-or the next daily rebuild runs (`ks_search_awaiting_body`). The underlying cause remains: an indexed row's tokens are never replaced on a hot
-path, so one narrow case of an article unsearchable by its body on one device is still reachable (below). Fixing
-that needs a change to how `articles_fts` is maintained. No synced data is affected.
+**Status**: not fixed for a body that changes; what remains is staleness until the next daily rebuild. An article whose body arrives
+late is indexed with it at once ("What is fixed"). No synced data is affected.
 
 ### Cause
 
@@ -1092,26 +1091,17 @@ rows that are not indexed yet and never revisits one that is. Normally that only
 tokens until the daily rebuild ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)) — stale, but
 still found by its earlier text.
 
-It becomes a real failure when the text a row was indexed with is `''`. A light row (a read, star or deletion
-change) can reach a device before the file carrying the article's body, since an eventually consistent listing
-can show a later delta first. The merge then inserts the article with no body. If it were indexed at once, with
-its title and `''`, it could not be found by its body on that device until the daily rebuild, even after the
-body arrived, while every other device found it.
-
 ### What is fixed
 
-The merge records an article it inserts without a body in `ks_search_awaiting_body`, in the merge transaction,
-and `indexMissing()` skips it while it still has no body; once a body arrives (a later merge, or this device's
-own refresh) it is indexed like any new row. See "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
-Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
+An article merged without the text of its body is kept out of the index (`ks_search_awaiting_body`) until the text arrives or the
+next daily rebuild, which indexes it by its title and records that title (`ks_search_title_only`). A text arriving after that takes the row out
+with exactly that title and indexes it anew, so no article stays unsearchable by a body this device holds. See "FTS5 Handling" in
+[sync-architecture.md](sync-architecture.md). Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
 
 ### What remains
 
-A delta cannot tell a light row from a feed item that genuinely has no body, so an article still waiting is
-indexed by its title at the next daily rebuild (otherwise such an item could never be found by its title). If
-the body arrives only after that rebuild — the file carrying it listed more than about a day after the light
-row — the article is again indexed with `''` and unsearchable by its body until the following rebuild. The same
-root also keeps the accepted staleness of a body changed by a refresh or a merge.
+An article already indexed with a text whose body then changes — by a refresh, a merge or a newer body fetched — is found by its
+earlier text, not its new one, until the next daily rebuild.
 
 ### What a real fix would need
 
@@ -1128,8 +1118,8 @@ to be chosen when this is taken up:
 - **B3. A regular (non-external-content) FTS5 table**, which keeps its own copy and deletes by rowid. About the
   same size cost as B2, with a larger migration.
 
-Whichever is chosen, the live `articles_fts` must not be dropped during the switch, and `ks_search_awaiting_body`
-becomes unnecessary once a body arriving later simply re-indexes the row.
+Whichever is chosen, the live `articles_fts` must not be dropped during the switch; `ks_search_awaiting_body` and
+`ks_search_title_only` then become unnecessary.
 
 ## Sync: a feed identity collision no device observes leaves two feeds
 
@@ -2023,39 +2013,13 @@ Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-articl
 file for a while after it is created, so "no pointer" does not prove that there is none. A pointer whose revision or
 reservation this device knows is looked up by that instead; another device's new one is not known here.
 
-Not counting such a sync on Google Drive would close it, but a device whose first send is too large could then never clean
-up, and so never send: it has nothing to receive that would count instead.
+Not counting such a sync on Google Drive would close it, but a device whose sends keep failing for another reason (a full cloud
+storage, say) could then not clean up: it has nothing to receive that would count instead.
 
 ### What a real fix would need
 
 Either a lookup on Google Drive that proves a file absent, or the merge rule described under "Sync: a cache cleanup made while
 disconnected deletes articles on every device" above, by which a later `cached_at` on another device undoes a cleanup's deletion.
-
-## Sync: the body of an article seen again is missing where no updated device has it
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: open. Needs an article that a cache cleanup deleted and that is then seen again (starred by a device that did not know
-of the deletion, or undeleted), and a device that never had its body.
-
-### Symptom
-
-The cloud's files leave out the body of a deleted, unstarred article 30 days after its deletion, or at once where a file
-would otherwise be too large ("Bodies of hidden articles" in
-[sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)). Once it is seen again, the devices that have the body
-send it. If every one of them runs an earlier build, which does not, or never syncs again after the change arrives, a device that
-joined after the body had left the cloud shows the article with its title only. Its star, read state and link are right,
-and the devices that have the body keep it.
-
-### Why it is not closed
-
-Keeping those bodies in the cloud is what made its data grow until no device could sync. The body reaches the device as soon as one
-that has it syncs with an updated build, or if the feed still carries the article when that device refreshes it.
-
-### What a real fix would need
-
-Bodies stored in the cloud apart from the rows (one file per article or per batch, fetched on demand), so that keeping
-one costs nothing to the devices that do not need it — a new transport format.
 
 ## Sync: a body that comes back without its text can stay without it
 
@@ -2071,26 +2035,26 @@ agrees on. Its title, link, star and read state are right.
 
 ### Cause
 
-A row can name a body whose text the device does not hold yet (`held_body_hash`; "Merge" in
+A row can name a body whose text the device does not hold yet (`held_body_hash`; "Bodies" in
 [sync-architecture.md](sync-architecture.md)). If that device then refreshes the feed and gets a new title but no `content`, the
-row keeps the name X and takes a new `body_updated_at`, and is sent without the text. When another device had replaced X by Y in
-between, three versions meet: X with its text, Y with its text, and the later X without one. X wins, but merging or folding
-in Y dropped the text of X, as last-write-wins does with a value that lost, and the last row brings only the name. In another order —
-the two rows naming X first — the text is kept. `ArticleBodyNameMergeTest.aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne`
-shows both. The text of Y is never put under the name X.
+row keeps the name X and takes a new `body_updated_at`, and is sent without the text, with the places of its body files the device
+knows. It may know none: it can have the name from a row that only stars the article, while the delta carrying the text is not in its
+listing yet; or the body file it knows may be deleted by then. When another device had replaced X by Y in between, X
+wins, but merging or folding in Y dropped the text of X the delta carried, as last-write-wins does with a value that lost, and a
+base that takes in every segment keeps no place of a body no article names. The last row then brings only the name.
+`ArticleBodyNameMergeTest.aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne` shows it for a text in the row, and
+`aBodyThatComesBackIsNeverLeftWithoutItsPlaceEither` that the text or its place is kept where the last row brings either. The text of
+Y is never put under the name X.
 
 ### Why it is not closed
 
-Going through the inputs of one fold a second time would find the text only while the file with it is among them. Once a base has been
-folded from X and Y and the file with X deleted, the text is in no file, whatever a later fold does. The text comes back when a
-device that still holds it, and whose own row names X, sends the article (in a full send, say), or when a refresh on any device
-fetches it: storing the named text is recorded and sent. A reset alone does not bring it back: a device whose row names Y sends
-the name Y without the text of X it still holds, since a text is sent only under its own name.
+Going through the inputs of one fold a second time would find the text only while the file with it is among them. The text comes
+back when a refresh on a device that names X fetches it, since storing a text this way is recorded and sent, or when a device that
+still holds it, and whose own row names X, sends the article with its text.
 
 ### What a real fix would need
 
-Texts kept in the cloud by the body's name, apart from the rows, including those no row names at the moment, with a rule for
-when one can no longer be named again and may go.
+That no device makes a later version of a body whose text it does not hold.
 
 ## Sync: a feed subscribed at another feed's former URL is merged with it
 
@@ -2124,37 +2088,6 @@ Synced evidence of when a feed held which URL (a stamped URL history per feed), 
 held the URL at the same time — a transport format change and a redesign of feed identity discovery, as in
 "Sync: a feed identity collision no device observes leaves two feeds".
 
-## Cloud sync: a sync file larger than a provider takes in one upload cannot be sent
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: open. Needs a compressed sync file above the provider's limit for a single upload request.
-
-### Symptom
-
-The sync fails with the ordinary storage error on every attempt, or a fold is given up every time and the deltas pile up.
-Nothing is lost: the unsent changes stay in the outbox and receiving goes on, but this device's changes do not reach the others.
-
-### Diagnosis
-
-Every provider's upload is one request. Keryx refuses a file only above its own limit (`MAX_SYNC_DB_SIZE_BYTES`), while the
-providers' documented limits for such a request are lower:
-
-| Provider | Request | Documented limit |
-| --- | --- | --- |
-| OneDrive | `PUT …:/content` | 250 MB |
-| Google Drive | `uploadType=multipart` / `media` | 5 MB |
-| Dropbox | `files/upload` | not confirmed |
-
-How far Google Drive accepts more than it documents has not been measured. The limits apply to the compressed file. Leaving out the bodies of hidden articles
-([sync-architecture.md](sync-architecture.md#bodies-of-hidden-articles)) keeps the files smaller, and a shorter retention period makes them
-smaller still.
-
-### What a real fix would need
-
-Uploading in parts through each provider's upload session (OneDrive's `createUploadSession`, Google Drive's resumable upload,
-Dropbox's `upload_session`), keeping the write guards (revision check, create-only) that a single request gives today.
-
 ## Sync: a change to a row whose feed or tag was missing is not sent when it arrives
 
 **Triage**: `Fixable with a redesign`
@@ -2177,30 +2110,73 @@ make every sync try to send again with nothing to send.
 
 A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
 
-## Sync: a device with too much to send cannot clean up while a retired generation is damaged
+## Cloud sync: a very large feed list can make one sync file larger than a provider takes in one upload
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. Needs all of: a pointer naming a retired generation, a file of that generation unusable or gone for good, a
-device whose full send is too large, and no other device that can replace the generation. Nothing is lost; the device cannot send.
+**Status**: open. Needs very many feeds, tags or settings, or one article whose title, URL and other short fields alone run to megabytes.
 
 ### Symptom
 
-Shortening the retention period and restarting the app, as the error asks, changes nothing: no cleanup runs.
+The sync fails with the ordinary storage error on every attempt, or a fold is given up every time and the deltas pile up.
+Nothing is lost: the unsent changes stay in the outbox and receiving goes on, but this device's changes do not reach the others.
 
 ### Diagnosis
 
-The full send that would replace the retired generation fails, so the pointer keeps naming it and every sync receives from it anew
-before leaving it. That receive finds the same damage each time, so no sync counts as having received everything
-("Sync Target Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). A gap in a
-device's deltas looks the same whether a listing lags or the file is gone for good, so counting the sync could
-delete articles the other devices still see.
-
-### Workaround
-
-Disconnect from the cloud storage, restart the app (a device that is not connected cleans up without a sync) and connect again.
-Doing so accepts what "Sync: a cache cleanup made while disconnected deletes articles on every device" above describes.
+What a device sends is split into files of at most 4 MiB compressed ("Splitting" in
+[sync-architecture.md](sync-architecture.md#splitting)), except two things: the directory of a base, which holds every feed, tag, folder,
+setting, link and identity edge in one file, and a single row. Every upload is one request, and Google Drive documents 5 MB
+for it (how far it accepts more has not been measured), OneDrive 250 MB. Article bodies are always split.
 
 ### What a real fix would need
 
-Evidence that tells a file gone for good from one a listing does not show yet, kept in the cloud storage.
+Splitting the directory as well, into parts whose references are checked across files, and rows cut into pieces — or uploading in
+parts through each provider's upload session while keeping the write guards (revision check, create-only) a single request gives today.
+
+## Delta sync: a body file gone from the cloud and from every device stops deletions
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a body file that is deleted from the cloud storage by something other than Keryx (by hand, say), or damaged there,
+and a body in it that no device still syncing holds and no listed delta carries.
+
+### Symptom
+
+The article shows its title without its text. From then on no sync file of that generation is deleted, so the cloud storage fills faster.
+Syncing goes on, and nothing else is lost.
+
+### Diagnosis
+
+A base is a reason to delete older files only while every body file it names is listed ("Garbage collection" in
+[sync-architecture.md](sync-architecture.md#bases-and-garbage-collection)), since an older file could hold the only copy of a
+body. A device that has the bodies replaces the file, but here none has: Keryx cannot tell a body nobody has from one a device not
+syncing at the moment has.
+
+### Workaround
+
+"Reset sync data" on a device that has everything: it starts a generation that names no lost file.
+
+### What a real fix would need
+
+A record in the cloud that a body is given up, which every fold honors and a device that has the body after all can undo.
+
+## Delta sync: a body cut over several files is never moved out of a file hardly in use
+
+**Triage**: `Accepted as spec`
+
+**Status**: open; it costs only cloud storage. Needs an article body larger than one body file (4 MiB compressed).
+
+### Symptom
+
+A body file of which little is in use stays in the cloud as long as a current body has a piece in it, where the rest of such a file
+is otherwise moved and the file deleted.
+
+### Diagnosis
+
+A repack replaces a body's place as a whole ("Smaller and fewer files" in
+[sync-architecture.md](sync-architecture.md#bases-and-garbage-collection)). Moving one piece would leave places of two copies mixed, and
+moving all would fetch files that need no repack.
+
+### What a real fix would need
+
+Places recorded per piece, so that pieces of different copies can be combined.

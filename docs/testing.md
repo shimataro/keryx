@@ -591,11 +591,23 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   the archive or before or after the stub's upload converging on the next reset or sync. A reset that crashes or fails
   right after renaming a file too large to download: the next sync succeeds, and merges what an older build wrote there
   since, which another reset instead archives unmerged; the renamed file stays.
-- the bodies of hidden articles (`HiddenArticleBodySyncTest`): a body stays in the cloud for 30 days after the deletion and
-  leaves with the first base after that; a device that joined after a deleted article's body had left
-  the cloud gets it once the article is seen again, in every arrival order — a star unaware of the deletion, an older
-  build's star sent without the body, an undelete, a fold of a starred and a hidden row, a star received from a left generation —
-  and each device sends it at most once
+- the split files and article bodies, each with small limits injected (`SendLimits`) and stops forced at the hooks
+  (`SyncHookPoint`):
+  - Sending (`SplitSendSyncTest`): one delta while all fits, several within the limits otherwise; a body never sent after the row naming it;
+    a body beyond a delta in body files first; a send or an upload stopped between files, or halfway through a body, going on without sending any
+    again; a body file about to expire not relied on; a join sending only what the cloud lacks.
+  - A generation's first base (`FirstBaseSyncTest`): the directory last, rows alone beyond one file, a body beyond one file, a stop at
+    any step, a body changed during the upload, a reset.
+  - Receiving (`SegmentReceiveSyncTest`): segments missing, late, damaged, repeated or of a feed the base does not hold; a base
+    counted as received only once whole; a stop between segments. `BodyFetchSyncTest`: visible articles only, bodies in pieces, a
+    file gone or damaged, a metered network, a disconnect meanwhile, an opened article beside a running sync.
+  - Folding and deleting (`FoldSyncTest`, `UnreferencedFilesTest`): nothing unchanged downloaded or uploaded; small segments joined, all
+    rewritten, body files repacked and replaced when lost; no segment or body file deleted while anything may name it.
+  - The bodies of hidden articles (`HiddenArticleBodySyncTest`): a body stays in the cloud however long ago its article was deleted, and
+    reaches a device that joined afterwards once the article is seen again, though every device that held it is gone — in every arrival
+    order: a star unaware of the deletion, an undelete, a fold of a starred and a hidden row, a star received from a left generation.
+  - Names of bodies (`ArticleBodyTest`, `ArticleBodyHashesTest`, `ArticleBodyNameMergeTest`, `TransportBodyNamesTest`,
+    `SchemaV4MigrationTest`) and the files' schemas and checks (`BodyFilesTest`, `SegmentFilesTest`).
 - the multi-device simulation (`SyncSimulationTest`, and `SyncSimulationFaultTest` for clocks apart, clones and listings
   that miss files): three devices with their own databases share one
   `FakeCloudStorage` whose listing lags, repeats names and shows deleted files; seeded random operations (subscribing
@@ -817,6 +829,11 @@ Delta sync (see "Sync Flow" in [sync-architecture.md](sync-architecture.md)) is 
 - Star an article and sync both devices once, so both hold the star; then — before either syncs again — unstar it on device A and unstar-then-star it on device B, and sync both twice: both end up starred (the later action wins). This presumes the two devices' clocks are roughly in sync — each device stamps `starred_at` from its own clock and the merge keeps the greater stamp, so enough clock skew reverses the winner. An operation that does not change the value writes nothing (the star updates are guarded on the state changing), so the initial state must make both devices' operations real changes.
 - Connect a third, freshly installed device: it downloads one `ks-<gen>-b-…` base plus the deltas after it — not every delta ever written — and its first upload is small.
 - Make enough changes to pass the fold threshold (or lower `KS_COMPACT_MIN_DELTAS` in a debug build): a new base appears; a week later (or with `KS_DELTA_GRACE_MS` lowered) the deltas it covers are deleted, and a device that had been offline the whole time still catches up.
+- Connect with a library of several hundred articles: the storage holds `ks-<gen>-s-…` and `ks-p-…` files, none above about 4 MiB, beside one
+  `ks-<gen>-b-…`. Connect a second, empty device: every article arrives, and the settings row shows that article text is being fetched.
+- On a device that has just received an article, open it before its text has arrived (stop the sync by going offline): the title shows
+  with an explanation; go online and choose it again: the text appears.
+- With no room left in the storage, sync: the message says to free up space; after doing so, "Sync now" sends what was waiting.
 - Reconnect the account (disconnect → connect) and confirm the first sync afterwards still works and makes a full send under a new device id.
 
 Cloud-data corruption recovery and the migration need a real cloud connection end to end, so confirm by hand, once per connected provider:

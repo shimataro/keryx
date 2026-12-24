@@ -2,7 +2,7 @@
 paths:
   - "**/Fts*.kt"                   # FtsManager / FtsSearch (+ their tests)
   - "**/DatabaseDriverFactory*.kt" # busy_timeout is set here
-  - "**/DeltaExport*.kt"           # transport files from synced tables only; full send's VACUUM INTO copy is read-only
+  - "**/DeltaExport*.kt"           # transport files from synced tables only
   - "**/DeltaSync.kt"              # indexMissing() (which recomputes ks_search_pending first) after each merge
   - "**/FeedRepository.kt"         # indexMissing() after refresh
   - "**/StartupTasks.kt"           # desktop startup orchestration (maybeRebuildFtsIndex via runStartupMaintenance)
@@ -20,9 +20,8 @@ paths:
 **`articles_fts` is never part of the SQLDelight-managed schema.** It is
 created/maintained at runtime via `FtsManager` (raw SQL on the driver). Do not
 add it to a `.sq` file. The **live table is never dropped**, and the index
-**never leaves the device**: delta and base files are built from the synced
-tables only (`DeltaExporter` / `DeltaExportSql`), and the full send's `VACUUM
-INTO` copy (`DeltaExporter.copyForFullSend`) is only read from — so nothing
+**never leaves the device**: sync files are built from the synced
+tables only (`DeltaExporter` / `DeltaExportSql`, `BaseExporter`, `BodyFiles`) — so nothing
 needs dropping anywhere and a concurrent search never hits `no such table`. Hot paths (feed refresh, sync merge) index new
 rows incrementally via `FtsManager.indexMissing()` — never a full `'rebuild'`,
 which is O(all indexed text) and would block/zero-out concurrent searches. The
