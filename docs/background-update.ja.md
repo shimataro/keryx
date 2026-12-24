@@ -558,7 +558,9 @@ Compose 版から SwiftUI アプリへの一度きりの移行（SwiftUI アプ�
 新着なしとして空を返す。更新後の ETag / Last-Modified は `feeds` テーブルに保存する。
 
 304 応答は `FetchedFeed.notModified` で区別され、`FeedRepository` は保存済みの検証子を書き換えない。
-そのため次回も同じ条件付きヘッダを送れる。
+そのため次回も同じ条件付きヘッダを送れる。表示中で本文を待っている記事
+（[sync-architecture.ja.md](sync-architecture.ja.md) の「本文」）が、フィードの示した新しい題名などを取り込めなかった間も
+保存しない。以後 304 が返ると、古い題名が残り続けるためである。
 
 更新経路の `feeds` への書き込みはすべて「実際に値が変わったとき」だけに絞ってある。記事一覧クエリは
 `feeds` を結合しているので、SQLDelight は `feeds` への書き込みのたびにこれを再実行する。何も変わらない
