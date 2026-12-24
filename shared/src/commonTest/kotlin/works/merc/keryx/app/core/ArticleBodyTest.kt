@@ -31,6 +31,21 @@ class ArticleBodyTest {
     }
 
     @Test
+    fun aBodyReadInPiecesHasTheHashOfTheWhole() {
+        val body = ByteArray(1_000) { (it * 7).toByte() }
+        for (kind in listOf(ArticleBody.KIND_SUMMARY, ArticleBody.KIND_CONTENT)) {
+            for (size in listOf(1, 63, 64, 65, 999, 1_000, 2_000)) {
+                val pieces = body.toList().chunked(size) { it.toByteArray() }
+                val hash = ArticleBody.hashOfPieces(kind) { update -> pieces.forEach { update(it); update(ByteArray(0)) } }
+                assertEquals(ArticleBody.hashOf(kind, body), hash, "$size")
+            }
+            assertEquals(ArticleBody.hashOf(kind, ByteArray(0)), ArticleBody.hashOfPieces(kind) {})
+        }
+        // Computed once, outside this code: a name must never change.
+        assertEquals("c7a177dc59c50ec0fd32b6c229b1512d", ArticleBody.hashOf("body", null))
+    }
+
+    @Test
     fun anUnpairedSurrogateIsReplacedAndValidTextIsLeftAlone() {
         val valid = "emoji \uD83D\uDE00 and \u672c\u6587"
         assertSame(valid, ArticleBody.wellFormed(valid))

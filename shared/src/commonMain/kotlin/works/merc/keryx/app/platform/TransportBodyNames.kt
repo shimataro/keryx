@@ -47,7 +47,7 @@ internal object TransportBodyNames {
                     bytes += page[next].bytes
                     group += page[next++]
                 }
-                if (bytes > chunkBytes) store(connection, group.single(), readLarge(connection, group.single(), chunkBytes))
+                if (bytes > chunkBytes) nameLarge(connection, group.single(), chunkBytes)
                 else nameGroup(connection, group)
             }
         }
@@ -58,20 +58,24 @@ internal object TransportBodyNames {
     private fun nameGroup(connection: TransportConnection, group: List<Row>) {
         val bodies = connection.queryRows("SELECT rowid, hex($BODY) FROM articles WHERE rowid IN (${group.joinToString(",") { "${it.rowid}" }})")
             .associate { it[0]!!.toLong() to it[1].orEmpty() }
-        group.forEach { store(connection, it, bodies.getValue(it.rowid).hexToByteArray()) }
+        group.forEach { store(connection, it, ArticleBody.hashOf(it.kind, bodies.getValue(it.rowid).hexToByteArray())) }
     }
 
-    private fun readLarge(connection: TransportConnection, row: Row, chunkBytes: Int): ByteArray {
-        val body = ByteArray(row.bytes.toInt())
-        for (start in body.indices step chunkBytes) {
-            connection.queryRows("SELECT hex(substr($BODY, ${start + 1}, $chunkBytes)) FROM articles WHERE rowid = ${row.rowid}")
-                .single().single().orEmpty().hexToByteArray().copyInto(body, start)
+    /** Hashes the body as its chunks are read, so memory holds one chunk of it, whatever its size. */
+    private fun nameLarge(connection: TransportConnection, row: Row, chunkBytes: Int) {
+        val hash = ArticleBody.hashOfPieces(row.kind) { update ->
+            for (start in 0 until row.bytes step chunkBytes.toLong()) {
+                update(
+                    connection.queryRows("SELECT hex(substr($BODY, ${start + 1}, $chunkBytes)) FROM articles WHERE rowid = ${row.rowid}")
+                        .single().single().orEmpty().hexToByteArray(),
+                )
+            }
         }
-        return body
+        store(connection, row, hash)
     }
 
-    private fun store(connection: TransportConnection, row: Row, body: ByteArray) {
+    private fun store(connection: TransportConnection, row: Row, hash: String) {
         // The hash is lowercase hexadecimal, so it needs no quoting.
-        connection.exec("UPDATE articles SET body_kind = ${row.kind}, body_hash = '${ArticleBody.hashOf(row.kind, body)}' WHERE rowid = ${row.rowid}")
+        connection.exec("UPDATE articles SET body_kind = ${row.kind}, body_hash = '$hash' WHERE rowid = ${row.rowid}")
     }
 }

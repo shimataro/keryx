@@ -42,8 +42,13 @@ object ArticleBody {
     }
 
     /** The hash of the body of [kind] whose bytes are [body]. */
-    fun hashOf(kind: Long, body: ByteArray): String =
-        Sha256.digest(kind.toString().encodeToByteArray() + body).toHexString().take(HASH_HEX_DIGITS)
+    fun hashOf(kind: Long, body: ByteArray): String = hashOfPieces(kind) { update -> update(body) }
+
+    /** [hashOf] the body whose bytes [feed] hands over piece by piece, in order, so that it is never in memory whole. */
+    fun hashOfPieces(kind: Long, feed: (update: (ByteArray) -> Unit) -> Unit): String = Sha256.digestOf { update ->
+        update(kind.toString().encodeToByteArray())
+        feed(update)
+    }.toHexString().take(HASH_HEX_DIGITS)
 
     /**
      * [text] with every unpaired surrogate and every NUL replaced by U+FFFD ([text] itself when it has none). An unpaired
