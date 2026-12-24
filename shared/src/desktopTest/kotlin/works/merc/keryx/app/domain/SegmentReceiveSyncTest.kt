@@ -1,0 +1,261 @@
+package works.merc.keryx.app.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.CloudDataIncompatibleException
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_RECEIVE_MAX_BYTES
+import works.merc.keryx.app.core.NetworkCondition
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.domain.TransportFixtures.article
+import works.merc.keryx.app.domain.TransportFixtures.feed
+import works.merc.keryx.app.insertFeed
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/**
+ * Receiving a base whose articles are in segments (`ks_part`): each segment is merged on its own, and the base counts as
+ * received only once every one of them is. No build writes such a base yet, so each is planted.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class SegmentReceiveSyncTest : StaleCloudFilesSyncTestBase() {
+
+    private val x = "0fffffff-ffff-4fff-bfff-ffffffffffff"
+
+    /** A device that folds nothing: a fold would add files of its own to what these tests count. */
+    private fun TestScope.plainDevice(
+        label: String,
+        cloud: FakeCloudStorage,
+        automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
+        hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> },
+    ) = device(label, cloud, compactionAllowed = { false }, automaticSyncScopeFlow = automaticSyncScopeFlow, hook = hook)
+
+    private class Planted(val base: TransportFileName, val segments: List<Pair<TransportFileName, ByteArray>>)
+
+    /** A cloud whose generation a made, and in it x's base of feed "fx" with [count] segments of one article, all planted. */
+    private suspend fun TestScope.cloudWithSegments(count: Int, vararg baseRows: String = arrayOf(feed("fx"))): Pair<FakeCloudStorage, Planted> {
+        val cloud = FakeCloudStorage()
+        plainDevice("a", cloud).syncOk()
+        return cloud to cloud.plantSegmented(generationOf(cloud), (1..count).map { article("x$it", "fx", content = "body $it") }, *baseRows)
+    }
+
+    private fun FakeCloudStorage.plantSegmented(generation: String, articles: List<String>, vararg baseRows: String): Planted {
+        val segments = articles.mapIndexed { i, row -> segmentFile(generation, x, i + 1L, row) }
+        segments.forEach { (name, bytes) -> put(name.fileName, bytes) }
+        val base = plantBase(generation, x, mapOf(x to 1L), *(baseRows.toList() + segments.map(::partRow)).toTypedArray())
+        return Planted(base, segments)
+    }
+
+    private fun SyncDevice.applied() = db.sync_bookkeepingQueries.appliedAll().executeAsList().toSet()
+    private fun SyncDevice.cursorOf(device: String) = db.sync_bookkeepingQueries.cursorAll().executeAsList().singleOrNull { it.device == device }?.seq
+    private fun SyncDevice.articles() = (1..20).filter { db.articlesQueries.getById("x$it").executeAsOneOrNull() != null }
+    private fun SyncDevice.cached() = dataDir.walk().filter(File::isFile).map { it.name }.toSet()
+    private fun trailing(d: SyncDevice) = TrailingReceiveRecord.decode(d.state(SYNC_STATE_KS_TRAILING_RECEIVE))
+
+    private fun assertNotReceived(d: SyncDevice, planted: Planted) {
+        assertFalse(planted.base.fileName in d.applied(), "the base is not recorded as received")
+        assertEquals(null, d.cursorOf(x), "nor what it covers")
+    }
+
+    private fun assertReceived(d: SyncDevice, planted: Planted) {
+        assertEquals(planted.segments.indices.map { it + 1 }, d.articles())
+        assertTrue(planted.base.fileName in d.applied())
+        assertEquals(1L, d.cursorOf(x))
+    }
+
+    @Test
+    fun aBaseIsReceivedWithHoweverManySegmentsItHas() = runTest {
+        for (count in listOf(1, 2, 11)) {
+            val (cloud, planted) = cloudWithSegments(count)
+            val c = plainDevice("c$count", cloud)
+            c.syncOk()
+            assertReceived(c, planted)
+            assertEquals("body 1", c.db.articlesQueries.getById("x1").executeAsOne().content)
+            assertTrue(planted.segments.none { it.first.fileName in c.cached() }, "no copy is kept once merged")
+            assertEquals(emptyList(), c.tempDir.list().orEmpty().filter { it.endsWith(".db") })
+            val downloads = cloud.downloadCount
+            now += 60_000
+            c.syncOk()
+            assertEquals(downloads, cloud.downloadCount, "nothing is received twice")
+        }
+    }
+
+    @Test
+    fun aBaseMissingASegmentIsNotReceivedUntilTheSegmentIsThere() = runTest {
+        val (cloud, planted) = cloudWithSegments(3)
+        val delta = cloud.plantDelta(generationOf(cloud), x, 1, feed("fDelta"))
+        val (late, bytes) = planted.segments[1]
+        cloud.files.remove(late.fileName)
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertFalse(planted.base.fileName in c.applied(), "the base is not recorded as received")
+        assertTrue(delta.fileName in c.applied() && c.db.hasFeed("fDelta"), "a delta the base covers is received itself")
+
+        now += 60_000
+        c.syncOk()
+        assertFalse(planted.base.fileName in c.applied())
+
+        cloud.put(late.fileName, bytes)
+        val downloads = cloud.downloadCount
+        now += 60_000
+        c.syncOk()
+        assertReceived(c, planted)
+        assertTrue(cloud.downloadCount - downloads <= 2, "what was merged is not downloaded again: ${cloud.downloadCount - downloads}")
+    }
+
+    @Test
+    fun aSegmentTheListingHidesIsStillDownloaded() = runTest {
+        val (cloud, planted) = cloudWithSegments(2)
+        cloud.listingHides = { it == planted.segments[0].first.fileName }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertReceived(c, planted)
+    }
+
+    @Test
+    fun aReceiveStoppedBetweenSegmentsGoesOnFromThere() = runTest {
+        val (cloud, planted) = cloudWithSegments(3)
+        var merges = 0
+        val c = plainDevice("c", cloud)
+        c.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEGMENT_MERGE && ++merges == 3) throw SimulatedCrash() }
+        assertFailsWith<SimulatedCrash> { c.repo.sync() }
+        assertNotReceived(c, planted)
+        assertEquals(2, c.articles().size, "each segment is merged on its own")
+        assertEquals(2, planted.segments.count { it.first.fileName in c.applied() })
+
+        c.restart()
+        val merged = mutableListOf<String>()
+        c.repo.testHook = { point, name -> if (point == SyncHookPoint.BEFORE_SEGMENT_MERGE) merged += name }
+        now += 60_000
+        c.syncOk()
+        assertReceived(c, planted)
+        assertEquals(1, merged.size, "only the segment left: $merged")
+    }
+
+    @Test
+    fun aNetworkThatStopsAllowingBulkTransfersDefersTheRest() = runTest {
+        val (cloud, planted) = cloudWithSegments(6)
+        val net = Net()
+        val c = plainDevice("c", cloud, automaticSyncScopeFlow = net.flow, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_SEGMENT_MERGE) net.set(NetworkCondition(metered = true, dataSaver = false))
+        })
+        c.repo.sync(SyncTrigger.AUTOMATIC)
+        assertNotReceived(c, planted)
+        assertEquals(4, c.articles().size, "the segments being downloaded are merged, no further one is")
+
+        net.set(NetworkCondition.UNRESTRICTED)
+        c.repo.testHook = null
+        now += 60_000
+        c.syncOk()
+        assertReceived(c, planted)
+    }
+
+    @Test
+    fun aFailedSegmentDownloadFailsTheSyncAndIsRetried() = runTest {
+        val (cloud, planted) = cloudWithSegments(2)
+        val failing = planted.segments[1].first.fileName
+        cloud.downloadHook = { if (it == failing) cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503"))) }
+        val c = plainDevice("c", cloud)
+        assertIs<CloudStorageException>(assertIs<Result.Err>(c.repo.sync()).exception)
+        assertNotReceived(c, planted)
+        cloud.downloadHook = null
+        now += 60_000
+        c.syncOk()
+        assertReceived(c, planted)
+    }
+
+    @Test
+    fun aDamagedSegmentOrOneOfAnUnknownFeedIsUnusableData() = runTest {
+        val (damaged, planted) = cloudWithSegments(1)
+        damaged.put(planted.segments[0].first.fileName, "not gzip".encodeToByteArray())
+        val (dangling, _) = cloudWithSegments(1, feed("another"))
+        val (oversized, _) = cloudWithSegments(0)
+        val tooLarge = segmentFile(
+            generationOf(oversized), x, 9, article("x1", "fx"), "UPDATE articles SET title = hex(zeroblob(${KS_RECEIVE_MAX_BYTES / 2}))",
+        )
+        oversized.put(tooLarge.first.fileName, tooLarge.second)
+        oversized.plantBase(generationOf(oversized), x, mapOf(x to 1L), feed("fx"), partRow(tooLarge))
+        for ((label, cloud) in listOf("damaged" to damaged, "dangling" to dangling, "oversized" to oversized)) {
+            val c = plainDevice(label, cloud)
+            assertIs<CloudDataIncompatibleException>(assertIs<Result.Err>(c.repo.sync(), label).exception, label)
+            assertEquals(null, c.cursorOf(x), label)
+            assertEquals(emptyList(), c.articles(), label)
+        }
+    }
+
+    /** c knows the base's feed under a smaller id of the same address: the segment's article goes under c's. */
+    @Test
+    fun aSegmentsArticleFollowsItsFeedToTheIdThisDeviceHasItUnder() = runTest {
+        val (cloud, _) = cloudWithSegments(1, feed("fx", url = "https://same/"))
+        val c = plainDevice("c", cloud)
+        c.db.insertFeed("ea", now = 1, url = "https://same/")
+        c.syncOk()
+        val feeds = c.db.feedsQueries.getAllIncludingDeleted().executeAsList().map { it.id }
+        assertEquals(1, feeds.count { it == "ea" || it == "fx" }, "one feed: $feeds")
+        val owners = TransportFixtures.rows(c.file, "SELECT feed_id FROM articles")
+        assertEquals(listOf(feeds.single { it == "ea" || it == "fx" }), owners)
+    }
+
+    @Test
+    fun aGenerationsBaseMissingASegmentIsReceivedAfterTheGenerationWasLeft() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = plainDevice("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val planted = cloud.plantSegmented(g1, listOf(article("x1", "fx"), article("x2", "fx")), feed("fx"))
+        val (late, bytes) = planted.segments[1]
+        cloud.files.remove(late.fileName)
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        repeat(2) {
+            now += 60_000
+            a.syncOk()
+            assertTrue(g1 in trailing(a) && planted.base.fileName !in trailing(a).getValue(g1), "left unseen: ${trailing(a)}")
+        }
+        assertFalse(2 in a.articles())
+        val delta = cloud.plantDelta(g1, "1fffffff-ffff-4fff-bfff-ffffffffffff", 1, feed("fDelta"))
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fDelta") && delta.fileName in trailing(a).getValue(g1), "the other files do not wait for the segment")
+        assertFalse(planted.base.fileName in trailing(a).getValue(g1))
+
+        cloud.put(late.fileName, bytes)
+        now += 60_000
+        a.syncOk()
+        assertEquals(listOf(1, 2), a.articles())
+        assertTrue(planted.base.fileName in trailing(a).getValue(g1))
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(listOf(1, 2), c.articles(), "the new generation has them through a")
+    }
+
+    @Test
+    fun aDamagedSegmentOfALeftGenerationLeavesOnlyItsBaseUnmerged() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = plainDevice("a", cloud)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        now += 60_000
+        a.syncOk()
+        // The first by name, so it is folded before the damaged one is met.
+        cloud.plantBase(g1, "00000000-ffff-4fff-bfff-ffffffffffff", emptyMap(), feed("fGood"))
+        val planted = cloud.plantSegmented(g1, listOf(article("x1", "fx")), feed("fx"))
+        cloud.put(planted.segments[0].first.fileName, "not gzip".encodeToByteArray())
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fGood"), "what was fetched before is merged")
+        assertFalse(a.db.hasFeed("fx"))
+        assertTrue(planted.base.fileName in trailing(a).getValue(g1), "seen, unmerged: ${trailing(a)}")
+    }
+}

@@ -151,6 +151,13 @@ const val SYNC_POINTER_MAX_BYTES = 64L * 1024
  */
 const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
+/**
+ * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build is to write per
+ * file (4 MiB and 16 MiB), so that a later build can write larger files without older ones taking them for damaged.
+ */
+const val KS_RECEIVE_MAX_GZ_BYTES = 16L * 1024 * 1024
+const val KS_RECEIVE_MAX_BYTES = 64L * 1024 * 1024
+
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100
 
