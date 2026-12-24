@@ -827,7 +827,7 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    - **A generation's first base** (the first device, a reset, a repair, a migration) is written in the order **body files,
      segments, base, pointer**, so no file ever names what is not in the cloud (`DeltaSync.sendFirstBase`). The bodies held are
      uploaded first, those of visible articles and the newest first. Then one read transaction copies the rows without their texts into
-     a snapshot (`ks-first-base.db`), together with the texts changed since, which go into another body file; `S` is read in it
+     a snapshot (`ks-first-base.db`; others can read the database meanwhile, but in rollback-journal mode not write to it, so nothing else is done in there), together with the texts changed since, which go into another body file; `S` is read in it
      too, so a later change goes into the next delta. The snapshot's articles are cut into segments, and the base is written
      last. Interrupted, it leaves files no base names; the next try starts another generation but uses the body files again.
      A reset uploads the bodies this device holds anew and names existing files only for those it does not hold.

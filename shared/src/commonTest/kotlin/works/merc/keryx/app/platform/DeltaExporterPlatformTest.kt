@@ -6,8 +6,7 @@ import works.merc.keryx.app.domain.BodyFileName
 import works.merc.keryx.app.domain.BasePart
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFileName
-import works.merc.keryx.app.domain.TransportMeta
-import works.merc.keryx.app.domain.TransportSchema
+import works.merc.keryx.app.TransportFixture
 import works.merc.keryx.app.tempFilePath
 import kotlin.test.assertFailsWith
 import kotlin.test.AfterTest
@@ -21,12 +20,11 @@ import kotlin.test.assertNull
  * [DeltaExporter] and [BaseExporter] through each platform's [TransportConnections] actual (JDBC on desktop, the system
  * sqlite3 on Apple): the `ATTACH`, the busy timeout pragma and the transaction. The export rules themselves are covered in depth by desktopTest's `DeltaExporterTest`.
  *
- * The "live" database here is a stand-in with the synced tables, `sync_outbox`,
- * `ks_feed_folder_raw` (a feed's folder is exported from its raw assignment), `ks_v2_edge` and `ks_feed_edge` only.
+ * The "live" database here is a stand-in with only the tables an export reads ([TransportFixture.createLiveDb]).
  */
 class DeltaExporterPlatformTest {
-    private val gen = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
-    private val dev = "a1b2c3d4-e5f6-4789-8abc-def012345678"
+    private val gen = TransportFixture.meta(TransportFileKind.DELTA).generation
+    private val dev = TransportFixture.meta(TransportFileKind.DELTA).device
     private val paths = mutableListOf<String>()
 
     @AfterTest
@@ -36,31 +34,19 @@ class DeltaExporterPlatformTest {
 
     private fun newPath(prefix: String) = tempFilePath(prefix, ".db").also { paths += it }
 
-    private fun liveDb(vararg rows: String): String {
-        val path = newPath("ks-live-")
-        TransportConnections.open(path, TransportOpenMode.CREATE).use { c ->
-            TransportSchema.ddl.forEach(c::exec)
-            c.exec("ALTER TABLE articles ADD COLUMN held_body_hash TEXT")
-            c.exec("CREATE TABLE sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, pk2 TEXT, heavy INTEGER NOT NULL DEFAULT 0)")
-            c.exec("CREATE TABLE ks_feed_folder_raw (feed_id TEXT NOT NULL PRIMARY KEY, folder_updated_at INTEGER, folder_id TEXT)")
-            c.exec("CREATE TABLE ks_v2_edge (kind TEXT NOT NULL, v2_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (kind, v2_id, id))")
-            c.exec("CREATE TABLE ks_feed_edge (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b)) WITHOUT ROWID")
-            c.exec("CREATE TABLE ks_body_location (hash TEXT NOT NULL, seq INTEGER NOT NULL, count INTEGER NOT NULL, pack TEXT NOT NULL, PRIMARY KEY (hash, seq, pack))")
-            rows.forEach(c::exec)
-        }
-        return path
-    }
+    private fun liveDb(vararg rows: String): String =
+        newPath("ks-live-").also { TransportFixture.createLiveDb(it, rows.toList()) }
 
     private val bodyHash = ArticleBody.hashOf("body", null)
 
     private val rows = arrayOf(
-        "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('f1', 'https://f', 'F', 1, 1, 0)",
+        TransportFixture.FEED_ROW,
         "INSERT INTO articles (id, feed_id, guid, url, title, content, is_read, is_starred, cached_at, updated_at, created_at, body_updated_at, " +
             "body_kind, body_hash, held_body_hash) VALUES ('a1', 'f1', 'g', 'https://a', 'A', 'body', 1, 0, 1, 1, 1, 1, 2, '$bodyHash', '$bodyHash')",
         "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 0)",
     )
 
-    private fun meta(kind: TransportFileKind) = TransportMeta(gen, kind, dev, 1, 1_000)
+    private fun meta(kind: TransportFileKind) = TransportFixture.meta(kind)
 
     private fun query(path: String, sql: String) =
         TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { it.queryRows(sql) }
@@ -155,4 +141,24 @@ class DeltaExporterPlatformTest {
         assertEquals(mapOf(segmentName.fileName to 9L), TransportFiles.readCoverage(base, name).parts)
         assertEquals(mapOf(dev to 1L), TransportFiles.readCoverage(base, name).vector)
     }
+
+    /** An article whose text has no name yet does not keep a snapshot from being taken; it goes out once it is named. */
+    @Test
+    fun aTextWithoutANameDoesNotFailASnapshot() {
+        val snapshot = newPath("ks-snapshot-")
+        val live = liveDb(*rows, "UPDATE articles SET body_kind = 0, body_hash = NULL, held_body_hash = NULL")
+        BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), emptyList(), emptySet(), emptySet())
+        assertEquals(emptyList(), BaseExporter.leftovers(snapshot))
+        assertEquals(listOf(listOf("a1", null)), query(snapshot, "SELECT id, body_hash FROM articles"))
+    }
+
+    @Test
+    fun bodiesOfSeveralPiecesSurviveABodyFile() = TransportFixture.bodiesSurviveABodyFile { newPath("ks-fixture-") }
+
+    @Test
+    fun largeBodiesAreReadFromASnapshotAndAFold() = TransportFixture.bodiesAreReadFromASnapshotAndAFold { newPath("ks-fixture-") }
+
+    @Test
+    fun aReaderIsNotLockedOutByATransactionReadingAnAttachedDatabase() =
+        TransportFixture.aReaderIsNotLockedOutByATransactionReadingAnAttachedDatabase { newPath("ks-fixture-") }
 }

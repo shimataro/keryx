@@ -43,7 +43,11 @@ private class RequeryTransportConnection(private val db: SQLiteDatabase) : Trans
         }
 
     override fun <T> transaction(block: () -> T): T {
-        db.beginTransaction()
+        // Not beginTransaction(): requery's is BEGIN EXCLUSIVE, which locks every attached database too, so exporting from the
+        // live one would keep the app from even reading it. The first read still fixes the snapshot of an attached database for
+        // the whole transaction, and no upgrade of its lock can fail, since only the file the connection is opened on, this
+        // process's own, is ever written.
+        db.beginTransactionDeferred()
         try {
             val result = block()
             db.setTransactionSuccessful()

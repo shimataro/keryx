@@ -15,7 +15,10 @@ object BaseExportSql {
     /** In a snapshot only (or what a fold has made one of, [foldStatements]): the texts of bodies that were in no usable body file when it was taken. */
     const val LEFTOVER = "ks_leftover"
 
-    /** Temp: every body whose text this device holds. */
+    /**
+     * Temp: every body whose text this device holds, with the rowid of each article that does. `body_hash` lies behind the
+     * text in its row, so finding them reads every text; with the rowids that is done once.
+     */
     private const val HELD = "ks_held"
 
     /** Temp: the body files a listing showed, and the bodies known to be wholly in them. */
@@ -30,8 +33,8 @@ object BaseExportSql {
     /** The snapshot's rows, from the live database; [usable] are the body files that may be named for a body held here. */
     fun snapshotStatements(usable: Collection<BodyFileName>): List<String> = buildList {
         addAll(DeltaExportSql.usableStatements(usable))
-        add("CREATE TEMP TABLE $HELD (hash TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
-        add("INSERT OR IGNORE INTO $HELD (hash) SELECT a.body_hash FROM $SOURCE.articles a WHERE ${DeltaExportSql.holdsBody("a")}")
+        add("CREATE TEMP TABLE $HELD (hash TEXT NOT NULL, article INTEGER NOT NULL, PRIMARY KEY (hash, article)) WITHOUT ROWID")
+        add("INSERT OR IGNORE INTO $HELD (hash, article) SELECT a.body_hash, a.rowid FROM $SOURCE.articles a WHERE ${DeltaExportSql.holdsBody("a")}")
         add(DeltaExportSql.locatedStatement("SELECT hash FROM $HELD"))
         addAll(DeltaExportSql.allRowsWithoutTexts)
         addAll(DeltaExportSql.closureStatements)
@@ -61,8 +64,8 @@ object BaseExportSql {
             "ELSE l.hash NOT IN (SELECT hash FROM $FOUND) OR l.pack IN (SELECT pack FROM $LISTED) END",
         "CREATE TABLE main.$LEFTOVER (hash TEXT NOT NULL PRIMARY KEY, kind INTEGER NOT NULL, data BLOB NOT NULL)",
         "INSERT OR IGNORE INTO main.$LEFTOVER (hash, kind, data) " +
-            "SELECT a.body_hash, a.body_kind, CAST(COALESCE(a.content, a.summary) AS BLOB) FROM $SOURCE.articles a " +
-            "WHERE ${DeltaExportSql.holdsBody("a")} AND a.body_hash NOT IN (SELECT hash FROM ${DeltaExportSql.LOCATED}) " +
+            "SELECT a.body_hash, a.body_kind, CAST(COALESCE(a.content, a.summary) AS BLOB) FROM $HELD h CROSS JOIN $SOURCE.articles a " +
+            "WHERE a.rowid = h.article AND h.hash NOT IN (SELECT hash FROM ${DeltaExportSql.LOCATED}) " +
             "AND a.id IN (SELECT id FROM main.articles)",
     )
 
