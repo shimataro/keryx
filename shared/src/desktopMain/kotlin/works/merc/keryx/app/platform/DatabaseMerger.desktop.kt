@@ -490,6 +490,7 @@ actual object DatabaseMerger {
                 driver.close()
             }
         }
+        TransportBodyNames.nameMissing(cloudDbPath)
     }
 
     private const val TAG = "DatabaseMerger"

@@ -56,24 +56,42 @@ internal object RowFold {
         "updated_at = MAX(updated_at, excluded.updated_at)",
     )
 
-    /** Every assignment that folds one article version into another. */
-    val ARTICLE_ASSIGNMENTS: List<String> =
-        ARTICLE_GROUPS.flatMap(SyncLww::upsertAssignments) + ARTICLE_EXTRA_ASSIGNMENTS
+    /** Whether the row in [alias] (`""` for the bare columns) carries a body's text. */
+    fun hasText(alias: String): String {
+        val p = if (alias.isEmpty()) "" else "$alias."
+        return "(${p}content IS NOT NULL OR ${p}summary IS NOT NULL)"
+    }
+
+    private val BODY_WINS = SyncLww.wins("excluded", "", SyncLww.ARTICLE_BODY)
+
+    /** The body's text of two rows of transport files, where a text is always the one its row names, or left out. */
+    val TRANSPORT_TEXT_ASSIGNMENTS: List<String> = listOf("content", "summary").map {
+        "$it = CASE WHEN excluded.body_hash IS body_hash THEN CASE WHEN ${hasText("")} THEN $it ELSE excluded.$it END " +
+            "WHEN $BODY_WINS THEN excluded.$it ELSE $it END"
+    }
+
+    /**
+     * The body's text of two rows of a full database, where the text held can be another one than the row names
+     * (`held_body_hash`): the named one if either row holds it, else the text there is, so nothing readable is dropped.
+     */
+    private val HELD_TEXT_ASSIGNMENTS: List<String> = run {
+        val name = "(CASE WHEN $BODY_WINS THEN excluded.body_hash ELSE body_hash END)"
+        val take = "(${hasText("excluded")} AND CASE WHEN excluded.held_body_hash IS $name " +
+            "THEN ($BODY_WINS OR held_body_hash IS NOT $name OR NOT ${hasText("")}) ELSE NOT ${hasText("")} END)"
+        listOf("content", "summary", "held_body_hash").map { "$it = CASE WHEN $take THEN excluded.$it ELSE $it END" }
+    }
+
+    /** Every assignment that folds one article row of a transport file into another. */
+    val TRANSPORT_ARTICLE_ASSIGNMENTS: List<String> =
+        ARTICLE_GROUPS.flatMap(SyncLww::upsertAssignments) + TRANSPORT_TEXT_ASSIGNMENTS + ARTICLE_EXTRA_ASSIGNMENTS
+
+    /** Every assignment that folds one article row of a full database into another. */
+    val HELD_ARTICLE_ASSIGNMENTS: List<String> =
+        ARTICLE_GROUPS.flatMap(SyncLww::upsertAssignments) + HELD_TEXT_ASSIGNMENTS + ARTICLE_EXTRA_ASSIGNMENTS
 
     /**
      * An article's `summary` as a version of the row in [alias] is folded in (`""` for the bare
      * column): dropped once the article has `content` ([SyncLww.normalizedSummary]).
      */
     fun articleSummary(alias: String): String = SyncLww.normalizedSummary(alias)
-
-    /**
-     * Assignments that drop the name of the body of the row in [holder] when the body written from [source] is another
-     * one: transport files carry no hashes, so `ArticleBodyHashes` names it again. The kind is still set, so that a
-     * merge the outbox records sees a body arrive where there was none.
-     */
-    fun unhashedBody(source: String, holder: String): String {
-        val same = "$source.content IS $holder.content AND $source.summary IS $holder.summary"
-        return "body_kind = CASE WHEN $same THEN $holder.body_kind WHEN $source.content IS NOT NULL THEN 2 " +
-            "WHEN $source.summary IS NOT NULL THEN 1 ELSE 0 END, body_hash = CASE WHEN $same THEN $holder.body_hash END"
-    }
 }

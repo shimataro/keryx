@@ -81,7 +81,7 @@ class TransportFilesTest {
         val local = TransportFixtures.localDb()
         for (table in TransportSchema.SYNCED_TABLES) {
             val localInfo = tableInfo(local, table.name)
-            val expected = localInfo.filterKeys { it !in setOf("search_text", "body_kind", "body_hash") }
+            val expected = localInfo.filterKeys { it !in setOf("search_text", "held_body_hash") }
             // Same names, types and NOT NULL; the local primary keys match too.
             assertEquals(expected, expectedInfo(table), table.name)
         }

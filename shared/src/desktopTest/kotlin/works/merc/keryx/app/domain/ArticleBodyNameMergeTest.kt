@@ -2,9 +2,14 @@ package works.merc.keryx.app.domain
 
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.domain.TransportFixtures.DEV_A
+import works.merc.keryx.app.domain.TransportFixtures.DEV_B
+import works.merc.keryx.app.domain.TransportFixtures.DEV_C
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.deltaName
+import works.merc.keryx.app.domain.TransportFixtures.dump
+import works.merc.keryx.app.domain.TransportFixtures.exec
 import works.merc.keryx.app.domain.TransportFixtures.feed
+import works.merc.keryx.app.domain.TransportFixtures.fold
 import works.merc.keryx.app.domain.TransportFixtures.localDb
 import works.merc.keryx.app.domain.TransportFixtures.merge
 import works.merc.keryx.app.domain.TransportFixtures.rows
@@ -12,55 +17,122 @@ import works.merc.keryx.app.domain.TransportFixtures.transportFile
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
-/** A merge never leaves a body under the name (`body_hash`) of the one it replaced. */
+/**
+ * A row's body is decided by its name (`body_kind` / `body_hash`) alone, and its text follows the name: whatever order the
+ * files arrive in, and whether or not the text is there yet, every device ends with the same name and with that name's text.
+ */
 class ArticleBodyNameMergeTest {
 
     private val url = "https://feed/shared"
 
-    private fun named(id: String, content: String) =
-        "UPDATE articles SET body_kind = 2, body_hash = '${ArticleBody.hashOf(content, null)}' WHERE id = '$id'"
+    private fun hash(content: String) = ArticleBody.hashOf(content, null)
 
-    /** The only article is [id] holding [content], unnamed or under its own name. */
-    private fun assertNotMisnamed(local: File, id: String, content: String) {
-        val own = "$id|$content|2|${ArticleBody.hashOf(content, null)}"
-        val row = rows(local, "SELECT id, content, body_kind, body_hash FROM articles").single()
-        assertTrue(row == own || row == "$id|$content|2|null", row)
-    }
+    /** The only article as `id|text|kind|name of the body|name of the text held`. */
+    private fun body(local: File) =
+        rows(local, "SELECT id, COALESCE(content, summary), body_kind, body_hash, held_body_hash FROM articles").single()
+
+    private fun held(id: String, content: String) = "$id|$content|2|${hash(content)}|${hash(content)}"
+
+    private fun light(content: String, at: Long, device: String = DEV_A, seq: Long = 1) =
+        transportFile(deltaName(device, seq), feed("f1"), article("a1", "f1", updatedAt = at, namesContent = content)) to deltaName(device, seq)
+
+    private fun whole(content: String, at: Long, device: String = DEV_B, seq: Long = 1) =
+        transportFile(deltaName(device, seq), feed("f1"), article("a1", "f1", updatedAt = at, content = content)) to deltaName(device, seq)
+
+    private fun <T> permutations(items: List<T>): List<List<T>> =
+        if (items.size <= 1) listOf(items) else items.flatMap { first -> permutations(items - first).map { listOf(first) + it } }
 
     @Test
-    fun aBodyTheMergeReplacesLosesTheOldName() {
-        val local = localDb(feed("f1"), article("a1", "f1", content = "old"), named("a1", "old"))
-        merge(local, transportFile(deltaName(DEV_A, 1), feed("f1"), article("a1", "f1", updatedAt = 500, content = "new")))
-        assertNotMisnamed(local, "a1", "new")
+    fun aReplacedBodyComesWithItsName() {
+        val local = localDb(feed("f1"), article("a1", "f1", content = "old"))
+        merge(local, whole("new", at = 500).first)
+        assertEquals(held("a1", "new"), body(local))
     }
 
     @Test
     fun aBodyThatReplacesASummaryHasTheContentsKind() {
-        val local = localDb(
-            feed("f1"), article("a1", "f1", summary = "s"),
-            "UPDATE articles SET body_kind = 1, body_hash = '${ArticleBody.hashOf(null, "s")}'",
-        )
-        merge(local, transportFile(deltaName(DEV_A, 1), feed("f1"), article("a1", "f1", content = "new")))
-        assertNotMisnamed(local, "a1", "new")
+        val local = localDb(feed("f1"), article("a1", "f1", updatedAt = 900, summary = "s"))
+        merge(local, whole("new", at = 100).first)
+        assertEquals(held("a1", "new"), body(local))
     }
 
     @Test
-    fun aMergeThatKeepsTheBodyKeepsItsName() {
-        val local = localDb(feed("f1"), article("a1", "f1", content = "old"), named("a1", "old"))
-        merge(local, transportFile(deltaName(DEV_A, 1), feed("f1"), article("a1", "f1", updatedAt = 500, bodyAt = 100, isRead = 1, readAt = 500)))
-        assertEquals(listOf("1|old|2|${ArticleBody.hashOf("old", null)}"), rows(local, "SELECT is_read, content, body_kind, body_hash FROM articles"))
+    fun aRowWithoutItsTextLeavesTheTextHeldUntilTheNamedOneArrives() {
+        val local = localDb(feed("f1"), article("a1", "f1", content = "old"))
+
+        merge(local, light("new", at = 500).first)
+        assertEquals("a1|old|2|${hash("new")}|${hash("old")}", body(local))
+
+        // Another text than the one named changes nothing, even where the device holds none of its own.
+        merge(local, whole("other", at = 300, seq = 2).first)
+        assertEquals("a1|old|2|${hash("new")}|${hash("old")}", body(local))
+
+        merge(local, whole("new", at = 400).first)
+        assertEquals(held("a1", "new"), body(local))
     }
 
     @Test
-    fun twoLocalArticlesFoldedIntoOneKeepNoForeignName() {
+    fun aLighterVersionOfTheBodyHeldKeepsTheText() {
+        val local = localDb(feed("f1"), article("a1", "f1", content = "same"))
+        merge(local, light("same", at = 500).first)
+        assertEquals(held("a1", "same"), body(local))
+    }
+
+    @Test
+    fun namesAndTextsEndUpTheSameInEveryOrderOfMergingAndFolding() {
+        val files = listOf(whole("old", at = 100, device = DEV_A), whole("new", at = 200, device = DEV_B), light("new", at = 300, device = DEV_C))
+        for (local in listOf(emptyArray(), arrayOf(feed("f1"), article("a1", "f1", updatedAt = 50, content = "first")))) {
+            for (order in permutations(files)) {
+                val sequential = localDb(*local).also { db -> order.forEach { merge(db, it.first) } }
+                assertEquals(held("a1", "new"), body(sequential))
+                val folded = fold(*order.toTypedArray())
+                assertEquals(listOf("new|${hash("new")}"), rows(folded, "SELECT content, body_hash FROM articles"))
+                val viaFold = localDb(*local).also { merge(it, folded) }
+                assertEquals(dump(sequential, local = true), dump(viaFold, local = true))
+            }
+        }
+    }
+
+    @Test
+    fun aFoldNeverPutsATextUnderAnotherBodysName() {
+        // The text of "new" is in none of the inputs, so the fold has the name alone, in either order.
+        val files = listOf(whole("old", at = 100, device = DEV_A), light("new", at = 300, device = DEV_C))
+        for (order in permutations(files)) {
+            assertEquals(listOf("null|${hash("new")}"), rows(fold(*order.toTypedArray()), "SELECT content, body_hash FROM articles"))
+        }
+    }
+
+    @Test
+    fun twoLocalArticlesFoldedIntoOneKeepTheNamedTextOrElseTheOneThereIs() {
+        val edge = transportFile(deltaName(DEV_A, 1), "INSERT INTO feed_edges (a, b) VALUES ('fp', 'fq')")
+        fun local(p: String, q: String, vararg more: String) = localDb(
+            feed("fp", url = url), feed("fq", url = "https://feed/other"), p, q, *more,
+        ).also { merge(it, edge) }
+        val old = article("ap1", "fp", guid = "g1", content = "old")
+        val new = article("aq1", "fq", guid = "g1", updatedAt = 500, content = "new")
+        // The row stored last survives the fold: both ways round.
+        assertEquals(held("ap1", "new"), body(local(old, new)))
+        assertEquals(held("ap1", "new"), body(local(new, old)))
+
+        val newWithoutText = article("aq1", "fq", guid = "g1", updatedAt = 500, namesContent = "new")
+        assertEquals("ap1|old|2|${hash("new")}|${hash("old")}", body(local(old, newWithoutText)))
+        assertEquals("ap1|old|2|${hash("new")}|${hash("old")}", body(local(newWithoutText, old)))
+    }
+
+    @Test
+    fun aLocalBodyThatHasNoNameYetIsNotLostToARowWithoutOne() {
         val local = localDb(
-            // The row stored last survives the fold, here the one with the older body.
-            feed("fq", url = "https://feed/other"), article("aq1", "fq", guid = "g1", updatedAt = 500, content = "new"), named("aq1", "new"),
-            feed("fp", url = url), article("ap1", "fp", guid = "g1", content = "old"), named("ap1", "old"),
+            feed("fp", url = url), feed("fq", url = "https://feed/other"),
+            article("ap1", "fp", guid = "g1", updatedAt = 500), article("aq1", "fq", guid = "g1", content = "old"),
         )
+        // As the migration to version 4 leaves it.
+        TransportFixtures.connect(local).use { c ->
+            c.createStatement().use { it.execute("UPDATE articles SET body_kind = 0, body_hash = NULL, held_body_hash = NULL") }
+        }
         merge(local, transportFile(deltaName(DEV_A, 1), "INSERT INTO feed_edges (a, b) VALUES ('fp', 'fq')"))
-        assertNotMisnamed(local, "ap1", "new")
+        assertEquals("ap1|old|2|null|null", body(local))
+        exec(local) // names it
+        assertEquals("ap1|old|2|${hash("old")}|${hash("old")}", body(local))
     }
 }

@@ -160,12 +160,7 @@ object TransportFiles {
     private fun migrate(path: String, migrations: List<TransportSchema.Migration>): TransportValidation? =
         try {
             TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
-                connection.transaction {
-                    for (migration in migrations) {
-                        migration.statements.forEach(connection::exec)
-                        connection.exec("PRAGMA user_version = ${migration.to}")
-                    }
-                }
+                migrate(connection, migrations)
             }
             null
         } catch (e: Exception) {
@@ -176,12 +171,23 @@ object TransportFiles {
             }
         }
 
+    private fun migrate(connection: TransportConnection, migrations: List<TransportSchema.Migration>) = connection.transaction {
+        for (migration in migrations) {
+            migration.statements.forEach(connection::exec)
+            connection.exec("PRAGMA user_version = ${migration.to}")
+        }
+        TransportBodyNames.nameMissing(connection)
+    }
+
     /** Checks 7–9 on an up-to-date file. */
     private fun checkValues(connection: TransportConnection, tables: List<TableSpec>, target: ValidationTarget): TransportValidation {
         // Check 7.
         for (table in tables) {
             val column = connection.queryRows(SyncValidationSql.typeViolationQuery(table)).firstOrNull()?.firstOrNull()
             if (column != null) return TransportValidation.Corrupt("${table.name}.$column holds a value of the wrong type or range")
+        }
+        if (target is ValidationTarget.Transport && connection.queryRows(SyncValidationSql.bodyNameViolationQuery).isNotEmpty()) {
+            return TransportValidation.Corrupt("articles holds a body that is not the one it names")
         }
         // Check 8.
         if (target is ValidationTarget.Transport) {
@@ -501,12 +507,7 @@ object TransportFiles {
         if (version == TransportSchema.VERSION) return
         val migrations = checkNotNull(TransportSchema.migrationPath(version)) { "No transport migration from version $version" }
         TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
-            connection.transaction {
-                for (migration in migrations) {
-                    migration.statements.forEach(connection::exec)
-                    connection.exec("PRAGMA user_version = ${migration.to}")
-                }
-            }
+            migrate(connection, migrations)
         }
     }
 

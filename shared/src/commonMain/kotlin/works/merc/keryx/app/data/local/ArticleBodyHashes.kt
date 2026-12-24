@@ -8,9 +8,9 @@ import kotlinx.coroutines.ensureActive
 import works.merc.keryx.app.core.ArticleBody
 
 /**
- * Computes `articles.body_kind` / `body_hash` for the rows that have a body but no hash: those stored before
- * version 4 (a migration cannot compute a SHA-256) and those a merge took from a file without hashes. A row this
- * device fetches itself is stored with its hash (`articles.insert`).
+ * Computes `articles.held_body_hash` for the rows that have a text but no hash, those stored before version 4 (a migration
+ * cannot compute a SHA-256), and names their body after it (`body_kind` / `body_hash`). Every later write stores the hash
+ * with the text: a fetch computes it (`articles.insert`) and a merge takes it from the file.
  *
  * @param beforeWrite Test seam: runs after a batch has been read and hashed, before its write transaction.
  * @param batchMaxBytes Most body bytes read into one batch; a test seam so a batch can be cut short with small bodies.
@@ -55,15 +55,17 @@ internal class ArticleBodyHashes(
     private fun store(row: Hashed) {
         driver.execute(
             null,
-            "UPDATE articles SET body_kind = ?, body_hash = ? WHERE rowid = ? AND body_hash IS NULL " +
+            "UPDATE articles SET body_kind = CASE WHEN body_hash IS NULL THEN ? ELSE body_kind END, body_hash = COALESCE(body_hash, ?), " +
+                "held_body_hash = ? WHERE rowid = ? AND held_body_hash IS NULL " +
                 "AND CAST(content AS BLOB) IS ? AND CAST(summary AS BLOB) IS ?;",
-            5,
+            6,
         ) {
             bindLong(0, row.kind)
             bindString(1, row.hash)
-            bindLong(2, row.rowid)
-            bindBytes(3, row.content)
-            bindBytes(4, row.summary)
+            bindString(2, row.hash)
+            bindLong(3, row.rowid)
+            bindBytes(4, row.content)
+            bindBytes(5, row.summary)
         }
     }
 
@@ -96,7 +98,7 @@ internal class ArticleBodyHashes(
         val rowids = mutableListOf<Long>()
         driver.executeQuery(
             identifier = null,
-            sql = "SELECT rowid FROM articles WHERE body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL) ORDER BY rowid LIMIT ?;",
+            sql = "SELECT rowid FROM articles WHERE held_body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL) ORDER BY rowid LIMIT ?;",
             mapper = { cursor ->
                 while (cursor.next().value) rowids += cursor.getLong(0)!!
                 QueryResult.Unit

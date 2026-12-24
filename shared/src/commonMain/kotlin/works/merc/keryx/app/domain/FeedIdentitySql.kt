@@ -121,8 +121,11 @@ internal object FeedIdentitySql {
     private val ARTICLE_COLUMNS = listOf(
         "id", "feed_id", "guid", "url", "title", "summary", "content", "author", "published_at",
         "thumbnail_url", "is_read", "read_at", "is_starred", "starred_at", "cached_at",
-        "updated_at", "created_at", "deleted_at", "deleted_updated_at", "body_updated_at",
+        "updated_at", "created_at", "deleted_at", "deleted_updated_at", "body_updated_at", "body_kind", "body_hash",
     )
+
+    /** [ARTICLE_COLUMNS] and which text the row holds, as only a full database knows it. */
+    private val MAIN_ARTICLE_COLUMNS = ARTICLE_COLUMNS + "held_body_hash"
 
     /**
      * A feed row's own columns: [FEED_COLUMNS] less `folder_id` / `folder_updated_at`, a cache the
@@ -152,8 +155,11 @@ internal object FeedIdentitySql {
     /** The prefix a moving feed's `url` takes while the canonical row is written (see the KDoc, step 1). */
     private const val REKEY_URL_PREFIX = "ks-rekey:"
 
-    /** The `ON CONFLICT` assignments that fold one article version into another, as [ReduceSql] does. */
-    private val articleFoldAssignments: String = RowFold.ARTICLE_ASSIGNMENTS.joinToString(",\n    ")
+    /** The `ON CONFLICT` assignments that fold one cloud article into another, as [ReduceSql] does. */
+    private val cloudArticleFoldAssignments: String = RowFold.TRANSPORT_ARTICLE_ASSIGNMENTS.joinToString(",\n    ")
+
+    /** [cloudArticleFoldAssignments] for main's own articles. */
+    private val mainArticleFoldAssignments: String = RowFold.HELD_ARTICLE_ASSIGNMENTS.joinToString(",\n    ")
 
     /** A temp table with [columns], `id` its primary key and every other column untyped. */
     private fun tempTable(name: String, columns: List<String>): String =
@@ -314,15 +320,18 @@ internal object FeedIdentitySql {
         LEFT JOIN $FEED_CANON fc ON fc.id = c.feed_id
         WHERE true
         ON CONFLICT(id) DO UPDATE SET
-            $articleFoldAssignments
+            $cloudArticleFoldAssignments
         """.trimIndent(),
     )
 
-    /** [ARTICLE_COLUMNS] of the row in [alias], with [id] and [feedId] given and `summary` normalized. */
-    private fun articleSelect(alias: String, id: String, feedId: String): String =
-        ARTICLE_COLUMNS.joinToString(", ") {
+    /** [columns] of the row in [alias], with [id] and [feedId] given and `summary` normalized. */
+    private fun articleSelect(alias: String, id: String, feedId: String, columns: List<String> = ARTICLE_COLUMNS): String =
+        columns.joinToString(", ") {
             when (it) {
                 "id" -> id
+                // A main row whose body has no name yet (ArticleBodyHashes) must not lose it to one without a body.
+                "body_kind" -> "CASE WHEN $alias.body_hash IS NOT NULL THEN $alias.body_kind WHEN $alias.content IS NOT NULL THEN 2 " +
+                    "WHEN $alias.summary IS NOT NULL THEN 1 ELSE 0 END"
                 "feed_id" -> feedId
                 "summary" -> RowFold.articleSummary(alias)
                 else -> "$alias.$it"
@@ -399,19 +408,19 @@ internal object FeedIdentitySql {
         JOIN main.articles s ON s.rowid = k.rid
         WHERE n.rid IS NOT NULL
         """.trimIndent(),
-        tempTable(ARTICLE_MAIN_FOLD, ARTICLE_COLUMNS),
+        tempTable(ARTICLE_MAIN_FOLD, MAIN_ARTICLE_COLUMNS),
         "DELETE FROM $ARTICLE_MAIN_FOLD",
         // The feed id is ranked on its canonical value, as the cloud fold ranks it (it is rewritten
         // below anyway).
         """
-        INSERT INTO $ARTICLE_MAIN_FOLD (${ARTICLE_COLUMNS.joinToString(", ")})
-        SELECT ${articleSelect("a", id = "sv.survivor_id", feedId = "COALESCE(fc.canonical_id, a.feed_id)")}
+        INSERT INTO $ARTICLE_MAIN_FOLD (${MAIN_ARTICLE_COLUMNS.joinToString(", ")})
+        SELECT ${articleSelect("a", id = "sv.survivor_id", feedId = "COALESCE(fc.canonical_id, a.feed_id)", MAIN_ARTICLE_COLUMNS)}
         FROM $ARTICLE_SURVIVOR sv
         JOIN main.articles a ON a.id = sv.id
         LEFT JOIN $FEED_CANON fc ON fc.id = a.feed_id
         WHERE true
         ON CONFLICT(id) DO UPDATE SET
-            $articleFoldAssignments
+            $mainArticleFoldAssignments
         """.trimIndent(),
         "DELETE FROM main.ks_search_pending WHERE rowid IN (SELECT a.rowid FROM $ARTICLE_SURVIVOR sv " +
             "JOIN main.articles a ON a.id = sv.id WHERE sv.id <> sv.survivor_id)",
@@ -430,10 +439,10 @@ internal object FeedIdentitySql {
 
     /** Writes the folded values into each survivor (every column but its key and id), where they differ. */
     private fun mainFoldUpdate(): String {
-        val columns = ARTICLE_COLUMNS - setOf("id", "feed_id", "guid")
+        val columns = MAIN_ARTICLE_COLUMNS - setOf("id", "feed_id", "guid")
         return """
             UPDATE main.articles
-            SET ${columns.joinToString(", ") { "$it = f.$it" }}, ${RowFold.unhashedBody("f", "main.articles")}
+            SET ${columns.joinToString(", ") { "$it = f.$it" }}
             FROM $ARTICLE_MAIN_FOLD f
             WHERE f.id = main.articles.id
               AND (${columns.joinToString(" OR ") { "f.$it IS NOT main.articles.$it" }})

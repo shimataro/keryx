@@ -168,14 +168,16 @@ class SyncCaptureTriggerTest {
         insertArticle("a1")
         enableCapture()
 
-        // The text of a body the row already names (a fetched body file) is no change of the article.
+        // The text itself is not compared: every write that changes it changes one of its names.
         exec("UPDATE articles SET content = NULL WHERE id = 'a1'")
         exec("UPDATE articles SET summary = 'text' WHERE id = 'a1'")
         assertEquals(emptyList(), outbox())
 
         exec("UPDATE articles SET body_kind = 1 WHERE id = 'a1'")
         exec("UPDATE articles SET body_hash = 'other' WHERE id = 'a1'")
-        assertEquals(listOf(1L, 1L), outbox().map { it.heavy })
+        // The text of the body named arrived, from sync data this device left, say: this device can now send it.
+        exec("UPDATE articles SET held_body_hash = 'other' WHERE id = 'a1'")
+        assertEquals(listOf(1L, 1L, 1L), outbox().map { it.heavy })
     }
 
     @Test

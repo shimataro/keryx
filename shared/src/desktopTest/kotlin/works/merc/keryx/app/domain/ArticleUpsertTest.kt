@@ -82,6 +82,38 @@ class ArticleUpsertTest {
     }
 
     @Test
+    fun aFetchFillsInTheTextOfABodyNamedElsewhereAndRanksAnyOtherByTheName() {
+        val (driver, db) = inMemoryDb()
+        try {
+            var now = 1000L
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { now })
+            db.insertFeed("f1")
+            fun stored() = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
+            fun fetch(content: String? = null, summary: String? = null) {
+                now += 100
+                repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", content = content, summary = summary)))
+            }
+            fetch(summary = "old")
+            val old = ArticleBody.hashOf(null, "old")
+            val named = ArticleBody.hashOf("named", null)
+            driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = '$named', body_updated_at = 5000", 0)
+
+            // Below the named body, though it is of the kind held.
+            fetch(summary = "newer excerpt")
+            assertEquals(listOf("old", named, old, 5000L), stored().let { listOf(it.summary, it.body_hash, it.held_body_hash, it.body_updated_at) })
+
+            fetch(content = "named")
+            assertEquals(listOf("named", null, named, named, 5000L), stored().let { listOf(it.content, it.summary, it.body_hash, it.held_body_hash, it.body_updated_at) })
+
+            fetch(content = "newest")
+            val newest = ArticleBody.hashOf("newest", null)
+            assertEquals(listOf("newest", newest, newest, 5001L), stored().let { listOf(it.content, it.body_hash, it.held_body_hash, it.body_updated_at) })
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun fetchingAnUnchangedBodyThatHasNoHashYetRecordsNothing() {
         val (driver, db) = inMemoryDb()
         try {
@@ -89,7 +121,7 @@ class ArticleUpsertTest {
             db.insertFeed("f1")
             fun fetch(content: String) = repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", content = content)))
             fetch("body")
-            driver.execute(null, "UPDATE articles SET body_kind = 0, body_hash = NULL", 0)
+            driver.execute(null, "UPDATE articles SET body_kind = 0, body_hash = NULL, held_body_hash = NULL", 0)
             db.sync_bookkeepingQueries.setCaptureEnabled(1)
 
             fetch("body")

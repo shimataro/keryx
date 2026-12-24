@@ -29,7 +29,7 @@ class ReaderReadStateTest {
         created_at = 0L,
         deleted_at = null,
         deleted_updated_at = null,
-        body_updated_at = null, body_kind = 0L, body_hash = null,
+        body_updated_at = null, body_kind = 0L, body_hash = null, held_body_hash = null,
     )
 
     @Test

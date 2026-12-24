@@ -291,6 +291,7 @@ class AppleDatabaseTest {
             db.exec("ALTER TABLE articles DROP COLUMN body_updated_at")
             db.exec("ALTER TABLE articles DROP COLUMN body_kind")
             db.exec("ALTER TABLE articles DROP COLUMN body_hash")
+            db.exec("ALTER TABLE articles DROP COLUMN held_body_hash")
             db.exec("PRAGMA user_version = 1")
         }
         assertEquals(1, RawSqliteConnection.userVersionOf(path(name)))

@@ -36,13 +36,13 @@ class ArticleBodyHashesTest {
             published_at = null, thumbnail_url = null, is_read = 0, read_at = null, is_starred = 0, starred_at = null,
             cached_at = 0, search_text = "", updated_at = 7, created_at = 0,
         )
-        driver.execute(null, "UPDATE articles SET body_kind = 0, body_hash = NULL WHERE id = '$id'", 0)
+        driver.execute(null, "UPDATE articles SET body_kind = 0, body_hash = NULL, held_body_hash = NULL WHERE id = '$id'", 0)
     }
 
     private fun article(id: String) = db.articlesQueries.getById(id).executeAsOne()
 
     private fun assertNamed(id: String, kind: Long, hash: String?) =
-        assertEquals(kind to hash, article(id).let { it.body_kind to it.body_hash }, id)
+        assertEquals(listOf(kind, hash, hash), article(id).let { listOf(it.body_kind, it.body_hash, it.held_body_hash) }, id)
 
     @Test
     fun everyBodyIsNamedAndNothingIsRecorded() = runBlocking {
@@ -87,13 +87,21 @@ class ArticleBodyHashesTest {
             if (first) {
                 first = false
                 // A refresh stores the new body with its hash; a write without one leaves it to the next round.
-                driver.execute(null, "UPDATE articles SET content = 'new', body_kind = 2, body_hash = 'fetched' WHERE id = 'fetched'", 0)
+                driver.execute(null, "UPDATE articles SET content = 'new', body_kind = 2, body_hash = 'fetched', held_body_hash = 'fetched' WHERE id = 'fetched'", 0)
                 driver.execute(null, "UPDATE articles SET content = 'new' WHERE id = 'merged'", 0)
             }
         }).fillMissing()
 
         assertNamed("fetched", ArticleBody.KIND_CONTENT, "fetched")
         assertNamed("merged", ArticleBody.KIND_CONTENT, ArticleBody.hashOf("new", null))
+    }
+
+    @Test
+    fun aTextFoundUnderAnotherBodysNameLeavesThatNameAlone() = runBlocking {
+        insertUnhashed("a", content = "old")
+        driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = 'newer' WHERE id = 'a'", 0)
+        ArticleBodyHashes(driver).fillMissing()
+        assertEquals("newer" to ArticleBody.hashOf("old", null), article("a").let { it.body_hash to it.held_body_hash })
     }
 
     @Test

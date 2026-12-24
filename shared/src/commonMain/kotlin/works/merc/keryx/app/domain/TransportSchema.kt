@@ -101,6 +101,13 @@ object TransportSchema {
         primaryKey = listOf("id"),
     )
 
+    /**
+     * `articles` of version 4: [ARTICLES_V1] plus the body's name (`body_kind`, `body_hash`, see
+     * [works.merc.keryx.app.core.ArticleBody]). `content` / `summary` are the text of that body, or both NULL when the file
+     * leaves it out.
+     */
+    private val ARTICLES_V4 = ARTICLES_V1.plus(req("body_kind", COUNT, default = "0")).plus(opt("body_hash", ID))
+
     private val FEED_TAGS_V1 = TableSpec(
         "feed_tags",
         listOf(req("feed_id", ID), req("tag_id", ID), opt("deleted_at", STAMP), req("updated_at", STAMP)),
@@ -203,9 +210,13 @@ object TransportSchema {
 
     /**
      * The six synced tables of the current transport version, in FK-safe order. They are exactly
-     * local schema version 3's synced columns minus `articles.search_text` (pinned by a test).
+     * the local schema's synced columns minus `articles.search_text` and `articles.held_body_hash` (pinned by a test).
      */
     val SYNCED_TABLES: List<TableSpec> =
+        listOf(FOLDERS_V2, FEEDS_V1, TAGS_V2, ARTICLES_V4, FEED_TAGS_V1, GLOBAL_SETTINGS_V1)
+
+    /** The synced tables of versions 2 and 3, whose articles do not name their body. */
+    val SYNCED_TABLES_V2: List<TableSpec> =
         listOf(FOLDERS_V2, FEEDS_V1, TAGS_V2, ARTICLES_V1, FEED_TAGS_V1, GLOBAL_SETTINGS_V1)
 
     /**
@@ -241,8 +252,8 @@ object TransportSchema {
      */
     val EXPECTED_TABLES: Map<Long, List<TableSpec>> = mapOf(
         1L to SYNCED_TABLES_V1 + META_TABLES_V1,
-        2L to SYNCED_TABLES + V2_EDGE_TABLES + META_TABLES_V1,
-        3L to SYNCED_TABLES + EDGE_TABLES + META_TABLES_V1,
+        2L to SYNCED_TABLES_V2 + V2_EDGE_TABLES + META_TABLES_V1,
+        3L to SYNCED_TABLES_V2 + EDGE_TABLES + META_TABLES_V1,
         4L to SYNCED_TABLES + EDGE_TABLES + META_TABLES,
     )
 
@@ -261,7 +272,9 @@ object TransportSchema {
      * tags and creates the (empty) tag / folder identity edge tables; the 2→3 step creates the (empty)
      * feed identity edge table; the 3→4 step adds an empty `ks_vector.chain` and a zero `ks_covered.fork` and creates
      * the (empty) `ks_seen` and `ks_checkpoint` — a version-3 base so migrated knows no chain, and is received from but
-     * never folded into a current base ([works.merc.keryx.app.platform.TransportFiles.fold]). Older transport files
+     * never folded into a current base ([works.merc.keryx.app.platform.TransportFiles.fold]) — and the columns that name an
+     * article's body, which SQL cannot fill: every run of these migrations is followed by
+     * [works.merc.keryx.app.platform.TransportBodyNames]. Older transport files
      * without them can still be validated and merged.
      */
     val MIGRATIONS: List<Migration> = listOf(
@@ -280,7 +293,9 @@ object TransportSchema {
                 "ALTER TABLE ks_covered ADD COLUMN ${columnDefinition(KS_COVERED.columns.single { it.name == "fork" })}",
                 createTable(KS_SEEN),
                 createTable(KS_CHECKPOINT),
-            ),
+            ) + listOf("body_kind", "body_hash").map { name ->
+                "ALTER TABLE articles ADD COLUMN ${columnDefinition(ARTICLES_V4.columns.single { it.name == name })}"
+            },
         ),
     )
 

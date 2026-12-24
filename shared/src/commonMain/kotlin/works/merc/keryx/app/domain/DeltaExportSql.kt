@@ -76,6 +76,10 @@ object DeltaExportSql {
     /** The article columns a light row leaves NULL. */
     internal val LIGHT_NULL_COLUMNS = setOf("content", "summary")
 
+    /** Whether the row in [alias] of a full database holds the text of the body it names. */
+    internal fun holdsBody(alias: String): String =
+        "($alias.held_body_hash IS $alias.body_hash AND ${RowFold.hasText(alias)})"
+
     /** The transport table of feed identity edges (and the `sync_outbox.tbl` of a captured one). */
     private const val FEED_EDGES = "feed_edges"
 
@@ -95,6 +99,13 @@ object DeltaExportSql {
      * Every other table is read as it is stored.
      */
     private fun source(name: String): String {
+        if (name == "articles") {
+            // The text held may be an older body than the row names (held_body_hash): it then never leaves the device.
+            val selected = table(name).columnNames.joinToString(", ") {
+                if (it in LIGHT_NULL_COLUMNS) "CASE WHEN ${holdsBody("h")} THEN h.$it END AS $it" else "h.$it AS $it"
+            }
+            return "(SELECT $selected FROM $SOURCE.articles h) AS articles"
+        }
         if (name != "feeds") return "$SOURCE.$name"
         val selected = table(name).columnNames.joinToString(", ") {
             if (it in FEED_FOLDER_COLUMNS) "r.$it AS $it" else "f.$it AS $it"
@@ -110,8 +121,8 @@ object DeltaExportSql {
      * An ordinary delta up to the high-water mark [s]: the **current** row of every key with an
      * outbox entry `seq <= s`, then [closureStatements]. An article with no `heavy = 1` entry up to
      * [s] is written as a light row, unless it is exposed, and one hidden since [bodyCutoff] or before always is
-     * ([HiddenArticleSql]) — `content` and `summary` NULL, every other column (its `body_updated_at` included) as stored: [SyncLww.ARTICLE_BODY] ranks any body above none
-     * before comparing stamps, so a light row never replaces a body.
+     * ([HiddenArticleSql]) — `content` and `summary` NULL, every other column as stored, the body's name included: the
+     * receiver keeps the text it holds until the one named arrives.
      *
      * A key whose row does not exist (never expected: synced rows are never physically deleted) is
      * simply not written.
@@ -172,7 +183,7 @@ object DeltaExportSql {
         return "INSERT INTO main.articles (${columns(spec)}) " +
             "SELECT $selected FROM " +
             "(SELECT pk, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND seq <= $s GROUP BY pk) k " +
-            "JOIN $SOURCE.articles a ON a.id = k.pk"
+            "JOIN ${source("articles").removeSuffix("articles")}a ON a.id = k.pk"
     }
 
     /**

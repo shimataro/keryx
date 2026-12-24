@@ -54,7 +54,8 @@ internal object HiddenArticleSql {
         return "(${articleVisibleSql(alias)} AND (${p}deleted_at IS NOT NULL OR ${p}deleted_updated_at IS NOT NULL))"
     }
 
-    private fun hasBody(alias: String): String = "($alias.content IS NOT NULL OR $alias.summary IS NOT NULL)"
+    /** Whether main's article in [alias] holds the body it names, and so can send it. */
+    private fun hasBody(alias: String): String = DeltaExportSql.holdsBody(alias)
 
     /** The body column [column] of the article row in [alias] as a file carries it: NULL once it is left out ([bodyLeftOut]). */
     fun strippedBody(column: String, cutoff: Long, alias: String = ""): String {
@@ -87,9 +88,9 @@ internal object HiddenArticleSql {
     private val STATE_COLUMNS = listOf("is_starred", "starred_at", "deleted_at", "deleted_updated_at")
 
     /** An article's body group ([SyncLww.ARTICLE_BODY]), less the keys. */
-    private val BODY_COLUMNS = listOf("content", "summary", "title", "url", "author", "published_at", "thumbnail_url", "body_updated_at")
+    private val BODY_COLUMNS = listOf("body_kind", "body_hash", "title", "url", "author", "published_at", "thumbnail_url", "body_updated_at")
 
-    private val COMPARED = STATE_COLUMNS + BODY_COLUMNS
+    private val COMPARED = STATE_COLUMNS + BODY_COLUMNS + "held_body_hash"
 
     /**
      * Run once the canonical article ids are known and before main is written under them: notes which of the articles the
@@ -119,7 +120,7 @@ internal object HiddenArticleSql {
      */
     fun resendStatements(cloud: Boolean, folded: Boolean = false): List<String> {
         val sameState = STATE_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
-        val sameAsBefore = BODY_COLUMNS.joinToString(" AND ") { "b.$it IS a.$it" }
+        val sameAsBefore = (BODY_COLUMNS + "held_body_hash").joinToString(" AND ") { "b.$it IS a.$it" }
         val fromCloud = if (cloud) " OR ${keptByCloud("a", folded)}" else ""
         return listOf(
             "UPDATE main.sync_outbox SET heavy = 1 WHERE tbl = 'articles' AND heavy = 0 AND EXISTS (" +
@@ -135,10 +136,9 @@ internal object HiddenArticleSql {
         )
     }
 
-    /** Whether the file's row [c] and main's row [a] agree in [columns]. The file may still carry a summary beside its content, which main never stores. */
-    private fun sameIn(c: String, a: String, columns: List<String>): String = columns.joinToString(" AND ") {
-        if (it == "summary") "(CASE WHEN $c.content IS NULL THEN $c.summary END) IS $a.summary" else "$c.$it IS $a.$it"
-    }
+    /** Whether the file's row [c] has its body's text, and agrees with the row [a] in [columns]. */
+    private fun sameIn(c: String, a: String, columns: List<String>): String =
+        "${RowFold.hasText(c)} AND " + columns.joinToString(" AND ") { "$c.$it IS $a.$it" }
 
     /**
      * Whether the cloud file keeps the body of main's article in [alias] for as long as the article is exposed: its row of
@@ -162,7 +162,7 @@ internal object HiddenArticleSql {
     val prepareHeldStatements: List<String> = listOf(
         "CREATE TABLE IF NOT EXISTS main.$HELD (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID",
         "CREATE TEMP TABLE $NOT_HELD (id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID",
-        "INSERT INTO $NOT_HELD (id) SELECT a.id FROM main.articles a WHERE ${exposed("a")} AND ${hasBody("a")}",
+        "INSERT INTO $NOT_HELD (id) SELECT a.id FROM main.articles a WHERE ${exposed("a")} AND ${RowFold.hasText("a")}",
     )
 
     /** How many articles are left in the list of [prepareHeldStatements]. */
@@ -196,11 +196,10 @@ internal object HiddenArticleSql {
     private fun noteKey(alias: String): String = "'$SYNC_STATE_KS_EXPOSED_PREFIX' || $alias.id"
 
     /**
-     * What a note holds of the article in [alias]: its star and deletion, and its body — the text itself, since two bodies
-     * can share a time and a length. Few articles are ever exposed.
+     * What a note holds of the article in [alias]: its star and deletion, and its body's time and name.
      */
     private fun noteValue(alias: String): String =
-        (STATE_COLUMNS + "body_updated_at" + "content" + "summary").joinToString(" || '|' || ") { "quote($alias.$it)" }
+        (STATE_COLUMNS + "body_updated_at" + "body_hash" + "held_body_hash").joinToString(" || '|' || ") { "quote($alias.$it)" }
 
     /** Whether the exposed article in [alias] is noted in the state it is in. */
     private fun noted(alias: String): String =

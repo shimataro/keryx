@@ -704,7 +704,9 @@ class FtsManagerTest {
         try {
             db.insertFeed("f1")
             val content = "<p>before\u0000after gecko</p>"
-            db.insertMergedArticle("a1", "f1", "Nul", content, summary = "s\u0000ummary")
+            db.insertMergedArticle("a1", "f1", "Nul", content)
+            // As v0.30.0 could store it: a write no longer keeps a summary beside a content.
+            driver.execute(null, "UPDATE articles SET summary = ? WHERE id = 'a1'", 1) { bindString(0, "s\u0000ummary") }
             driver.registerPending("a1")
             assertEquals(
                 1L,
