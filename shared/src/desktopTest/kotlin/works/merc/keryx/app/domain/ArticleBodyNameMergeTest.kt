@@ -164,6 +164,27 @@ class ArticleBodyNameMergeTest {
     }
 
     @Test
+    fun localArticlesFoldedIntoOneKeepTheTextTheCloudRowNames() {
+        val feeds = arrayOf(feed("fp", url = url), feed("fq", url = "https://feed/q"))
+        val local = listOf(
+            article("afp", "fp", guid = "g1", updatedAt = 100, content = "x"), article("afq", "fq", guid = "g1", updatedAt = 200, content = "y"),
+        )
+        for (named in listOf("x" to "y", "y" to "x")) for (cloudFeeds in listOf(listOf("fp"), listOf("fq"), listOf("fp", "fq"))) {
+            for (stored in permutations(local)) for (winning in listOf(true, false)) {
+                // "x" is the older text here, so only the cloud's stamp can make it the winner; it comes without its text.
+                val at = if (winning) 300L else 50L
+                val rows = cloudFeeds.map { article("a$it", it, guid = "g1", updatedAt = at, namesContent = named.first) }
+                val cloud = transportFile(
+                    deltaName(DEV_A, 1), feed("fp", url = url), feed("fq", url = "https://feed/q"), *rows.toTypedArray(),
+                    "INSERT INTO feed_edges (a, b) VALUES ('fp', 'fq')",
+                )
+                val merged = localDb(*feeds, *stored.toTypedArray()).also { merge(it, cloud) }
+                assertEquals(held("afp", if (winning) named.first else "y"), body(merged), "$named from $cloudFeeds, $winning, stored as $stored")
+            }
+        }
+    }
+
+    @Test
     fun aLocalBodyThatHasNoNameYetIsNotLostToARowWithoutOne() {
         val local = localDb(
             feed("fp", url = url), feed("fq", url = "https://feed/other"),

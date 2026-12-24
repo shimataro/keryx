@@ -2102,7 +2102,8 @@ Merge SQL (`MergeSql`) key points:
      moving rows or folded into by the same per-group rules, and the moving rows' raw folder assignments fold into the
      canonical feed's raw row by `SyncLww.FEED_FOLDER`, from which the triggers resolve `feeds.folder_id`; (b) the
      articles — of several main rows of one key, the one with the **largest rowid** survives, the others are folded
-     into it (taking the text its final `body_hash` names from whichever of them holds it) and deleted, every remaining row whose id is not its key's canonical id takes it in place (the rowid
+     into it (taking the text its final `body_hash` names from whichever of them holds it — or, where the cloud's row will
+     win the body and comes without its text, the text that row names) and deleted, every remaining row whose id is not its key's canonical id takes it in place (the rowid
      stays), and the articles of moving feeds take the canonical feed id; (c) `feed_tags` move to the canonical feed,
      a link colliding with one it already has folding into it by last-write-wins, and `feed_fetch_state` (device-local)
      keeps the canonical feed's row if it has one, else the smallest moving id's — without its validators, which belong to the url they were fetched from and are dropped by any change of a feed's `url` (see "feed_fetch_state" in [db-schema.md](db-schema.md)); (d) the unsent `sync_outbox` entries

@@ -393,7 +393,7 @@ internal object FeedIdentitySql {
     )
 
     /** Step 2 of the object KDoc's main re-key: the articles. */
-    private val mainArticles: List<String> = listOf(
+    private fun mainArticles(cloud: Boolean): List<String> = listOfNotNull(
         // Every main row of a key holding several main rows, mapped to the key's survivor: the row with
         // the largest rowid.
         "CREATE TEMP TABLE IF NOT EXISTS $ARTICLE_SURVIVOR (id TEXT NOT NULL PRIMARY KEY, survivor_id TEXT NOT NULL) WITHOUT ROWID",
@@ -433,6 +433,21 @@ internal object FeedIdentitySql {
           AND a.held_body_hash = $ARTICLE_MAIN_FOLD.body_hash
           AND ${RowFold.hasText("a")}
         """.trimIndent(),
+        // MergeSql ranks the cloud's row after this: where that one wins and comes without its text, a row that holds the text
+        // is the only copy here, so it is kept instead of the fold's own. The cloud's row of an article with several main rows
+        // is always among the folded ones, since at least one of those ids is re-keyed ([cloudArticleFold]).
+        """
+        UPDATE $ARTICLE_MAIN_FOLD
+        SET content = a.content, summary = ${RowFold.articleSummary("a")}, held_body_hash = a.held_body_hash
+        FROM $ARTICLE_SURVIVOR sv CROSS JOIN main.articles a ON a.id = sv.id
+            LEFT JOIN $ARTICLE_CANON ac ON ac.id = sv.survivor_id
+            CROSS JOIN $CLOUD_ARTICLE_FOLDED c ON c.id = COALESCE(ac.canonical_id, sv.survivor_id)
+        WHERE sv.survivor_id = $ARTICLE_MAIN_FOLD.id
+          AND ${SyncLww.wins("c", ARTICLE_MAIN_FOLD, SyncLww.ARTICLE_BODY)}
+          AND NOT ${RowFold.hasText("c")}
+          AND a.held_body_hash = c.body_hash
+          AND ${RowFold.hasText("a")}
+        """.trimIndent().takeIf { cloud },
         "DELETE FROM main.ks_search_pending WHERE rowid IN (SELECT a.rowid FROM $ARTICLE_SURVIVOR sv " +
             "JOIN main.articles a ON a.id = sv.id WHERE sv.id <> sv.survivor_id)",
         "DELETE FROM main.articles WHERE id IN (SELECT id FROM $ARTICLE_SURVIVOR WHERE id <> survivor_id)",
@@ -539,7 +554,7 @@ internal object FeedIdentitySql {
     )
 
     /** Main's whole re-key, in the order the object KDoc argues. */
-    private val mainRekey: List<String> = mainFeeds + mainArticles + mainChildren + mainFinish
+    private fun mainRekey(cloud: Boolean): List<String> = mainFeeds + mainArticles(cloud) + mainChildren + mainFinish
 
     /**
      * The merge's identity step, in order. [preDelta] picks where a feed's raw folder assignment is
@@ -549,7 +564,7 @@ internal object FeedIdentitySql {
     fun statements(preDelta: Boolean): List<String> =
         recordUrlEdges + canonical + cloudFeedFold(preDelta) + articleCanonical(cloud = true) + cloudArticleFold +
             // Read back by MergeSql.transport; a pre-delta merge runs with capture on, which queues what it changes itself.
-            (if (preDelta) emptyList() else HiddenArticleSql.snapshotStatements(cloud = true)) + mainRekey
+            (if (preDelta) emptyList() else HiddenArticleSql.snapshotStatements(cloud = true)) + mainRekey(cloud = true)
 
     /**
      * The main-only identity step, for a database with no cloud file attached: the canonical ids from
@@ -560,7 +575,7 @@ internal object FeedIdentitySql {
      */
     val localStatements: List<String> =
         listOf("INSERT INTO main.sync_merging (flag) VALUES (1)") +
-            canonical + articleCanonical(cloud = false) + HiddenArticleSql.snapshotStatements(cloud = false) + mainRekey +
+            canonical + articleCanonical(cloud = false) + HiddenArticleSql.snapshotStatements(cloud = false) + mainRekey(cloud = false) +
             HiddenArticleSql.resendStatements(cloud = false) +
             listOf("DELETE FROM main.sync_merging")
 
