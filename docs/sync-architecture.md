@@ -490,7 +490,9 @@ made since), `ks_body_places_read` (the listed bases whose places of bodies were
 that once, see "Bodies"),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
-wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_body_places_read` (the names of the listed bases and segments whose body places were read again) and
+`ks_unusable_body_files` (JSON: the body files a sync does not download again for now, each with the copy's revision and size, the transport schema of the build that checked it, and when;
+for both see "Bodies"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -895,6 +897,10 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   `KS_BODY_FETCH_MAX_REFUSED` (3) of them end the fetch for this sync, and as many the search for places. From the first one
   on, the rest is taken in random order, and a base ends its turn at a refusal, the last allowed one being left to a base
   taken at random, so that the same files refused at every sync never keep the others from being reached for good.
+- **An unusable body file.** One that failed its check, or is of a format only a newer version reads, would be the same if downloaded again. A sync leaves it
+  alone (`domain/UnusableBodyFiles`) until the listing shows another revision or size, the app reads another format, or a day
+  has passed. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
+  only spares downloads: it never counts as a lost body.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
   device tries to fetch it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. That is best effort: with

@@ -351,7 +351,7 @@ internal class DeltaSync(
 
     private val bodyUploader = BodyUploader(db, driver, tempDir, clock, testHook = { testHook })
 
-    private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
+    private val bodyFetcher = BodyFetcher(driver, tempDir, clock, testHook = { testHook })
 
     /** Names the bodies stored without a hash, before anything of them is sent or compared. */
     private val bodyHashes = ArticleBodyHashes(driver)
