@@ -25,6 +25,7 @@ import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
+import works.merc.keryx.app.core.KS_REWRITE_ROWS_FACTOR
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS_AT_ONCE
 import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
@@ -62,6 +63,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_REWRITTEN_ROWS
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNREFERENCED
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
@@ -3096,6 +3098,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_RECEIVED_SERVER_AT)
             deleteState(SYNC_STATE_KS_BASES)
             deleteState(SYNC_STATE_KS_UNREFERENCED)
+            deleteState(SYNC_STATE_KS_REWRITTEN_ROWS)
             deleteState(SYNC_STATE_KS_OWN_LISTED)
             deleteState(SYNC_STATE_KS_OWN_WRITTEN)
             db.sync_bookkeepingQueries.clearCursors()
@@ -4998,7 +5001,9 @@ internal class DeltaSync(
      * **never from the local database**, whose merge may have skipped rows, and uploads it: the texts the deltas carry go
      * into body files, their articles into new segments, and last the base itself, the directory. The segments and body files
      * of [inputBases] are taken over by name, neither downloaded nor uploaded — only small segments, once there are enough
-     * ([KS_SMALL_SEGMENTS]), are read and made one with the new ones. A stop on the way leaves files no base names; the body
+     * ([KS_SMALL_SEGMENTS]), are read and made one with the new ones, or every segment, once most of their rows have been
+     * replaced since ([KS_REWRITE_ROWS_FACTOR]; [SYNC_STATE_KS_REWRITTEN_ROWS] keeps a device holding fewer articles than
+     * the cloud from doing so at every fold). A stop on the way leaves files no base names; the body
      * files among them the next fold finds again. Returns the new base's coverage and listing entry, or `null` when it would
      * add nothing or [compactionAllowed] stops allowing the fold before an input's download or an upload.
      * [onCopiesFound]: see [compact].
@@ -5059,14 +5064,20 @@ internal class DeltaSync(
                 currentCoroutineContext().ensureActive()
                 TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
             }
-            val small = smallSegments(inputBases, listing)
-            val merged = fetchDeltas(cloud, small, listing, downloads, mayStart = { compactionAllowed() }, onCopiesFound = onCopiesFound)
-                .valueOrElse { return it }
-            if (merged.any { (_, coverage) -> coverage == null }) return Result.Ok(null)
-            setPhase(SyncPhase.PREPARING)
-            for (name in small) {
-                currentCoroutineContext().ensureActive()
-                TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+            val rewrite = BaseExporter.partRows(accumulator) > KS_REWRITE_ROWS_FACTOR *
+                maxOf(db.articlesQueries.countArticles().executeAsOne(), state(SYNC_STATE_KS_REWRITTEN_ROWS)?.toLongOrNull() ?: 0L)
+            val merged = if (rewrite) segmentsOf(inputBases) else smallSegments(inputBases, listing)
+            // Some at a time, each removed once folded: a rewrite reads every segment there is.
+            for (names in merged.chunked(KS_DOWNLOAD_CONCURRENCY)) {
+                val fetched = fetchDeltas(cloud, names, listing, downloads, mayStart = { compactionAllowed() }, onCopiesFound = onCopiesFound)
+                    .valueOrElse { return it }
+                if (fetched.any { (_, coverage) -> coverage == null }) return Result.Ok(null)
+                setPhase(SyncPhase.PREPARING)
+                for (name in names) {
+                    currentCoroutineContext().ensureActive()
+                    TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
+                    downloads.discard(name)
+                }
             }
             // Every delta this listing shows (or this sync sent), with its server-side time; a name an input base
             // carries that is in neither is unlisted.
@@ -5076,7 +5087,7 @@ internal class DeltaSync(
                 listedHeads,
             )
             if (!compactionAllowed()) return Result.Ok(null)
-            building(accumulator) { BaseExporter.snapshotOfFold(accumulator, small) }.valueOrElse { return it }
+            building(accumulator) { BaseExporter.snapshotOfFold(accumulator, merged, whole = rewrite) }.valueOrElse { return it }
             val bodies = bodyUploader.Run(cloud, reusable(listing.bodyFiles), sendLimits)
             setPhase(SyncPhase.UPLOADING)
             sendLeftovers(bodies, accumulator).valueOrElse { return it }
@@ -5109,7 +5120,8 @@ internal class DeltaSync(
                 // it dominates or covers; a base that is not there is retried by a later fold.
                 is Result.Err -> if (created.exception !is SyncConflictException) return created
             }
-            Log.info(TAG, "Folded ${inputDeltas.size} deltas into base $name")
+            if (rewrite) setState(SYNC_STATE_KS_REWRITTEN_ROWS, parts.sumOf { it.rows }.toString())
+            Log.info(TAG, "Folded ${inputDeltas.size} deltas into base $name${if (rewrite) ", its segments written anew" else ""}")
             return Result.Ok(coverage to CloudFileEntry(name.fileName, "", size))
         } finally {
             // Best effort ([deleteDbBestEffort]): the fold's own outcome stands. The next fold's creation deletes what
@@ -5133,11 +5145,13 @@ internal class DeltaSync(
         }
     }
 
+    private fun segmentsOf(bases: List<BaseCoverage>): List<TransportFileName> =
+        bases.flatMapTo(mutableSetOf()) { it.parts.keys }.mapNotNull(TransportFileName::parseSegment).sortedBy { it.fileName }
+
     /** The segments of [bases] a fold makes one of: none while there are fewer than [KS_SMALL_SEGMENTS] small ones. */
     private fun smallSegments(bases: List<BaseCoverage>, listing: Listing): List<TransportFileName> {
-        val named = bases.flatMapTo(mutableSetOf()) { it.parts.keys }.mapNotNull(TransportFileName::parseSegment)
-        val small = named.filter { name -> listing.segments[name]?.let { it.size < sendLimits.packed / KS_SMALL_SEGMENTS } == true }
-        return if (small.size < KS_SMALL_SEGMENTS) emptyList() else small.sortedBy { it.fileName }.take(KS_SMALL_SEGMENTS_AT_ONCE)
+        val small = segmentsOf(bases).filter { name -> listing.segments[name]?.let { it.size < sendLimits.packed / KS_SMALL_SEGMENTS } == true }
+        return if (small.size < KS_SMALL_SEGMENTS) emptyList() else small.take(KS_SMALL_SEGMENTS_AT_ONCE)
     }
 
     /**

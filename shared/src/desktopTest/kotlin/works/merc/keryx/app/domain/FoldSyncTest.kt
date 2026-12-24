@@ -293,6 +293,60 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(segments, cloud.segments())
     }
 
+    /** Rows replaced since pile up in the segments taken over, until a fold writes them all anew, each article once. */
+    @Test
+    fun segmentsMostlyReplacedAreWrittenAnew() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        // Every segment here is too large to count as small.
+        a.sendLimits = SendLimits(packed = 2_000, unpacked = 240_000, inlineBody = 5_000)
+        a.library(12, bytes = 200)
+        a.syncOk()
+        val packs = cloud.packs().toSet()
+        fun rows() = cloud.query(cloud.newestBase(), "SELECT SUM(rows) FROM ks_part").single().toInt()
+        assertEquals(12, rows())
+        val seen = mutableListOf<Int>()
+        repeat(4) { round ->
+            a.exec("UPDATE articles SET is_read = ${(round + 1) % 2}, read_at = ${now + round}")
+            later()
+            a.syncOk()
+            a.fold()
+            seen += rows()
+        }
+        assertEquals(listOf(24, 36, 12, 24), seen)
+        // No text was moved, and what the articles name is still named.
+        assertEquals(packs, cloud.packs().toSet())
+        assertEquals(packs.map { it.fileName }.sorted(), cloud.query(cloud.newestBase(), "SELECT name FROM ks_body_file ORDER BY name"))
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals((0 until 12).map { text(it, 200) }, (0 until 12).map { b.content("a${it + 100}") })
+        assertTrue((0 until 12).all { b.db.articlesQueries.getById("a${it + 100}").executeAsOne().is_read == 0L })
+        a.collect()
+        val named = cloud.of(TransportFileKind.BASE).flatMap { cloud.partsOf(it.fileName) }.toSet()
+        assertEquals(named, cloud.segments().mapTo(mutableSetOf()) { it.fileName })
+    }
+
+    /** A device holding fewer articles than the cloud does not write the same rows anew at every fold. */
+    @Test
+    fun aDeviceWithFewerArticlesWritesTheSegmentsAnewOnlyOnce() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.sendLimits = SendLimits(packed = 2_000, unpacked = 240_000, inlineBody = 5_000)
+        a.library(12, bytes = 200)
+        a.syncOk()
+        a.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        a.exec("DELETE FROM articles WHERE id > 'a102'")
+        a.exec("DELETE FROM sync_merging")
+        val made = mutableListOf<Int>()
+        repeat(4) {
+            val before = cloud.segments().toSet()
+            a.sendArticles(cloud, 1, from = it)
+            a.fold()
+            made += (cloud.segments() - before).sumOf { s -> cloud.query(s.fileName, "SELECT COUNT(*) FROM articles").single().toInt() }
+        }
+        assertEquals(listOf(13, 1, 1, 1), made)
+    }
+
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */
     @Test
     fun anInterruptedFoldStartsAgainWithTheTextsItUploaded() = slowTest {
