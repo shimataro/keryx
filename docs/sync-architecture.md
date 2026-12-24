@@ -797,9 +797,11 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
   A full send compares its rows with the `EXCEPT` file in that form on both sides, so an earlier build's base that still
   holds the bodies makes nothing go out again. A base drops them once its inputs are folded (`TransportFiles.finalizeBase`), then
   is rewritten without the space they took, before it is hashed. Merging and folding themselves are unchanged. A light row
-  ranks below any body, so a device that has the body keeps it; nothing is removed locally.
+  still names its body, so a device that has the text keeps it; nothing is removed locally.
 - **Sent again.** An article is *exposed* when it is visible although a deletion was recorded for it: deleted but
-  starred, or undeleted. The files may lack its body, so whoever has it sends it:
+  starred, or undeleted. The files may lack its body, so whoever holds the body its row names sends it. A device whose text
+  is another, older one shows that text but does not send it: under the newer name it would pass for a body it is not. Until a device
+  holding the named text sends it, a device without any shows the article without its body.
   - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
     undelete;
   - a merge that makes an article exposed, or changes the star (its time included) or deletion of one that already was,
@@ -2137,15 +2139,18 @@ Merge SQL (`MergeSql`) key points:
   the two feeds are one: the URL is left alone (`feeds.updateUrl` writes nothing while another feed holds the target),
   no URL change is announced, and the refresh succeeds rather than failing `UNIQUE(url)` on every cycle.
 - articles, four groups:
-  - **Body** — `content`, `summary`, `title`, `url`, `author`, `published_at`, `thumbnail_url` (and `feed_id` /
-    `guid`, which the local merge never rewrites on an existing row), stamped by `body_updated_at`. A version with
-    `content` outranks one without, and one with any body (`content` or `summary`) outranks one with none, before the
-    stamp is compared; then `body_updated_at`, then the values. So `content` is effectively OR-merged, a summary
-    never replaces content, a light row (NULL `content`/`summary`) never erases a body, and the title, URL, author
-    and the rest always come from the same version as the body. `summary` is dropped to NULL once the article has
+  - **Body** — the body's name (`body_kind`, `body_hash`), `title`, `url`, `author`, `published_at`, `thumbnail_url` (and
+    `feed_id` / `guid`, which the local merge never rewrites on an existing row), stamped by `body_updated_at`.
+    `body_kind` comes first, before the stamp: `content` (2) outranks a `summary` alone (1), which outranks no body (0); then
+    `body_updated_at`, then the values, the body's by its hash. So `content` is effectively OR-merged, a summary never
+    replaces content, and the title, URL, author and the rest always come from the same version as the body. **The text
+    follows the name**: `content` / `summary` are taken from a row that carries the text of the winning name, and otherwise
+    stay as they are, with `held_body_hash` saying which body they are. So a light row never erases a text, and the result does not
+    depend on whether the text or the row alone came first. `summary` is dropped to NULL once the article has
     `content`. A refresh's local write follows the same precedence (`articles.insert` keeps the stored `content` when
     the fetch has none), so a device cannot end up holding a body the others' merges refuse. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
-    leaves it), never on a read, star or deletion — so a device that merely opened an article cannot make its older
+    leaves it) — the text fetched is compared with the body the row names, not with the text held, so every device treats one
+    response alike —, never on a read, star or deletion — so a device that merely opened an article cannot make its older
     body beat another device's newer one.
   - **Read** — `is_read` by `read_at`.
   - **Star** — `is_starred` by `starred_at`.

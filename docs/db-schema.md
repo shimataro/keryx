@@ -155,7 +155,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 - Read conflict resolution is last-write-wins via `read_at`; the star is last-write-wins via `starred_at`, a group of its own, independent of the deletion (below). Both are stamped only when the state actually changes (`updateReadStatus` / `updateStarStatus` are guarded on it), so re-opening an already-read article does not move them.
 - `body_updated_at` is the body's own stamp — for `content`, `summary`, `title`, `url`, `author`, `published_at`
   and `thumbnail_url`, which the merge takes together from one version. `insert` / `insertIfAbsent` set it on a new
-  row and move it only when a body column actually changes; read, star and deletion writes never touch it, so a
+  row and move it only when a body column actually changes (the text fetched is compared with the body the row names, `body_hash`); read, star and deletion writes never touch it, so a
   device that merely opened an article cannot make its older body beat another device's newer one. `updated_at`
   stays the row's generic stamp (moved by every write) and is no merge group's key. The column is nullable only
   because `2.sqm` adds it; every write sets it.

@@ -12,10 +12,10 @@ import works.merc.keryx.app.data.local.articleVisibleSql
  *   every file this device writes — a delta, a full send, a base — carries it as a light row: `content` and `summary` NULL
  *   ([strippedBody], [stripStatement]). A file that would be too large with the younger ones is written without any
  *   hidden body ([ALL]): waiting would leave this device unable to send.
- *   [SyncLww.ARTICLE_BODY] ranks a light row below any body, so it never takes a body away from a device that has one.
+ *   A light row still names its body, and a merge takes no text from it, so it never takes a text away from a device.
  * - An article is **exposed** when it is visible although a deletion was recorded for it: deleted but starred, or
- *   undeleted. Its body may be missing from every file in the cloud, so whoever has it sends it: a row written for an
- *   exposed article always carries its body ([DeltaExportSql]), and a merge that *makes* an article exposed on a device
+ *   undeleted. Its body may be missing from every file in the cloud, so whoever holds the body its row names sends it: a row written for an
+ *   exposed article always carries that body ([DeltaExportSql]), and a merge that *makes* an article exposed on a device
  *   holding its body puts it in the outbox ([snapshotStatements], [resendStatements]).
  *
  * The time only decides how long a body stays, never whether it can come back: the second rule looks at no clock. A device

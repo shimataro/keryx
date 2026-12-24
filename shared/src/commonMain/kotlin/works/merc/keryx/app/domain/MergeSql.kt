@@ -8,7 +8,7 @@ package works.merc.keryx.app.domain
  * - every field group is last-write-wins by its own stamp ([SyncLww]); feeds: content (`updated_at`),
  *   folder, sort order, custom title, subscription state; tags / folders: existence (`updated_at`),
  *   name, sort order (and color for tags); articles: body (`body_updated_at`, content always beating
- *   a summary and any body a light row), read, star and deletion (two independent groups; whether an
+ *   a summary and any body none; its text follows the name that wins), read, star and deletion (two independent groups; whether an
  *   article is shown is decided when it is read, not by the merge); feed_tags and global_settings:
  *   their one group;
  * - **a tie on the stamp is decided by the values, never by the side** ([SyncLww]'s canonical
