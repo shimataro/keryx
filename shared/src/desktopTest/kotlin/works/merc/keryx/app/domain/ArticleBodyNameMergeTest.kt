@@ -5,6 +5,7 @@ import works.merc.keryx.app.domain.TransportFixtures.DEV_A
 import works.merc.keryx.app.domain.TransportFixtures.DEV_B
 import works.merc.keryx.app.domain.TransportFixtures.DEV_C
 import works.merc.keryx.app.domain.TransportFixtures.article
+import works.merc.keryx.app.domain.TransportFixtures.baseName
 import works.merc.keryx.app.domain.TransportFixtures.deltaName
 import works.merc.keryx.app.domain.TransportFixtures.dump
 import works.merc.keryx.app.domain.TransportFixtures.exec
@@ -91,6 +92,24 @@ class ArticleBodyNameMergeTest {
                 val viaFold = localDb(*local).also { merge(it, folded) }
                 assertEquals(dump(sequential, local = true), dump(viaFold, local = true))
             }
+        }
+    }
+
+    /** The three [files] folded in every order, both at once and with a base folded from two of them first. */
+    private fun everyFold(files: List<Pair<File, TransportFileName>>): List<File> = permutations(files).flatMap { (first, second, third) ->
+        listOf(
+            fold(first, second, third),
+            fold(fold(first, second) to baseName(DEV_A, 1), third),
+            fold(first, fold(second, third) to baseName(DEV_A, 1)),
+        )
+    }
+
+    @Test
+    fun aBodyThatComesBackKeepsItsTextInEveryOrderAndGroupingOfFolds() {
+        val files = listOf(whole("X", at = 100, device = DEV_A), whole("Y", at = 200, device = DEV_B), whole("X", at = 300, device = DEV_C))
+        for (folded in everyFold(files)) {
+            assertEquals(listOf("X|${hash("X")}|300"), rows(folded, "SELECT content, body_hash, body_updated_at FROM articles"))
+            assertEquals(held("a1", "X"), body(localDb().also { merge(it, folded) }))
         }
     }
 
