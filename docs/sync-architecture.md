@@ -884,7 +884,9 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
   (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found) and what to do.
 - **A text that is not what its name says** would make every receiver refuse the body file holding it: a sender that finds one while
-  building the file makes the article name the text it holds, as an edit would.
+  building the file makes the article name the text it holds, as an edit would. A body is read in pieces small enough for Android's
+  `CursorWindow` (`ArticleBodyReader`, `forEachBlob`), so an edit can fall between two of them; a text that does not match is
+  therefore read once more in one transaction, and only that decides.
 
 Rows stored before schema version 4, and those of files older than format 4, are named by
 `data/local/ArticleBodyHashes` and `platform/TransportBodyNames`; the former runs in batches before a sync and records nothing.

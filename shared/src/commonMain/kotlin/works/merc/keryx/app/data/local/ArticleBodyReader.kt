@@ -6,14 +6,14 @@ import app.cash.sqldelight.db.SqlDriver
 /**
  * Reads the stored bytes of article bodies (`content` / `summary`) without ever exceeding a byte budget or
  * Android's `CursorWindow` — shared by whatever walks many articles' bodies ([FtsManager]'s `search_text`
- * recomputation, `ArticleBodyHashes`).
+ * recomputation, `ArticleBodyHashes`, sync's `BodyUploader`).
  *
  * @param inlineBodyMaxBytes Longest body column, in bytes, read inline by [read] ([INLINE_BODY_MAX_BYTES] in
  * production); a test seam so the chunked path can be reached with a small body.
  */
 internal class ArticleBodyReader(
     private val driver: SqlDriver,
-    private val inlineBodyMaxBytes: Long = INLINE_BODY_MAX_BYTES,
+    val inlineBodyMaxBytes: Long = INLINE_BODY_MAX_BYTES,
 ) {
     /**
      * The statement behind [read]. Parameters: 1–2 the inline bound in bytes, 3 the
@@ -79,7 +79,7 @@ internal class ArticleBodyReader(
     }
 
     /**
-     * Reads the stored bytes of one body column of the article at [rowid] (for a row too large for [read]), in chunks of
+     * Reads the stored bytes of one body column — `content`, `summary`, or [BODY] — of the article at [rowid] (for a row too large for [read]), in chunks of
      * [inlineBodyMaxBytes] bytes (`substr` over `CAST(... AS BLOB)`, so offsets and lengths count
      * bytes), concatenated; `null` when the column is `NULL` or the row is gone.
      *
@@ -91,7 +91,7 @@ internal class ArticleBodyReader(
      *
      * The chunks are separate statements, so a concurrent write can leave the result mixed from two
      * versions (or `null` when the row went away) — harmless as long as the caller writes conditionally on
-     * these bytes: such an update matches nothing.
+     * these bytes (such an update matches nothing), checks them against their hash, or reads them in one transaction.
      */
     fun readBytesInChunks(rowid: Long, column: String): ByteArray? {
         val chunks = mutableListOf<ByteArray>()
@@ -100,7 +100,7 @@ internal class ArticleBodyReader(
             var chunk: ByteArray? = null
             driver.executeQuery(
                 identifier = null,
-                // `column` is one of two fixed names chosen by this class, never input.
+                // `column` is one of the fixed names or [BODY], chosen by the caller, never input.
                 sql = "SELECT substr(CAST($column AS BLOB), ?, ?) FROM articles WHERE rowid = ?;",
                 mapper = { cursor ->
                     if (cursor.next().value) chunk = cursor.getBytes(0)
@@ -136,5 +136,8 @@ internal class ArticleBodyReader(
          * 2 MiB `CursorWindow`.
          */
         const val INLINE_BODY_MAX_BYTES = 512L * 1024
+
+        /** The body of an article ([works.merc.keryx.app.core.ArticleBody]): `content`, or else `summary`. */
+        const val BODY = "COALESCE(content, summary)"
     }
 }

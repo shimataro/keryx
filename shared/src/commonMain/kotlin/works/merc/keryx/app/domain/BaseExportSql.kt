@@ -117,9 +117,17 @@ object BaseExportSql {
     fun lostBodiesQuery(lost: Collection<BodyFileName>): String =
         "SELECT DISTINCT hash FROM main.body_locations WHERE pack IN (${names(lost)}) AND hash NOT IN (SELECT hash FROM $CUT) ORDER BY hash"
 
+    /** The text an article carries, as a BLOB. */
+    const val CARRIED_BODY = "CAST(COALESCE(content, summary) AS BLOB)"
+
+    /** The articles carrying one of the bodies [hashes]: rowid, the body's hash and kind, and the size of [CARRIED_BODY]. */
     fun carriedBodiesQuery(hashes: List<String>): String =
-        "SELECT body_hash, body_kind, hex(CAST(COALESCE(content, summary) AS BLOB)) FROM articles " +
+        "SELECT rowid, body_hash, body_kind, LENGTH($CARRIED_BODY) FROM articles " +
             "WHERE body_hash IN (${hashes.joinToString { "'$it'" }}) AND (content IS NOT NULL OR summary IS NOT NULL)"
+
+    /** Those of [hashes] whose text the snapshot keeps beside: rowid, hash, kind and size. */
+    fun leftoversQuery(hashes: List<String>): String =
+        "SELECT rowid, hash, kind, LENGTH(data) FROM $LEFTOVER WHERE hash IN (${hashes.joinToString { "'$it'" }})"
 
     const val NAMED_BODY_FILES_QUERY: String = "SELECT DISTINCT pack FROM body_locations"
 

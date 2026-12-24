@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudStorage
+import works.merc.keryx.app.data.local.ArticleBodyReader
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.BodyFiles
 import works.merc.keryx.app.platform.ContentDigest
@@ -32,6 +33,8 @@ internal class BodyUploader(
     private val clock: Clock,
     private val testHook: () -> (suspend (SyncHookPoint, String) -> Unit)? = { null },
 ) {
+    private val bodies = ArticleBodyReader(driver)
+
     /**
      * Uploads [bodies], cut into pieces and spread over files of at most [limits], and returns the files. The pieces a file of
      * [usable] is known to hold are not uploaded again, so a body of many files goes on where it was interrupted. A body an
@@ -67,7 +70,7 @@ internal class BodyUploader(
 
         /** Adds the bodies of [needed] that are not in the cloud yet, as their articles hold them now. */
         suspend fun add(needed: List<NeededBody>): Result<Unit> {
-            for (part in needed.filter { it.hash !in waiting }.distinctBy { it.hash }.inParts()) {
+            for (part in needed.filter { it.hash !in waiting }.distinctBy { it.hash }.inParts { it.size }) {
                 currentCoroutineContext().ensureActive()
                 val there = placesOf(part.map { it.hash })
                 addStored(read(part.filter { !isThere(there, it.hash, it.size) }), there).valueOrElse { return it }
@@ -130,21 +133,6 @@ internal class BodyUploader(
         }
     }
 
-    /** Cut so that the texts of one part are read together. */
-    private fun List<NeededBody>.inParts(): List<List<NeededBody>> {
-        val parts = mutableListOf<MutableList<NeededBody>>()
-        var bytes = 0L
-        for (needed in this) {
-            if (parts.isEmpty() || parts.last().size == IDS_AT_ONCE || bytes + needed.size > READ_AT_ONCE) {
-                parts += mutableListOf<NeededBody>()
-                bytes = 0
-            }
-            parts.last() += needed
-            bytes += needed.size
-        }
-        return parts
-    }
-
     /**
      * The bodies [needed] names as their articles hold them now, without those that hold another by now. A text that is not
      * what its name says would make every receiver refuse the whole file, and leaving it out for good would hold up everything
@@ -153,33 +141,54 @@ internal class BodyUploader(
     private fun read(needed: List<NeededBody>): List<StoredBody> {
         if (needed.isEmpty()) return emptyList()
         val wanted = needed.associate { it.articleId to it.hash }
-        val held = driver.executeQuery(
-            null,
-            "SELECT id, body_hash, body_kind, CAST(COALESCE(content, summary) AS BLOB) FROM articles " +
-                "WHERE id IN (${needed.joinToString { "?" }}) AND held_body_hash = body_hash",
-            { cursor ->
-                QueryResult.Value(
-                    buildList {
-                        while (cursor.next().value) {
-                            add(cursor.getString(0)!! to StoredBody(cursor.getString(1)!!, cursor.getLong(2)!!, cursor.getBytes(3) ?: ByteArray(0)))
-                        }
-                    },
-                )
-            },
-            needed.size,
-        ) { needed.forEachIndexed { index, body -> bindString(index, body.articleId) } }.value
-        return held.filter { (id, body) -> wanted[id] == body.hash }.mapNotNull { (id, body) ->
-            if (body.matches) return@mapNotNull body
-            Log.error(TAG, "Sync: article $id does not hold the body ${body.hash} it names; naming the one it holds")
-            val hash = ArticleBody.hashOf(body.kind, body.bytes)
-            driver.execute(null, "UPDATE articles SET body_hash = ?, held_body_hash = ? WHERE id = ? AND body_hash = ? AND held_body_hash = body_hash", 4) {
-                bindString(0, hash)
-                bindString(1, hash)
-                bindString(2, id)
-                bindString(3, body.hash)
-            }
-            null
+        return held(needed.map { it.articleId }).filter { wanted[it.articleId] == it.hash }.mapNotNull { row ->
+            // A long text is read in several statements, so a write in between can leave it gone or mixed from two versions:
+            // it is taken only if it is what its name says, and judged wrong only by [reread].
+            val bytes = row.bytes ?: bodies.readBytesInChunks(row.rowid, ArticleBodyReader.BODY)
+            bytes?.let { StoredBody(row.hash, row.kind, it) }?.takeIf { it.matches } ?: reread(row)
         }
+    }
+
+    /** The body of an article that holds the one it names; [bytes] is `null` for one too long to be read with others. */
+    private class Held(val articleId: String, val rowid: Long, val hash: String, val kind: Long, val bytes: ByteArray?)
+
+    private fun held(articleIds: List<String>): List<Held> = driver.executeQuery(
+        null,
+        "SELECT id, rowid, body_hash, body_kind, CASE WHEN LENGTH(body) <= ? THEN body END FROM " +
+            "(SELECT id, rowid, body_hash, body_kind, CAST(${ArticleBodyReader.BODY} AS BLOB) AS body FROM articles " +
+            "WHERE id IN (${articleIds.joinToString { "?" }}) AND held_body_hash = body_hash AND ${ArticleBodyReader.BODY} IS NOT NULL)",
+        { cursor ->
+            QueryResult.Value(
+                buildList {
+                    while (cursor.next().value) {
+                        add(Held(cursor.getString(0)!!, cursor.getLong(1)!!, cursor.getString(2)!!, cursor.getLong(3)!!, cursor.getBytes(4)))
+                    }
+                },
+            )
+        },
+        articleIds.size + 1,
+    ) {
+        bindLong(0, bodies.inlineBodyMaxBytes)
+        articleIds.forEachIndexed { index, id -> bindString(index + 1, id) }
+    }.value
+
+    /**
+     * Reads the body of the article of [row], which did not read as what its name says, once more, now with every other write
+     * kept out. If it is not the one it names, the article is made to name what it holds.
+     */
+    private fun reread(row: Held): StoredBody? = db.transactionWithResult {
+        val now = held(listOf(row.articleId)).singleOrNull()?.takeIf { it.hash == row.hash } ?: return@transactionWithResult null
+        val bytes = checkNotNull(now.bytes ?: bodies.readBytesInChunks(now.rowid, ArticleBodyReader.BODY)) { "A body vanished within a transaction" }
+        val body = StoredBody(now.hash, now.kind, bytes)
+        if (body.matches) return@transactionWithResult body
+        Log.error(TAG, "Sync: article ${now.articleId} does not hold the body ${now.hash} it names; naming the one it holds")
+        val hash = ArticleBody.hashOf(body.kind, body.bytes)
+        driver.execute(null, "UPDATE articles SET body_hash = ?, held_body_hash = ? WHERE id = ?", 3) {
+            bindString(0, hash)
+            bindString(1, hash)
+            bindString(2, now.articleId)
+        }
+        null
     }
 
     /** Uploads [pieces] in one file, or in as many as it takes to stay within [limits], and returns them with their sizes. */
@@ -226,11 +235,26 @@ internal class BodyUploader(
 
         /** About what a piece takes in a file beside its bytes. */
         const val PIECE_OVERHEAD = 200L
-
-        /** How many rows, and about how many bytes of text, are read by one query. */
-        const val IDS_AT_ONCE = 200
-        const val READ_AT_ONCE = 4L * 1024 * 1024
     }
+}
+
+/** How many bodies, and about how many bytes of them, are read together. */
+private const val IDS_AT_ONCE = 200
+private const val READ_AT_ONCE = 4L * 1024 * 1024
+
+/** Cut so that the bodies of one part, each of about [size] bytes, are read together. */
+internal fun <T> List<T>.inParts(size: (T) -> Long): List<List<T>> {
+    val parts = mutableListOf<MutableList<T>>()
+    var bytes = 0L
+    for (body in this) {
+        if (parts.isEmpty() || parts.last().size == IDS_AT_ONCE || bytes + size(body) > READ_AT_ONCE) {
+            parts += mutableListOf<T>()
+            bytes = 0
+        }
+        parts.last() += body
+        bytes += size(body)
+    }
+    return parts
 }
 
 /**
