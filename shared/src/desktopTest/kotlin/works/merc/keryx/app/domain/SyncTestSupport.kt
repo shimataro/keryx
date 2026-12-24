@@ -722,7 +722,7 @@ internal fun FakeCloudStorage.plantBodies(createdAt: Long, vararg bodies: Pair<S
         for ((body, pieces) in bodies) {
             if (pieces == null) BodyFiles.add(plain.absolutePath, body) else BodyFiles.add(plain.absolutePath, body, pieces.first, pieces.last + 1)
         }
-        val name = BodyFileName(createdAt, SyncFiles.sha256Hex(plain).take(TRANSPORT_HASH_HEX_DIGITS))
+        val name = BodyFileName(createdAt, BodyFiles.pieces(plain.absolutePath).size, SyncFiles.sha256Hex(plain).take(TRANSPORT_HASH_HEX_DIGITS))
         put(name.fileName, SyncFiles.gzip(plain))
         return name
     } finally {

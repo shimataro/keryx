@@ -63,6 +63,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_LOST_BODY_FILES
 import works.merc.keryx.app.core.SYNC_STATE_KS_REWRITTEN_ROWS
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNREFERENCED
@@ -3099,6 +3100,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_BASES)
             deleteState(SYNC_STATE_KS_UNREFERENCED)
             deleteState(SYNC_STATE_KS_REWRITTEN_ROWS)
+            deleteState(SYNC_STATE_KS_LOST_BODY_FILES)
             deleteState(SYNC_STATE_KS_OWN_LISTED)
             deleteState(SYNC_STATE_KS_OWN_WRITTEN)
             db.sync_bookkeepingQueries.clearCursors()
@@ -5064,7 +5066,8 @@ internal class DeltaSync(
                 currentCoroutineContext().ensureActive()
                 TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(name)), name, extendVector = false)
             }
-            val rewrite = BaseExporter.partRows(accumulator) > KS_REWRITE_ROWS_FACTOR *
+            val lost = lostBodyFiles(cloud, inputBases, listing)
+            val rewrite = (lost - bodyFilesReplaced()).isNotEmpty() || BaseExporter.partRows(accumulator) > KS_REWRITE_ROWS_FACTOR *
                 maxOf(db.articlesQueries.countArticles().executeAsOne(), state(SYNC_STATE_KS_REWRITTEN_ROWS)?.toLongOrNull() ?: 0L)
             val merged = if (rewrite) segmentsOf(inputBases) else smallSegments(inputBases, listing)
             // Some at a time, each removed once folded: a rewrite reads every segment there is.
@@ -5087,10 +5090,15 @@ internal class DeltaSync(
                 listedHeads,
             )
             if (!compactionAllowed()) return Result.Ok(null)
-            building(accumulator) { BaseExporter.snapshotOfFold(accumulator, merged, whole = rewrite) }.valueOrElse { return it }
-            val bodies = bodyUploader.Run(cloud, reusable(listing.bodyFiles), sendLimits)
+            building(accumulator) { BaseExporter.snapshotOfFold(accumulator, merged) }.valueOrElse { return it }
+            val bodies = if (rewrite) {
+                moveBodies(cloud, accumulator, listing, lost, downloads, onCopiesFound).valueOrElse { return it } ?: return Result.Ok(null)
+            } else {
+                bodyUploader.Run(cloud, reusable(listing.bodyFiles), sendLimits)
+            }
             setPhase(SyncPhase.UPLOADING)
             sendLeftovers(bodies, accumulator).valueOrElse { return it }
+            if (rewrite) building(accumulator) { BaseExporter.dropUnusedBodyFiles(accumulator) }.valueOrElse { return it }
             if (!compactionAllowed()) return Result.Ok(null)
             val parts = sendSegments(cloud, accumulator, meta).valueOrElse { return it }
             setPhase(SyncPhase.PREPARING)
@@ -5120,7 +5128,12 @@ internal class DeltaSync(
                 // it dominates or covers; a base that is not there is retried by a later fold.
                 is Result.Err -> if (created.exception !is SyncConflictException) return created
             }
-            if (rewrite) setState(SYNC_STATE_KS_REWRITTEN_ROWS, parts.sumOf { it.rows }.toString())
+            if (rewrite) {
+                db.transaction {
+                    setState(SYNC_STATE_KS_REWRITTEN_ROWS, parts.sumOf { it.rows }.toString())
+                    setState(SYNC_STATE_KS_LOST_BODY_FILES, lost.joinToString(",") { it.fileName })
+                }
+            }
             Log.info(TAG, "Folded ${inputDeltas.size} deltas into base $name${if (rewrite) ", its segments written anew" else ""}")
             return Result.Ok(coverage to CloudFileEntry(name.fileName, "", size))
         } finally {
@@ -5131,6 +5144,90 @@ internal class DeltaSync(
             deleteBestEffort(gz)
         }
     }
+
+    /** The lost body files whose bodies this device has put into others ([SYNC_STATE_KS_LOST_BODY_FILES]). */
+    private fun bodyFilesReplaced(): Set<BodyFileName> =
+        state(SYNC_STATE_KS_LOST_BODY_FILES).orEmpty().split(',').mapNotNullTo(mutableSetOf(), BodyFileName::parse)
+
+    /** The body files [bases] name that are gone: not listed and not found by name, or listed with another size. */
+    private suspend fun lostBodyFiles(cloud: CloudStorage, bases: List<BaseCoverage>, listing: Listing): Set<BodyFileName> {
+        val replaced = bodyFilesReplaced()
+        return bases.flatMap { it.bodyFiles.entries }.mapNotNullTo(mutableSetOf()) { (name, size) ->
+            currentCoroutineContext().ensureActive()
+            val file = BodyFileName.parse(name) ?: return@mapNotNullTo null
+            val listed = listing.bodyFiles[file]
+            val gone = when {
+                listed != null -> size > 0 && listed.size != size
+                // Not asked about again: it matters no more, as long as no listing shows it.
+                file in replaced -> true
+                else -> cloud.metadata(cloudPathOf(name)).let { it is Result.Ok && it.value == null }
+            }
+            file.takeIf { gone }
+        }
+    }
+
+    /**
+     * For a fold that writes every segment anew, the snapshot of its articles being at [snapshotPath]: puts what is in use of
+     * a body file into others where that is little ([KS_REPACK_FRACTION]), and the bodies of the files [lost], as far as this
+     * device holds them or a listed delta carries them. What is in use is judged by the articles of the cloud alone, never by the local database. A body
+     * that cannot be had stays where it is said to be. Returns what the rest of the fold's bodies are to be sent with, or
+     * `null` when [compactionAllowed] stops allowing the fold.
+     */
+    private suspend fun moveBodies(
+        cloud: CloudStorage,
+        snapshotPath: String,
+        listing: Listing,
+        lost: Set<BodyFileName>,
+        downloads: Downloads,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
+    ): Result<BodyUploader.Run?> {
+        val moves = building(snapshotPath) { BaseExporter.chooseBodies(snapshotPath, listing.bodyFiles.keys - lost, lost) }
+            .valueOrElse { return it }
+        val bodies = bodyUploader.Run(cloud, reusable(listing.bodyFiles) - moves.sparse.keys - lost, sendLimits)
+        for ((file, hashes) in moves.sparse) {
+            currentCoroutineContext().ensureActive()
+            if (!compactionAllowed()) return Result.Ok(null)
+            setPhase(SyncPhase.DOWNLOADING)
+            bodyFetcher.read(cloud, file, listing.bodyFiles.getValue(file), hashes, bodies::addStored).valueOrElse { return it }
+        }
+        for (some in moves.lost.chunked(HASHES_AT_ONCE)) bodies.add(held(some)).valueOrElse { return it }
+        // What this device does not hold, a delta can still carry: none goes while a base that covers it lacks a body file.
+        var missing = bodies.missing(moves.lost)
+        for (names in listing.deltas.keys.sortedBy { it.fileName }.chunked(KS_DOWNLOAD_CONCURRENCY)) {
+            if (missing.isEmpty()) break
+            val fetched = fetchDeltas(cloud, names, listing, downloads, mayStart = { compactionAllowed() }, onCopiesFound = onCopiesFound)
+                .valueOrElse { return it }
+            for ((name, coverage) in fetched) {
+                if (coverage == null || coverage.earlierFormat) continue
+                val path = checkNotNull(downloads.pathFor(name))
+                bodies.addStored(building(snapshotPath) { BaseExporter.carriedBodies(path, missing) }.valueOrElse { return it }.filter { it.matches })
+                    .valueOrElse { return it }
+                downloads.discard(name)
+            }
+            missing = bodies.missing(missing)
+        }
+        if (!compactionAllowed()) return Result.Ok(null)
+        setPhase(SyncPhase.UPLOADING)
+        bodies.flush().valueOrElse { return it }
+        val moved = moves.sparse.values.flatten() + moves.lost
+        building(snapshotPath) { BaseExporter.moveBodies(snapshotPath, localDbPath, moved, bodies.usable) }.valueOrElse { return it }
+        return Result.Ok(bodies)
+    }
+
+    /** Those of the bodies [hashes] whose text this device holds, each with an article that does. */
+    private fun held(hashes: List<String>): List<NeededBody> = driver.executeQuery(
+        null,
+        "SELECT id, body_hash, LENGTH(CAST(COALESCE(content, summary) AS BLOB)) FROM articles " +
+            "WHERE body_hash IN (${hashes.joinToString { "?" }}) AND held_body_hash = body_hash",
+        { cursor ->
+            QueryResult.Value(
+                buildList {
+                    while (cursor.next().value) add(NeededBody(cursor.getString(0)!!, cursor.getString(1)!!, cursor.getLong(2) ?: 0L))
+                },
+            )
+        },
+        hashes.size,
+    ) { hashes.forEachIndexed { index, hash -> bindString(index, hash) } }.value.distinctBy { it.hash }
 
     /**
      * Those of [uncovered] one fold takes in ([FoldLimits.input], at least one): each device's in the order it sent them, so
@@ -5514,6 +5611,9 @@ internal class DeltaSync(
 
         /** How many articles are looked at at once for bodies to send. */
         const val BODY_PAGE = 1_000
+
+        /** How many bodies one query asks for by hash. */
+        const val HASHES_AT_ONCE = 200
 
         /** The suffix of a cached copy's revision ([revPath]). */
         const val CACHED_REV_SUFFIX = ".rev"

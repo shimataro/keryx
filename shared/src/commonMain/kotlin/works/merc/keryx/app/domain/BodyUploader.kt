@@ -104,6 +104,14 @@ internal class BodyUploader(
             return Result.Ok(Unit)
         }
 
+        /** Those of [hashes] neither in a file of [usable] nor added since the last [flush]. */
+        fun missing(hashes: Collection<String>): Set<String> {
+            val there = placesOf(hashes.toList())
+            return hashes.filterTo(mutableSetOf()) { hash ->
+                hash !in waiting && there[hash].orEmpty().groupBy { it.second }.none { (count, pieces) -> pieces.size.toLong() == count }
+            }
+        }
+
         private fun isThere(there: Map<String, Set<Pair<Long, Long>>>, hash: String, size: Long): Boolean {
             val count = BodyFiles.pieceCount(size.toInt())
             return there[hash].orEmpty().count { it.second == count }.toLong() == count
@@ -186,7 +194,7 @@ internal class BodyUploader(
                 BodyFiles.addAll(plain, pieces)
                 val hash = checkNotNull(ContentDigest.sha256File(plain)) { "The body file cannot be read" }.lowercase()
                 Gzip.compressFile(plain, gz)
-                BodyFileName(createdAt, hash.take(TRANSPORT_HASH_HEX_DIGITS))
+                BodyFileName(createdAt, pieces.size, hash.take(TRANSPORT_HASH_HEX_DIGITS))
             } catch (e: Exception) {
                 Log.error(TAG, "Building a body file failed", e)
                 return Result.Err(CloudStorageException("Building a body file failed: ${e.message}"))
