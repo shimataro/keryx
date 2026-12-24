@@ -175,7 +175,9 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   because `2.sqm` adds it; every write sets it.
 - A refresh never lowers a stored body's rank. `insert` keeps the stored `content` when the fetch has none (a feed that
   went from full text to excerpts), and the stored `summary` when the fetch has no body at all; the title, URL and the
-  other columns are still taken. `search_text` stays with the body that is kept. This is the merge's own precedence: a
+  other columns are still taken — except while the row waits for the text it names and the fetch brings no body it takes:
+  then they stay as they are, since the later stamp would make the row win over a newer body with a text that may be gone
+  from the cloud by then. `search_text` stays with the body that is kept. This is the merge's own precedence: a
   device that replaced its `content` with a summary would hold a body no other device's merge accepts. Blank `content`
   is stored as NULL, and an Atom entry's `<summary>` is never taken for its content.
 - `content` is displayed in preference to `summary`. If the article has no body, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically. An article whose body exists but is not here yet is not one without a body: opening it fetches the text.

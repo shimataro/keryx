@@ -246,6 +246,9 @@ GROUP BY f.folder_id;
 -- merge's own precedence (SyncLww.ARTICLE_BODY ranks body_kind before the stamp): replacing content here would leave this
 -- device with a body every other device's merge refuses, for good. A body named here whose text has not arrived
 -- (held_body_hash) is stored when it is the one fetched, without moving the stamp, and otherwise ranked by its name alike.
+-- While such a row waits for its text, the title and the other columns that share the body's stamp stay too, unless this
+-- fetch brings a body the row takes: the later stamp would make the row win over a newer body, and what it names can by then
+-- be gone from the cloud.
 -- search_text stays with the text that is kept. :body_hash must be the hash of the body given. A stored text
 -- that has no hash yet and is the one fetched is left without: naming it is ArticleBodyHashes' work, which records
 -- nothing in the outbox, while here it would send every article again after the update to version 4.
@@ -263,8 +266,18 @@ INSERT INTO articles (
 ) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, CASE WHEN :summary IS NOT NULL AND :content IS NULL THEN :summary END, :content, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at,
     CASE WHEN :content IS NOT NULL THEN 2 WHEN :summary IS NOT NULL THEN 1 ELSE 0 END, :body_hash, :body_hash)
 ON CONFLICT(feed_id, guid) DO UPDATE SET
-    url = excluded.url,
-    title = excluded.title,
+    url = CASE
+        WHEN held_body_hash IS body_hash OR (excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary)) THEN excluded.url
+        ELSE url
+    END,
+    title = CASE
+        WHEN held_body_hash IS body_hash OR (excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary)) THEN excluded.title
+        ELSE title
+    END,
     summary = CASE
         WHEN excluded.body_kind > 0
             AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
@@ -277,9 +290,24 @@ ON CONFLICT(feed_id, guid) DO UPDATE SET
             AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.content
         ELSE content
     END,
-    author = excluded.author,
-    published_at = excluded.published_at,
-    thumbnail_url = excluded.thumbnail_url,
+    author = CASE
+        WHEN held_body_hash IS body_hash OR (excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary)) THEN excluded.author
+        ELSE author
+    END,
+    published_at = CASE
+        WHEN held_body_hash IS body_hash OR (excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary)) THEN excluded.published_at
+        ELSE published_at
+    END,
+    thumbnail_url = CASE
+        WHEN held_body_hash IS body_hash OR (excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary)) THEN excluded.thumbnail_url
+        ELSE thumbnail_url
+    END,
     cached_at = excluded.cached_at,
     search_text = CASE
         WHEN excluded.body_kind > 0
@@ -289,14 +317,17 @@ ON CONFLICT(feed_id, guid) DO UPDATE SET
     END,
     updated_at = excluded.updated_at,
     body_updated_at = CASE
-        WHEN url IS NOT excluded.url
-            OR title IS NOT excluded.title
-            OR (body_hash IS NOT excluded.body_hash AND excluded.body_kind > 0
+        WHEN (body_hash IS NOT excluded.body_hash AND excluded.body_kind > 0
             AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
             AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary))
+            OR ((held_body_hash IS body_hash OR (excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary)))
+            AND (url IS NOT excluded.url
+            OR title IS NOT excluded.title
             OR author IS NOT excluded.author
             OR published_at IS NOT excluded.published_at
-            OR thumbnail_url IS NOT excluded.thumbnail_url
+            OR thumbnail_url IS NOT excluded.thumbnail_url))
         THEN MAX(excluded.body_updated_at, COALESCE(body_updated_at, 0) + 1)
         ELSE body_updated_at
     END,
