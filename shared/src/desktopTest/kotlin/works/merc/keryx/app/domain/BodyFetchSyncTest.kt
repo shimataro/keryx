@@ -1,6 +1,9 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -13,11 +16,14 @@ import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -239,6 +245,65 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf("a1"), c.searchIds("needle"))
         assertTrue(c.outbox().isEmpty(), "a fetched body is nothing to send")
         assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
+    }
+
+    /** The reader that asked is told of the text by the list it watches, and drops its call at that moment. */
+    @Test
+    fun theTextOfAnOpenedArticleIsIndexedThoughItsReaderHasMovedOnAsItWasStored() = runTest {
+        val cloud = newCloud()
+        lateinit var fetch: Deferred<BodyProblem?>
+        val (c, _) = withoutText(cloud, Net()) { point, _ -> if (point == SyncHookPoint.BEFORE_BODY_STORE) fetch.cancel() }
+        fetch = async(start = CoroutineStart.LAZY) { c.repo.fetchBody(storedBody("needle").hash) }
+        assertFailsWith<CancellationException> { fetch.await() }
+        testScheduler.runCurrent()
+        assertEquals("needle", c.content("a1"))
+        assertEquals(listOf("a1"), c.searchIds("needle"))
+    }
+
+    /** The mark is set while a sync is between its indexing and clearing it, and must outlive that sync, whatever is indexed by then. */
+    @Test
+    fun aTextStoredWhileASyncEndsItsIndexingStaysMarkedForTheNextSync() = runTest {
+        val cloud = newCloud()
+        lateinit var c: SyncDevice
+        var armed = false
+        c = withoutText(cloud, Net()) { point, _ ->
+            if (point == SyncHookPoint.BEFORE_INDEX_MARK_CLEARED && armed) {
+                armed = false
+                assertNull(c.repo.fetchBody(storedBody("needle").hash))
+                // As an indexing that has taken the row from the pending ones, and is stopped before it indexed it.
+                c.driver.execute(null, "DELETE FROM ks_search_pending", 0)
+            }
+        }.first
+        cloud.plantDelta(generationOf(cloud), x, 2, feed("fx"), article("a2", "fx", namesContent = null))
+        armed = true
+        now += 60_000
+        c.repo.sync(SyncTrigger.AUTOMATIC)
+        assertFalse(armed)
+        assertNotNull(c.state(SYNC_STATE_INDEX_PENDING))
+        now += 60_000
+        c.syncOk()
+        assertNull(c.state(SYNC_STATE_INDEX_PENDING))
+        assertEquals(listOf("a1"), c.searchIds("needle"))
+    }
+
+    @Test
+    fun theIndexingMarkStaysWhileAnArticleIsStillPending() = runTest {
+        val cloud = newCloud()
+        lateinit var c: SyncDevice
+        var armed = false
+        c = withoutText(cloud, Net()) { point, _ ->
+            // An article whose text changed while it was being converted is left pending by that indexing.
+            if (point == SyncHookPoint.BEFORE_INDEX_MARK_CLEARED && armed) c.driver.execute(null, "INSERT INTO ks_search_pending SELECT rowid FROM articles", 0)
+        }.first
+        cloud.plantDelta(generationOf(cloud), x, 2, feed("fx"), article("a2", "fx", namesContent = null))
+        armed = true
+        now += 60_000
+        c.repo.sync(SyncTrigger.AUTOMATIC)
+        assertNotNull(c.state(SYNC_STATE_INDEX_PENDING))
+        armed = false
+        now += 60_000
+        c.syncOk()
+        assertNull(c.state(SYNC_STATE_INDEX_PENDING))
     }
 
     /** Held until a sync is in the middle of its receive, so waiting for that sync would never end. */

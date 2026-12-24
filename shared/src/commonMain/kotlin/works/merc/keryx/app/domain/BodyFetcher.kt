@@ -151,11 +151,14 @@ internal class BodyFetcher(
      * Fetches the body [hash] alone, from the places known of it, and returns whether it is held now (or no article wants
      * it any more), or why the storage could not be used. The other bodies wanted that its file holds are stored as well.
      * Safe to run beside a sync: what is stored is found by its hash, in one transaction, and both store the same.
+     *
+     * [onStored] is called right after each commit that stored something, before anyone hears of it: whoever asked may be
+     * cancelled by the very change it sees, so what has to follow a stored body must start there.
      */
-    suspend fun fetchOne(cloud: CloudStorage, hash: String): Result<Boolean> {
+    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: () -> Unit): Result<Boolean> {
         val files = Files(cloud, emptyMap(), "ks-opened-body-${opened.updateAndGet { it + 1 }}")
         try {
-            Pass(files, places(), mutableSetOf()).run(listOf(hash)) { true }
+            Pass(files, places(), mutableSetOf(), onStored).run(listOf(hash)) { true }
             files.failure?.let { return Result.Err(it) }
             return Result.Ok(!isWanted(hash))
         } finally {
@@ -215,6 +218,7 @@ internal class BodyFetcher(
         private val files: Files,
         private val places: Map<String, List<Place>>,
         private val settled: MutableSet<String>,
+        private val onStored: () -> Unit = {},
     ) {
         /** Set when no further file can be had now: the network does not allow it, or the storage is not reachable. */
         var stopped = false
@@ -276,7 +280,7 @@ internal class BodyFetcher(
             val sound = bodies.filter { body -> body.matches.also { if (!it) Log.warn(TAG, "Sync: a body in $pack is not the one ${body.hash} names") } }
             if (sound.isEmpty()) return
             testHook()?.invoke(SyncHookPoint.BEFORE_BODY_STORE, pack.fileName)
-            if (storeInRows(sound)) stored = true
+            if (storeInRows(sound, onStored)) stored = true
             sound.mapTo(settled) { it.hash }
         }
     }
@@ -296,9 +300,9 @@ internal class BodyFetcher(
     /**
      * Stores each of [bodies] in the rows that name it and do not hold it, in one transaction, and registers them for the
      * search index. Wrapped in `sync_merging`, so nothing is recorded in the outbox: every device can fetch the same.
-     * Returns whether any row changed.
+     * Returns whether any row changed, having called [onStored] first if so.
      */
-    private fun storeInRows(bodies: List<StoredBody>): Boolean {
+    private fun storeInRows(bodies: List<StoredBody>, onStored: () -> Unit): Boolean {
         val changed = transacter.transactionWithResult {
             driver.execute(null, "INSERT INTO sync_merging (flag) VALUES (1);", 0)
             var rows = 0L
@@ -322,7 +326,10 @@ internal class BodyFetcher(
             driver.execute(null, "DELETE FROM sync_merging;", 0)
             rows > 0
         }
-        if (changed) driver.notifyListeners("articles")
+        if (changed) {
+            onStored()
+            driver.notifyListeners("articles")
+        }
         return changed
     }
 

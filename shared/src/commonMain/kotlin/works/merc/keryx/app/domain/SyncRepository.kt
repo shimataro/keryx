@@ -366,14 +366,17 @@ class SyncRepository(
         // Read first: a change between the two then stops the fetch rather than going unseen.
         val connection = connectionChanges.value
         val cloud = cloudProvider() ?: return BodyProblem.NOT_CONNECTED
-        val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash) } ?: return BodyProblem.NOT_CONNECTED
+        val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash, onStored = ::indexOpenedBody) } ?: return BodyProblem.NOT_CONNECTED
         return when (fetched) {
-            is Result.Ok -> if (fetched.value) null.also { indexOpenedBody() } else BodyProblem.NOT_FOUND
+            is Result.Ok -> if (fetched.value) null else BodyProblem.NOT_FOUND
             is Result.Err -> if (fetched.exception is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE
         }
     }
 
-    /** In the background: the reader that asked need not wait for it, nor is it cut short when that moves on. */
+    /**
+     * In the background: the reader that asked need not wait for it, nor is it cut short when that moves on — as it does the
+     * moment the stored text shows, which is why this starts from the commit rather than after the fetch.
+     */
     private fun indexOpenedBody() {
         scope.launch {
             runCatchingUnlessCancelled { engine.indexOpenedBody() }

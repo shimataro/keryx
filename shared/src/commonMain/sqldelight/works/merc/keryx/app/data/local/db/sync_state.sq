@@ -18,6 +18,12 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 delete:
 DELETE FROM sync_state WHERE key = ?;
 
+-- Clears the mark that the search index is behind (SYNC_STATE_INDEX_PENDING), given the value it had before the index was
+-- brought up to date: only if nothing marked it again since and no article is left waiting for its search text.
+deleteOnceNothingToIndex:
+DELETE FROM sync_state
+WHERE key = ? AND value = ? AND NOT EXISTS (SELECT 1 FROM ks_search_pending);
+
 -- Disconnecting: every key tied to the cloud connection (the ks_* keys and the pre-delta ones),
 -- keeping last_synced_at.
 deleteConnectionKeys:

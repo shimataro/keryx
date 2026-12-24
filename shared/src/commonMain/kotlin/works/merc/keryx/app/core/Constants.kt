@@ -687,7 +687,8 @@ const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
 const val SYNC_STATE_KS_DEPARTURE_COPIES = "ks_departure_copies"
 
 /**
- * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
+ * Present from the commit of a merge or of stored bodies — written in that transaction, which counts its value up
+ * (`MARK_INDEX_PENDING_SQL`) — until the search
  * index has caught up with it (`FtsManager.indexMissing()`), so an indexing failure after the commit is
  * retried by the next sync even when it has nothing to merge. No `ks_` prefix: the work belongs to the
  * local search index and survives a disconnect.
