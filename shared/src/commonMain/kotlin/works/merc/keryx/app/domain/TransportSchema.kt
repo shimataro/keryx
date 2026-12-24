@@ -15,7 +15,7 @@ import works.merc.keryx.app.domain.ColumnKind.TEXT
  * `docs/sync-architecture.md`).
  *
  * A transport file holds the six synced tables with their synced columns only (no `feeds` fetch
- * state, no `articles.search_text`), with primary keys and NOT NULL but **no UNIQUE or foreign-key
+ * state, no `articles.search_text` or `held_body_hash`), with primary keys and NOT NULL but **no UNIQUE or foreign-key
  * constraints** — a base folds rows from several devices, and two devices can legitimately hold
  * different ids for the same tag name — plus the metadata tables: `ks_meta`, `ks_vector` and
  * `ks_covered`, and from version 4 `ks_seen` and `ks_checkpoint`. A tag's or folder's `v2_id` travels with it as well: the id it carried before the
@@ -26,7 +26,7 @@ import works.merc.keryx.app.domain.ColumnKind.TEXT
  * delta) and folded by union. Version 3 adds `feed_edges` ([FEED_EDGES]): the sender's `ks_feed_edge`,
  * the feed ids that ever shared a URL. Version 4 chains the vector ([KS_VECTOR]'s `chain`, see [TransportChain]):
  * a base's vector vouches for the copies it folded by name, not for every file of a `(device, seq)`, which adds
- * `ks_covered.fork`, `ks_seen` and `ks_checkpoint`. `KeryxDatabase.Schema.migrate` is never run on a
+ * `ks_covered.fork`, `ks_seen` and `ks_checkpoint`; it also names every article's body (`body_kind`, `body_hash`). `KeryxDatabase.Schema.migrate` is never run on a
  * transport file.
  *
  * Pure data; the DDL is generated from the same [TableSpec]s the validation reads, so the two

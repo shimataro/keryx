@@ -312,7 +312,7 @@ write, which is left to the next sync.
 
 A delta or base holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,
 `global_settings`) with their synced columns only — `feeds`' fetch state (now `feed_fetch_state`, device-local) and
-`articles.search_text` (recomputed by the receiver) are not in it — and without UNIQUE or foreign-key constraints:
+`articles.search_text` (recomputed by the receiver) and `articles.held_body_hash` (which body this device holds) are not in it — and without UNIQUE or foreign-key constraints:
 a base folds rows from several devices, and a tag or folder name can legitimately be held by two different ids once
 a rename crosses a same-named creation (the name-derived id of a row is the one its original name derived).
 A tag's or folder's `v2_id` — the id it carried before the v2→v3 re-key, NULL for a row created afterwards — travels
@@ -355,6 +355,10 @@ Each file carries `PRAGMA user_version` and:
 - `ks_checkpoint(device, seq, chain)` (version 4, bases only) — the heads of the listed bases this base folded (and
   the losing head of two lineages it met, below), so a later base can tell it folded every copy another base did.
 
+`articles` carries from version 4 `body_kind` (0 none, 1 `summary` only, 2 `content`) and `body_hash`, the name of the
+article's body (`core/ArticleBody`: the first 32 hex digits of the SHA-256 of its kind and text), whether or not the
+text itself, `content` / `summary`, is in the file.
+
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
 creation times in the two names; `BaseCoverage.vectorCutoff`), only while `ks_covered` names no copy of the same
@@ -369,7 +373,8 @@ cursor and the gap search go by sequence, not by file. `ks_covered` therefore st
 `KS_DELTA_GRACE_MS`, deltas past a gap, and forks — rather than growing with every delta ever folded (see "Bases and
 Garbage Collection" for when the vector may extend).
 
-The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, and
+The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, names
+every article's body from its text (`platform/TransportBodyNames`, since SQL cannot compute the hash), and
 leaves `ks_meta.format` at 3, so validation holds a migrated file to version 3's coverage (no chain, fork, `ks_seen`
 or `ks_checkpoint` row). Such a base is received from — a generation of an earlier build, or one this device left —
 but never folded into a version-4 base: its vector says nothing of which copies it folded.
@@ -377,7 +382,7 @@ but never folded into a version-4 base: its vector says nothing of which copies 
 `TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
 `KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
 
-## Local Bookkeeping (schema version 3)
+## Local Bookkeeping
 
 | Object | Purpose |
 | --- | --- |
@@ -401,10 +406,10 @@ records what it writes (the feed identity edge trigger on `ks_feed_edge` alone h
 "Identities of feeds and articles"). An `UPDATE` is recorded only when a synced column actually changed (`OLD.x IS NOT NEW.x OR
 …`), so a refresh that rewrites an unchanged row records nothing. For articles:
 
-- a change to `content`, `summary`, `title`, `url`, `author`, `published_at`, `thumbnail_url` or the body's stamp
-  `body_updated_at` (or an insert) is recorded with `heavy = 1` — the delta carries the article's body;
+- a change to the body's name (`body_kind`, `body_hash`), the name of the text held (`held_body_hash`), `title`, `url`,
+  `author`, `published_at`, `thumbnail_url` or the body's stamp `body_updated_at` (or an insert) is recorded with `heavy = 1` — the delta carries the article's body;
 - a change to the read, star or deletion columns alone is recorded with `heavy = 0` — the delta carries a *light*
-  row, with `content` and `summary` left NULL;
+  row, which names the body with `content` and `summary` left NULL;
 - `cached_at` is recorded only when its day (`cached_at / 86400000`) changes — a refresh bumps it on every article
   still in the feed, and sending that every 30 minutes would dwarf every other change (see "Sync Target Article
   Range" for what this means for cache cleanup);
@@ -2236,11 +2241,12 @@ How each `actual` knows the merge transaction is still open differs, since the o
 
 Two versions are in play:
 
-- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 3). Version 3 (`2.sqm`) adds the sync
+- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 4). Version 3 (`2.sqm`) adds the sync
   bookkeeping tables and triggers, moves `feeds`' fetch state into `feed_fetch_state`, rebuilds `tags` / `folders`
   (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
   swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
-  `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`.
+  `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`. Version 4 (`3.sqm`) names article
+  bodies (`articles.body_kind`, `body_hash`, `held_body_hash`; filled in batches before the next sync, not by the migration).
 - **The transport schema** (`user_version` of each delta/base, currently 4). A file older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left

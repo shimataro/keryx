@@ -1,7 +1,7 @@
 -- Delta-sync bookkeeping (device-local — NEVER synced, never part of a delta, base or uploaded
 -- snapshot, except that a full send copies ks_v2_edge's and ks_feed_edge's rows into its edge tables
 -- (and a delta the edges recorded in sync_outbox); see
--- docs/sync-architecture.md "Local Bookkeeping (schema version 3)").
+-- docs/sync-architecture.md "Local Bookkeeping").
 --
 -- sync_outbox        every local change to a synced row, in order, appended by the capture
 --                    triggers below. pk is the row's primary key (feeds/articles/tags/folders: id,
