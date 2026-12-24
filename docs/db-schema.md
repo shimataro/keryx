@@ -162,7 +162,9 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   kind and text, `core/ArticleBody`; NULL without a body) name the body the article **should** have, as synced.
   `held_body_hash` is device-local: the body `content` / `summary` actually hold. The two differ after a merge took a row
   that names a newer body without its text; the article then keeps showing the older text, or none, until a file brings the named
-  one. Every write of a text writes all three.
+  one. Every write of a text writes `held_body_hash` with it. `body_kind` / `body_hash` change only when the row comes to name
+  another body: storing the text of the body it already names (a refresh that fetches it, or an identity fold that takes it
+  from another row of the article) leaves them as they are.
 - `body_updated_at` is the body's own stamp — for `content`, `summary`, `title`, `url`, `author`, `published_at`
   and `thumbnail_url`, which the merge takes together from one version. `insert` / `insertIfAbsent` set it on a new
   row and move it only when a body column actually changes (the text fetched is compared with the body the row names, `body_hash`); read, star and deletion writes never touch it, so a
