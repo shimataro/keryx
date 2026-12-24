@@ -8,7 +8,6 @@ import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
-import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.KeryxException
@@ -1796,17 +1795,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(newer, departure.pending[p], "the join moved P to the departure copies as awaiting an update: $departure")
         assertEquals(setOf("idcopyA001:1"), departure.copies[p], "$departure")
 
-        // A large delta of another device in g1 makes the deltas no listed base c knows covers meet the threshold.
+        // Another delta in g1, which no base c knows covers: a fold is due.
         val filler = buildString { val r = java.util.Random(1); repeat(200_000) { append("0123456789abcdef"[r.nextInt(16)]) } }
         val (deltaName, deltaBytes) = SyncFiles.transportFile(
             TransportMeta(g1, TransportFileKind.DELTA, "88888888-8888-4888-8888-888888888888", 1, now),
             "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('fBig', 'https://fBig', '$filler', 1, 1, 0)",
         )
         drive.files["idbigdelta"] = DriveEmulator.DriveFile("idbigdelta", deltaName.fileName, 1, deltaBytes)
-        val largestBase = drive.files.values
-            .filter { TransportFileName.parse(it.name)?.let { n -> n.generation == g1 && n.kind == TransportFileKind.BASE } == true }
-            .maxOf { it.content.size }
-        assertTrue(deltaBytes.size >= KS_COMPACT_MAX_DELTA_RATIO * largestBase, "the delta alone meets the threshold: ${deltaBytes.size} vs $largestBase")
         c.db.insertFeed("fc", now = 3)
 
         // P is listed again, as copy A; right after the sync's listing, A is deleted and copy B created.

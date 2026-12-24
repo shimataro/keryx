@@ -1,9 +1,10 @@
 package works.merc.keryx.app.domain
 
 /**
- * The SQL [works.merc.keryx.app.platform.BaseExporter] builds a new generation's first base with — see "Sending" in
- * `docs/sync-architecture.md`: a snapshot of every row this device holds, without the bodies' texts, taken from the live
- * database in one transaction, and from it the segments and the directory.
+ * The SQL [works.merc.keryx.app.platform.BaseExporter] builds a base with — see "Sending" and "Bases and Garbage
+ * Collection" in `docs/sync-architecture.md`. A new generation's first one starts from a snapshot of every row this device
+ * holds, without the bodies' texts, taken from the live database in one transaction; a fold's from the files folded into
+ * one ([foldStatements]). From that the segments and the directory are written.
  *
  * Every statement runs on one connection whose `main` is the file being written, with what it is written from attached as
  * [DeltaExportSql.SOURCE].
@@ -11,7 +12,7 @@ package works.merc.keryx.app.domain
 object BaseExportSql {
     private const val SOURCE = DeltaExportSql.SOURCE
 
-    /** In a snapshot only: the texts of bodies that were in no usable body file when it was taken. */
+    /** In a snapshot only (or what a fold has made one of, [foldStatements]): the texts of bodies that were in no usable body file when it was taken. */
     const val LEFTOVER = "ks_leftover"
 
     /** Temp: every body whose text this device holds. */
@@ -48,6 +49,17 @@ object BaseExportSql {
             "AND a.id IN (SELECT id FROM main.articles)",
     )
 
+    /**
+     * Makes a snapshot of the file a fold folded its inputs into: the texts the articles carry are put beside, all of them,
+     * and the segments [merged], folded in too, are named no more.
+     */
+    fun foldStatements(merged: Collection<TransportFileName>): List<String> = listOf(
+        "CREATE TABLE main.$LEFTOVER (hash TEXT NOT NULL PRIMARY KEY, kind INTEGER NOT NULL, data BLOB NOT NULL)",
+        "INSERT OR IGNORE INTO main.$LEFTOVER (hash, kind, data) SELECT body_hash, body_kind, CAST(COALESCE(content, summary) AS BLOB) " +
+            "FROM main.articles WHERE body_hash IS NOT NULL AND (content IS NOT NULL OR summary IS NOT NULL)",
+        "UPDATE main.articles SET content = NULL, summary = NULL WHERE content IS NOT NULL OR summary IS NOT NULL",
+    ) + merged.map { "DELETE FROM main.ks_part WHERE name = '${it.fileName}'" }
+
     /** Adds to a snapshot where its leftover texts are now, [usable] being the files that may be named. */
     fun leftoverPlaceStatements(usable: Collection<BodyFileName>): List<String> = DeltaExportSql.usableStatements(usable) + listOf(
         "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +
@@ -76,11 +88,25 @@ object BaseExportSql {
             "WHERE hash IN (SELECT body_hash FROM main.articles)",
     )
 
-    /** The directory: every row of the snapshot but the articles, and its vector. */
+    /**
+     * The directory: every row of the snapshot but the articles, what it covers, and the segments and body files it names
+     * already, those the articles' texts are in added.
+     */
     val directoryStatements: List<String> =
         (TransportSchema.SYNCED_TABLES + TransportSchema.EDGE_TABLES).map { it.name to it.columnNames }.filter { it.first != "articles" }
-            .plus("ks_vector" to listOf("device", "seq", "chain"))
-            .map { (table, names) -> names.joinToString(", ").let { "INSERT INTO main.$table ($it) SELECT $it FROM $SOURCE.$table" } }
+            .plus(TransportSchema.META_TABLES.filter { it.name != "ks_meta" }.map { it.name to it.columnNames })
+            .plus(listOf(TransportSchema.KS_PART, TransportSchema.KS_BODY_FILE).map { it.name to it.columnNames })
+            .map { (table, names) -> names.joinToString(", ").let { "INSERT INTO main.$table ($it) SELECT $it FROM $SOURCE.$table" } } +
+            (
+                "INSERT OR IGNORE INTO main.ks_body_file (name, size) SELECT DISTINCT pack, 0 FROM $SOURCE.body_locations " +
+                    "WHERE hash IN (SELECT body_hash FROM $SOURCE.articles)"
+                )
+
+    /** The body files a directory names whose size it does not know. */
+    const val UNKNOWN_SIZE_QUERY: String = "SELECT name FROM main.ks_body_file WHERE size = 0"
+
+    fun sizeStatement(file: BodyFileName, size: Long): String =
+        "UPDATE main.ks_body_file SET size = $size WHERE name = '${file.fileName}' AND size = 0"
 
     fun partStatement(part: BasePart): String =
         "INSERT INTO main.ks_part (name, size, rows) VALUES ('${part.name.fileName}', ${part.size}, ${part.rows})"

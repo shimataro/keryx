@@ -133,7 +133,7 @@ class DeltaExporterPlatformTest {
         assertFalse(FileIO.exists(segment))
 
         val base = newPath("ks-base-")
-        BaseExporter.directory(snapshot, base, meta(TransportFileKind.BASE), listOf(BasePart(segmentName, 9, 2)))
+        BaseExporter.directory(snapshot, base, meta(TransportFileKind.BASE), listOf(BasePart(segmentName, 9, 2)), emptyMap())
         val name = meta(TransportFileKind.BASE).fileName("cd".repeat(32))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(base, ValidationTarget.Transport(name)))
         assertEquals(emptyList(), query(base, "SELECT id FROM articles"))

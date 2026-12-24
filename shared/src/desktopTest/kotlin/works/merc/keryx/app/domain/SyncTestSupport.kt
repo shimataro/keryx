@@ -443,6 +443,13 @@ internal class SyncDevice(
             repo.sendLimits = value ?: SendLimits()
         }
 
+    /** When this device folds: at any uncovered delta unless set; kept over [restart]. */
+    var foldLimits: FoldLimits = FoldLimits(due = 1)
+        set(value) {
+            field = value
+            repo.foldLimits = value
+        }
+
     init {
         if (existingDbFile == null) {
             val (f, d, database) = fileDb()
@@ -478,7 +485,10 @@ internal class SyncDevice(
             compactionAllowedFlow = { flowOf(compactionAllowed()) },
             newId = newId,
             publishIdRemaps = publishIdRemaps,
-        ).also { repo -> sendLimits?.let { repo.sendLimits = it } }
+        ).also { repo ->
+            sendLimits?.let { repo.sendLimits = it }
+            repo.foldLimits = foldLimits
+        }
     }
 
     /** A new [SyncRepository] over the same database, as after the process restarted. */

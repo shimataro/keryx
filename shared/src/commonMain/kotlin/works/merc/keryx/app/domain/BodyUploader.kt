@@ -52,6 +52,10 @@ internal class BodyUploader(
         val usable: Set<BodyFileName> get() = files
         private val files = usable.toMutableSet()
 
+        /** The files uploaded here, each with its size. */
+        val uploaded: Map<BodyFileName, Long> get() = sizes
+        private val sizes = mutableMapOf<BodyFileName, Long>()
+
         private var pieces = mutableListOf<Pair<StoredBody, Long>>()
         private var bytes = 0L
 
@@ -92,7 +96,8 @@ internal class BodyUploader(
 
         /** Uploads what [add] has left. */
         suspend fun flush(): Result<Unit> {
-            if (pieces.isNotEmpty()) files += uploadPieces(cloud, pieces, limits).valueOrElse { return it }
+            if (pieces.isNotEmpty()) sizes += uploadPieces(cloud, pieces, limits).valueOrElse { return it }
+            files += sizes.keys
             pieces = mutableListOf()
             waiting.clear()
             bytes = 0
@@ -169,8 +174,8 @@ internal class BodyUploader(
         }
     }
 
-    /** Uploads [pieces] in one file, or in as many as it takes to stay within [limits]. */
-    private suspend fun uploadPieces(cloud: CloudStorage, pieces: List<Pair<StoredBody, Long>>, limits: SendLimits): Result<List<BodyFileName>> {
+    /** Uploads [pieces] in one file, or in as many as it takes to stay within [limits], and returns them with their sizes. */
+    private suspend fun uploadPieces(cloud: CloudStorage, pieces: List<Pair<StoredBody, Long>>, limits: SendLimits): Result<Map<BodyFileName, Long>> {
         currentCoroutineContext().ensureActive()
         val plain = FileIO.join(tempDir, "ks-bodies-send.db")
         val gz = "$plain.gz"
@@ -200,7 +205,7 @@ internal class BodyUploader(
                 }
             }
             Log.info(TAG, "Sync: sent ${pieces.size} pieces of bodies in $name")
-            return Result.Ok(listOf(name))
+            return Result.Ok(mapOf(name to fileSize(gz)))
         } finally {
             deleteDbBestEffort(plain)
             deleteBestEffort(gz)

@@ -194,7 +194,7 @@ object TransportFiles {
             val format = meta[TransportSchema.MetaKeys.FORMAT]?.toLongOrNull() ?: 0L
             SyncValidationSql.coverageProblem(target.name, format, state)?.let { return TransportValidation.Corrupt(it) }
             val packs = connection.queryRows("SELECT DISTINCT pack FROM body_locations").map { it.single().orEmpty() }
-            SyncValidationSql.partsProblem(target.name, connection.partNames(), packs)?.let { return TransportValidation.Corrupt(it) }
+            SyncValidationSql.partsProblem(target.name, connection.partNames(), connection.sizes("ks_body_file").keys.toList(), packs)?.let { return TransportValidation.Corrupt(it) }
             if (connection.queryRows(SyncValidationSql.pieceViolationQuery("body_locations")).isNotEmpty()) {
                 return TransportValidation.Corrupt("body_locations holds a piece beyond its count")
             }
@@ -371,7 +371,8 @@ object TransportFiles {
                 checkpoints = state.checkpoints,
                 createdAt = createdAt,
                 format = connection.metaValue("main", TransportSchema.MetaKeys.FORMAT)?.toLongOrNull(),
-                parts = connection.queryRows("SELECT name, size FROM ks_part ORDER BY name").associate { it[0].orEmpty() to it[1]!!.toLong() },
+                parts = connection.sizes("ks_part"),
+                bodyFiles = connection.sizes("ks_body_file"),
             )
         }
 
@@ -393,6 +394,10 @@ object TransportFiles {
 
     private fun TransportConnection.partNames(): List<String> =
         queryRows("SELECT name FROM ks_part ORDER BY name").map { it.single().orEmpty() }
+
+    /** The names in [table] (`ks_part`, `ks_body_file`), each with its size. */
+    private fun TransportConnection.sizes(table: String): Map<String, Long> =
+        queryRows("SELECT name, size FROM $table ORDER BY name").associate { it[0].orEmpty() to it[1]!!.toLong() }
 
     /** The coverage tables of the file attached as [schema] (`main` or `src`), of [TransportSchema.VERSION]. */
     private fun readState(connection: TransportConnection, schema: String): CoverageState {
