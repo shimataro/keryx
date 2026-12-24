@@ -9,6 +9,11 @@ ALTER TABLE articles ADD COLUMN held_body_hash TEXT;
 CREATE INDEX idx_articles_body_unhashed ON articles(held_body_hash)
     WHERE held_body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL);
 
+-- The rows naming a body whose text is not here (held_body_hash holds an older one, or none), found by that body
+-- (domain/BodyFetcher): normally none.
+CREATE INDEX idx_articles_body_wanted ON articles(body_hash)
+    WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash;
+
 -- The body is watched by its name, and the text held by its own, instead of by the text.
 DROP TRIGGER ks_capture_articles_update;
 

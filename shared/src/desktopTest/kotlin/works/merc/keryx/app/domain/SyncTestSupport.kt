@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestResult
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.CloudStorageException
@@ -23,6 +24,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.core.SyncConflictException
+import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -31,7 +33,9 @@ import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.platform.BodyFiles
 import works.merc.keryx.app.platform.Gzip
+import works.merc.keryx.app.platform.StoredBody
 import works.merc.keryx.app.platform.TransportConnections
 import works.merc.keryx.app.platform.TransportFiles
 import works.merc.keryx.app.platform.TransportOpenMode
@@ -692,3 +696,27 @@ internal fun segmentFile(generation: String, device: String, number: Long, varar
 /** The `ks_part` row by which a base names [segment]. */
 internal fun partRow(segment: Pair<TransportFileName, ByteArray>): String =
     "INSERT INTO ks_part (name, size, rows) VALUES ('${segment.first.fileName}', ${segment.second.size}, 1)"
+
+/** Plants a body file holding [bodies], each whole or only its pieces in the given range, and returns its name. */
+internal fun FakeCloudStorage.plantBodies(createdAt: Long, vararg bodies: Pair<StoredBody, LongRange?>): BodyFileName {
+    val plain = File.createTempFile("keryx-planted-", ".db")
+    try {
+        BodyFiles.createEmpty(plain.absolutePath, createdAt)
+        for ((body, pieces) in bodies) {
+            if (pieces == null) BodyFiles.add(plain.absolutePath, body) else BodyFiles.add(plain.absolutePath, body, pieces.first, pieces.last + 1)
+        }
+        val name = BodyFileName(createdAt, SyncFiles.sha256Hex(plain).take(TRANSPORT_HASH_HEX_DIGITS))
+        put(name.fileName, SyncFiles.gzip(plain))
+        return name
+    } finally {
+        plain.delete()
+    }
+}
+
+/** The body [text] makes. */
+internal fun storedBody(text: String, kind: Long = ArticleBody.KIND_CONTENT): StoredBody =
+    text.encodeToByteArray().let { StoredBody(ArticleBody.hashOf(kind, it), kind, it) }
+
+/** The `body_locations` row saying [pack] has piece [seq] of the [count] of [body]. */
+internal fun placeRow(body: StoredBody, pack: BodyFileName, seq: Long = 0, count: Long = 1): String =
+    "INSERT INTO body_locations (hash, seq, count, pack) VALUES ('${body.hash}', $seq, $count, '${pack.fileName}')"

@@ -28,8 +28,6 @@ import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
-import works.merc.keryx.app.core.KS_RECEIVE_MAX_BYTES
-import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
 import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.KeryxException
@@ -45,6 +43,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_BODY_PLACES_READ
 import works.merc.keryx.app.core.SYNC_STATE_KS_CATCH_UP_QUEUED
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
@@ -167,6 +166,9 @@ internal enum class SyncHookPoint {
 
     /** The named segment of a base is downloaded and checked; merging it on its own is next. */
     BEFORE_SEGMENT_MERGE,
+
+    /** Bodies read from the named body file are to be stored next. */
+    BEFORE_BODY_STORE,
 
     /** A receive is done; its fold file (the path, or empty when it folded none) is handed to its caller next. */
     AFTER_RECEIVE,
@@ -298,6 +300,8 @@ internal class DeltaSync(
     /** Whether [queueMissedByEarlierBuildOnce] has run since this start. */
     private var checkedForEarlierBuild = false
 
+    private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
+
     /** Names the bodies stored without a hash, before anything of them is sent or compared. */
     private val bodyHashes = ArticleBodyHashes(driver)
 
@@ -409,6 +413,8 @@ internal class DeltaSync(
          * ([StaleCloudFiles.retiredForGracePeriod]): that this listing shows none of them then hides nothing.
          */
         val currentFilesMayBeGone: Boolean = false,
+        /** The body files the listing shows, whichever generation's rows name them. */
+        val bodyFiles: Map<BodyFileName, CloudFileEntry> = emptyMap(),
         /** The generation's segments the listing shows, deduplicated as [bases]. */
         val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
     ) {
@@ -837,6 +843,7 @@ internal class DeltaSync(
             // ([dropUnlisted]) decides which bases compaction's downloads record.
             applied = appliedNames()
             recordedBeforeCompacting = departureCopies(generation).let { it.copies.keys + it.pending.keys }
+            fetchBodies(cloud, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -1755,6 +1762,75 @@ internal class DeltaSync(
 
         /** Not known to be gone: a lookup failed (logged), or — for [pendingFileGone] — no revision is recorded. */
         data object Unknown : CopyLookup
+    }
+
+    /**
+     * Fetches the bodies visible articles name and this device does not hold ([BodyFetcher]), after the send: the rows are
+     * all merged, so a body that cannot be had now leaves its article wanting it, and the next sync tries again. Only a
+     * failure to index what was stored fails the sync, as after a merge.
+     */
+    private suspend fun fetchBodies(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<Unit> {
+        val stored = bodyFetcher.fetchWanted(
+            cloud,
+            listing.bodyFiles,
+            mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.DOWNLOADING) } },
+            reread = { rereadBodyLocations(cloud, listing, downloads, bulkTransferAllowed) },
+        )
+        return if (stored) finishIndexing() else Result.Ok(Unit)
+    }
+
+    /**
+     * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base this has not been done
+     * for, its segments included, and returns whether it did: a device that merged every change through deltas never
+     * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
+     * there is left for a later sync, as is any failure (logged): the bodies wait either way.
+     */
+    private suspend fun rereadBodyLocations(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Boolean {
+        // Without a body file there is nothing a place could name.
+        if (listing.bodyFiles.isEmpty()) return false
+        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val read = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it in listed }
+        val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return false
+        if (!bulkTransferAllowed()) return false
+        val files = when (val result = placesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
+            is Result.Ok -> result.value ?: return false
+            is Result.Err -> {
+                Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
+                return false
+            }
+        }
+        for (file in files) {
+            mergeTransportFile(checkNotNull(downloads.pathFor(file)), listOf(MergeSql.recordBodyLocations)).valueOrElse {
+                Log.warn(TAG, "Sync: recording where base $base has its bodies failed; the next sync tries again: ${it.exception.message}")
+                return false
+            }
+        }
+        setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + base.fileName).joinToString(","))
+        return true
+    }
+
+    /** [base] and its segments, all in [downloads], or `null` when one of them is not there. */
+    private suspend fun placesOf(
+        cloud: CloudStorage,
+        base: TransportFileName,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<List<TransportFileName>?> {
+        fetch(cloud, base, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
+        val received = fetchSegments(cloud, base, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
+        if (received != SegmentsReceived.ALL) return Result.Ok(null)
+        return Result.Ok(listOf(base) + TransportFiles.segments(checkNotNull(downloads.pathFor(base))))
     }
 
     /**
@@ -3198,6 +3274,7 @@ internal class DeltaSync(
                 orphans = orphans,
                 currentFilesMayBeGone = StaleCloudFiles.retiredForGracePeriod(entries, generation),
                 segments = segments[generation].orEmpty(),
+                bodyFiles = entries.mapNotNull { entry -> BodyFileName.parse(entry.name)?.let { it to entry } }.toMap(),
             ),
         )
     }
@@ -4013,23 +4090,11 @@ internal class DeltaSync(
     }
 
     /**
-     * Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. Only the
-     * file's own content is such a failure — a [GzipFormatException], a header that is not SQLite's, a
-     * hash that does not match; anything else — [plain] not being writable, or reading it back for the
-     * header or the hash failing — is a local failure and is thrown.
+     * Unpacks [gz] into [plain] and runs check 3 on it ([unpackSyncFile]): an empty string, or what failed.
      */
     private suspend fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
-        try {
-            if (name.kind == TransportFileKind.SEGMENT && fileSize(gz) > KS_RECEIVE_MAX_GZ_BYTES) return "larger than any segment"
-            Gzip.decompressFile(gz, plain, if (name.kind == TransportFileKind.SEGMENT) KS_RECEIVE_MAX_BYTES else MAX_SYNC_DB_SIZE_BYTES)
-        } catch (e: GzipFormatException) {
-            return "not a valid gzip file (${e.message})"
-        }
-        testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName)
-        if (!hasSqliteHeader(plain)) return "not a SQLite file"
-        // Null only when the file cannot be read: a local failure, not a mismatch.
-        val digest = ContentDigest.sha256File(plain) ?: throw IllegalStateException("Could not read the unpacked file")
-        return if (digest.lowercase().startsWith(name.hash)) "" else "hash mismatch"
+        val limits = if (name.kind == TransportFileKind.SEGMENT) SyncFileLimits.PART else SyncFileLimits.WHOLE
+        return unpackSyncFile(gz, plain, name.hash, limits) { testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName) }
     }
 
     /**
@@ -4425,8 +4490,6 @@ internal class DeltaSync(
             sendDelta(cloud, generation)
         }
     }
-
-    private fun fileSize(path: String): Long = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
 
     /**
      * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every exposed
@@ -5251,21 +5314,6 @@ internal class DeltaSync(
         fun deleteDb(path: String) {
             FileIO.delete(path)
             FileIO.delete("$path-journal")
-        }
-
-        /** [deleteDb], each file tried on its own ([deleteBestEffort]). */
-        fun deleteDbBestEffort(path: String) {
-            deleteBestEffort(path)
-            deleteBestEffort("$path-journal")
-        }
-
-        /** Removes the temporary file at [path], a failure logged rather than thrown. */
-        fun deleteBestEffort(path: String) {
-            try {
-                FileIO.delete(path)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: removing the temporary file $path failed: ${e.message}")
-            }
         }
     }
 }

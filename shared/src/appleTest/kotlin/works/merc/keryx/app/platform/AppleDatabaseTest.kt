@@ -327,6 +327,7 @@ class AppleDatabaseTest {
         drivers -= cloud
         RawSqliteConnection.open(path(name)).use { db ->
             db.exec("DROP INDEX idx_articles_body_unhashed")
+            db.exec("DROP INDEX idx_articles_body_wanted")
             VERSION_3_TRIGGERS.forEach { db.exec("DROP TRIGGER $it") }
             VERSION_3_VIEWS.forEach { db.exec("DROP VIEW $it") }
             VERSION_3_TABLES.forEach { db.exec("DROP TABLE $it") }
