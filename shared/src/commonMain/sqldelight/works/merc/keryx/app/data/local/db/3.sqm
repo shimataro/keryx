@@ -43,3 +43,13 @@ BEGIN
             OR old.body_updated_at IS NOT new.body_updated_at
         THEN 1 ELSE 0 END);
 END;
+
+-- Where the cloud keeps the text of a body (articles.body_hash): piece seq of count in the body file pack. Learned from the
+-- sync files merged, and gone with the connection. A body can have several places.
+CREATE TABLE ks_body_location (
+    hash  TEXT    NOT NULL,
+    seq   INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    pack  TEXT    NOT NULL,
+    PRIMARY KEY (hash, seq, count, pack)
+) WITHOUT ROWID;

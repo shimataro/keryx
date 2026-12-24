@@ -25,6 +25,9 @@ enum class ColumnKind(val declaredType: String) {
 
     /** A non-negative integer (a sequence number). */
     COUNT("INTEGER"),
+
+    /** Bytes, at least one. */
+    BLOB("BLOB"),
 }
 
 /**
