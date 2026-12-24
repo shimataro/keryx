@@ -482,6 +482,9 @@ the write until its outcome is known — see step 1), `ks_received_server_at` (t
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
 is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
 every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
+`ks_reset_since` (when the first try of the reset under way was made, until one succeeds: a later try takes over the body files
+made since), `ks_body_places_read` (the listed bases whose places of bodies were read again, comma-separated, so that each is read for
+that once, see "Bodies"),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
 wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
@@ -687,7 +690,8 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      the last merge, once every segment is in. Stopped on the way, the next sync goes on with the segments left; what was
      merged is part of the base, and merging it again changes nothing. A segment that is not there (the listing lagging)
      leaves the base unreceived, with the deltas it covers received themselves, and the next sync looks again. A segment
-     with an article of a feed its base does not hold is unusable data.
+     with an article of a feed its base does not hold is unusable data. (A base of a generation this device has left is
+     folded with all its segments and merged at once instead, "Receiving afterwards" below.)
 2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
    validated one at a time; the deltas, at most `KS_DOWNLOAD_CONCURRENCY` (4) at once, since a delta is small and its
    round trips dominate the time. Once a file fails, no further download starts (those running finish) and the first
@@ -888,14 +892,15 @@ Rows stored before schema version 4, and those of files older than format 4, are
 ### Bases and Garbage Collection
 
 **When.** After sending, once the listed deltas no known base covers reach `KS_COMPACT_MIN_DELTAS` (100) files or
-`KS_COMPACT_DELTA_BYTES` (8 MiB) — a fold costs what the deltas hold, not what the base does. One fold takes in about
+`KS_COMPACT_DELTA_BYTES` (8 MiB), or as soon as there is one while no base is listed — a fold costs what the deltas hold, not what the base does. One fold takes in about
 `KS_COMPACT_MAX_INPUT_BYTES` (32 MiB) of deltas; the rest waits for the next. Bases this device does not know are downloaded
 first — they may cover those deltas already — and the thresholds checked again. Any device may fold; two folding at
 once is safe. Folding is skipped on a metered network or under Data Saver / Low Data Mode, even for a manual sync
 (`NetworkUsagePolicy.compactionAllowed`), and may be cancelled at any point — a fold's delta downloads run
 `KS_DOWNLOAD_CONCURRENCY` at a time as in "Receiving", so when the network stops allowing the fold, the downloads
 already running finish (a few small files) and no further one starts. Nothing waits for a fold: a transient
-failure is logged and left to a later sync, while a corrupt or too-new input is reported like any other cloud file.
+failure is logged and left to a later sync, one whose directory came out larger than a device accepts (`MAX_SYNC_DB_SIZE_BYTES`) is not
+tried again until the app restarts (the deltas stay, and every device receives them), while a corrupt or too-new input is reported like any other cloud file.
 A fold's downloads record the copies of every delta of the generation not in `sync_applied`, and of every file
 `ks_departure_copies` already holds, as the ordinary receive's do ("Receiving afterwards" under "Never pointed at
 again"); a failure to record one is a local failure, not the fold's, and fails the sync.
@@ -1626,7 +1631,8 @@ again" in [known-issues.md](known-issues.md).
   and the selected provider change under the same lock, once the sync has stopped, so no sync meets them half changed): `sync_capture.enabled = 0` (nothing is
   recorded while local-only), and the `ks_*` keys, the outbox, `sync_applied`, the cursors
   and every saved pending file (the best-effort sweep of step 0) are cleared, and so is the cache of downloaded files
-  ("Receiving"), which holds the user's data. `ks_search_pending` and `ks_search_awaiting_body` stay — they belong to the local search index.
+  ("Receiving"), which holds the user's data. The places of bodies (`ks_body_location`), which name files of that storage, go too.
+  `ks_search_pending`, `ks_search_awaiting_body` and `ks_search_title_only` stay — they belong to the local search index.
   `ks_feed_folder_raw` stays too, on a disconnect as on joining: it is this device's data — each feed's folder
   assignment, which `feeds.folder_id` is resolved from and the next full send carries — not a record of the files
   merged, so a new generation's files are ranked against the same value this device sends.
@@ -1933,8 +1939,8 @@ before every bulk transfer, before any local state is changed for it, and once i
   its receive is done, before the replacement's full send: what that receive merged stays (merging is idempotent), and
   the repair resumes on a network that allows it;
 - receiving — before each base download (`firstBases`, including every unknown base when away too long, and the
-  unknown bases fetched for a gap), discarding what was folded so far: the merge runs only at the end, so nothing of
-  that receive is merged or recorded;
+  unknown bases fetched for a gap), discarding what was folded so far: directories and deltas are merged only at the end,
+  so nothing of them is merged or recorded, while the segments of an earlier base of the same receive, merged already, stay;
 - receiving a base's segments — before each few of them; those merged stay merged and recorded;
 - sending while `full_pending` is set, and a generation's first base — before **each** file (`domain/SendGate`), so a send of many files stops
   soon after the network turns metered. What is committed or uploaded stays, and the next sync goes on from there (a first
