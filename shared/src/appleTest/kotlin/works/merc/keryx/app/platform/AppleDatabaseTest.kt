@@ -266,7 +266,7 @@ class AppleDatabaseTest {
     }
 
     /**
-     * A schema-version-1 cloud file: the current schema with `2.sqm` undone and `1.sqm`'s two
+     * A schema-version-1 cloud file: the current schema with `3.sqm` and `2.sqm` undone and `1.sqm`'s two
      * columns dropped, `user_version` set back to 1, holding one feed and one article.
      */
     private fun writeVersion1CloudFile(name: String) {
@@ -276,6 +276,7 @@ class AppleDatabaseTest {
         cloud.close()
         drivers -= cloud
         RawSqliteConnection.open(path(name)).use { db ->
+            db.exec("DROP INDEX idx_articles_body_unhashed")
             VERSION_3_TRIGGERS.forEach { db.exec("DROP TRIGGER $it") }
             VERSION_3_VIEWS.forEach { db.exec("DROP VIEW $it") }
             VERSION_3_TABLES.forEach { db.exec("DROP TABLE $it") }
@@ -288,6 +289,8 @@ class AppleDatabaseTest {
             db.exec("ALTER TABLE articles DROP COLUMN deleted_at")
             db.exec("ALTER TABLE articles DROP COLUMN deleted_updated_at")
             db.exec("ALTER TABLE articles DROP COLUMN body_updated_at")
+            db.exec("ALTER TABLE articles DROP COLUMN body_kind")
+            db.exec("ALTER TABLE articles DROP COLUMN body_hash")
             db.exec("PRAGMA user_version = 1")
         }
         assertEquals(1, RawSqliteConnection.userVersionOf(path(name)))

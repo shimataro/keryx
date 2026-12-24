@@ -23,6 +23,7 @@ import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.UpdateDownloader
 import works.merc.keryx.app.di.sharedModule
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO

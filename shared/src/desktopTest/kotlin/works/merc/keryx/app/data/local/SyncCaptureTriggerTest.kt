@@ -4,6 +4,7 @@ import app.cash.sqldelight.db.SqlDriver
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.local.db.Sync_outbox
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.putValidators
 import works.merc.keryx.app.insertFeedTag
@@ -152,13 +153,29 @@ class SyncCaptureTriggerTest {
         exec("UPDATE articles SET is_read = 1, read_at = 5 WHERE id = 'a1'")
         exec("UPDATE articles SET is_starred = 1, starred_at = 6 WHERE id = 'a1'")
         exec("UPDATE articles SET deleted_at = 7, deleted_updated_at = 7 WHERE id = 'a1'")
-        exec("UPDATE articles SET content = 'new body' WHERE id = 'a1'")
+        exec("UPDATE articles SET content = 'new body', body_hash = 'other' WHERE id = 'a1'")
         exec("UPDATE articles SET title = 'New title', is_read = 0, read_at = 8 WHERE id = 'a1'")
         exec("UPDATE articles SET thumbnail_url = 'https://img' WHERE id = 'a1'")
         // The body's stamp is part of the body group, so it travels with the body.
         exec("UPDATE articles SET body_updated_at = 9 WHERE id = 'a1'")
 
         assertEquals(listOf(0L, 0L, 0L, 1L, 1L, 1L, 1L), outbox().map { it.heavy })
+    }
+
+    @Test
+    fun aBodyIsWatchedByItsKindAndHashNotByItsText() {
+        db.insertFeed("f1")
+        insertArticle("a1")
+        enableCapture()
+
+        // The text of a body the row already names (a fetched body file) is no change of the article.
+        exec("UPDATE articles SET content = NULL WHERE id = 'a1'")
+        exec("UPDATE articles SET summary = 'text' WHERE id = 'a1'")
+        assertEquals(emptyList(), outbox())
+
+        exec("UPDATE articles SET body_kind = 1 WHERE id = 'a1'")
+        exec("UPDATE articles SET body_hash = 'other' WHERE id = 'a1'")
+        assertEquals(listOf(1L, 1L), outbox().map { it.heavy })
     }
 
     @Test

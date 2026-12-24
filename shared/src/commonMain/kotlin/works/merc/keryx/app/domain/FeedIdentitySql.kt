@@ -433,7 +433,7 @@ internal object FeedIdentitySql {
         val columns = ARTICLE_COLUMNS - setOf("id", "feed_id", "guid")
         return """
             UPDATE main.articles
-            SET ${columns.joinToString(", ") { "$it = f.$it" }}
+            SET ${columns.joinToString(", ") { "$it = f.$it" }}, ${RowFold.unhashedBody("f", "main.articles")}
             FROM $ARTICLE_MAIN_FOLD f
             WHERE f.id = main.articles.id
               AND (${columns.joinToString(" OR ") { "f.$it IS NOT main.articles.$it" }})

@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import works.merc.keryx.app.insert
 
 /**
  * The driver opens a fresh connection per statement for file DBs, so a PRAGMA must travel in the

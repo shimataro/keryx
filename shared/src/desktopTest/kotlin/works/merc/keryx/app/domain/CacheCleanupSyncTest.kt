@@ -34,6 +34,7 @@ import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.singleProviderCloudSession
 import java.io.File

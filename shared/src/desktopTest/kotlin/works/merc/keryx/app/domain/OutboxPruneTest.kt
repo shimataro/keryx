@@ -7,6 +7,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.OutboxPruneFixture
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder

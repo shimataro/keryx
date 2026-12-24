@@ -5,7 +5,8 @@ import app.cash.sqldelight.db.SqlDriver
 
 /**
  * Reads the stored bytes of article bodies (`content` / `summary`) without ever exceeding a byte budget or
- * Android's `CursorWindow` ([FtsManager]'s `search_text` recomputation).
+ * Android's `CursorWindow` — shared by whatever walks many articles' bodies ([FtsManager]'s `search_text`
+ * recomputation, `ArticleBodyHashes`).
  *
  * @param inlineBodyMaxBytes Longest body column, in bytes, read inline by [read] ([INLINE_BODY_MAX_BYTES] in
  * production); a test seam so the chunked path can be reached with a small body.

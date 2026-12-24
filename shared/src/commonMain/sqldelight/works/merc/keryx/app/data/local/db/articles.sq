@@ -29,6 +29,10 @@
 -- article never makes its older body beat a newer one from another device. updated_at stays the
 -- row's generic stamp and is no merge group's key. Nullable only because migration 2 -> 3 adds it
 -- (initialized to updated_at there); every write here sets it.
+--
+-- body_kind / body_hash name the article's body without its text (core/ArticleBody.kt): 0 none, 1 the summary, 2 the
+-- content, and the hash of that kind and text (NULL for none). A row with a body and no hash was stored before
+-- version 4 or merged from a file without hashes; ArticleBodyHashes fills it in before the next sync.
 
 CREATE TABLE articles (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -52,6 +56,8 @@ CREATE TABLE articles (
     deleted_at         INTEGER,
     deleted_updated_at INTEGER,
     body_updated_at    INTEGER,
+    body_kind          INTEGER NOT NULL DEFAULT 0,
+    body_hash          TEXT,
     FOREIGN KEY (feed_id) REFERENCES feeds(id),
     UNIQUE (feed_id, guid)
 );
@@ -60,6 +66,9 @@ CREATE INDEX idx_articles_feed_id    ON articles(feed_id);
 CREATE INDEX idx_articles_is_read    ON articles(is_read);
 CREATE INDEX idx_articles_is_starred ON articles(is_starred);
 CREATE INDEX idx_articles_published  ON articles(published_at DESC, created_at DESC, id DESC);
+-- The rows whose body has no hash yet, in rowid order (every key is NULL): normally none.
+CREATE INDEX idx_articles_body_unhashed ON articles(body_hash)
+    WHERE body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL);
 
 -- The five list queries below deliberately project only the eight columns the article list renders
 -- (plus created_at, the sort tie-break) instead of `*`. `content` / `summary` / `search_text` hold
@@ -231,6 +240,9 @@ GROUP BY f.folder_id;
 -- before the stamp): replacing content here would leave this device with a body every other device's
 -- merge refuses, for good. search_text stays with the body that is kept; the comparison is against the
 -- values actually stored, so a fetch that changes nothing does not move the stamp.
+-- body_kind / body_hash go with the body that is kept, and :body_hash must be the hash of the one given. A stored body
+-- that has no hash yet and is the one fetched is left without: naming it is ArticleBodyHashes' work, which records
+-- nothing in the outbox, while here it would send every article again after the update to version 4.
 -- :feed_id is resolved through ks_id_remap like every feed id a write takes (see feeds.sq): a refresh
 -- holds the feed id across its network I/O, so a re-key that lands meanwhile must not make its
 -- articles fail the FOREIGN KEY or form a second (feed_id, guid) key beside the row the re-key
@@ -241,8 +253,9 @@ insert:
 INSERT INTO articles (
     id, feed_id, guid, url, title, summary, content, author, published_at,
     thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at,
-    search_text, updated_at, created_at, body_updated_at
-) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at)
+    search_text, updated_at, created_at, body_updated_at, body_kind, body_hash
+) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, :summary, :content, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at,
+    CASE WHEN :content IS NOT NULL THEN 2 WHEN :summary IS NOT NULL THEN 1 ELSE 0 END, ?)
 ON CONFLICT(feed_id, guid) DO UPDATE SET
     url = excluded.url,
     title = excluded.title,
@@ -267,6 +280,16 @@ ON CONFLICT(feed_id, guid) DO UPDATE SET
             OR thumbnail_url IS NOT excluded.thumbnail_url
         THEN MAX(excluded.body_updated_at, COALESCE(body_updated_at, 0) + 1)
         ELSE body_updated_at
+    END,
+    body_kind = CASE
+        WHEN (excluded.content IS NOT NULL OR (content IS NULL AND excluded.summary IS NOT NULL))
+            AND (body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.body_kind
+        ELSE body_kind
+    END,
+    body_hash = CASE
+        WHEN (excluded.content IS NOT NULL OR (content IS NULL AND excluded.summary IS NOT NULL))
+            AND (body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.body_hash
+        ELSE body_hash
     END;
 
 -- As insert, but leaves an article already stored for the feed (tombstoned or not) exactly as it
@@ -277,8 +300,9 @@ insertIfAbsent:
 INSERT INTO articles (
     id, feed_id, guid, url, title, summary, content, author, published_at,
     thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at,
-    search_text, updated_at, created_at, body_updated_at
-) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at)
+    search_text, updated_at, created_at, body_updated_at, body_kind, body_hash
+) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, :summary, :content, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at,
+    CASE WHEN :content IS NOT NULL THEN 2 WHEN :summary IS NOT NULL THEN 1 ELSE 0 END, ?)
 ON CONFLICT(feed_id, guid) DO NOTHING;
 
 -- Only writes when the state actually changes, so re-opening an already-read article neither

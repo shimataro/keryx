@@ -46,7 +46,7 @@ class ArticleContentCacheTest {
         created_at = 0L,
         deleted_at = deletedAt,
         deleted_updated_at = deletedAt,
-        body_updated_at = null,
+        body_updated_at = null, body_kind = 0L, body_hash = null,
     )
 
     // UnconfinedTestDispatcher for the same reason ArticleReturnRippleTest uses it: request()'s

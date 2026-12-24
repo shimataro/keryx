@@ -65,4 +65,15 @@ internal object RowFold {
      * column): dropped once the article has `content` ([SyncLww.normalizedSummary]).
      */
     fun articleSummary(alias: String): String = SyncLww.normalizedSummary(alias)
+
+    /**
+     * Assignments that drop the name of the body of the row in [holder] when the body written from [source] is another
+     * one: transport files carry no hashes, so `ArticleBodyHashes` names it again. The kind is still set, so that a
+     * merge the outbox records sees a body arrive where there was none.
+     */
+    fun unhashedBody(source: String, holder: String): String {
+        val same = "$source.content IS $holder.content AND $source.summary IS $holder.summary"
+        return "body_kind = CASE WHEN $same THEN $holder.body_kind WHEN $source.content IS NOT NULL THEN 2 " +
+            "WHEN $source.summary IS NOT NULL THEN 1 ELSE 0 END, body_hash = CASE WHEN $same THEN $holder.body_hash END"
+    }
 }

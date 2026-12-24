@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.data.local.FtsSearch
@@ -42,6 +43,61 @@ class ArticleUpsertTest {
             assertEquals(1L, after.is_read)
             assertEquals("A2", after.title)
             assertEquals("body2", after.search_text)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun theStoredBodyIsNamedByItsKindAndHash() {
+        val (driver, db) = inMemoryDb()
+        try {
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { 1000L })
+            db.insertFeed("f1")
+            fun stored() = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
+            fun fetch(content: String? = null, summary: String? = null) =
+                repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", content = content, summary = summary)))
+            fun assertNames(content: String?, summary: String?) {
+                assertEquals(content to summary, stored().content to stored().summary)
+                assertEquals(ArticleBody.kindOf(content, summary), stored().body_kind)
+                assertEquals(ArticleBody.hashOf(content, summary), stored().body_hash)
+            }
+
+            fetch()
+            assertNames(null, null)
+            fetch(summary = "s")
+            assertNames(null, "s")
+            fetch(content = "c", summary = "s")
+            assertNames("c", null)
+            // A fetch with a lower body keeps the stored one, and its name.
+            fetch(summary = "s2")
+            assertNames("c", null)
+            fetch()
+            assertNames("c", null)
+            fetch(content = "a\uD83Db")
+            assertNames("a\uFFFDb", null)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun fetchingAnUnchangedBodyThatHasNoHashYetRecordsNothing() {
+        val (driver, db) = inMemoryDb()
+        try {
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { 1000L })
+            db.insertFeed("f1")
+            fun fetch(content: String) = repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", content = content)))
+            fetch("body")
+            driver.execute(null, "UPDATE articles SET body_kind = 0, body_hash = NULL", 0)
+            db.sync_bookkeepingQueries.setCaptureEnabled(1)
+
+            fetch("body")
+            assertEquals(emptyList(), db.sync_bookkeepingQueries.outboxAll().executeAsList())
+
+            fetch("changed")
+            assertEquals(listOf(1L), db.sync_bookkeepingQueries.outboxAll().executeAsList().map { it.heavy })
+            assertEquals(ArticleBody.hashOf("changed", null), db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne().body_hash)
         } finally {
             driver.close()
         }

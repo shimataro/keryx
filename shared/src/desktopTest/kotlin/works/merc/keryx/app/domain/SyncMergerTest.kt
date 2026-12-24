@@ -5,10 +5,12 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertGlobalSetting
+import works.merc.keryx.app.insertIfAbsent
 import works.merc.keryx.app.insertTag
 import works.merc.keryx.app.setFeedFetchState
 import works.merc.keryx.app.stampArticleDeleted

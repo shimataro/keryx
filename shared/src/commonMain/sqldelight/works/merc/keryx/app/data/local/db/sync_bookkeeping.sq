@@ -93,8 +93,8 @@
 --   the raw value, so a change of the raw row is recorded instead (as the feed's own entry, by
 --   ks_capture_feed_folder_raw_update), and a re-resolution alone, which changes nothing a send
 --   carries, records nothing;
--- - articles: a body column change (content, summary, title, url, author, published_at,
---   thumbnail_url, or the body's stamp body_updated_at) is recorded with heavy = 1, a read/star/deletion change alone with heavy = 0,
+-- - articles: a body column change (the body itself as body_kind / body_hash name it, title, url, author,
+--   published_at, thumbnail_url, or the body's stamp body_updated_at) is recorded with heavy = 1, a read/star/deletion change alone with heavy = 0,
 --   and cached_at only when its day changes; updated_at and search_text are ignored;
 -- - tags, folders, feed_tags, global_settings: every column.
 -- No row of a synced table is ever physically deleted (every delete is a tombstone), so there are
@@ -102,7 +102,7 @@
 -- The edge capture triggers record identity edges, not rows; ks_capture_feed_edge_insert alone
 -- records inside a merge as well (see its comment).
 --
--- Keep the column lists in step with 2.sqm (which creates the same objects on an upgraded DB) and
+-- Keep the column lists in step with 2.sqm and 3.sqm (which create the same objects on an upgraded DB) and
 -- with the synced tables: SchemaTest compares a created schema with a migrated one.
 
 CREATE TABLE sync_outbox (
@@ -221,8 +221,8 @@ END;
 
 CREATE TRIGGER ks_capture_articles_update AFTER UPDATE ON articles
 WHEN (SELECT enabled FROM sync_capture WHERE id = 1) = 1 AND NOT EXISTS (SELECT 1 FROM sync_merging)
-    AND (old.content IS NOT new.content
-        OR old.summary IS NOT new.summary
+    AND (old.body_hash IS NOT new.body_hash
+        OR old.body_kind IS NOT new.body_kind
         OR old.title IS NOT new.title
         OR old.url IS NOT new.url
         OR old.author IS NOT new.author
@@ -238,8 +238,8 @@ WHEN (SELECT enabled FROM sync_capture WHERE id = 1) = 1 AND NOT EXISTS (SELECT 
         OR old.cached_at / 86400000 IS NOT new.cached_at / 86400000)
 BEGIN
     INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', new.id,
-        CASE WHEN old.content IS NOT new.content
-            OR old.summary IS NOT new.summary
+        CASE WHEN old.body_hash IS NOT new.body_hash
+            OR old.body_kind IS NOT new.body_kind
             OR old.title IS NOT new.title
             OR old.url IS NOT new.url
             OR old.author IS NOT new.author

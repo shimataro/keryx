@@ -24,6 +24,7 @@ import works.merc.keryx.app.domain.FeedIdentitySql
 import works.merc.keryx.app.domain.IdRemaps
 import works.merc.keryx.app.awaitCondition
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO

@@ -137,11 +137,12 @@ class DatabaseMergerDeviceTest {
         val localFile = createSchemaDbFile().also { cleanup += it }
         val cloudFile = createSchemaDbFile().also { cleanup += it }
         seedFolder(cloudFile.absolutePath, "cloud-folder", "From Old Cloud")
-        // Roll the cloud DB back to a genuinely v1-shaped schema (undoing db/2.sqm, then db/1.sqm's
-        // `articles` columns) so migrateCloudIfOlder's real KeryxDatabase.Schema.migrate(driver, 1, 3)
+        // Roll the cloud DB back to a genuinely v1-shaped schema (undoing db/3.sqm and db/2.sqm, then db/1.sqm's
+        // `articles` columns) so migrateCloudIfOlder's real KeryxDatabase.Schema.migrate from version 1
         // call has actual work to do, rather than re-creating objects that already exist (which
         // would fail).
         SQLiteDatabase.openOrCreateDatabase(cloudFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
+            db.execSQL("DROP INDEX idx_articles_body_unhashed")
             VERSION_3_TRIGGERS.forEach { db.execSQL("DROP TRIGGER $it") }
             VERSION_3_VIEWS.forEach { db.execSQL("DROP VIEW $it") }
             VERSION_3_TABLES.forEach { db.execSQL("DROP TABLE $it") }
@@ -156,6 +157,8 @@ class DatabaseMergerDeviceTest {
             db.execSQL("ALTER TABLE articles DROP COLUMN deleted_at")
             db.execSQL("ALTER TABLE articles DROP COLUMN deleted_updated_at")
             db.execSQL("ALTER TABLE articles DROP COLUMN body_updated_at")
+            db.execSQL("ALTER TABLE articles DROP COLUMN body_kind")
+            db.execSQL("ALTER TABLE articles DROP COLUMN body_hash")
             db.execSQL("PRAGMA user_version=1")
         }
 

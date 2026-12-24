@@ -337,7 +337,8 @@ object MergeSql {
         LEFT JOIN main.articles l ON l.id = c.id
         WHERE $articleEligible
         ON CONFLICT(id) DO UPDATE SET
-            ${articleUpdatedColumns.joinToString(",\n            ") { "$it = excluded.$it" }}
+            ${articleUpdatedColumns.joinToString(",\n            ") { "$it = excluded.$it" }},
+            ${RowFold.unhashedBody("excluded", "articles")}
         WHERE ${articleUpdatedColumns.joinToString("\n           OR ") { "excluded.$it IS NOT $it" }};
     """.trimIndent()
 
