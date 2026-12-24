@@ -46,7 +46,7 @@ class ArticleBodyHashesTest {
 
     @Test
     fun everyBodyIsNamedAndNothingIsRecorded() = runBlocking {
-        insertUnhashed("content", content = "<p>本文</p>")
+        insertUnhashed("content", content = "<p>\u672c\u6587</p>")
         insertUnhashed("both", content = "c", summary = "s")
         insertUnhashed("summary", content = null, summary = "s")
         insertUnhashed("none", content = null)
@@ -55,7 +55,7 @@ class ArticleBodyHashesTest {
 
         ArticleBodyHashes(driver).fillMissing()
 
-        assertNamed("content", ArticleBody.KIND_CONTENT, ArticleBody.hashOf("<p>本文</p>", null))
+        assertNamed("content", ArticleBody.KIND_CONTENT, ArticleBody.hashOf("<p>\u672c\u6587</p>", null))
         assertNamed("both", ArticleBody.KIND_CONTENT, ArticleBody.hashOf("c", null))
         assertNamed("summary", ArticleBody.KIND_SUMMARY, ArticleBody.hashOf(null, "s"))
         assertNamed("none", ArticleBody.KIND_NONE, null)
@@ -66,7 +66,7 @@ class ArticleBodyHashesTest {
 
     @Test
     fun aBatchIsCutByBytesAndABodyLargerThanTheBudgetIsReadAlone() = runBlocking {
-        val large = "日本".repeat(40)
+        val large = "\u65e5\u672c".repeat(40)
         listOf("a" to "x".repeat(15), "b" to "y".repeat(15), "c" to large, "d" to "z").forEach { (id, body) -> insertUnhashed(id, body) }
         var batches = 0
 

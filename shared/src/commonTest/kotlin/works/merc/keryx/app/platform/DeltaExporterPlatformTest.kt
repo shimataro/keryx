@@ -1,5 +1,6 @@
 package works.merc.keryx.app.platform
 
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportMeta
@@ -46,10 +47,12 @@ class DeltaExporterPlatformTest {
         return path
     }
 
+    private val bodyHash = ArticleBody.hashOf("body", null)
+
     private val rows = arrayOf(
         "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('f1', 'https://f', 'F', 1, 1, 0)",
         "INSERT INTO articles (id, feed_id, guid, url, title, content, is_read, is_starred, cached_at, updated_at, created_at, body_updated_at, " +
-            "body_kind, body_hash, held_body_hash) VALUES ('a1', 'f1', 'g', 'https://a', 'A', 'body', 1, 0, 1, 1, 1, 1, 2, 'h', 'h')",
+            "body_kind, body_hash, held_body_hash) VALUES ('a1', 'f1', 'g', 'https://a', 'A', 'body', 1, 0, 1, 1, 1, 1, 2, '$bodyHash', '$bodyHash')",
         "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 0)",
     )
 
