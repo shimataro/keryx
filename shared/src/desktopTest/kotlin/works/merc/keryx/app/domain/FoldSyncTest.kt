@@ -10,6 +10,7 @@ import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.isOk
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -431,7 +432,8 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     fun anUnsentEditDoesNotTakeABodyOutOfUse() = slowTest {
         val cloud = FakeCloudStorage()
         var edit: (() -> Unit)? = null
-        val a = folder("a", cloud) { at, _ -> if (at == SyncHookPoint.BEFORE_SEGMENT_UPLOAD) edit?.also { edit = null }?.invoke() }
+        // This sync has sent then, and its fold has not judged yet what is in use.
+        val a = folder("a", cloud) { at, _ -> if (at == SyncHookPoint.AFTER_SEND_COMMIT) edit?.also { edit = null }?.invoke() }
         a.library(12, bytes = 300)
         a.syncOk()
         val first = cloud.packs().single()
@@ -439,8 +441,11 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         a.exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
         later()
         a.syncOk()
+        a.exec("INSERT INTO global_settings (key, value, updated_at) VALUES ('k', 'v', $now)")
         edit = { repeat(12) { a.edit("a${it + 100}", text(900 + it, 300), at = now) } }
         a.fold()
+        assertTrue(edit == null)
+        assertTrue(first.fileName in cloud.namedPacks())
         a.replaceRows(1)
         val b = reader("b", cloud)
         b.syncOk()
@@ -593,6 +598,54 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         val b = reader("b", cloud)
         b.syncOk()
         assertEquals(text(800, 20_000), b.content("big"))
+    }
+
+    /** Nor does one go while a delta cannot be read, since that may name it. */
+    @Test
+    fun aDeltaThatCannotBeReadKeepsTheBodyFiles() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        val first = a.outOfUse(cloud)
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        a.exec("INSERT INTO global_settings (key, value, updated_at) VALUES ('k', 'v', $now)")
+        val limits = a.foldLimits
+        a.foldLimits = FoldLimits(due = Long.MAX_VALUE)
+        var gone = 0
+        // Listed, but gone once it is asked for.
+        cloud.downloadHook = { name -> if (TransportFileName.parse(name)?.kind == TransportFileKind.DELTA) { cloud.files.remove(name); gone++ } }
+        now += 12 * MILLIS_PER_DAY
+        a.fold()
+        assertTrue(gone > 0)
+        assertTrue(first in cloud.packs())
+        cloud.downloadHook = null
+        a.foldLimits = limits
+        a.pass(6)
+        assertTrue(first !in cloud.packs())
+    }
+
+    /** Nor while this device receives from a generation it has left, though a lagging listing shows no file of it. */
+    @Test
+    fun receivingFromALeftGenerationKeepsTheBodyFiles() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        val first = a.outOfUse(cloud)
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        val hidden = cloud.transportNames().first().copy(generation = ids()).fileName
+        val left = checkNotNull(TransportFileName.parse(hidden)).generation
+        cloud.put(hidden, byteArrayOf(1))
+        a.cloudOverride = { MissingListing(cloud) { it == hidden } }
+        a.db.sync_stateQueries.upsert(
+            SYNC_STATE_KS_TRAILING_RECEIVE,
+            checkNotNull(TrailingReceiveRecord.encode(TrailingReceiveRecord.Record(mapOf(left to emptySet()), emptyMap(), mapOf(left to mapOf(hidden to setOf("r")))))),
+        )
+        a.pass(12)
+        assertTrue(first in cloud.packs())
+        // The receive is over.
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_TRAILING_RECEIVE, "")
+        a.pass(12)
+        assertTrue(first !in cloud.packs())
     }
 
     /** What a reset replaced stays recoverable by hand, bodies included; they go a month after the last file naming them. */
