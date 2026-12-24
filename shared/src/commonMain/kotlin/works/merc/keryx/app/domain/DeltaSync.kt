@@ -4818,8 +4818,9 @@ internal class DeltaSync(
     private suspend fun sendLeftovers(bodies: BodyUploader.Run, snapshotPath: String): Result<Unit> {
         val leftovers = building(snapshotPath) { BaseExporter.leftovers(snapshotPath) }.valueOrElse { return it }
         if (leftovers.isEmpty()) return Result.Ok(Unit)
-        for ((hash, _) in leftovers) {
-            val texts = building(snapshotPath) { BaseExporter.readLeftovers(snapshotPath, listOf(hash)) }.valueOrElse { return it }
+        for (some in leftovers.inParts { (_, size) -> size }) {
+            currentCoroutineContext().ensureActive()
+            val texts = building(snapshotPath) { BaseExporter.readLeftovers(snapshotPath, some.map { it.first }) }.valueOrElse { return it }
             // Its article is made to name what it holds by the next try ([BodyUploader]).
             if (texts.any { !it.matches }) return Result.Err(CloudStorageException("An article does not hold the body it names"))
             bodies.addStored(texts).valueOrElse { return it }
