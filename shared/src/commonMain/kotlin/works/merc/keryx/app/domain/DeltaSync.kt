@@ -21,7 +21,6 @@ import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
-import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
@@ -326,9 +325,8 @@ internal class DeltaSync(
     var foldLimits: FoldLimits = FoldLimits()
 
     /**
-     * The generation whose fold came out larger than [maxSendBytes], or with a segment larger than [maxSegmentBytes], in this process: not folded again until the app
-     * restarts (which is also when its cache cleanup can make it smaller), rather than downloading and folding every
-     * input again at each sync.
+     * The generation whose fold came out larger than [maxSendBytes], or with a segment larger than [maxSegmentBytes], in this
+     * process: not folded again until the app restarts, rather than downloading and folding every input again at each sync.
      */
     private var tooLargeToFold: String? = null
 
@@ -881,7 +879,7 @@ internal class DeltaSync(
             }
             val sent = sendDeltas(cloud, generation, listing, bulkTransferAllowed).valueOrElse {
                 if (countAfterLegacy) onReceived()
-                return it.orUpdateFirst(needsUpdate)
+                return it
             }
             listing.deltaNames += sent.files
             sentAll = sent.all
@@ -1247,15 +1245,8 @@ internal class DeltaSync(
         val listing = list(cloud, generation).valueOrElse { return failure }
         val needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
         if (!missedElsewhere && needsUpdate == null && receivedAllTrailing(cloud, listing) && pointerUnchanged()) onReceived()
-        return failure.orUpdateFirst(needsUpdate)
+        return failure
     }
-
-    /**
-     * This failure, or [needsUpdate] in place of too much to send: a file awaiting an update keeps the cache cleanup from
-     * running, so shortening the retention period would not help before the app is updated.
-     */
-    private fun Result.Err.orUpdateFirst(needsUpdate: SchemaVersionException?): Result.Err =
-        if (needsUpdate != null && exception is CloudDataTooLargeException) Result.Err(needsUpdate) else this
 
     /**
      * Whether this device has received every file [listing] shows of each generation it still receives from, and no other
@@ -5009,7 +5000,7 @@ internal class DeltaSync(
                 // One article alone. A base naming a segment no device takes would keep every device from joining.
                 if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.PART.packed) {
                     Log.error(TAG, "Sync: a segment to send is ${fileSize(plain)} bytes, ${fileSize(gz)} packed, more than a device accepts")
-                    return Result.Err(CloudDataTooLargeException("A segment to send is larger than a device accepts"))
+                    return Result.Err(SegmentTooLargeException())
                 }
                 val name = building(plain) {
                     meta.fileName(checkNotNull(ContentDigest.sha256File(plain)) { "The segment cannot be read" })
@@ -5072,7 +5063,7 @@ internal class DeltaSync(
         if (fileSize(plain) > maxSendBytes) {
             Log.error(TAG, "Sync: the file to send is ${fileSize(plain)} bytes, more than the $maxSendBytes a device accepts")
             deleteDbBestEffort(plain)
-            return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
+            return Result.Err(CloudStorageException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         var coverage: BaseCoverage? = null
         val name = try {
@@ -5097,7 +5088,7 @@ internal class DeltaSync(
         if (fileSize(pending) > maxSendBytes) {
             Log.error(TAG, "Sync: the packed file to send is ${fileSize(pending)} bytes, more than the $maxSendBytes a device accepts")
             deleteBestEffort(pending)
-            return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
+            return Result.Err(CloudStorageException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         // Only now: a base refused above is not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
@@ -5330,7 +5321,7 @@ internal class DeltaSync(
             if (rewrite) building(accumulator) { BaseExporter.dropUnusedBodyFiles(accumulator) }.valueOrElse { return it }
             if (!compactionAllowed()) return Result.Ok(null)
             val parts = sendSegments(cloud, accumulator, meta, foldGate).valueOrElse {
-                if (it.exception is CloudDataTooLargeException) tooLargeToFold = generation
+                if (it.exception is SegmentTooLargeException) tooLargeToFold = generation
                 return it
             }
             setPhase(SyncPhase.PREPARING)
@@ -5948,3 +5939,9 @@ internal class DeltaSync(
  */
 internal const val MARK_INDEX_PENDING_SQL =
     "INSERT OR REPLACE INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_INDEX_PENDING', '1')"
+
+/**
+ * A segment came out larger than a device accepts, which takes a single row beyond any plausible size. To the user an ordinary
+ * storage error; told apart so that a fold it ends is not tried again at every sync.
+ */
+private class SegmentTooLargeException : CloudStorageException("A segment to send is larger than a device accepts")

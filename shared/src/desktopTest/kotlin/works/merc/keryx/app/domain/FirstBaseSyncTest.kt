@@ -2,7 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
-import works.merc.keryx.app.core.CloudDataTooLargeException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -116,7 +116,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
         a.db.insertFeed("f", now = 1)
         a.exec(article("large", "f", title = text(1, 700_000)))
         a.repo.maxSegmentBytes = 400_000
-        assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
         assertEquals(emptyList(), cloud.names().mapNotNull(TransportFileName::parseSegment))
         assertEquals(emptyList(), cloud.transportNames())
 
