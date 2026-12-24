@@ -2083,8 +2083,9 @@ shows both. The text of Y is never put under the name X.
 
 Going through the inputs of one fold a second time would find the text only while the file with it is among them. Once a base has been
 folded from X and Y and the file with X deleted, the text is in no file, whatever a later fold does. The text comes back when a
-device that still holds it sends it (a full send, after a reset say), or when a refresh on any device fetches it: storing the
-named text is recorded and sent.
+device that still holds it, and whose own row names X, sends the article (in a full send, say), or when a refresh on any device
+fetches it: storing the named text is recorded and sent. A reset alone does not bring it back: a device whose row names Y sends
+the name Y without the text of X it still holds, since a text is sent only under its own name.
 
 ### What a real fix would need
 
