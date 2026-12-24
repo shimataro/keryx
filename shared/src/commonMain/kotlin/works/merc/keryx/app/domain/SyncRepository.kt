@@ -368,6 +368,9 @@ class SyncRepository(
      */
     val storedBodies: StateFlow<Int> get() = engine.storedBodies
 
+    /** How many articles, deleted ones included, name a text that is not on this device but only in the cloud storage. */
+    fun countMissingTexts(): Long = db.articlesQueries.countAwaitingText().executeAsOne()
+
     /**
      * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device
      * ([Articles.isBodyMissing]), at once: beside a running sync, and on any network, since the user asked for it. Returns
@@ -639,13 +642,15 @@ class SyncRepository(
      * ([AutoSyncScope.NO_BULK_TRANSFER]), returning [Result.Ok] and deferring the rest the same way;
      * [SyncTrigger.MANUAL] (the default) always runs in full, so a person who explicitly asked for a
      * sync always gets a real attempt.
+     * @param hiddenBodiesToo Fetches the texts of deleted articles as well, which otherwise stay in the cloud until the
+     * article is visible again: for a user about to leave this cloud storage ([countMissingTexts]).
      * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
      * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
      * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
      * name, or its lookup fails — until it is merged or gone, or the app is updated; also while this device is back in that
      * generation (the pointer naming it again), and the self-repair of a retired generation whose sync replaced it.
      */
-    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> {
+    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL, hiddenBodiesToo: Boolean = false): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
         val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
@@ -688,7 +693,7 @@ class SyncRepository(
                 var completed = false
                 try {
                     // Stopped by a disconnect, which clears whatever this sync would have reported.
-                    val outcome = untilTornDown { syncLocked(bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
+                    val outcome = untilTornDown { syncLocked(hiddenBodiesToo, bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer did reach the cloud: as far as errors go it
@@ -965,12 +970,12 @@ class SyncRepository(
      * sync-architecture.md), run by [engine], which stops before a bulk transfer once
      * [bulkTransferAllowed] says no.
      */
-    private suspend fun syncLocked(bulkTransferAllowed: suspend () -> Boolean): Result<SyncOutcome> {
+    private suspend fun syncLocked(hiddenBodiesToo: Boolean, bulkTransferAllowed: suspend () -> Boolean): Result<SyncOutcome> {
         val cloud = cloudProvider() ?: run {
             Log.info(TAG, "Sync skipped: no cloud provider connected")
             return Result.Ok(SyncOutcome.Completed)
         }
-        return engine.sync(cloud, bulkTransferAllowed)
+        return engine.sync(cloud, hiddenBodiesToo, bulkTransferAllowed)
     }
 
     private fun setSyncState(key: String, value: String) {

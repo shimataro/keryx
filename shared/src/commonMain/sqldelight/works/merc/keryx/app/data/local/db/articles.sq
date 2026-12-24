@@ -211,6 +211,11 @@ anyAwaitsText:
 SELECT EXISTS(SELECT 1 FROM articles INDEXED BY idx_articles_body_wanted
     WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash);
 
+-- How many articles await their text, hidden ones included.
+countAwaitingText:
+SELECT COUNT(*) FROM articles INDEXED BY idx_articles_body_wanted
+WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash;
+
 -- Whether the visible article with this key awaits its text and holds other values than these in the columns `insert`
 -- leaves alone meanwhile. Not a hidden one, whose text is never fetched.
 holdsBackHeader:

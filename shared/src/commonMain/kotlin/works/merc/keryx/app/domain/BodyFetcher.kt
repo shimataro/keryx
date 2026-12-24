@@ -34,7 +34,8 @@ import works.merc.keryx.app.platform.TransportValidation
  * Fetches the text of the bodies articles name (`articles.body_hash`) and this device does not hold, from the body files
  * (`ks_body_location`) that keep them.
  *
- * Only a visible article's body is fetched: a hidden one waits until the article is visible again. A body is found and
+ * Only a visible article's body is fetched, unless the user asks for all of them: a hidden one waits until the article is
+ * visible again. A body is found and
  * stored by its hash alone, never by article id or feed, so it reaches the right rows whatever they were re-keyed to
  * meanwhile, and a row that names another body by then is left alone. What cannot be had — a file not there, damaged,
  * not reachable — leaves the articles wanting it, which the next call sees; nothing here fails a sync.
@@ -162,8 +163,8 @@ internal class BodyFetcher(
     }
 
     /**
-     * Fetches every body a visible article wants, the newest articles' first, one body file after another, and returns
-     * whether it stored any (the caller then indexes them). [mayTransfer] is asked before each download; once it says no,
+     * Fetches every body a visible article wants — with [hiddenToo], any article —, the newest articles' first, one body file
+     * after another, and returns whether it stored any (the caller then indexes them). [mayTransfer] is asked before each download; once it says no,
      * the rest waits. A file whose contents were found unusable is not downloaded again until that may have changed
      * ([UnusableBodyFiles]); this alone goes by it, never [fetchOne], [read], or whether a body is lost.
      * [reread] is asked for more places when a body has none that can be used, and returns whether it looked at anything new.
@@ -173,8 +174,9 @@ internal class BodyFetcher(
         listed: Map<BodyFileName, CloudFileEntry>,
         mayTransfer: suspend () -> Boolean,
         reread: suspend () -> Boolean = { false },
+        hiddenToo: Boolean = false,
     ): Boolean {
-        if (wanted().isEmpty()) return false
+        if (wanted(hiddenToo).isEmpty()) return false
         val unusable = unusableFiles(listed).toMutableMap()
         val files = Files(cloud, listed, skipped = unusable.keys.toSet()) { name, entry ->
             unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, TransportSchema.VERSION, clock.nowMillis())
@@ -186,8 +188,8 @@ internal class BodyFetcher(
             var stored = false
             while (true) {
                 val pass = Pass(files, places(), settled)
-                stored = pass.run(wanted() - settled, mayTransfer) || stored
-                if (pass.stopped || (wanted() - settled).isEmpty() || !reread()) return stored
+                stored = pass.run(wanted(hiddenToo) - settled, mayTransfer) || stored
+                if (pass.stopped || (wanted(hiddenToo) - settled).isEmpty() || !reread()) return stored
             }
         } finally {
             files.discard(files.unpacked.keys.toList())
@@ -407,11 +409,11 @@ internal class BodyFetcher(
         }
 
     /**
-     * The bodies visible articles want, the newest article's first. The index is named: for the order, SQLite would otherwise
+     * The bodies visible articles want — with [hiddenToo], all articles —, the newest article's first. The index is named: for the order, SQLite would otherwise
      * walk every article by `idx_articles_published`, through the text of each, at every sync that finds nothing to fetch.
      */
-    private fun wanted(): List<String> = strings(
-        "SELECT body_hash FROM articles INDEXED BY idx_articles_body_wanted WHERE $WANTED AND ${articleVisibleSql()} " +
+    private fun wanted(hiddenToo: Boolean): List<String> = strings(
+        "SELECT body_hash FROM articles INDEXED BY idx_articles_body_wanted WHERE $WANTED ${if (hiddenToo) "" else "AND ${articleVisibleSql()}"} " +
             "ORDER BY published_at DESC, created_at DESC, id;",
     ).distinct()
 

@@ -603,15 +603,21 @@ internal class DeltaSync(
      * past a skipped base, since clone detection relies on the bases, and a send from a stale
      * generation or a clone's identity would go to the wrong place. A file already being transferred
      * finishes; a send of many files stops between two of them ([SendGate]). Folding is governed by [compactionAllowed] instead.
+     *
+     * With [hiddenBodiesToo], the bodies of hidden articles are fetched like those of visible ones ([fetchBodies]).
      */
-    suspend fun sync(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean = { true }): Result<SyncOutcome> {
+    suspend fun sync(
+        cloud: CloudStorage,
+        hiddenBodiesToo: Boolean = false,
+        bulkTransferAllowed: suspend () -> Boolean = { true },
+    ): Result<SyncOutcome> {
         recoverGenerationAnEarlierBuildLeft()
         bodyHashes.fillMissing()
         missedElsewhere = false
         repeat(SYNC_MAX_RETRY) {
             val handoff = LegacyCloudFile.Handoff()
             try {
-                val result = syncAttempt(cloud, handoff, bulkTransferAllowed) ?: return@repeat
+                val result = syncAttempt(cloud, handoff, hiddenBodiesToo, bulkTransferAllowed) ?: return@repeat
                 val stopped = (result as? Result.Err)?.exception as? BulkSendStopped ?: return result
                 return deferred("the rest of a send", stopped.stage)
             } finally {
@@ -654,6 +660,7 @@ internal class DeltaSync(
     private suspend fun syncAttempt(
         cloud: CloudStorage,
         handoff: LegacyCloudFile.Handoff,
+        hiddenBodiesToo: Boolean,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<SyncOutcome>? {
         setPhase(SyncPhase.CHECKING)
@@ -895,7 +902,7 @@ internal class DeltaSync(
             // ([dropUnlisted]) decides which bases compaction's downloads record.
             applied = appliedNames()
             recordedBeforeCompacting = departureCopies(generation).let { it.copies.keys + it.pending.keys }
-            fetchBodies(cloud, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
+            fetchBodies(cloud, listing, downloads, hiddenBodiesToo, bulkTransferAllowed).valueOrElse { return it }
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -1804,14 +1811,15 @@ internal class DeltaSync(
     }
 
     /**
-     * Fetches the bodies visible articles name and this device does not hold ([BodyFetcher]), after the send: the rows are
-     * all merged, so a body that cannot be had now leaves its article wanting it, and the next sync tries again. Only a
+     * Fetches the bodies visible articles — with [hiddenToo], all articles — name and this device does not hold
+     * ([BodyFetcher]), after the send: the rows are all merged, so a body that cannot be had now leaves its article wanting it, and the next sync tries again. Only a
      * failure to index what was stored fails the sync, as after a merge.
      */
     private suspend fun fetchBodies(
         cloud: CloudStorage,
         listing: Listing,
         downloads: Downloads,
+        hiddenToo: Boolean,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<Unit> {
         val stored = bodyFetcher.fetchWanted(
@@ -1823,6 +1831,7 @@ internal class DeltaSync(
                     .onErr { Log.warn(TAG, "Sync: reading where the bodies are failed; the next sync tries again: ${it.message}") }
                     .valueOrNull == true
             },
+            hiddenToo = hiddenToo,
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }

@@ -37,6 +37,9 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   applied.
 - The FTS search query (`ArticleRepository.search`): a failing index returns no hits rather than an error.
 - The "last synced" read for the Cloud Sync settings tab (`CloudSyncController`): UI state only.
+- Counting the articles whose text is not on this device, for the question asked before a disconnect or switch
+  (`CloudSyncController.countMissingTexts`). A failure asks the question without the number; propagating it would keep the user from
+  leaving a provider.
 - The search index's catch-up after a subscription (`FeedRepository.subscribeFeedTracked`'s
   `indexMissing()`). The feed and its articles are already stored, and the next `indexMissing()` indexes
   them; propagating the failure would turn a subscription that worked into an error for the caller.

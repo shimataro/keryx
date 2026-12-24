@@ -1,7 +1,7 @@
 import KeryxShared
 import SwiftUI
 
-/// Cloud sync tab: provider connect/disconnect/switch, with the four confirmation dialogs, and a
+/// Cloud sync tab: provider connect/disconnect/switch, with the three confirmation dialogs, and a
 /// standing "Sync Now" button — mirrors Compose's own `CloudSyncTabContent`/`CloudProviderRow`
 /// (`CloudSyncTab.kt`). The providers share one `GroupBox`, the counterpart of Compose's own
 /// `SettingsCard` around its provider rows.
@@ -12,10 +12,8 @@ struct CloudSyncSettingsTab: View {
     /// `PreferencesController.setMeteredSyncMode`); the picker reads `cloudSync`'s mirror of it.
     let preferences: PreferencesObservable
 
-    @State private var confirmDisconnect: CloudStorageType?
     @State private var confirmReset = false
     @State private var confirmAbort: CloudStorageType?
-    @State private var confirmSwitch: CloudStorageType?
     /// The open server sheet of a provider that `requiresServerUrl` (Nextcloud), with what to do
     /// once the address passed — connect, switch or reconnect. Cancelling it does nothing.
     @State private var serverPrompt: NextcloudServerPrompt?
@@ -93,16 +91,25 @@ struct CloudSyncSettingsTab: View {
         }
         .settingsFormPadding()
         .alert(
-            confirmDisconnect.map { LF("settings_cloud_disconnect_confirm_title", $0.brandLabel) } ?? "",
-            isPresented: Binding(get: { confirmDisconnect != nil }, set: { if !$0 { confirmDisconnect = nil } })
+            cloudSync.leaveConfirmation.map(leaveTitle) ?? "",
+            isPresented: Binding(get: { cloudSync.leaveConfirmation != nil }, set: { if !$0 { cloudSync.closeLeaveConfirmation() } })
         ) {
-            if let type = confirmDisconnect {
-                Button(L(disconnectKey(type)), role: .destructive) { cloudSync.controller.disconnect() }
+            if let leaving = cloudSync.leaveConfirmation {
+                if leaving.advice != nil {
+                    Button(L("settings_cloud_missing_texts_download")) { cloudSync.controller.downloadMissingTexts() }
+                        .disabled(!leaving.canDownload)
+                }
+                if let type = leaving.to {
+                    Button(L("settings_cloud_switch_confirm_action")) { switchTo(type) }
+                } else {
+                    Button(L(disconnectKey(leaving.from)), role: .destructive) { cloudSync.controller.disconnect() }
+                }
             }
             Button(L("common_cancel"), role: .cancel) {}
         } message: {
-            Text(L("settings_cloud_disconnect_confirm_body"))
+            Text(cloudSync.leaveConfirmation.map(leaveConfirmationMessage) ?? "")
         }
+        .onDisappear { cloudSync.closeLeaveConfirmation() }
         .alert(
             L("settings_cloud_reset_confirm_title"),
             isPresented: $confirmReset
@@ -124,31 +131,25 @@ struct CloudSyncSettingsTab: View {
         } message: {
             Text(L("settings_cloud_abort_connect_confirm_body"))
         }
-        .alert(
-            confirmSwitch.map { LF("settings_cloud_switch_confirm_title", $0.brandLabel) } ?? "",
-            isPresented: Binding(get: { confirmSwitch != nil }, set: { if !$0 { confirmSwitch = nil } })
-        ) {
-            Button(L("settings_cloud_switch_confirm_action")) {
-                guard let type = confirmSwitch else { return }
-                // The server is asked for only once the switch is confirmed; cancelling the sheet
-                // leaves the current connection alone.
-                if type.requiresServerUrl {
-                    serverPrompt = NextcloudServerPrompt(initialUrl: "") { request in
-                        cloudSync.controller.switchTo(newType: type, request: request)
-                    }
-                } else {
-                    cloudSync.controller.switchTo(newType: type, request: CloudConnectRequest.companion.NONE)
-                }
-            }
-            Button(L("common_cancel"), role: .cancel) {}
-        } message: {
-            // Names the *currently connected* provider (what's being left), not the target — the
-            // title above already names the target. Not `connectedType`, which can be empty while there
-            // is still a connection to replace (`CloudSyncTab.kt`'s `confirmingSwitchTo` dialog).
-            Text(confirmSwitch.flatMap { cloudSync.controller.connectionReplacedBy(type: $0) }.map { LF("settings_cloud_switch_confirm_body", $0.brandLabel) } ?? "")
-        }
         .sheet(item: $serverPrompt) { prompt in
             NextcloudServerSheet(prompt: prompt, makeController: cloudSync.makeServerController) { serverPrompt = nil }
+        }
+    }
+
+    private func leaveTitle(_ leaving: LeaveConfirmation) -> String {
+        if let to = leaving.to { return LF("settings_cloud_switch_confirm_title", to.brandLabel) }
+        return LF("settings_cloud_disconnect_confirm_title", leaving.from.brandLabel)
+    }
+
+    /// The server is asked for only once the switch is confirmed; cancelling the sheet leaves the current
+    /// connection alone.
+    private func switchTo(_ type: CloudStorageType) {
+        if type.requiresServerUrl {
+            serverPrompt = NextcloudServerPrompt(initialUrl: "") { request in
+                cloudSync.controller.switchTo(newType: type, request: request)
+            }
+        } else {
+            cloudSync.controller.switchTo(newType: type, request: CloudConnectRequest.companion.NONE)
         }
     }
 
@@ -238,7 +239,7 @@ struct CloudSyncSettingsTab: View {
                     .disabled(!recoveryEnabled)
                 }
                 actionButton(L(disconnectKey(type)), systemImage: "rectangle.portrait.and.arrow.right") {
-                    confirmDisconnect = type
+                    cloudSync.controller.askToLeave(to: nil)
                 }
                 .disabled(!disconnectEnabled)
             }
@@ -251,7 +252,7 @@ struct CloudSyncSettingsTab: View {
             // abort button, matching Compose's own `busy = connecting` on this same button.
             Button {
                 if cloudSync.controller.connectionReplacedBy(type: type) != nil {
-                    confirmSwitch = type
+                    cloudSync.controller.askToLeave(to: type)
                 } else if type.requiresServerUrl {
                     serverPrompt = NextcloudServerPrompt(initialUrl: "") { request in
                         cloudSync.controller.connect(type: type, request: request)
@@ -410,6 +411,22 @@ struct CloudSyncSettingsTab: View {
         case .nextcloud: return "settings_nextcloud_disconnect"
         }
     }
+}
+
+/// The body of the question whether to leave the connected provider: what leaving does, and, when some
+/// articles' texts are only in its cloud storage, how many and what to do. Names the provider being left —
+/// a switch's title already names the new one. Matches Compose's own `LeaveConfirmationText` (`CloudSyncTab.kt`).
+func leaveConfirmationMessage(_ leaving: LeaveConfirmation) -> String {
+    let effect = leaving.to == nil
+        ? L("settings_cloud_disconnect_confirm_body")
+        : LF("settings_cloud_switch_confirm_body", leaving.from.brandLabel)
+    guard let advice = leaving.advice else { return effect }
+    let next = switch advice {
+    case .downloadFirst: L("settings_cloud_missing_texts_download_first")
+    case .notNow: L("settings_cloud_missing_texts_not_now")
+    case .someLeft: L("settings_cloud_missing_texts_some_left")
+    }
+    return [effect, LF("settings_cloud_missing_texts", leaving.missingTexts), next].joined(separator: "\n\n")
 }
 
 /// A provider row's spacing: roomier on iOS, where each row is a touch target in a grouped form

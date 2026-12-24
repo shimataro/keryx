@@ -252,6 +252,14 @@
     <string name="settings_cloud_switch_confirm_title">Switch to %1$s?</string>
     <string name="settings_cloud_switch_confirm_body">This will disconnect %1$s.</string>
     <string name="settings_cloud_switch_confirm_action">Switch</string>
+    <plurals name="settings_cloud_missing_texts">
+        <item quantity="one">The text of %1$d article (deleted articles count too) is not on this device. It stays in your current cloud storage and is not copied to another one, so it can’t be shown until you connect there again.</item>
+        <item quantity="other">The text of %1$d articles (deleted articles included) is not on this device. It stays in your current cloud storage and is not copied to another one, so it can’t be shown until you connect there again.</item>
+    </plurals>
+    <string name="settings_cloud_missing_texts_download">Download first</string>
+    <string name="settings_cloud_missing_texts_download_first">To keep it on this device, choose “Download first”. Once the download has finished, come back here and choose this again.</string>
+    <string name="settings_cloud_missing_texts_not_now">It can’t be downloaded right now. Wait until the current sync or refresh has finished. If your sign-in has expired, reconnect first.</string>
+    <string name="settings_cloud_missing_texts_some_left">The last download couldn’t get all of it. Check your internet connection and download again, or first sync a device that still has the text.</string>
     <string name="settings_cloud_reset">Reset sync data</string>
     <string name="settings_cloud_reconnect">Reconnect</string>
     <string name="settings_cloud_reset_confirm_title">Reset the cloud sync data?</string>

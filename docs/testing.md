@@ -2063,6 +2063,16 @@ Delete and reinstall the app to bring first-run Setup back, then confirm:
   truncated or cut off. At the default window size nothing scrolls until a connection is in progress
   or an error is shown below the cards.
 
+### Leaving a cloud storage with texts not downloaded
+
+On each platform, with a second device that deleted (cleaned up) some articles before this one joined:
+
+- Settings ▸ Cloud sync ▸ Disconnect, and choosing another provider: the confirmation tells how many articles' texts are not on this device, all
+  of it readable (on a phone too), with "Download first". Cancel leaves everything as it is.
+- "Download first" closes the confirmation, and the row shows the sync's progress; the provider stays connected afterwards. Asking again shows no number.
+- While a sync or refresh runs, the button is disabled and the text says why. (Compose) It becomes available when that ends.
+- With every text on the device, the confirmation is the short one, without the button.
+
 ### Nextcloud
 
 Use test servers only (never a real account): the official `nextcloud` Docker image behind HTTPS with a
