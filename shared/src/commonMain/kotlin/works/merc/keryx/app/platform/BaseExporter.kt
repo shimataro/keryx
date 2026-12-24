@@ -45,12 +45,20 @@ object BaseExporter {
 
     /**
      * Writes every row of the live database at [localDbPath] but the bodies' texts to [destPath] (replacing it), with
-     * [vector], and the places of the bodies: for one held here, only files of [usable]. The texts held that are in none of
+     * [vector], and the places of the bodies: for one held here, only files of [usable]; for any other, those of [listed], as
+     * far as it is in them. The texts held that are in none of
      * them are kept beside ([leftovers]).
      *
      * @throws IllegalStateException when the result would hold a dangling reference; nothing is left at [destPath].
      */
-    fun snapshot(localDbPath: String, destPath: String, meta: TransportMeta, vector: List<VectorHead>, usable: Collection<BodyFileName>): BaseSnapshot {
+    fun snapshot(
+        localDbPath: String,
+        destPath: String,
+        meta: TransportMeta,
+        vector: List<VectorHead>,
+        usable: Collection<BodyFileName>,
+        listed: Collection<BodyFileName>,
+    ): BaseSnapshot {
         require(vector.all { TransportFileName.isSyncId(it.device) && it.seq >= 1 && TransportChain.isChain(it.chain) }) { "Malformed vector" }
         return checkNotNull(
             DeltaExporter.writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to localDbPath)) { connection ->
@@ -60,7 +68,7 @@ object BaseExporter {
                     connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }
                 val leftOut = DeltaExporter.removeOrphans(connection)
-                BaseExportSql.snapshotBodyStatements.forEach(connection::exec)
+                BaseExportSql.snapshotBodyStatements(listed).forEach(connection::exec)
                 DeltaExporter.finish(connection)
                 BaseSnapshot(s, leftOut)
             },
@@ -124,6 +132,12 @@ object BaseExporter {
             hashes.filter(BodyFiles::isHash).chunked(KEYS_AT_ONCE).flatMap { some ->
                 connection.queryRows(BaseExportSql.carriedBodiesQuery(some)).map { StoredBody(it[0]!!, it[1]!!.toLong(), it[2].orEmpty().hexToByteArray()) }
             }.distinctBy { it.hash }
+        }
+
+    /** The body files the transport file at [path] names as places of its articles' bodies. */
+    fun namedBodyFiles(path: String): Set<String> =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
+            connection.queryRows(BaseExportSql.NAMED_BODY_FILES_QUERY).mapTo(mutableSetOf()) { it.single().orEmpty() }
         }
 
     /** The texts of [hashes] kept in the snapshot at [snapshotPath]. */

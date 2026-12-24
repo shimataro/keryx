@@ -221,6 +221,12 @@ class SyncSimulationTest {
         for (seed in listOf(11, 23)) runSimulation(seed, operations = 400, sendLimits = SPLIT)
     }
 
+    /** The same over years, so that body files are taken out of use and deleted, with every body still there in the end. */
+    @Test
+    fun devicesThatDeleteBodyFilesKeepEveryBody() {
+        for (seed in listOf(11, 23)) runSimulation(seed, operations = 400, sendLimits = SPLIT, absence = 40 * MILLIS_PER_DAY, reset = false)
+    }
+
     @Test
     fun devicesConvergeFromAPreDeltaCloudWithAnOlderBuildStillWriting() {
         runSimulation(53, operations = 300, legacyStart = true)
@@ -662,6 +668,8 @@ class SyncSimulationTest {
         skew: Skew = Skew.NONE,
         clonesAndGaps: Boolean = false,
         sendLimits: SendLimits? = null,
+        absence: Long = KS_DELTA_GRACE_MS,
+        reset: Boolean = true,
     ) = runBlocking {
         val sim = Sim(seed, skew, sendLimits)
         val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it, if (clonesAndGaps) sim.listedCloud else sim.cloud) }
@@ -677,7 +685,7 @@ class SyncSimulationTest {
                 record(sim, legacyOracle())
                 checkOracle(sim, devices[0], seed)
             }
-            val resetAt = operations / 2
+            val resetAt = if (reset) operations / 2 else -1
             for (step in 0 until operations) {
                 sim.tick()
                 if (legacyStart && sim.random.nextInt(100) < 3) {
@@ -708,7 +716,7 @@ class SyncSimulationTest {
                 // An absence of a whole grace period: a delta is collected only once a fold that implies it is
                 // itself old by the server's clock (about twice the grace period after it was written), so shorter
                 // absences would rarely let a run reach a collection at all.
-                if (sim.random.nextInt(100) < 3) sim.now += KS_DELTA_GRACE_MS
+                if (sim.random.nextInt(100) < 3) sim.now += absence
             }
             // The run must have exercised what it is about, or it proves nothing.
             val written = sim.cloud.written.mapNotNull(TransportFileName::parse)
@@ -721,7 +729,7 @@ class SyncSimulationTest {
             assertTrue(written.count { it.kind == TransportFileKind.BASE } > 3 && sim.cloud.deleteCount > 0, "seed $seed: $stats")
             assertTrue(deletedDeltas > 0, "seed $seed: no delta was garbage-collected ($stats)")
             assertTrue(sim.sharedNameOps > 0, "seed $seed: no shared-name operation ran ($stats)")
-            assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
+            assertEquals(if (reset) 2 else 1, written.map { it.generation }.distinct().size, "seed $seed: $stats")
             if (legacyStart) assertTrue(oldBuildWrites > 0, "seed $seed: no older build wrote")
             if (clonesAndGaps) assertTrue(sim.clones > 0, "seed $seed: no clone wrote ($stats)")
             if (sendLimits != null) {
@@ -748,6 +756,10 @@ class SyncSimulationTest {
                 assertTrue(device.sync.outbox().isEmpty(), "seed $seed: ${device.sync.label} has unsent changes")
                 assertEquals(0L, device.sync.capture().full_pending)
                 assertNull(device.sync.state(SYNC_STATE_KS_ATTEMPT))
+            }
+            if (absence > KS_DELTA_GRACE_MS) {
+                val gone = sim.cloud.written.mapNotNull(BodyFileName::parse).filter { it.fileName !in sim.cloud.names() }
+                assertTrue(gone.isNotEmpty(), "seed $seed: no body file was deleted")
             }
             if (sendLimits != null) checkBodiesOfHiddenArticles(sim, devices, seed)
         } finally {

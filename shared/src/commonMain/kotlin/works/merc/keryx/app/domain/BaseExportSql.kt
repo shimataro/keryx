@@ -18,6 +18,10 @@ object BaseExportSql {
     /** Temp: every body whose text this device holds. */
     private const val HELD = "ks_held"
 
+    /** Temp: the body files a listing showed, and the bodies known to be wholly in them. */
+    private const val LISTED = "ks_listed_pack"
+    private const val FOUND = "ks_found"
+
     /** About how much one place of a body takes in a file, its index included. */
     private const val PLACE_BYTES = 300
 
@@ -36,12 +40,25 @@ object BaseExportSql {
 
     /**
      * Run once the orphans are out: where the bodies the snapshot's articles name are — of one held here, the usable files;
-     * of any other, every place known — and the texts of the held ones that are in none.
+     * of any other, those of [listed], or every place known when it is not wholly in them — and the texts of the held ones
+     * that are in none.
      */
-    val snapshotBodyStatements: List<String> = listOf(
+    fun snapshotBodyStatements(listed: Collection<BodyFileName>): List<String> = buildList {
+        add("CREATE TEMP TABLE $LISTED (pack TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        for (some in listed.chunked(200)) add("INSERT INTO $LISTED (pack) VALUES " + some.joinToString { "('${it.fileName}')" })
+        add("CREATE TEMP TABLE $FOUND (hash TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        add(
+            "INSERT OR IGNORE INTO $FOUND (hash) SELECT hash FROM $SOURCE.ks_body_location WHERE pack IN (SELECT pack FROM $LISTED) " +
+                "GROUP BY hash, count HAVING COUNT(DISTINCT seq) = count",
+        )
+        addAll(snapshotPlaceStatements)
+    }
+
+    private val snapshotPlaceStatements: List<String> = listOf(
         "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +
             "FROM $SOURCE.ks_body_location l WHERE l.hash IN (SELECT body_hash FROM main.articles) " +
-            "AND (l.hash NOT IN (SELECT hash FROM $HELD) OR l.pack IN (SELECT pack FROM ${DeltaExportSql.USABLE}))",
+            "AND CASE WHEN l.hash IN (SELECT hash FROM $HELD) THEN l.pack IN (SELECT pack FROM ${DeltaExportSql.USABLE}) " +
+            "ELSE l.hash NOT IN (SELECT hash FROM $FOUND) OR l.pack IN (SELECT pack FROM $LISTED) END",
         "CREATE TABLE main.$LEFTOVER (hash TEXT NOT NULL PRIMARY KEY, kind INTEGER NOT NULL, data BLOB NOT NULL)",
         "INSERT OR IGNORE INTO main.$LEFTOVER (hash, kind, data) " +
             "SELECT a.body_hash, a.body_kind, CAST(COALESCE(a.content, a.summary) AS BLOB) FROM $SOURCE.articles a " +
@@ -103,6 +120,8 @@ object BaseExportSql {
     fun carriedBodiesQuery(hashes: List<String>): String =
         "SELECT body_hash, body_kind, hex(CAST(COALESCE(content, summary) AS BLOB)) FROM articles " +
             "WHERE body_hash IN (${hashes.joinToString { "'$it'" }}) AND (content IS NOT NULL OR summary IS NOT NULL)"
+
+    const val NAMED_BODY_FILES_QUERY: String = "SELECT DISTINCT pack FROM body_locations"
 
     fun movedStatement(hashes: List<String>): String =
         "INSERT OR IGNORE INTO main.$MOVED (hash) VALUES " + hashes.joinToString { "('$it')" }
