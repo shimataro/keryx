@@ -98,16 +98,12 @@ class CacheCleanupSyncTest {
         /** Runs once when the cleanup, already found to be allowed, reads the time it goes by. */
         var atCleanup: (() -> Unit)? = null
 
-        /** The largest file this device sends, once started, in place of the real limit. */
-        var maxSendBytes: Long? = null
-
         /**
          * One launch of the app: a new process over the same database, or, without [newProcess], one in the process still
          * there (on Android, one that a background refresh, which syncs too, had started).
          */
         suspend fun start(newProcess: Boolean = true) {
             if (newProcess) sync.restart()
-            maxSendBytes?.let { sync.repo.maxSendBytes = it }
             val articles = ArticleRepository(sync.db, FtsSearch(sync.driver), SyncScheduler { scheduled++ }, clock, Dispatchers.Unconfined)
             val feeds = FeedRepository(
                 sync.db, FeedFetcher(client { feedResponse() }), FaviconResolver(client { "" to HttpStatusCode.NotFound }), articles, sync.fts,
@@ -472,65 +468,6 @@ class CacheCleanupSyncTest {
 
         assertNotNull(a.sync.repo.lastSyncError.value, "the sync was meant to fail again")
         assertEquals(now, a.lastCleanup())
-    }
-
-    /**
-     * A device that already cleaned up today and then holds too much to send: 40 expired articles with a large body,
-     * [starred] or not, that no other device has.
-     */
-    private suspend fun deviceWithTooMuchToSend(starred: Boolean): Device {
-        val a = Device("a")
-        a.start()
-        assertEquals(now, a.lastCleanup())
-        a.sync.db.insertFeed("f1", now = now, url = FEED_URL)
-        val seen = now - 20 * MILLIS_PER_DAY
-        val random = Random(1)
-        for (i in 1..40) {
-            // Random, so that packing does not make it small.
-            val body = (1..10_000).map { 'a' + random.nextInt(26) }.joinToString("")
-            a.sync.db.articlesQueries.insert(
-                id = "a$i", feed_id = "f1", guid = "g$i", url = "u$i", title = "T$i", summary = null, content = body,
-                author = null, published_at = i.toLong(), thumbnail_url = null, is_read = 0, read_at = null,
-                is_starred = if (starred) 1 else 0, starred_at = if (starred) seen else null, cached_at = seen, search_text = "",
-                updated_at = seen, created_at = seen,
-            )
-        }
-        a.maxSendBytes = 300_000
-        now += 60_000
-        a.start()
-        assertEquals(ErrorKind.CLOUD_DATA_TOO_LARGE, a.sync.repo.lastSyncError.value)
-        assertEquals(40, a.alive(), "nothing is past the default retention period")
-        return a
-    }
-
-    /** What the error asks for works at once, though the day's cleanup has already run. */
-    @Test
-    fun aShorterRetentionPeriodGetsOutOfTooMuchToSendAtTheNextStartup(): Unit = runBlocking {
-        val a = deviceWithTooMuchToSend(starred = false)
-        a.settings.setCacheRetentionDays(7)
-        now += 60_000
-
-        a.start()
-
-        assertEquals(PROTECTED, a.alive())
-        a.syncNow()
-        assertNull(a.sync.repo.lastSyncError.value)
-    }
-
-    @Test
-    fun unstarringArticlesGetsOutOfTooMuchToSendAtTheNextStartup(): Unit = runBlocking {
-        val a = deviceWithTooMuchToSend(starred = true)
-        a.settings.setCacheRetentionDays(7)
-        now += 60_000
-        a.start()
-        assertEquals(40, a.alive(), "a cleanup keeps starred articles")
-        a.sync.driver.execute(null, "UPDATE articles SET is_starred = 0, starred_at = $now", 0)
-        now += 60_000
-
-        a.start()
-
-        assertEquals(PROTECTED, a.alive())
-        a.syncNow()
     }
 
     @Test

@@ -297,8 +297,6 @@ internal class DeltaSync(
      */
     private var missedElsewhere = false
 
-    /** Whether [queueMissedByEarlierBuildOnce] has run since this start. */
-    private var checkedForEarlierBuild = false
 
     private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
 
@@ -597,7 +595,6 @@ internal class DeltaSync(
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<SyncOutcome>? {
         setPhase(SyncPhase.CHECKING)
-        queueMissedByEarlierBuildOnce()
         val generation: String
         var joining = false
         // This device's generation it leaves in this attempt after receiving from it, with what that receive settled and
@@ -3676,7 +3673,6 @@ internal class DeltaSync(
         // Bases there while a segment of theirs is not: taken as not listed too, but never as accounted for.
         val incomplete = mutableSetOf<TransportFileName>()
         // The files folded in, where they are.
-        val foldedPaths = mutableListOf<String>()
         // What this device knew of the listed bases before this receive, for [Received.Done.settled].
         val knownBefore = cache.values.toList()
 
@@ -3688,7 +3684,6 @@ internal class DeltaSync(
             setPhase(SyncPhase.MERGING)
             val path = checkNotNull(downloads.pathFor(name))
             TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false)
-            foldedPaths += path
         }
 
         // A base already downloaded in this sync (before a rejoin) costs no transfer.
@@ -3798,7 +3793,6 @@ internal class DeltaSync(
                     }
                     seq
                 }.filter { (device, seq) -> seq > (cursor[device] ?: 0L) }
-                TransportFiles.recordHeld(accumulator, foldedPaths)
                 mergeFolded(accumulator, merged, cursorUpdates).valueOrElse { return it }
             } else if (state(SYNC_STATE_INDEX_PENDING) != null) {
                 // An earlier merge committed but its indexing failed: retry it now.
@@ -4261,9 +4255,9 @@ internal class DeltaSync(
      */
     private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>): Result<Unit> {
         val statements = buildList {
-            addAll(MergeSql.transportFolded)
+            addAll(MergeSql.transport)
             // Local changes the merge has overwritten or matched are not sent again.
-            addAll(OutboxPruneSql.foldedStatements)
+            addAll(OutboxPruneSql.statements)
             for (name in merged.distinct()) {
                 // Only names that parsed (lowercase hex, digits, '-' and '.') reach SQL.
                 checkNotNull(TransportFileName.parse(name)) { "Malformed name" }
@@ -4492,19 +4486,17 @@ internal class DeltaSync(
     }
 
     /**
-     * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every exposed
-     * article with its body ([HiddenArticleSql.queueAllStatement]), since one exposed back then changes in no later merge,
-     * and every feed identity edge, since a joining device's full send left out those only its own fold had found. A
-     * receiver that has an edge records nothing. A full send carries all of it by itself.
+     * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every feed
+     * identity edge, since a joining device's full send left out those only its own fold had found. A receiver that has an
+     * edge records nothing. A full send carries all of them by itself.
      */
     private fun queueCatchUpOnce(generation: String) {
         if (state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(generation)) return
         db.transaction {
             if (!sendIsFull()) {
-                driver.execute(null, HiddenArticleSql.queueAllStatement, 0)
                 driver.execute(null, "INSERT INTO sync_outbox (tbl, pk, pk2) SELECT 'feed_edges', a, b FROM ks_feed_edge", 0)
             }
-            setCaughtUp(generation)
+            setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
         }
     }
 
@@ -4557,50 +4549,13 @@ internal class DeltaSync(
     /** What `ks_catch_up_queued` holds once this device has caught up in [generation]: not after an earlier build joined it again. */
     private fun caughtUp(generation: String): String = "$generation|${state(SYNC_STATE_KS_DEVICE_ID)}"
 
-    private fun setCaughtUp(generation: String) {
-        setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
-        HiddenArticleSql.noteAllStatements.forEach { driver.execute(null, it, 0) }
-    }
-
-    /**
-     * Queues the bodies of the articles an earlier build, run since this one last caught up in this generation, exposed
-     * without sending them ([HiddenArticleSql.queueUnnotedStatement]). Once per start, since no other build runs while this
-     * one does, and before anything is merged. An article exposed here between two syncs is queued again, which costs one more send.
-     */
-    private fun queueMissedByEarlierBuildOnce() {
-        if (checkedForEarlierBuild) return
-        val generation = ownGeneration()
-        // Otherwise a full send or [queueCatchUpOnce] is due, which carry them all.
-        if (generation != null && !sendIsFull() && state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(generation)) {
-            db.transaction {
-                driver.execute(null, HiddenArticleSql.queueUnnotedStatement, 0)
-                HiddenArticleSql.noteAllStatements.forEach { driver.execute(null, it, 0) }
-            }
-        }
-        checkedForEarlierBuild = true
-    }
-
-    private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> =
-        sendFitting { withoutHiddenBodies -> sendDelta(cloud, generation, withoutHiddenBodies) }
-
-    /**
-     * [send], and once more without any hidden body ([HiddenArticleSql.ALL]) when its file is too large: the way out the
-     * user is told, a shorter retention, only just deleted the articles in the way.
-     */
-    private inline fun sendFitting(send: (withoutHiddenBodies: Boolean) -> Result<TransportFileName?>): Result<TransportFileName?> {
-        val sent = send(false)
-        if ((sent as? Result.Err)?.exception !is CloudDataTooLargeException) return sent
-        Log.warn(TAG, "Sync: building the file to send again without the bodies of deleted articles")
-        return send(true)
-    }
-
-    private suspend fun sendDelta(cloud: CloudStorage, generation: String, withoutHiddenBodies: Boolean): Result<TransportFileName?> {
+    private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> {
         setPhase(SyncPhase.PREPARING)
         val plain = FileIO.join(tempDir, "ks-send.db")
         val n = lastSeq() + 1
         val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), n, clock.nowMillis())
         val export = try {
-            DeltaExporter.exportDelta(localDbPath, plain, meta, withoutHiddenBodies)
+            DeltaExporter.exportDelta(localDbPath, plain, meta)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -4645,24 +4600,22 @@ internal class DeltaSync(
             } catch (e: Throwable) {
                 return fullSendFailed(e, plain)
             }
-            return sendFitting { withoutHiddenBodies ->
-                val export = try {
-                    DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector, withoutHiddenBodies)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    return fullSendFailed(e, plain)
-                }
-                recordAndUpload(
-                    cloud, plain, meta, export.highWaterSeq, full = true,
-                    empty = !asBase && export.rowCounts.values.all { it == 0L },
-                    leftOut = export.leftOut,
-                    // The upload may take an hour, or be killed: the copy of the whole database does not stay for it.
-                    onReady = { deleteDbBestEffort(copy) },
-                )
-            }.onOk {
+            val export = try {
+                DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return fullSendFailed(e, plain)
+            }
+            // The upload may take an hour, or be killed: the copy of the whole database does not stay for it.
+            deleteDbBestEffort(copy)
+            return recordAndUpload(
+                cloud, plain, meta, export.highWaterSeq, full = true,
+                empty = !asBase && export.rowCounts.values.all { it == 0L },
+                leftOut = export.leftOut,
+            ).onOk {
                 // A new generation's base: it carries all [queueCatchUpOnce] would queue.
-                if (asBase) db.transaction { setCaughtUp(generation) }
+                if (asBase) setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
             }
         } finally {
             // Best effort ([deleteDbBestEffort]), as in [fullSendFailed]: the full send's own outcome stands. The next
@@ -4685,7 +4638,6 @@ internal class DeltaSync(
      * committed at once.
      *
      * @param leftOut what the file leaves out ([recordLeftOut]), recorded no later than its outbox entries go.
-     * @param onReady run once nothing can ask for the file to be built again, before the upload.
      */
     private suspend fun recordAndUpload(
         cloud: CloudStorage,
@@ -4695,7 +4647,6 @@ internal class DeltaSync(
         full: Boolean,
         empty: Boolean,
         leftOut: List<DeltaExportSql.LeftOut>,
-        onReady: () -> Unit = {},
     ): Result<TransportFileName?> {
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
         if (empty) {
@@ -4740,8 +4691,7 @@ internal class DeltaSync(
             deleteBestEffort(pending)
             return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
-        onReady()
-        // Only now: a base refused above is built again under another name, or not sent at all.
+        // Only now: a base refused above is not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
         db.transaction {
@@ -4962,14 +4912,8 @@ internal class DeltaSync(
                 Gzip.compressFile(accumulator, gz)
                 return fileSize(gz) <= maxSendBytes
             }
-            var fitting = fits()
-            if (!fitting) {
-                // As a send ([sendFitting]).
-                TransportFiles.dropHiddenBodies(accumulator, HiddenArticleSql.ALL)
-                fitting = fits()
-            }
             // Not an error: the deltas and bases it would have replaced stay, so every device still receives everything.
-            if (!fitting) {
+            if (!fits()) {
                 Log.warn(TAG, "Folding skipped: the new base is ${fileSize(accumulator)} bytes, more than the $maxSendBytes a device accepts")
                 tooLargeToFold = generation
                 return Result.Ok(null)
@@ -4997,7 +4941,6 @@ internal class DeltaSync(
             // Best effort ([deleteDbBestEffort]): the fold's own outcome stands. The next fold's creation deletes what
             // is left at [accumulator] first ([TransportFiles.createEmpty]), and its compression overwrites [gz].
             deleteDbBestEffort(accumulator)
-            deleteDbBestEffort("$accumulator.compact")
             deleteBestEffort(gz)
         }
     }

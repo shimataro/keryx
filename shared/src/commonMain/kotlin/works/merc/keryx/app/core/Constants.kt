@@ -247,13 +247,6 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
- * How long after its deletion the body of a deleted, unstarred article stays in the files this device writes: a device
- * that joins meanwhile has it should the article be seen again. Counted from `articles.deleted_at` to the file's creation
- * time, and not waited for where a file would otherwise be too large. See `HiddenArticleSql`.
- */
-const val KS_HIDDEN_BODY_GRACE_MS = 30 * MILLIS_PER_DAY
-
-/**
  * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
  * pointed at by nothing and unmarked, a file of which is older than the pointer ("Orphaned generations" under "Stale
  * Generations and Archives" in `docs/sync-architecture.md`). A generation still being created has its pointer write
@@ -499,8 +492,8 @@ const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
 const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
 
 /**
- * The generation and identity (`<generation>|<device id>`) under which this device has queued once what an earlier build
- * left unsent: the bodies of exposed articles (`HiddenArticleSql`) and feed identity edges (`DeltaExportSql.edgeStatements`).
+ * The generation and identity (`<generation>|<device id>`) under which this device has queued once the feed identity edges an
+ * earlier build may have left unsent (`DeltaExportSql.edgeStatements`).
  */
 const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
 
@@ -509,13 +502,6 @@ const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
  * once it is.
  */
 const val SYNC_STATE_KS_LEFT_OUT = "ks_left_out"
-
-/**
- * Followed by an article's id: the state in which this build last saw it exposed (`HiddenArticleSql`), its body then sent,
- * queued, or kept by the cloud. An earlier build writes none of these, so an exposed article in another state is one it
- * may have left unsent.
- */
-const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
 
 /**
  * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing
