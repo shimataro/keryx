@@ -7,15 +7,20 @@ import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.test.runTest
 import platform.Foundation.NSFileManager
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
+import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.data.local.DatabaseDriverFactory
 import works.merc.keryx.app.data.local.DatabaseTooNewException
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.data.remote.ParsedArticle
+import works.merc.keryx.app.domain.ArticleRepository
 import works.merc.keryx.app.domain.IdGenerator
 import works.merc.keryx.app.domain.MergeSql
 import works.merc.keryx.app.domain.OutboxPruneSql
+import works.merc.keryx.app.domain.SyncScheduler
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportMeta
 import works.merc.keryx.app.OutboxPruneFixture
@@ -183,6 +188,31 @@ class AppleDatabaseTest {
             assertEquals(7, db.queryRowsStrict(sql).single().single()!!.length)
             assertEquals(listOf(expected), db.queryFirstColumnStrict(sql))
             assertEquals(listOf(expected), db.queryColumn(sql, "v"))
+        }
+    }
+
+    /** The driver binds a text only up to its first NUL: a body cut there would no longer be the one its hash names. */
+    @Test
+    fun aFetchedBodyWithAnEmbeddedNulIsStoredAsItsHashNamesIt() {
+        val driver = open("nul-body.db")
+        driver.insertFeed("f1")
+        val db = KeryxDatabase(driver)
+        val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { 1L })
+        val texts = listOf("a\u0000b", "\u0000", "plain")
+
+        repo.upsertParsed("f1", texts.mapIndexed { i, text -> ParsedArticle(guid = "c$i", title = "T", content = text) })
+        repo.upsertParsed("f1", texts.mapIndexed { i, text -> ParsedArticle(guid = "s$i", title = "T", summary = text) })
+
+        RawSqliteConnection.open(path("nul-body.db")).use { raw ->
+            for ((i, fetched) in texts.withIndex()) {
+                val text = fetched.replace('\u0000', '\uFFFD')
+                val hex = text.encodeToByteArray().toHexString().uppercase()
+                val columns = "hex(CAST(COALESCE(content, summary) AS BLOB)), body_hash, held_body_hash FROM articles WHERE guid"
+                val content = ArticleBody.hashOf(text, null)
+                assertEquals(listOf(listOf<String?>(hex, content, content)), raw.queryRowsStrict("SELECT $columns = 'c$i'"))
+                val summary = ArticleBody.hashOf(null, text)
+                assertEquals(listOf(listOf<String?>(hex, summary, summary)), raw.queryRowsStrict("SELECT $columns = 's$i'"))
+            }
         }
     }
 

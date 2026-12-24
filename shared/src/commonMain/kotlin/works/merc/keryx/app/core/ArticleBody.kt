@@ -46,21 +46,22 @@ object ArticleBody {
         Sha256.digest(kind.toString().encodeToByteArray() + body).toHexString().take(HASH_HEX_DIGITS)
 
     /**
-     * [text] with every unpaired surrogate replaced by U+FFFD ([text] itself when it has none). Such a character has no
-     * UTF-8 form, and each platform's SQLite binding and Kotlin's own encoder replace it differently, so a body
-     * is made well-formed before it is hashed and stored.
+     * [text] with every unpaired surrogate and every NUL replaced by U+FFFD ([text] itself when it has none). An unpaired
+     * surrogate has no UTF-8 form, and each platform's SQLite binding and Kotlin's own encoder replace it differently; the
+     * Apple driver's binding ends a text at its first NUL. So a body is made well-formed before it is hashed and stored.
      */
     fun wellFormed(text: String): String {
-        val first = text.indices.firstOrNull { isUnpaired(text, it) } ?: return text
+        val first = text.indices.firstOrNull { isReplaced(text, it) } ?: return text
         return buildString(text.length) {
             append(text, 0, first)
-            for (i in first until text.length) append(if (isUnpaired(text, i)) REPLACEMENT else text[i])
+            for (i in first until text.length) append(if (isReplaced(text, i)) REPLACEMENT else text[i])
         }
     }
 
-    private fun isUnpaired(text: String, index: Int): Boolean {
+    private fun isReplaced(text: String, index: Int): Boolean {
         val c = text[index]
         return when {
+            c == '\u0000' -> true
             c.isHighSurrogate() -> text.getOrNull(index + 1)?.isLowSurrogate() != true
             c.isLowSurrogate() -> text.getOrNull(index - 1)?.isHighSurrogate() != true
             else -> false
