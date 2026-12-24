@@ -134,8 +134,9 @@ struct ReaderPageView: View {
         // A pager page whose body is still loading shows only the reader's background rather than
         // loading a blank document first: the WebView then loads once, when the body arrives. (Each
         // iOS page is one article, so there is never a previous article's media to stop.)
-        // Its header is shown only with why the text cannot be, and over that while it is tried again.
-        if row == nil && (header == nil || (problem == nil && !document.showsProblem)) { return }
+        guard ReaderDocument.pagerPageHasContent(
+            hasArticle: row != nil, hasHeader: header != nil, hasProblem: problem != nil, shown: document
+        ) else { return }
         #endif
         // Keyed by article, so the full article replacing its own header rebuilds at once.
         if let wait = rebuildThrottle.delay(for: row?.id ?? header?.id, now: .now) {

@@ -225,6 +225,7 @@ targets:
       - path: KeryxTests
       - path: Keryx/App/StartupGate.swift
       - path: Keryx/Home/ReaderNavigationGate.swift
+      - path: Keryx/Home/ReaderDocument.swift
       - path: Keryx/Home/ReaderRebuildThrottle.swift
       - path: Keryx/Home/ReaderFontScale.swift
       - path: Keryx/Home/ReaderPageInputs.swift
