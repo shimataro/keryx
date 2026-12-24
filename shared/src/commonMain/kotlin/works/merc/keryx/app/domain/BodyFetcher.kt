@@ -211,14 +211,15 @@ internal class BodyFetcher(
      * bodies wanted that its file holds are stored as well, behind it. Safe to run beside a sync: what is stored is found by
      * its hash, in one transaction, and both store the same.
      *
-     * [onStored] is called right after each commit that stored something, with the hashes, before anyone hears of it: whoever
-     * asked need not wait for the other bodies, and may be cancelled by the very change it sees.
+     * [onStore] is called with the hashes right before each commit that stores something, and [onStored] right after it, before
+     * anyone is told of it: whoever asked need not wait for the other bodies, and may be gone by the very change it sees —
+     * as early as between the commit and [onStored], when it reads the database for another reason.
      */
-    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? {
+    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStore: (Set<String>) -> Unit, onStored: (Set<String>) -> Unit): BodyProblem? {
         val files = Files(cloud, emptyMap(), "ks-opened-body-${opened.updateAndGet { it + 1 }}")
         return try {
             runCatchingUnlessCancelled {
-                if (isWanted(hash)) Pass(files, places(hash), mutableSetOf(), onStored).run(listOf(hash)) { true }
+                if (isWanted(hash)) Pass(files, places(hash), mutableSetOf(), onStore, onStored).run(listOf(hash)) { true }
                 if (isWanted(hash)) files.problem ?: BodyProblem.NOT_FOUND else null
             }.getOrElse { e ->
                 Log.warn(TAG, "An opened article's text could not be fetched; the next sync tries again", e)
@@ -281,6 +282,7 @@ internal class BodyFetcher(
         private val files: Files,
         private val places: Map<String, List<Place>>,
         private val settled: MutableSet<String>,
+        private val onStore: (Set<String>) -> Unit = {},
         private val onStored: (Set<String>) -> Unit = {},
     ) {
         /** Set when no further file can be had now: the network does not allow it, or the storage is not reachable. */
@@ -350,8 +352,15 @@ internal class BodyFetcher(
             if (sound.isEmpty()) return
             currentCoroutineContext().ensureActive()
             testHook()?.invoke(SyncHookPoint.BEFORE_BODY_STORE, pack.fileName)
-            if (storeInRows(sound, onStored)) stored = true
-            sound.mapTo(settled) { it.hash }
+            val hashes = sound.mapTo(mutableSetOf()) { it.hash }
+            onStore(hashes)
+            if (storeInRows(sound)) {
+                testHook()?.invoke(SyncHookPoint.AFTER_BODY_STORE, pack.fileName)
+                onStored(hashes)
+                _storedBodies.update { it + 1 }
+                stored = true
+            }
+            settled += hashes
         }
     }
 
@@ -370,10 +379,10 @@ internal class BodyFetcher(
     /**
      * Stores each of [bodies] in the rows that name it and do not hold it, in one transaction, and registers them for the
      * search index. Wrapped in `sync_merging`, so nothing is recorded in the outbox: every device can fetch the same.
-     * Returns whether any row changed, having called [onStored] first if so.
+     * Returns whether any row changed.
      */
-    private fun storeInRows(bodies: List<StoredBody>, onStored: (Set<String>) -> Unit): Boolean {
-        val changed = transacter.transactionWithResult {
+    private fun storeInRows(bodies: List<StoredBody>): Boolean =
+        transacter.transactionWithResult {
             driver.execute(null, "INSERT INTO sync_merging (flag) VALUES (1);", 0)
             var rows = 0L
             for (body in bodies) {
@@ -396,12 +405,6 @@ internal class BodyFetcher(
             driver.execute(null, "DELETE FROM sync_merging;", 0)
             rows > 0
         }
-        if (changed) {
-            onStored(bodies.mapTo(mutableSetOf()) { it.hash })
-            _storedBodies.update { it + 1 }
-        }
-        return changed
-    }
 
     /**
      * The bodies visible articles want, the newest article's first. The index is named: for the order, SQLite would otherwise

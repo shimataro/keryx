@@ -187,6 +187,9 @@ internal enum class SyncHookPoint {
     /** Bodies read from the named body file are to be stored next. */
     BEFORE_BODY_STORE,
 
+    /** Bodies read from the named body file are committed; nobody has been told of them yet. */
+    AFTER_BODY_STORE,
+
     /** The named body file is built; its upload is next. */
     BEFORE_BODY_UPLOAD,
 
@@ -1828,8 +1831,8 @@ internal class DeltaSync(
     val storedBodies: StateFlow<Int> get() = bodyFetcher.storedBodies
 
     /** Fetches the body [hash] of an article the user opened ([BodyFetcher.fetchOne]); may run beside a sync. */
-    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? =
-        bodyFetcher.fetchOne(cloud, hash, onStored)
+    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStore: (Set<String>) -> Unit, onStored: (Set<String>) -> Unit): BodyProblem? =
+        bodyFetcher.fetchOne(cloud, hash, onStore, onStored)
 
     /**
      * Makes what [fetchOpenedBody] stored searchable. [SYNC_STATE_INDEX_PENDING] stays, so the next sync does it if this

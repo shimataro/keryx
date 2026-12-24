@@ -390,23 +390,25 @@ class SyncRepository(
     /**
      * [fetchBody] over the [connection]th connection, [cloud]. It runs in [scope] and answers once the text is stored: the
      * reader that asked moves on at that moment, and neither storing the other texts of the same file nor indexing them all
-     * may depend on it. A reader that moves on before that stops the fetch.
+     * may depend on it. A reader that moves on before that stops the fetch — but not once the text is being stored, since it
+     * may have moved on by seeing it.
      */
     private suspend fun fetchBodyOver(connection: Int, cloud: CloudStorage, hash: String): BodyProblem? {
         val answer = CompletableDeferred<BodyProblem?>()
+        val storing = MutableStateFlow(false)
         val work = scope.launch {
-            var stored = false
             try {
                 untilConnectionChanges(connection) {
                     answer.complete(
-                        engine.fetchOpenedBody(cloud, hash) { hashes ->
-                            stored = true
-                            if (hash in hashes) answer.complete(null)
-                        },
+                        engine.fetchOpenedBody(
+                            cloud, hash,
+                            onStore = { storing.value = true },
+                            onStored = { hashes -> if (hash in hashes) answer.complete(null) },
+                        ),
                     )
                 }
             } finally {
-                if (stored) indexOpenedBody()
+                if (storing.value) indexOpenedBody()
             }
         }
         // Stopped by a change of the connection, which the caller sees, or because the app is ending.
@@ -414,7 +416,7 @@ class SyncRepository(
         try {
             return answer.await()
         } finally {
-            if (!answer.isCompleted) work.cancel()
+            if (!answer.isCompleted && !storing.value) work.cancel()
         }
     }
 
