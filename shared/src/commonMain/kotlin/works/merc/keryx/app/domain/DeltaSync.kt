@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
+import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
 import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_REWRITE_ROWS_FACTOR
@@ -37,6 +38,7 @@ import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
+import works.merc.keryx.app.core.MILLIS_PER_HOUR
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_MAX_RETRY
 import works.merc.keryx.app.core.SYNC_POINTER_DISCARDED_TRIM_BYTES
@@ -455,6 +457,8 @@ internal class DeltaSync(
         val otherGenerations: Boolean = false,
         /** The generation's segments the listing shows, deduplicated as [bases]. */
         val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
+        /** When it was asked for, by this device's clock ([mayNameBodyFiles]); long ago where nothing is named by it. */
+        val listedAt: Long = 0L,
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
 
@@ -3253,6 +3257,7 @@ internal class DeltaSync(
         generation: String,
         read: ReadPointer? = null,
     ): Result<Listing> {
+        val listedAt = clock.nowMillis()
         val entries = cloud.list("").valueOrElse {
             Log.error(TAG, "Sync: listing failed: ${it.exception.message}")
             return it
@@ -3312,6 +3317,7 @@ internal class DeltaSync(
         val predating = generationsPredatingPointer(entries, pointerRev)
         return Result.Ok(
             Listing(
+                listedAt = listedAt,
                 deltas = deltas[generation].orEmpty(),
                 bases = bases[generation] ?: mutableMapOf(),
                 doomed = StaleCloudFiles.deletable(
@@ -4572,6 +4578,8 @@ internal class DeltaSync(
         while (db.sync_bookkeepingQueries.outboxNonEmptyUpTo(until).executeAsOne()) {
             currentCoroutineContext().ensureActive()
             gate.pass().valueOrElse { return it }
+            // [usable] is what [listing] showed.
+            if (!mayNameBodyFiles(listing.listedAt)) return Result.Err(bodyFilesTooOld())
             setPhase(SyncPhase.PREPARING)
             val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), lastSeq() + 1, clock.nowMillis())
             val plain = FileIO.join(tempDir, "ks-send.db")
@@ -4688,6 +4696,15 @@ internal class DeltaSync(
 
     /** What `ks_catch_up_queued` holds once this device has caught up in [generation]: not after an earlier build joined it again. */
     private fun caughtUp(generation: String): String = "$generation|${state(SYNC_STATE_KS_DEVICE_ID)}"
+
+    /**
+     * Whether a file may still go up that names body files chosen at [since] ([KS_BODY_FILE_NAMED_WITHIN_MS]). Asked right
+     * before each upload, since the process can have stood still at any point before it, for as long as the device slept. A
+     * clock put right by a little meanwhile does not matter.
+     */
+    private fun mayNameBodyFiles(since: Long): Boolean = clock.nowMillis() - since in -MILLIS_PER_HOUR..KS_BODY_FILE_NAMED_WITHIN_MS
+
+    private fun bodyFilesTooOld() = CloudStorageException("The sync stood still for too long; the body files to name may be gone")
 
     /** Whether the body file [entry] is young enough for something new to rely on it: far from being deleted as unused. */
     private fun isReusable(entry: CloudFileEntry): Boolean = entry.serverAgeMillis.let { it != null && it <= KS_BODY_FILE_REUSE_MS }
@@ -4947,11 +4964,13 @@ internal class DeltaSync(
     /**
      * Steps 3–4 of "Sending": uploads [pending] under [attempt]'s name and commits what it covered. A failure leaves
      * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
-     * sends the same file again (step 0).
+     * sends the same file again (step 0) — or, once it is too old for that, a new one, as is the case when the body files it
+     * names may be gone by now ([mayNameBodyFiles]).
      */
     private suspend fun uploadAndCommit(cloud: CloudStorage, attempt: SendAttempt, pending: String): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
+        if (!mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
         cloud.createOnce(name, pending).valueOrElse { return it }
         testHook?.invoke(SyncHookPoint.AFTER_SEND_UPLOAD, name)
         db.transaction {
@@ -5181,6 +5200,8 @@ internal class DeltaSync(
             if (!compactionAllowed()) return Result.Ok(null)
             setPhase(SyncPhase.UPLOADING)
             testHook?.invoke(SyncHookPoint.BEFORE_BASE_UPLOAD, name.fileName)
+            // The bodies the deltas carried are in files nothing in the cloud names yet.
+            if (!mayNameBodyFiles(listing.listedAt)) return Result.Err(bodyFilesTooOld())
             when (val created = cloud.create(cloudPathOf(name.fileName), gz)) {
                 is Result.Ok -> Unit
                 // Taken as "already there" (the same name is the same content) without a lookup, unlike a send's

@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
 import works.merc.keryx.app.core.MILLIS_PER_MINUTE
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
@@ -12,8 +13,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
-/** Whoever knows where a body is tells the others ("Bodies" in `docs/sync-architecture.md`). */
+/** Whoever knows where a body is tells the others, and nobody names a body file that may be gone by then ("Bodies" in `docs/sync-architecture.md`). */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
 
@@ -24,6 +26,7 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
 
     private fun SyncDevice.exec(sql: String) = driver.execute(null, sql, 0)
     private fun SyncDevice.content(id: String = "x") = db.articlesQueries.getById(id).executeAsOneOrNull()?.content
+    private fun FakeCloudStorage.packs() = names().filter { BodyFileName.parse(it) != null }
     private fun later() { now += MILLIS_PER_MINUTE }
 
     /**
@@ -91,6 +94,31 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         try {
             syncOk()
         } catch (_: SimulatedCrash) {
+        }
+    }
+
+    /** a stands still for weeks after its body file went up, and by then the file is deleted: what names it is not taken for sent. */
+    @Test
+    fun aBodyFileGoneWhileTheSendStoodStillIsMadeAnew() = slowTest {
+        for (first in listOf(false, true)) for (point in listOf(SyncHookPoint.BEFORE_SEND_RECORD, SyncHookPoint.BEFORE_SEND_UPLOAD)) {
+            val cloud = FakeCloudStorage()
+            var still = false
+            val a = plainDevice("a", cloud) { at, _ ->
+                if (at == point && still && cloud.packs().isNotEmpty()) {
+                    still = false
+                    now += KS_BODY_FILE_NAMED_WITHIN_MS + 1
+                    cloud.packs().forEach { cloud.files.remove(it) }
+                }
+            }
+            a.db.insertFeed("f", now = 1)
+            if (!first) a.syncOk()
+            a.exec(article("x", "f", content = body))
+            still = true
+            assertIs<Result.Err>(a.repo.sync(), "first=$first $point")
+            assertTrue(!still)
+            later()
+            a.syncOk()
+            assertANewDeviceGetsTheText(cloud)
         }
     }
 

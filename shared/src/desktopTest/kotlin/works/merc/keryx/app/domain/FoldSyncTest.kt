@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
@@ -683,6 +684,24 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         later()
         b.syncOk()
         assertEquals(text(11, 300), b.content("a111"))
+    }
+
+    /** Nothing names the files a fold's bodies went into before its base does: one that stood still for weeks may name none. */
+    @Test
+    fun aFoldThatStoodStillMakesNoBase() = slowTest {
+        val cloud = FakeCloudStorage()
+        var still = false
+        val a = folder("a", cloud) { at, _ -> if (still && at == SyncHookPoint.BEFORE_BASE_UPLOAD) { still = false; now += KS_BODY_FILE_NAMED_WITHIN_MS + 1 } }
+        a.library(3)
+        a.syncOk()
+        a.sendArticles(cloud, KS_COMPACT_MIN_DELTAS)
+        val bases = cloud.of(TransportFileKind.BASE)
+        still = true
+        a.fold()
+        assertTrue(!still)
+        assertEquals(bases, cloud.of(TransportFileKind.BASE))
+        a.fold()
+        assertEquals(bases.size + 1, cloud.of(TransportFileKind.BASE).size)
     }
 
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */
