@@ -35,10 +35,10 @@ internal class BodyUploader(
     /**
      * Uploads [bodies], cut into pieces and spread over files of at most [limits], and returns the files. The pieces a file of
      * [usable] is known to hold are not uploaded again, so a body of many files goes on where it was interrupted. A body an
-     * article no longer holds is left out: whoever asked for it looks again.
+     * article no longer holds is left out: whoever asked for it looks again. [gate] is asked before each file.
      */
-    suspend fun upload(cloud: CloudStorage, bodies: List<NeededBody>, usable: Set<BodyFileName>, limits: SendLimits): Result<Set<BodyFileName>> {
-        val run = Run(cloud, usable, limits)
+    suspend fun upload(cloud: CloudStorage, bodies: List<NeededBody>, usable: Set<BodyFileName>, limits: SendLimits, gate: SendGate): Result<Set<BodyFileName>> {
+        val run = Run(cloud, usable, limits, gate)
         run.add(bodies).valueOrElse { return it }
         run.flush().valueOrElse { return it }
         return Result.Ok(run.usable - usable)
@@ -48,7 +48,7 @@ internal class BodyUploader(
      * Uploading bodies handed over a part at a time: files are filled across the calls of [add], and the last one goes with
      * [flush]. [usable] are the files bodies may be in already, those uploaded here added to them.
      */
-    inner class Run(private val cloud: CloudStorage, usable: Set<BodyFileName>, private val limits: SendLimits) {
+    inner class Run(private val cloud: CloudStorage, usable: Set<BodyFileName>, private val limits: SendLimits, private val gate: SendGate) {
         val usable: Set<BodyFileName> get() = files
         private val files = usable.toMutableSet()
 
@@ -96,7 +96,7 @@ internal class BodyUploader(
 
         /** Uploads what [add] has left. */
         suspend fun flush(): Result<Unit> {
-            if (pieces.isNotEmpty()) sizes += uploadPieces(cloud, pieces, limits).valueOrElse { return it }
+            if (pieces.isNotEmpty()) sizes += uploadPieces(cloud, pieces, limits, gate).valueOrElse { return it }
             files += sizes.keys
             pieces = mutableListOf()
             waiting.clear()
@@ -183,8 +183,9 @@ internal class BodyUploader(
     }
 
     /** Uploads [pieces] in one file, or in as many as it takes to stay within [limits], and returns them with their sizes. */
-    private suspend fun uploadPieces(cloud: CloudStorage, pieces: List<Pair<StoredBody, Long>>, limits: SendLimits): Result<Map<BodyFileName, Long>> {
+    private suspend fun uploadPieces(cloud: CloudStorage, pieces: List<Pair<StoredBody, Long>>, limits: SendLimits, gate: SendGate): Result<Map<BodyFileName, Long>> {
         currentCoroutineContext().ensureActive()
+        gate.pass().valueOrElse { return it }
         val plain = FileIO.join(tempDir, "ks-bodies-send.db")
         val gz = "$plain.gz"
         try {
@@ -201,8 +202,8 @@ internal class BodyUploader(
             }
             if (pieces.size > 1 && (fileSize(plain) > limits.unpacked || fileSize(gz) > limits.packed)) {
                 val (first, rest) = pieces.chunked((pieces.size + 1) / 2)
-                val uploaded = uploadPieces(cloud, first, limits).valueOrElse { return it }
-                return Result.Ok(uploaded + uploadPieces(cloud, rest, limits).valueOrElse { return it })
+                val uploaded = uploadPieces(cloud, first, limits, gate).valueOrElse { return it }
+                return Result.Ok(uploaded + uploadPieces(cloud, rest, limits, gate).valueOrElse { return it })
             }
             testHook()?.invoke(SyncHookPoint.BEFORE_BODY_UPLOAD, name.fileName)
             cloud.createOnce(name.fileName, gz).valueOrElse { return it }
