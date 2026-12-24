@@ -30,7 +30,6 @@ import works.merc.keryx.app.core.AppNotificationLevel
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
-import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.DEFERRED_SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.ErrorKind
@@ -46,7 +45,6 @@ import works.merc.keryx.app.core.NextcloudServerException
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
-import works.merc.keryx.app.core.SETTINGS_TAB_DATA
 import works.merc.keryx.app.core.SETTINGS_TAB_UPDATES
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.SYNC_DEFERRAL_WARNING_MS
@@ -908,8 +906,6 @@ class SyncRepository(
     private fun nextActionFor(exception: KeryxException): AppNotificationAction = when (exception) {
         is CloudDataIncompatibleException -> AppNotificationAction.ResetCloudData
         is SchemaVersionException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_UPDATES)
-        // The tab with the retention period its message says to shorten.
-        is CloudDataTooLargeException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_DATA)
         is FeedFetchException, is FeedParseException, is FeedDiscoveryException, is FeedTimeoutException,
         is FeedNotFoundException, is CloudAuthException, is CloudStorageException, is SyncConflictException,
         is UpdateException, is NextcloudServerException,
