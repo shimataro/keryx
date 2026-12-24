@@ -2153,8 +2153,10 @@ Merge SQL (`MergeSql`) key points:
     follows the name**: `content` / `summary` are taken from a row that carries the text of the winning name, and otherwise
     stay as they are, with `held_body_hash` saying which body they are. So in the local merge a light row never erases a text, and
     whether the named text or the row alone came first makes no difference. A transport file has no `held_body_hash`, so a text in it
-    is always the one its row names: a fold of several files keeps the text of the winning name if any of them carries it, and
-    otherwise leaves the text out, dropping that of the body that lost. A device that receives such a fold therefore keeps the text it
+    is always the one its row names: folding two rows keeps the text of the winning name if either row carries it, and
+    otherwise leaves the text out, dropping that of the body that lost. A body that lost and is then named again by a row without its
+    text can therefore stay without it, depending on the order of folding
+    ([known-issues.md](known-issues.md#sync-a-body-that-comes-back-without-its-text-can-stay-without-it)). A device that receives a fold without the text keeps the text it
     already held, but does not get the older text it would have shown meanwhile had the files been merged one by one; the synced
     data is the same either way, and the named text replaces both once it arrives. `summary` is dropped to NULL once the article has
     `content`. A refresh's local write follows the same precedence (`articles.insert` keeps the stored `content` when

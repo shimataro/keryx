@@ -113,6 +113,22 @@ class ArticleBodyNameMergeTest {
         }
     }
 
+    /**
+     * The text of X lost to Y before the row naming X again came without it: whether a fold still has it depends on the
+     * order ("Sync: a body that comes back without its text can stay without it" in `docs/known-issues.md`), but it never has another one.
+     */
+    @Test
+    fun aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne() {
+        val files = listOf(whole("X", at = 100, device = DEV_A), whole("Y", at = 200, device = DEV_B), light("X", at = 300, device = DEV_C))
+        val folds = everyFold(files).map { rows(it, "SELECT COALESCE(content, 'no text'), body_hash FROM articles").single() }
+        assertEquals(setOf("X|${hash("X")}", "no text|${hash("X")}"), folds.toSet())
+        // The file with the text gives it back wherever it is merged after the row naming it.
+        val local = localDb(feed("f1"), article("a1", "f1", content = "Y")).also { merge(it, files[2].first) }
+        assertEquals("a1|Y|2|${hash("X")}|${hash("Y")}", body(local))
+        merge(local, files[0].first)
+        assertEquals(held("a1", "X"), body(local))
+    }
+
     @Test
     fun aFoldNeverPutsATextUnderAnotherBodysName() {
         // The text of "new" is in none of the inputs, so the fold has the name alone, in either order.
