@@ -42,6 +42,7 @@ class DeltaExporterPlatformTest {
             c.exec("CREATE TABLE ks_feed_folder_raw (feed_id TEXT NOT NULL PRIMARY KEY, folder_updated_at INTEGER, folder_id TEXT)")
             c.exec("CREATE TABLE ks_v2_edge (kind TEXT NOT NULL, v2_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (kind, v2_id, id))")
             c.exec("CREATE TABLE ks_feed_edge (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b)) WITHOUT ROWID")
+            c.exec("CREATE TABLE ks_body_location (hash TEXT NOT NULL, seq INTEGER NOT NULL, count INTEGER NOT NULL, pack TEXT NOT NULL, PRIMARY KEY (hash, seq, pack))")
             rows.forEach(c::exec)
         }
         return path
@@ -71,6 +72,23 @@ class DeltaExporterPlatformTest {
         val name = TransportFileName(gen, TransportFileKind.DELTA, dev, 1, 1_000, "0123456789ab")
         assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(name)))
         assertEquals(listOf(listOf("a1", null, "1")), query(dest, "SELECT id, content, is_read FROM articles"))
+    }
+
+    @Test
+    fun aDeltaTakesNoKeyBeyondWhatFits() {
+        val second = "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('feeds', 'f1', 1)"
+        val dest = newPath("ks-delta-")
+        val part = assertNotNull(DeltaExporter.exportDelta(liveDb(*rows, second), dest, meta(TransportFileKind.DELTA), DeltaScope(maxBytes = 1)))
+        assertEquals(1L to 1, part.highWaterSeq to part.keys)
+        val whole = assertNotNull(DeltaExporter.exportDelta(liveDb(*rows, second), dest, meta(TransportFileKind.DELTA)))
+        assertEquals(2L to 2, whole.highWaterSeq to whole.keys)
+    }
+
+    @Test
+    fun aBodyTooLargeForTheDeltaIsNamedInsteadOfWriting() {
+        val heavy = "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)"
+        val export = assertNotNull(DeltaExporter.exportDelta(liveDb(*rows, heavy), newPath("ks-delta-"), meta(TransportFileKind.DELTA), DeltaScope(inlineBodyBytes = 3)))
+        assertEquals(listOf(NeededBody("a1", "h")), export.bodiesNeeded)
     }
 
     @Test

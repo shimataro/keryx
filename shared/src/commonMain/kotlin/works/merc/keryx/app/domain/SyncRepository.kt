@@ -180,6 +180,13 @@ class SyncRepository(
             engine.testHook = value
         }
 
+    /** [DeltaSync.sendLimits]; for tests only. */
+    internal var sendLimits: SendLimits
+        get() = engine.sendLimits
+        set(value) {
+            engine.sendLimits = value
+        }
+
     /** [DeltaSync.maxSendBytes]; for tests only. */
     internal var maxSendBytes: Long
         get() = engine.maxSendBytes

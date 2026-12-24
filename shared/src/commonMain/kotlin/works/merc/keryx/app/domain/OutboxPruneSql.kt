@@ -19,7 +19,7 @@ package works.merc.keryx.app.domain
  *    ([SyncLww.ARTICLE_BODY]) equals C's becomes `heavy = 0`, so the delta carries a light row.
  *
  * Only equality is tested; no winner is decided here. Bodies are compared by their names (`body_kind`, `body_hash`); an
- * entry that would send a body goes only when C carries its text.
+ * entry that would send a body goes only when C carries its text or the place of it in a body file.
  *
  * **Why this is safe.** R equal to C means R carries nothing the cloud's versions do not already add up to: C
  * is what they add up to, folded onto canonical ids (or, for `feed_tags`, one of the versions). Merging and folding
@@ -27,7 +27,7 @@ package works.merc.keryx.app.domain
  * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id`) picks a least upper bound
  * — and every cloud version reaches every receiver ("No change is ever unreachable"), so a receiver ends in
  * the same state whether R is sent or not. A downgraded light row can never erase C's body: it names that
- * body, and the text itself arrives in C's file.
+ * body, and the text itself arrives in C's file or the body file it names.
  *
  * **Ordering.** The statements run after the identity steps have moved the outbox entries onto canonical
  * ids, and within the merge's write transaction, so no local write interleaves; a write after the commit
@@ -124,13 +124,20 @@ object OutboxPruneSql {
         setOf("id") + DeltaExportSql.LIGHT_NULL_COLUMNS,
     )
 
-    /** Given two rows that name the same body: whether a heavy row of this device would add nothing, since C has the text or R has not. */
-    private val bodyCarried: String = "(${RowFold.hasText("c")} OR NOT ${DeltaExportSql.holdsBody("l")})"
+    /** The bodies C says the place of every piece of: some pieces alone would not give another device the body. */
+    private const val PLACED = "SELECT p.hash FROM cloud.body_locations p GROUP BY p.hash, p.count HAVING COUNT(DISTINCT p.seq) = p.count"
+
+    /**
+     * Given two rows that name the same body: whether a heavy row of this device would add nothing, since C has the text or
+     * says which body files do, or R has not.
+     */
+    private val bodyCarried: String =
+        "(${RowFold.hasText("c")} OR c.body_hash IN ($PLACED) OR NOT ${DeltaExportSql.holdsBody("l")})"
 
     /**
      * Articles are compared in the form a send would carry: with no heavy entry the key goes out as a
      * light row, whose `content` and `summary` are NULL, so they are not compared: it names the same body as C.
-     * With a heavy entry C must carry the body's text too.
+     * With a heavy entry C must carry the body's text, or its place, too.
      *
      * The entry also stays unless the file holds a row under this very id. An article's canonical id is
      * the smallest id present for its key, so a row folded onto an id the cloud never held (this device's

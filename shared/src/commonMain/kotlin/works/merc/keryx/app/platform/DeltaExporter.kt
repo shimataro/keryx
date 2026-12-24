@@ -1,7 +1,10 @@
 package works.merc.keryx.app.platform
 
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
+import works.merc.keryx.app.domain.BodyFileName
 import works.merc.keryx.app.domain.DeltaExportSql
 import works.merc.keryx.app.domain.TransportChain
 import works.merc.keryx.app.domain.TransportFileKind
@@ -16,8 +19,33 @@ import works.merc.keryx.app.domain.VectorHead
  * deleted once it is committed); every later write carries a greater `seq`.
  * @property rowCounts rows written per synced table (and per identity edge table, filled in a delta only with the edges recorded in the outbox).
  * @property leftOut the rows left out as [DeltaExportSql.orphans].
+ * @property keys how many outbox keys it covers.
+ * @property bodiesNeeded when not empty, nothing was written: the articles whose bodies are too large to go into a delta and
+ * are in no body file the delta could name, to be put into one first.
  */
-data class DeltaExport(val highWaterSeq: Long, val rowCounts: Map<String, Long>, val leftOut: List<DeltaExportSql.LeftOut> = emptyList())
+data class DeltaExport(
+    val highWaterSeq: Long,
+    val rowCounts: Map<String, Long>,
+    val leftOut: List<DeltaExportSql.LeftOut> = emptyList(),
+    val keys: Int = 0,
+    val bodiesNeeded: List<NeededBody> = emptyList(),
+)
+
+/** The body [hash] of the article [articleId]. */
+data class NeededBody(val articleId: String, val hash: String)
+
+/**
+ * How much of the outbox one delta takes.
+ *
+ * @property maxBytes about how large the file may become; one key is always taken, however large.
+ * @property inlineBodyBytes the largest body a delta carries itself.
+ * @property usablePacks the body files a delta may name as the place of a body.
+ */
+data class DeltaScope(
+    val maxBytes: Long = Long.MAX_VALUE,
+    val inlineBodyBytes: Long = Long.MAX_VALUE,
+    val usablePacks: Set<BodyFileName> = emptySet(),
+)
 
 /**
  * A full send written by [DeltaExporter.exportFull].
@@ -42,11 +70,18 @@ data class FullExport(val highWaterSeq: Long?, val rowCounts: Map<String, Long>,
 object DeltaExporter {
     private const val TAG = "DeltaExporter"
 
+    /** How many outbox keys are looked at at once. */
+    private const val KEY_PAGE = 200
+
+    /** About how much of the bodies that go into body files is asked for at once. */
+    private const val NEEDED_MAX_BYTES = 32L * 1024 * 1024
+
     /**
      * Writes an ordinary delta of the live database at [localDbPath] to [destPath] (replacing it),
      * carrying [meta] (a [TransportFileKind.DELTA]).
      *
-     * In **one** transaction on one connection: `S = MAX(sync_outbox.seq)`, then the current row of
+     * In **one** transaction on one connection: `S` — `MAX(sync_outbox.seq)`, or less when [scope] takes only the first
+     * part of the outbox ([highWaterMark]) — then the current row of
      * every key with an outbox entry `<= S`, the rows they reference, and light rows for articles
      * without a heavy entry ([DeltaExportSql.deltaStatements]). `S` and the rows come from the same
      * snapshot of the live database, so a write committed after `S` was read is not in the file and
@@ -58,23 +93,59 @@ object DeltaExporter {
      * database references a row it does not have) other than [DeltaExportSql.orphans], which are left out; nothing is
      * left at [destPath].
      */
-    fun exportDelta(localDbPath: String, destPath: String, meta: TransportMeta): DeltaExport? =
-        exportDelta(localDbPath, destPath, meta, afterHighWaterMark = {})
+    fun exportDelta(localDbPath: String, destPath: String, meta: TransportMeta, scope: DeltaScope = DeltaScope()): DeltaExport? =
+        exportDelta(localDbPath, destPath, meta, scope, afterHighWaterMark = {})
 
     /** [exportDelta], with a hook run inside the transaction right after `S` is read — for tests. */
     internal fun exportDelta(
         localDbPath: String,
         destPath: String,
         meta: TransportMeta,
+        scope: DeltaScope = DeltaScope(),
         afterHighWaterMark: () -> Unit,
     ): DeltaExport? {
         require(meta.kind == TransportFileKind.DELTA) { "An ordinary delta must be a delta" }
         return writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to localDbPath)) { connection ->
-            val s = connection.highWaterMark() ?: return@writeTransportFile null
+            val last = connection.highWaterMark() ?: return@writeTransportFile null
             afterHighWaterMark()
-            DeltaExportSql.deltaStatements(s).forEach(connection::exec)
+            DeltaExportSql.preparationStatements(scope.usablePacks).forEach(connection::exec)
+            val part = connection.firstPart(last, scope, scope.maxBytes - (SystemFileSystem.metadataOrNull(Path(destPath))?.size ?: 0L))
+            if (part.bodiesNeeded.isNotEmpty()) return@writeTransportFile part
+            DeltaExportSql.deltaStatements(part.highWaterSeq).forEach(connection::exec)
             val leftOut = removeOrphans(connection)
-            DeltaExport(s, finish(connection), leftOut)
+            DeltaExport(part.highWaterSeq, finish(connection), leftOut, part.keys)
+        }
+    }
+
+    /**
+     * How far into the outbox, whose last entry is [last], a delta of about [maxBytes] of rows reaches: `S`, just before the
+     * first entry of the first key that no longer fits, and the keys before it. Or, if any of them needs its body in a body
+     * file first, those bodies.
+     */
+    private fun TransportConnection.firstPart(last: Long, scope: DeltaScope, maxBytes: Long): DeltaExport {
+        val feeds = mutableSetOf<String>()
+        val needed = mutableListOf<NeededBody>()
+        var bytes = 0L
+        var neededBytes = 0L
+        var keys = 0
+        var after = 0L
+        while (true) {
+            val page = queryRows(DeltaExportSql.keyQuery(after, KEY_PAGE))
+            for (row in page) {
+                val first = row[0]!!.toLong()
+                val body = row[2]!!.toLong()
+                val large = body > scope.inlineBodyBytes
+                val feed = row[3]
+                bytes += row[1]!!.toLong() + (if (large) 0L else body) + (if (feed != null && feeds.add(feed)) row[4]!!.toLong() else 0L)
+                if (keys > 0 && (bytes > maxBytes || neededBytes > NEEDED_MAX_BYTES)) return DeltaExport(first - 1, emptyMap(), keys = keys, bodiesNeeded = needed)
+                if (large) {
+                    needed += NeededBody(row[5]!!, row[6]!!)
+                    neededBytes += body
+                }
+                keys++
+                after = first
+            }
+            if (page.size < KEY_PAGE) return DeltaExport(last, emptyMap(), keys = keys, bodiesNeeded = needed)
         }
     }
 

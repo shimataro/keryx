@@ -24,6 +24,7 @@ import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
+import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_BODY_PLACES_READ_UNLISTED_MAX
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
@@ -67,6 +68,7 @@ import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.hasSqliteHeader
+import works.merc.keryx.app.core.map
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.onOk
 import works.merc.keryx.app.core.valueOrElse
@@ -81,7 +83,9 @@ import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.ContentDigest
 import works.merc.keryx.app.platform.DatabaseMerger
+import works.merc.keryx.app.platform.DeltaExport
 import works.merc.keryx.app.platform.DeltaExporter
+import works.merc.keryx.app.platform.DeltaScope
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.Gzip
 import works.merc.keryx.app.platform.GzipFormatException
@@ -171,6 +175,12 @@ internal enum class SyncHookPoint {
 
     /** Bodies read from the named body file are to be stored next. */
     BEFORE_BODY_STORE,
+
+    /** The named body file is built; its upload is next. */
+    BEFORE_BODY_UPLOAD,
+
+    /** The named body file is in the cloud; recording which bodies it holds is next. */
+    AFTER_BODY_UPLOAD,
 
     /** A receive is done; its fold file (the path, or empty when it folded none) is handed to its caller next. */
     AFTER_RECEIVE,
@@ -283,6 +293,9 @@ internal class DeltaSync(
      */
     var maxSendBytes: Long = MAX_SYNC_DB_SIZE_BYTES
 
+    /** The size the files this device sends are split at. For tests to lower. */
+    var sendLimits: SendLimits = SendLimits()
+
     /**
      * The generation whose fold came out larger than [maxSendBytes] in this process: not folded again until the app
      * restarts (which is also when its cache cleanup can make it smaller), rather than downloading and folding every
@@ -299,6 +312,8 @@ internal class DeltaSync(
      */
     private var missedElsewhere = false
 
+
+    private val bodyUploader = BodyUploader(db, driver, tempDir, clock, testHook = { testHook })
 
     private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
 
@@ -820,7 +835,7 @@ internal class DeltaSync(
                 if (countAfterLegacy) onReceived()
                 return deferred("a full send", DeferralStage.FULL_SEND)
             }
-            val sent = send(cloud, generation, exceptPath).valueOrElse {
+            val sent = send(cloud, generation, exceptPath, listing).valueOrElse {
                 if (countAfterLegacy) onReceived()
                 return it.orUpdateFirst(needsUpdate)
             }
@@ -828,7 +843,7 @@ internal class DeltaSync(
             // is left at the path first ([TransportFiles.createEmpty]).
             exceptPath?.let(::deleteDbBestEffort)
             exceptPath = null
-            if (sent != null) listing.deltaNames += sent
+            listing.deltaNames += sent
             // Only now that what was merged from the pre-delta files has gone out with a send, or before with a first base:
             // until then they are the only copy another device can find.
             val finished = legacy.finish(cloud, handoff, bulkTransferAllowed)
@@ -4595,12 +4610,76 @@ internal class DeltaSync(
     /** Whether [send] would make the full send (one is due) rather than an ordinary delta. */
     private fun sendIsFull(): Boolean = db.sync_bookkeepingQueries.captureState().executeAsOne().full_pending == 1L
 
-    /** "Sending": the full send while one is due, otherwise an ordinary delta. Returns what was sent. */
-    private suspend fun send(cloud: CloudStorage, generation: String, exceptPath: String?): Result<TransportFileName?> {
+    /** "Sending": the full send while one is due, otherwise ordinary deltas. Returns what was sent. */
+    private suspend fun send(cloud: CloudStorage, generation: String, exceptPath: String?, listing: Listing): Result<List<TransportFileName>> {
         return if (sendIsFull()) {
-            sendFull(cloud, generation, exceptPath, asBase = false)
+            sendFull(cloud, generation, exceptPath, asBase = false).map { listOfNotNull(it) }
         } else {
-            sendDelta(cloud, generation)
+            sendDeltas(cloud, generation, listing)
+        }
+    }
+
+    /**
+     * Sends the outbox as it is now, in as many deltas as [sendLimits] makes of it — one, nearly always — each committed
+     * before the next is built, so what an interruption leaves is only what has not been sent. A body too large for a delta
+     * goes into a body file first ([BodyUploader]).
+     */
+    private suspend fun sendDeltas(cloud: CloudStorage, generation: String, listing: Listing): Result<List<TransportFileName>> {
+        val sent = mutableListOf<TransportFileName>()
+        val until = db.sync_bookkeepingQueries.lastOutboxSeq().executeAsOne().seq ?: return Result.Ok(sent)
+        val usable = listing.bodyFiles.filterValues { entry -> entry.serverAgeMillis.let { it != null && it <= KS_BODY_FILE_REUSE_MS } }.keys.toMutableSet()
+        var uploads = 0
+        while (db.sync_bookkeepingQueries.outboxNonEmptyUpTo(until).executeAsOne()) {
+            currentCoroutineContext().ensureActive()
+            setPhase(SyncPhase.PREPARING)
+            val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), lastSeq() + 1, clock.nowMillis())
+            val plain = FileIO.join(tempDir, "ks-send.db")
+            val export = buildDelta(plain, meta, usable).valueOrElse { return it } ?: break
+            if (export.bodiesNeeded.isNotEmpty()) {
+                deleteDbBestEffort(plain)
+                // More than once in a row only when a body changed while it was uploaded.
+                if (uploads++ == MAX_BODY_UPLOADS_PER_DELTA) {
+                    Log.warn(TAG, "Sync: the bodies to send keep changing; the next sync sends them")
+                    break
+                }
+                setPhase(SyncPhase.UPLOADING)
+                usable += bodyUploader.upload(cloud, export.bodiesNeeded, usable, sendLimits).valueOrElse { return it }
+                continue
+            }
+            uploads = 0
+            val name = recordAndUpload(
+                cloud, plain, meta, export.highWaterSeq, full = false,
+                empty = export.rowCounts.values.all { it == 0L }, leftOut = export.leftOut,
+            ).valueOrElse { return it }
+            if (name != null) sent += name
+        }
+        return Result.Ok(sent)
+    }
+
+    /**
+     * Writes the next delta to [plain], of as much of the outbox as fits [sendLimits]; `null` for an empty outbox. How much
+     * that is, is estimated from the rows and then judged by the file: one that came out too large is built again of less.
+     */
+    private fun buildDelta(plain: String, meta: TransportMeta, usable: Set<BodyFileName>): Result<DeltaExport?> {
+        val limits = sendLimits
+        // The file is larger than its rows: pages are not full, and the feeds and tags have indexes.
+        var target = limits.unpacked / 4 * 3
+        try {
+            while (true) {
+                val export = DeltaExporter.exportDelta(localDbPath, plain, meta, DeltaScope(target, limits.inlineBody, usable)) ?: return Result.Ok(null)
+                if (export.bodiesNeeded.isNotEmpty() || export.keys <= 1) return Result.Ok(export)
+                val excess = limits.excessOf(plain)
+                if (excess <= 1.0) return Result.Ok(export)
+                target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.error(TAG, "Building the delta failed", e)
+            // Best effort ([deleteDbBestEffort]): the delta's own failure is returned. The next export deletes what is
+            // left at [plain] first ([TransportFiles.createEmpty]).
+            deleteDbBestEffort(plain)
+            return Result.Err(CloudStorageException("Building the delta failed: ${e.message}"))
         }
     }
 
@@ -4667,28 +4746,6 @@ internal class DeltaSync(
 
     /** What `ks_catch_up_queued` holds once this device has caught up in [generation]: not after an earlier build joined it again. */
     private fun caughtUp(generation: String): String = "$generation|${state(SYNC_STATE_KS_DEVICE_ID)}"
-
-    private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> {
-        setPhase(SyncPhase.PREPARING)
-        val plain = FileIO.join(tempDir, "ks-send.db")
-        val n = lastSeq() + 1
-        val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), n, clock.nowMillis())
-        val export = try {
-            DeltaExporter.exportDelta(localDbPath, plain, meta)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.error(TAG, "Building the delta failed", e)
-            // Best effort ([deleteDbBestEffort]): the delta's own failure is returned. The next export deletes what is
-            // left at [plain] first ([TransportFiles.createEmpty]).
-            deleteDbBestEffort(plain)
-            return Result.Err(CloudStorageException("Building the delta failed: ${e.message}"))
-        } ?: return Result.Ok(null)
-        return recordAndUpload(
-            cloud, plain, meta, export.highWaterSeq, full = false,
-            empty = export.rowCounts.values.all { it == 0L }, leftOut = export.leftOut,
-        )
-    }
 
     /**
      * The full send: from a `VACUUM INTO` copy, leaving out rows identical to [exceptPath]'s. As a base
@@ -5360,6 +5417,9 @@ internal class DeltaSync(
 
     private companion object {
         const val TAG = "Sync"
+
+        /** How often bodies are uploaded for one delta before it is left to the next sync. */
+        const val MAX_BODY_UPLOADS_PER_DELTA = 5
 
         /** The suffix of a cached copy's revision ([revPath]). */
         const val CACHED_REV_SUFFIX = ".rev"

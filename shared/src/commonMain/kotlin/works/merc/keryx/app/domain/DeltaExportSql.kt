@@ -120,11 +120,13 @@ object DeltaExportSql {
     /**
      * An ordinary delta up to the high-water mark [s]: the **current** row of every key with an
      * outbox entry `seq <= s`, then [closureStatements]. An article with no `heavy = 1` entry up to
-     * [s] is written as a light row — `content` and `summary` NULL, every other column as stored, the body's name included:
+     * [s] or after is written as a light row — `content` and `summary` NULL, every other column as stored, the body's name included:
      * the cloud has that body, since the change that made it was sent with it, and the receiver keeps the text it holds
-     * until the one named arrives.
+     * until the one named arrives. An entry after [s] counts, since the row written is the current one: were it to name a
+     * body only a later delta carries, the cloud would have a row whose body is nowhere should that delta never come. A body
+     * in the cloud's body files already ([LOCATED]) is not written either, but its place ([bodyLocationStatement]).
      *
-     * A key whose row does not exist (never expected: synced rows are never physically deleted) is
+     * [preparationStatements] must have run. A key whose row does not exist (never expected: synced rows are never physically deleted) is
      * simply not written.
      */
     fun deltaStatements(s: Long): List<String> {
@@ -152,6 +154,7 @@ object DeltaExportSql {
             )
             addAll(closureStatements)
             addAll(capturedEdgeStatements(s))
+            add(bodyLocationStatement)
         }
     }
 
@@ -169,11 +172,81 @@ object DeltaExportSql {
     } + ("INSERT OR IGNORE INTO main.$FEED_EDGES (a, b) " +
         "SELECT pk, pk2 FROM $SOURCE.sync_outbox WHERE tbl = '$FEED_EDGES' AND seq <= $s")
 
+    /** Temp: the body files a delta may name as the place of a body ([preparationStatements]). */
+    private const val USABLE = "ks_usable_pack"
+
+    /** Temp: the bodies of heavy outbox entries whose every piece is in a file of [USABLE]. */
+    private const val LOCATED = "ks_located"
+
+    /** Temp: every outbox key once, by its first entry's `seq`, `heavy` if any entry is. */
+    private const val SEND_KEY = "ks_send_key"
+
+    /** Run before [deltaStatements] and [keyQuery], in the same transaction; [usable] are the body files that may be named. */
+    fun preparationStatements(usable: Collection<BodyFileName>): List<String> = buildList {
+        add("CREATE TEMP TABLE $USABLE (pack TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        for (names in usable.chunked(200)) add("INSERT INTO $USABLE (pack) VALUES " + names.joinToString { "('${it.fileName}')" })
+        add("CREATE TEMP TABLE $LOCATED (hash TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID")
+        add(
+            "INSERT OR IGNORE INTO $LOCATED (hash) SELECT l.hash FROM $SOURCE.ks_body_location l JOIN $USABLE u ON u.pack = l.pack " +
+                "WHERE l.hash IN (SELECT a.body_hash FROM $SOURCE.articles a WHERE a.id IN " +
+                "(SELECT pk FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND heavy = 1)) " +
+                "GROUP BY l.hash, l.count HAVING COUNT(DISTINCT l.seq) = l.count",
+        )
+        add("CREATE TEMP TABLE $SEND_KEY (first INTEGER PRIMARY KEY, tbl TEXT, pk TEXT, pk2 TEXT, heavy INTEGER)")
+        add("INSERT INTO $SEND_KEY SELECT MIN(seq), tbl, pk, pk2, MAX(heavy) FROM $SOURCE.sync_outbox GROUP BY tbl, pk, pk2")
+    }
+
+    /** The bytes the columns of the row of [table] in [alias] take, about. */
+    private fun rowBytes(table: String, alias: String, except: Set<String> = emptySet()): String =
+        table(table).columnNames.filterNot { it in except }.joinToString(" + ", "200 + ") { "COALESCE(LENGTH(CAST($alias.$it AS BLOB)), 0)" }
+
+    /**
+     * The next [limit] keys whose first entry is after [after], in that order: `first`, the bytes of its row about, those of
+     * the text a delta would carry with it, and — for a row of a feed — that feed and the bytes of its row; for an article,
+     * last, the body it names.
+     */
+    fun keyQuery(after: Long, limit: Int): String {
+        val sizes = TransportSchema.SYNCED_TABLES.joinToString(" ") { spec ->
+            val key = when (spec.name) {
+                "feed_tags" -> "t.feed_id = k.pk AND t.tag_id = k.pk2"
+                "global_settings" -> "t.key = k.pk"
+                else -> "t.id = k.pk"
+            }
+            "WHEN '${spec.name}' THEN (SELECT ${rowBytes(spec.name, "t", LIGHT_NULL_COLUMNS)} FROM $SOURCE.${spec.name} t WHERE $key)"
+        }
+        return "SELECT k.first, COALESCE(CASE k.tbl $sizes END, 200), " +
+            "CASE WHEN k.heavy = 1 AND ${holdsBody("a")} AND a.body_hash NOT IN (SELECT hash FROM $LOCATED) " +
+            "THEN LENGTH(CAST(COALESCE(a.content, a.summary) AS BLOB)) ELSE 0 END, " +
+            "f.id, ${rowBytes("feeds", "f")}, a.id, a.body_hash " +
+            "FROM (SELECT * FROM $SEND_KEY WHERE first > $after ORDER BY first LIMIT $limit) k " +
+            "LEFT JOIN $SOURCE.articles a ON k.tbl = 'articles' AND a.id = k.pk " +
+            "LEFT JOIN $SOURCE.feeds f ON f.id = CASE k.tbl WHEN 'articles' THEN a.feed_id WHEN 'feed_tags' THEN k.pk END " +
+            "ORDER BY k.first"
+    }
+
+    /**
+     * Where the bodies are that the written articles name without carrying their text: of those left out for being in a body
+     * file, the files a delta may name; of those this device was to send but does not hold, every place it knows.
+     */
+    private val bodyLocationStatement: String =
+        "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +
+            "FROM $SOURCE.ks_body_location l WHERE l.hash IN (SELECT m.body_hash FROM main.articles m " +
+            "WHERE m.body_hash IS NOT NULL AND m.content IS NULL AND m.summary IS NULL AND m.id IN " +
+            "(SELECT pk FROM $SEND_KEY WHERE tbl = 'articles' AND heavy = 1)) " +
+            "AND (l.hash NOT IN (SELECT hash FROM $LOCATED) OR l.pack IN (SELECT pack FROM $USABLE))"
+
+    /** In a full send: every place this device knows of the bodies the written articles name without carrying their text. */
+    private const val FULL_BODY_LOCATIONS: String =
+        "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +
+            "FROM $SOURCE.ks_body_location l WHERE l.hash IN (SELECT m.body_hash FROM main.articles m " +
+            "WHERE m.body_hash IS NOT NULL AND m.content IS NULL AND m.summary IS NULL)"
+
     private fun deltaArticles(s: Long): String {
         val spec = table("articles")
         val selected = spec.columnNames.joinToString(", ") {
             when (it) {
-                in LIGHT_NULL_COLUMNS -> "CASE WHEN k.heavy = 1 THEN a.$it ELSE NULL END AS $it"
+                in LIGHT_NULL_COLUMNS ->
+                    "CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM $LOCATED), 0) THEN a.$it ELSE NULL END AS $it"
                 else -> "a.$it"
             }
         }
@@ -181,13 +254,14 @@ object DeltaExportSql {
         // (tbl, pk).
         return "INSERT INTO main.articles (${columns(spec)}) " +
             "SELECT $selected FROM " +
-            "(SELECT pk, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND seq <= $s GROUP BY pk) k " +
+            "(SELECT pk, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND pk IN (${outboxKeys("articles", s)}) GROUP BY pk) k " +
             "JOIN ${source("articles").removeSuffix("articles")}a ON a.id = k.pk"
     }
 
     /**
-     * A full send: every synced row of the source, with bodies, then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a synced row identical on every transport
-     * column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
+     * A full send: every synced row of the source, with bodies or, for those not held, their places
+     * ([FULL_BODY_LOCATIONS]), then [closureStatements], then the identity edges ([edgeStatements]). With [withExcept], a
+     * synced row identical on every transport column to the [EXCEPT] file's, and a tag / folder edge that file already carries, is left out (`EXCEPT`
      * compares NULLs as equal) — the receivers already get it from that file.
      */
     fun fullStatements(withExcept: Boolean): List<String> = buildList {
@@ -195,6 +269,7 @@ object DeltaExportSql {
             val except = if (withExcept) " EXCEPT SELECT ${columns(spec)} FROM $EXCEPT.${spec.name}" else ""
             add("INSERT INTO main.${spec.name} (${columns(spec)}) SELECT ${columns(spec)} FROM ${source(spec.name)}$except")
         }
+        add(FULL_BODY_LOCATIONS)
         addAll(closureStatements)
         addAll(edgeStatements(withExcept))
     }
