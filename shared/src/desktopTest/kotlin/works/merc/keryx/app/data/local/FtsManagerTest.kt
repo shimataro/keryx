@@ -646,12 +646,11 @@ class FtsManagerTest {
             db.insertMergedArticle("a1", "f1", "Nul", "a" + "\u0000" + "x".repeat(SMALL_INLINE_BOUND.toInt() * 2))
             driver.registerPending("a1")
             assertEquals(1L, driver.countOf("SELECT COUNT(*) FROM articles WHERE length(content) = 1"), "length() on the text stops at the NUL")
-            val manager = smallBoundManager(driver)
 
             var contentBytes: Long? = null
             var inlineContent: ByteArray? = ByteArray(0)
             var fits: Long? = null
-            driver.executeQuery(null, manager.pendingRowSql(), { cursor ->
+            driver.executeQuery(null, ArticleBodyReader(driver).rowSql, { cursor ->
                 assertTrue(cursor.next().value)
                 contentBytes = cursor.getLong(0)
                 inlineContent = cursor.getBytes(2)
