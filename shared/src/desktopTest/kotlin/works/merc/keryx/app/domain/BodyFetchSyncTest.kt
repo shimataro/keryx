@@ -24,7 +24,9 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
+import works.merc.keryx.app.core.SYNC_STATE_KS_UNUSABLE_BODY_FILES
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
+import works.merc.keryx.app.core.UNUSABLE_BODY_FILE_RETRY_MS
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import works.merc.keryx.app.insert
@@ -37,6 +39,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -176,6 +179,106 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncOk()
         assertEquals("lost" to "damaged", c.content("lost") to c.content("damaged"))
+    }
+
+    /** A new device of the group syncs, its one article's text being in one file, of schema [version]. */
+    private suspend fun TestScope.withUnusableFile(cloud: FakeCloudStorage, version: Long = TransportSchema.VERSION): Triple<SyncDevice, BodyFileName, () -> Int> {
+        val pack = cloud.plantBodies(1, storedBody("text") to null, version = version)
+        cloud.base(article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+        val downloads = cloud.countDownloads(pack)
+        return Triple(plainDevice("c", cloud), pack, downloads)
+    }
+
+    private suspend fun SyncDevice.syncLater(by: Long = 60_000) {
+        now += by
+        syncOk()
+    }
+
+    /** Downloading it again finds the same, so only another copy of it, or a long wait, is worth it. */
+    @Test
+    fun aDamagedBodyFileIsNotDownloadedByEverySync() = runTest {
+        val cloud = newCloud()
+        val (c, pack, downloads) = withUnusableFile(cloud)
+        val sound = checkNotNull(cloud.bytesOf(pack.fileName))
+        cloud.put(pack.fileName, byteArrayOf(1, 2, 3))
+        c.syncOk()
+        val first = downloads()
+        assertTrue(first > 0)
+        c.syncLater()
+        c.syncLater()
+        assertEquals(first, downloads())
+        c.syncLater(by = UNUSABLE_BODY_FILE_RETRY_MS)
+        assertEquals(first * 2, downloads(), "tried again in the end")
+        c.syncLater()
+        assertEquals(first * 2, downloads())
+        assertEquals(BodyProblem.NOT_FOUND, c.repo.fetchBody(storedBody("text").hash))
+        assertTrue(downloads() > first * 2, "the user's own request always tries")
+
+        cloud.put(pack.fileName, sound)
+        c.syncLater()
+        assertEquals("text", c.content("a1"), "another copy is another chance")
+    }
+
+    @Test
+    fun aBodyFileOfANewerFormatIsDownloadedAgainOnlyByAnotherBuild() = runTest {
+        val cloud = newCloud()
+        val (c, _, downloads) = withUnusableFile(cloud, version = TransportSchema.VERSION + 1)
+        c.syncOk()
+        c.syncLater()
+        assertEquals(1, downloads())
+        // As the record a build of another format left.
+        val key = SYNC_STATE_KS_UNUSABLE_BODY_FILES
+        val record = checkNotNull(c.db.sync_stateQueries.get(key).executeAsOneOrNull())
+        val other = record.replace("\"checkedBy\":${TransportSchema.VERSION}", "\"checkedBy\":${TransportSchema.VERSION - 1}")
+        assertNotEquals(record, other)
+        c.db.sync_stateQueries.upsert(key, other)
+        c.syncLater()
+        assertEquals(2, downloads())
+    }
+
+    /** What failed for the connection's sake, or for this device's, says nothing about the file. */
+    @Test
+    fun aBodyFileThatCouldNotBeHadIsTriedByTheNextSync() = runTest {
+        for (failure in listOf(CloudStorageException("HTTP 503"), CloudDownloadNotSavedException("No space left on device"))) {
+            val cloud = newCloud()
+            val (c, pack, _) = withUnusableFile(cloud)
+            cloud.downloadHook = { if (it == pack.fileName) cloud.queueDownload(Result.Err(failure)) }
+            c.syncOk()
+            assertEquals(listOf("a1"), c.wanting())
+            cloud.downloadHook = null
+            c.syncLater()
+            assertEquals("text", c.content("a1"))
+        }
+    }
+
+    /** A new base names the segments of the one before it but for those that changed; their places are known already. */
+    @Test
+    fun onlySegmentsNotReadBeforeAreReadForTheirPlaces() = runTest {
+        val cloud = newCloud()
+        val generation = generationOf(cloud)
+        val c = plainDevice("c", cloud)
+        cloud.plantDelta(generation, x, 1, feed("fx"), article("a1", "fx", namesContent = "text"), article("a2", "fx", namesContent = "nowhere"))
+        c.syncOk()
+        val pack = cloud.plantBodies(1, storedBody("text") to null)
+        val old = segmentFile(generation, x, 1, article("b1", "fx"))
+        cloud.put(old.first.fileName, old.second)
+        cloud.base(partRow(old))
+        val asked = mutableListOf<String>()
+        cloud.downloadHook = { asked += it }
+        c.syncLater()
+        assertTrue(old.first.fileName in asked)
+        assertEquals(listOf("a1", "a2"), c.wanting())
+
+        val new = segmentFile(generation, x, 2, article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+        cloud.put(new.first.fileName, new.second)
+        cloud.base(partRow(old), partRow(new))
+        asked.clear()
+        // The copies downloaded are kept where the system may delete them.
+        File(c.tempDir, "ks-cache").deleteRecursively()
+        c.syncLater()
+        assertTrue(new.first.fileName in asked)
+        assertFalse(old.first.fileName in asked)
+        assertEquals("text", c.content("a1"))
     }
 
     @Test
@@ -516,7 +619,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         c.wantBodies(listOf(opened), cloud.plantBodies(1, opened to null))
         c.wantBodies((1..300).map { storedBody("t$it") }, BodyFileName(2, 300, "0".repeat(TRANSPORT_HASH_HEX_DIGITS)))
         val reads = CountingSqlDriver(c.driver)
-        val fetcher = BodyFetcher(reads, c.tempDir.absolutePath)
+        val fetcher = BodyFetcher(reads, c.tempDir.absolutePath, clock = { now })
 
         assertNull(fetcher.fetchOne(cloud, opened.hash) {})
         assertTrue(reads.rows < 20, "${reads.rows} rows read")

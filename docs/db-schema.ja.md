@@ -316,6 +316,8 @@
 この端末が自分の世代のベースについて知っていること）, `ks_unreferenced`（JSON: 一覧に見え、消えたと分かっていないベースと、どのベースも挙げない区分・本文ファイルと、それぞれ初めてそう見えたサーバー時刻）,
 `ks_rewritten_rows`（この端末が最後に区分を書き直した後の、区分の行数の合計）, `ks_lost_body_files`（なくなった本文ファイルのうち、この端末が中の本文を
 ほかのファイルへ入れたもの。この 3 つは [sync-architecture.ja.md](sync-architecture.ja.md) の「ベースとガベージコレクション」参照）,
+`ks_body_places_read`（本文のありかを読み直した、一覧上のベースと区分の名前）, `ks_unusable_body_files`（JSON: 同期が当面ダウンロードし直さない本文ファイル。
+この 2 つは同じ文書の「本文」参照）,
 `ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
 差分の名前ごとに、一覧で見えた最新のサーバー最終更新時刻。時刻なしで見えたことがあれば `null`。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「受信」の手順 6 参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な

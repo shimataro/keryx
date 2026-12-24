@@ -340,7 +340,7 @@ internal class DeltaSync(
 
     private val bodyUploader = BodyUploader(db, driver, tempDir, clock, testHook = { testHook })
 
-    private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
+    private val bodyFetcher = BodyFetcher(driver, tempDir, clock, testHook = { testHook })
 
     /** Names the bodies stored without a hash, before anything of them is sent or compared. */
     private val bodyHashes = ArticleBodyHashes(driver)
@@ -1837,7 +1837,7 @@ internal class DeltaSync(
 
     /**
      * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base this has not been done
-     * for, its segments included, and returns whether it did: a device that merged every change through deltas never
+     * for, and from those of its segments, and returns whether it did: a device that merged every change through deltas never
      * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
      * there is left for a later sync, as is any failure (logged): the bodies wait either way.
      */
@@ -1849,11 +1849,11 @@ internal class DeltaSync(
     ): Boolean {
         // Without a body file there is nothing a place could name.
         if (listing.bodyFiles.isEmpty()) return false
-        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val listed = (listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         val read = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it in listed }
         val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return false
         if (!bulkTransferAllowed()) return false
-        val files = when (val result = placesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
+        val files = when (val result = placesOf(cloud, base, read, listing, downloads, bulkTransferAllowed)) {
             is Result.Ok -> result.value ?: return false
             is Result.Err -> {
                 Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
@@ -1866,7 +1866,7 @@ internal class DeltaSync(
                 return false
             }
         }
-        setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + base.fileName).joinToString(","))
+        setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + files.map { it.fileName }).joinToString(","))
         return true
     }
 
@@ -1891,18 +1891,22 @@ internal class DeltaSync(
         }
     }
 
-    /** [base] and its segments, all in [downloads], or `null` when one of them is not there. */
+    /**
+     * [base] and its segments not [read] yet (a segment's contents never change, and a new base keeps most of the one
+     * before it), all in [downloads], or `null` when one of them is not there.
+     */
     private suspend fun placesOf(
         cloud: CloudStorage,
         base: TransportFileName,
+        read: Collection<String>,
         listing: Listing,
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<List<TransportFileName>?> {
         fetch(cloud, base, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
-        val received = fetchSegments(cloud, base, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
-        if (received != SegmentsReceived.ALL) return Result.Ok(null)
-        return Result.Ok(listOf(base) + TransportFiles.segments(checkNotNull(downloads.pathFor(base))))
+        val segments = TransportFiles.segments(checkNotNull(downloads.pathFor(base))).filter { it.fileName !in read }
+        val fetched = fetchDeltas(cloud, segments, listing, downloads, mayStart = bulkTransferAllowed).valueOrElse { return it }
+        return Result.Ok(if (fetched.any { it.second == null }) null else listOf(base) + segments)
     }
 
     /**

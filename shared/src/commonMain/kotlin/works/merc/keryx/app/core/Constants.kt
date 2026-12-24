@@ -557,10 +557,20 @@ const val SYNC_STATE_KS_RESET_SINCE = "ks_reset_since"
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /**
- * The names (comma-separated) of the listed bases whose body places this device has read again for a body it had no place
- * for (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once.
+ * The names (comma-separated) of the listed bases and segments whose body places this device has read again for a body it
+ * had no place for (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once.
  */
 const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
+
+/**
+ * The listed body files that failed their check, or are of a format only a newer version reads (JSON; see
+ * `domain/UnusableBodyFiles`): a sync does not download them again for [UNUSABLE_BODY_FILE_RETRY_MS]. Decides nothing else;
+ * above all it does not make a body lost.
+ */
+const val SYNC_STATE_KS_UNUSABLE_BODY_FILES = "ks_unusable_body_files"
+
+/** How long [SYNC_STATE_KS_UNUSABLE_BODY_FILES] keeps a sync from trying the same copy of a body file again. */
+const val UNUSABLE_BODY_FILE_RETRY_MS = 24L * 60 * 60 * 1000
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"

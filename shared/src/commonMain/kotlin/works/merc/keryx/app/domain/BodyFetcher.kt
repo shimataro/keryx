@@ -12,15 +12,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
+import works.merc.keryx.app.core.SYNC_STATE_KS_UNUSABLE_BODY_FILES
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.articleVisibleSql
+import works.merc.keryx.app.data.local.db.Sync_stateQueries
 import works.merc.keryx.app.platform.BodyFiles
 import works.merc.keryx.app.platform.BodyPiece
 import works.merc.keryx.app.platform.FileIO
@@ -39,11 +42,13 @@ import works.merc.keryx.app.platform.TransportValidation
 internal class BodyFetcher(
     private val driver: SqlDriver,
     private val tempDir: String,
+    private val clock: Clock,
     private val testHook: () -> (suspend (SyncHookPoint, String) -> Unit)? = { null },
     /** Most body bytes stored in one transaction, so the write lock is held briefly; for tests to lower. */
     private val batchMaxBytes: Int = BATCH_MAX_BYTES,
 ) {
     private val transacter = object : TransacterImpl(driver) {}
+    private val syncState = Sync_stateQueries(driver)
 
     private val _storedBodies = MutableStateFlow(0)
 
@@ -63,9 +68,13 @@ internal class BodyFetcher(
         val listed: Map<BodyFileName, CloudFileEntry>,
         /** What the temporary files are named by; a call that can run beside another one has its own. */
         private val prefix: String = "ks-bodies",
+        /** Not to be tried: taken as failed already. */
+        skipped: Set<BodyFileName> = emptySet(),
+        /** Called with the listed copy of a file whose contents this build cannot use. */
+        private val onUnusable: (BodyFileName, CloudFileEntry) -> Unit = { _, _ -> },
     ) {
         val unpacked = mutableMapOf<BodyFileName, String>()
-        val failed = mutableSetOf<BodyFileName>()
+        val failed = skipped.toMutableSet()
 
         /** Set once a file could not be had for a reason that would fail the next one too: no further one is tried. */
         var blocked = false
@@ -131,11 +140,13 @@ internal class BodyFetcher(
                 if (verdict is TransportValidation.TooNew) {
                     problem = BodyProblem.NEWER_VERSION
                     Log.warn(TAG, "Sync: body file $name is of version ${verdict.version}, which only a newer build reads")
+                    entry?.let { onUnusable(name, it) }
                     return false
                 }
                 val problem = verdict.toString()
                 Log.warn(TAG, "Sync: body file $name failed its check: $problem")
             }
+            listed[name]?.let { onUnusable(name, it) }
             return false
         }
 
@@ -153,7 +164,8 @@ internal class BodyFetcher(
     /**
      * Fetches every body a visible article wants, the newest articles' first, one body file after another, and returns
      * whether it stored any (the caller then indexes them). [mayTransfer] is asked before each download; once it says no,
-     * the rest waits. [reread] is asked for more places when a body has none that can be used, and returns whether
+     * the rest waits. A file whose contents were found unusable is not downloaded again until that may have changed
+     * ([UnusableBodyFiles]); this alone goes by it, never [fetchOne], [read], or whether a body is lost. [reread] is asked for more places when a body has none that can be used, and returns whether
      * it looked at anything new.
      */
     suspend fun fetchWanted(
@@ -163,7 +175,11 @@ internal class BodyFetcher(
         reread: suspend () -> Boolean = { false },
     ): Boolean {
         if (wanted().isEmpty()) return false
-        val files = Files(cloud, listed)
+        val unusable = unusableFiles(listed).toMutableMap()
+        val files = Files(cloud, listed, skipped = unusable.keys.toSet()) { name, entry ->
+            unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, TransportSchema.VERSION, clock.nowMillis())
+            syncState.upsert(SYNC_STATE_KS_UNUSABLE_BODY_FILES, UnusableBodyFiles.encode(unusable))
+        }
         // The bodies settled in this call: stored, or found not to be what their places say.
         val settled = mutableSetOf<String>()
         try {
@@ -176,6 +192,17 @@ internal class BodyFetcher(
         } finally {
             files.discard(files.unpacked.keys.toList())
         }
+    }
+
+    /** The recorded [UnusableBodyFiles] that still apply to what is [listed]; the others are dropped from the record. */
+    private fun unusableFiles(listed: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, UnusableBodyFiles.Copy> {
+        val stored = syncState.get(SYNC_STATE_KS_UNUSABLE_BODY_FILES).executeAsOneOrNull() ?: return emptyMap()
+        val now = clock.nowMillis()
+        val kept = UnusableBodyFiles.decode(stored).filter { (name, copy) -> copy.stillApplies(listed[name], now) }
+        val encoded = UnusableBodyFiles.encode(kept)
+        if (kept.isEmpty()) syncState.delete(SYNC_STATE_KS_UNUSABLE_BODY_FILES)
+        else if (encoded != stored) syncState.upsert(SYNC_STATE_KS_UNUSABLE_BODY_FILES, encoded)
+        return kept
     }
 
     /**
