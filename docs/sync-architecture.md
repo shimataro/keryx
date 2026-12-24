@@ -263,7 +263,7 @@ revision check, create-only). How each kind of file stays within it:
 | --- | --- |
 | Delta | The outbox is sent in as many deltas as it takes, in order ("Sending") |
 | Base | The base's own file, the **directory**, holds the feeds, tags, folders, settings, links and edges, and names its **segments** in `ks_part`: files holding its articles, cut by article id |
-| Body file | Bodies are cut into pieces of at most `BodyFileSchema.PIECE_BYTES` (256 KiB), which can be in different files, so one article larger than a file is no exception |
+| Body file | Bodies are cut into pieces of at most `BodyFileSchema.PIECE_BYTES` (256 KiB), which can be in different files, so one article larger than a file is no exception. How much text a file takes is judged by how the one before it packed; one too large all the same is cut in two |
 
 Two things are not cut, and can make a file larger: a single row (an article's title and URL, say), and the directory: with very many feeds it can pass 4 MiB. Receivers take a delta, base or segment of up to
 `MAX_SYNC_DB_SIZE_BYTES` (1 GiB, a bound against damaged files), and a body file of up to `KS_RECEIVE_MAX_GZ_BYTES` /

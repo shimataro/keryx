@@ -65,8 +65,11 @@ internal class BodyUploader(
         /** The bodies of [pieces], whose places are not on record yet. */
         private val waiting = mutableSetOf<String>()
 
-        // Judged by the text alone; a file that comes out too large, unpacked or packed, is cut in two.
-        private val room = limits.unpacked / 8 * 7
+        // How much text the next file takes, judged by how the last one packed. An estimate: a file that comes out too large,
+        // unpacked or packed, is cut in two ([uploadPieces]).
+        private var room = roomFor(limits.packed * FIRST_RATIO)
+
+        private fun roomFor(text: Double): Long = minOf(limits.unpacked / 8 * 7, text.toLong())
 
         /** Adds the bodies of [needed] that are not in the cloud yet, as their articles hold them now. */
         suspend fun add(needed: List<NeededBody>): Result<Unit> {
@@ -99,7 +102,11 @@ internal class BodyUploader(
 
         /** Uploads what [add] has left. */
         suspend fun flush(): Result<Unit> {
-            if (pieces.isNotEmpty()) sizes += uploadPieces(cloud, pieces, limits, gate).valueOrElse { return it }
+            if (pieces.isNotEmpty()) {
+                val uploaded = uploadPieces(cloud, pieces, limits, gate).valueOrElse { return it }
+                sizes += uploaded
+                room = roomFor(limits.packed * PACKED_SHARE * bytes / uploaded.values.sum())
+            }
             files += sizes.keys
             pieces = mutableListOf()
             waiting.clear()
@@ -235,6 +242,12 @@ internal class BodyUploader(
 
         /** About what a piece takes in a file beside its bytes. */
         const val PIECE_OVERHEAD = 200L
+
+        /** How many times smaller text is taken to pack until a file has shown it. */
+        const val FIRST_RATIO = 2.0
+
+        /** How much of the packed limit a file is meant to fill: not all of it, since no two files pack quite alike. */
+        const val PACKED_SHARE = 0.9
     }
 }
 
