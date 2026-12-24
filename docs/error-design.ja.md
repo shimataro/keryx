@@ -122,7 +122,9 @@
   `indexMissing()` が検索できるようにする。
 
 開いた記事の本文の取得（`SyncRepository.fetchBody`）は利用者が求めたものなので、失敗は表示する: リーダーは文章の代わりに原因と次にすることを
-示し（`BodyProblem`: `NOT_CONNECTED`・`SIGN_IN_NEEDED`・`UNREACHABLE`・`NOT_FOUND`）、記事を選び直すとやり直す。通知は出さない。
+示し（`BodyProblem`: `NOT_CONNECTED`・`SIGN_IN_NEEDED`・`UNREACHABLE`・`NOT_FOUND`・`LOCAL_FAULT`・`NEWER_VERSION`）、記事を選び直すとやり直す。
+`LOCAL_FAULT` は、この端末が文章を保存できなかった原因すべてを指す——ディスクが一杯だった、マージが書き込みロックを `busy_timeout` より長く持っていたなどで
+DB アクセスが失敗した——。これは例外にせずログに残す: 記事の見出しは表示しており、文章は次の同期でも保存されるため。通知は出さない。
 
 これ以外の DB アクセスは従来どおり例外を伝播させる。新しい best-effort のアクセスは、理由とともにこの一覧に追加する。
 （ユーザーが始めた操作——OPML の import や export——が失敗した場合は、この例外に当たらない。握りつぶさず、その操作の
@@ -190,7 +192,7 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 - 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
-  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル。表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
+  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`CloudDownloadNotSavedException`: この端末のディスクに書き込めなかったダウンロード。後の 2 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
   `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
 - `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に
@@ -241,6 +243,9 @@ sealed class KeryxException(message: String) : Exception(message) {
     見てしまう）。書き込みのやり直しは次の同期に任せる。読み取りが諦めたとき、および書き込みでは、失敗は素の
     `CloudStorageException` になる（印の `CloudTransientException` は `data/cloud` の外に出ない）。流量制限のやり直しとは
     回数を別に数える。
+  - **保存できないダウンロード（全プロバイダー共通）**（`data/cloud/CloudFileTransfer.kt`）: 保存先のファイルを開く、または書き込むときの失敗
+    （ディスクが一杯など）は、接続の切断と同じ `IOException` だが、書き込む箇所で `CloudDownloadNotSavedException` にし、操作の中で再試行しない。
+    `CloudStorageException` の一種で、専用の `ErrorKind` はない。区別するのは開いた記事の本文だけである（`BodyProblem.LOCAL_FAULT`）。
   - **転送にかけてよい時間（全プロバイダー共通）**（`data/cloud/CloudFileTransfer.kt`）: 60 秒のリクエストタイムアウトは、
     同期データのファイル（差分、ベース、差分同期以前のデータベース）の中身を運ぶリクエストを除く、すべてのリクエストに
     適用する。これらのファイルは数百 MB になりうるので、データが動いている限り `CLOUD_TRANSFER_TIMEOUT_MS`（1 時間）まで

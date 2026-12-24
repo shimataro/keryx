@@ -9,11 +9,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
-import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -62,15 +64,16 @@ internal class BodyFetcher(
         /** By body: the places whose pieces, all there, did not make it up together. Which one is wrong is not known. */
         val mismatched = mutableMapOf<String, MutableSet<List<Place>>>()
 
-        /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
-        var unreachable = false
+        /** Set once a file could not be had for a reason that would fail the next one too: no further one is tried. */
+        var blocked = false
+            private set
 
         /** How many files could not be downloaded, and are not known to be gone. */
         var refused = 0
             private set
 
-        /** What the storage answered for the last of the [refused] files. */
-        var failure: KeryxException? = null
+        /** Why a file could not be had, as far as that says more than that it is not there; the latest one. */
+        var problem: BodyProblem? = null
             private set
         private var next = 0
 
@@ -99,12 +102,17 @@ internal class BodyFetcher(
                 }
                 val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz") else cloud.download(cloudPathOf(name.fileName), "$path.gz")
                 if (downloaded is Result.Err) {
+                    if (downloaded.exception is CloudDownloadNotSavedException) {
+                        Log.warn(TAG, "Sync: body file $name could not be saved; the next sync tries again: ${downloaded.exception.message}")
+                        return blockedBy(BodyProblem.LOCAL_FAULT)
+                    }
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
                     // all, but not that of several in one call.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
                     if (lookup !is Result.Ok || lookup.value != null) {
-                        failure = (lookup as? Result.Err)?.exception ?: downloaded.exception
-                        if (++refused >= KS_BODY_FETCH_MAX_REFUSED) unreachable = true
+                        val failure = (lookup as? Result.Err)?.exception ?: downloaded.exception
+                        problem = if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE
+                        if (++refused >= KS_BODY_FETCH_MAX_REFUSED) blocked = true
                     }
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
@@ -118,17 +126,29 @@ internal class BodyFetcher(
                 } catch (e: Exception) {
                     // A local fault (a full disk, say), which the next file would meet as well.
                     Log.warn(TAG, "Sync: body file $name could not be unpacked; the next sync tries again", e)
-                    unreachable = true
-                    return false
+                    return blockedBy(BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict == TransportValidation.Valid) return true
+                if (verdict is TransportValidation.Undetermined) {
+                    // Not shown to be the file's fault; if it is this one's alone, the next file can be had.
+                    Log.warn(TAG, "Sync: body file $name could not be checked; the next sync tries again: ${verdict.reason}")
+                    problem = BodyProblem.LOCAL_FAULT
+                    return false
+                }
                 if (verdict is TransportValidation.TooNew) {
+                    problem = BodyProblem.NEWER_VERSION
                     Log.warn(TAG, "Sync: body file $name is of version ${verdict.version}, which only a newer build reads")
                     return false
                 }
                 val problem = verdict.toString()
                 Log.warn(TAG, "Sync: body file $name failed its check: $problem")
             }
+            return false
+        }
+
+        private fun blockedBy(why: BodyProblem): Boolean {
+            blocked = true
+            problem = why
             return false
         }
 
@@ -158,10 +178,10 @@ internal class BodyFetcher(
             while (true) {
                 val pass = Pass(files, places(), settled)
                 stored = pass.run(wanted() - settled, mayTransfer) || stored
-                if (pass.stopped && !files.unreachable || (wanted() - settled).isEmpty()) return stored
+                if (pass.stopped && !files.blocked || (wanted() - settled).isEmpty()) return stored
                 // Also after too many refusals: files refused at every sync must not keep the other places from ever being
                 // known. They are used from the next sync on.
-                if (!reread() || files.unreachable) return stored
+                if (!reread() || files.blocked) return stored
             }
         } finally {
             files.discard(files.unpacked.keys.toList())
@@ -189,20 +209,23 @@ internal class BodyFetcher(
     }
 
     /**
-     * Fetches the body [hash] alone, from the places known of it, and returns whether it is held now (or no article wants
-     * it any more), or why the storage could not be used. The other bodies wanted that its file holds are stored as well.
+     * Fetches the body [hash] alone, from the places known of it, and returns `null` once it is held (or no article wants
+     * it any more), else why it could not be had; a failure of this device's own is logged and told as one. The other bodies wanted that its file holds are stored as well.
      * Safe to run beside a sync: what is stored is found by its hash, in one transaction, and both store the same.
      *
      * [onStored] is called right after each commit that stored something, before anyone hears of it: whoever asked may be
      * cancelled by the very change it sees, so what has to follow a stored body must start there.
      */
-    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: () -> Unit): Result<Boolean> {
+    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: () -> Unit): BodyProblem? {
         val files = Files(cloud, emptyMap(), "ks-opened-body-${opened.updateAndGet { it + 1 }}")
-        try {
-            Pass(files, places(), mutableSetOf(), onStored).run(listOf(hash)) { true }
-            // A file refused does not matter once another place had the body.
-            if (!isWanted(hash)) return Result.Ok(true)
-            return files.failure?.let { Result.Err(it) } ?: Result.Ok(false)
+        return try {
+            runCatchingUnlessCancelled {
+                Pass(files, places(), mutableSetOf(), onStored).run(listOf(hash)) { true }
+                if (isWanted(hash)) files.problem ?: BodyProblem.NOT_FOUND else null
+            }.getOrElse { e ->
+                Log.warn(TAG, "An opened article's text could not be fetched; the next sync tries again", e)
+                BodyProblem.LOCAL_FAULT
+            }
         } finally {
             files.discard(files.unpacked.keys.toList())
         }
@@ -313,7 +336,7 @@ internal class BodyFetcher(
                     val path = files.get(pack) ?: break
                     storeWhole(pack, path)
                 }
-                stopped = files.unreachable
+                stopped = files.blocked
                 if (stopped) return
                 if (chosen.all { it.pack in files.unpacked } && hash !in settled) storePieced(hash, chosen)
             }

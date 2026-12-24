@@ -16,6 +16,12 @@ enum class BodyProblem {
 
     /** Not where this device knows it to be, or not usable: a sync finds out where it is now. */
     NOT_FOUND,
+
+    /** This device could not save or read it: a full disk, or a database busy for longer than a write waits. */
+    LOCAL_FAULT,
+
+    /** In a file only a newer version of the app reads. */
+    NEWER_VERSION,
 }
 
 /**

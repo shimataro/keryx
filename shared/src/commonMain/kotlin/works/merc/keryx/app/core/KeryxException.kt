@@ -56,6 +56,13 @@ class CloudStorageFullException(message: String) : CloudStorageException(message
 class CloudDownloadTooLargeException(message: String, val rev: String? = null) : CloudStorageException(message)
 
 /**
+ * A download could not be written on this device (a full disk, say), however well the connection does. To the user of a sync
+ * an ordinary storage error; told apart so that fetching an opened article's text does not blame the connection
+ * (`domain/BodyFetcher`).
+ */
+internal class CloudDownloadNotSavedException(message: String) : CloudStorageException(message)
+
+/**
  * The provider asked the app to slow down (HTTP 429, a 503 with `Retry-After`, Google Drive's 403
  * rate-limit reasons). A marker used only inside `data/cloud`: `withCloudCredential` waits
  * [retryAfterMs] (or backs off when it is `null`) and runs the operation again, and once it gives
