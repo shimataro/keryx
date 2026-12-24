@@ -35,8 +35,8 @@ class DeltaExportSqlTest {
     @Test
     fun aDeltaWithholdsTheBodyOfAnArticleWithoutAHeavyEntry() {
         val articles = delta.single { it.startsWith("INSERT INTO main.articles") }
-        assertTrue("CASE WHEN k.heavy = 1 THEN a.content ELSE NULL END AS content" in articles, articles)
-        assertTrue("CASE WHEN k.heavy = 1 THEN a.summary ELSE NULL END AS summary" in articles, articles)
+        assertTrue("CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM ks_located), 0) THEN a.content ELSE NULL END AS content" in articles, articles)
+        assertTrue("CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM ks_located), 0) THEN a.summary ELSE NULL END AS summary" in articles, articles)
         assertTrue("MAX(heavy) AS heavy" in articles && "GROUP BY pk" in articles, articles)
         // Every other column, the body's stamp included, is copied as stored.
         assertTrue("a.body_updated_at" in articles, articles)
@@ -45,9 +45,10 @@ class DeltaExportSqlTest {
     @Test
     fun bothKindsEndWithTheClosureFeedsAndTagsBeforeFolders() {
         val closure = DeltaExportSql.closureStatements
-        assertEquals(closure, delta.dropLast(3).takeLast(closure.size))
-        // then the identity edges recorded in the outbox
-        assertTrue(delta.takeLast(3).all { "sync_outbox" in it && "_edges" in it })
+        assertEquals(closure, delta.dropLast(4).takeLast(closure.size))
+        // then the identity edges recorded in the outbox, and where the bodies not carried are
+        assertTrue("INTO main.body_locations" in delta.last(), delta.last())
+        assertTrue(delta.dropLast(1).takeLast(3).all { "sync_outbox" in it && "_edges" in it })
         // A full send then writes the identity edges, which reference nothing.
         for (withExcept in listOf(false, true)) {
             assertEquals(
@@ -79,7 +80,7 @@ class DeltaExportSqlTest {
                 "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT pk, pk2 FROM src.sync_outbox WHERE tbl = 'tag_v2_edges' AND seq <= 42",
                 "INSERT OR IGNORE INTO main.feed_edges (a, b) SELECT pk, pk2 FROM src.sync_outbox WHERE tbl = 'feed_edges' AND seq <= 42",
             ),
-            delta.takeLast(3),
+            delta.dropLast(1).takeLast(3),
         )
         assertEquals(
             listOf(

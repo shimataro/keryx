@@ -63,7 +63,7 @@ class SyncSimulationTest {
     /** How far apart the devices' clocks run ([Sim.offsets]). */
     internal enum class Skew { NONE, HOURS, DAYS }
 
-    private class Sim(seed: Int, skew: Skew = Skew.NONE) {
+    private class Sim(seed: Int, skew: Skew = Skew.NONE, val sendLimits: SendLimits? = null) {
         val random = Random(seed)
         var now = 1_700_000_000_000L
         val clock = Clock { now }
@@ -127,6 +127,8 @@ class SyncSimulationTest {
             install(HttpTimeout)
         }
         var nameCounter = 0
+        /** Where a sync is interrupted: around body files too when any are written. */
+        val crashPoints = if (sendLimits == null) CRASH_POINTS else CRASH_POINTS + BODY_CRASH_POINTS
         var crashes = 0
         var interleavings = 0
         var syncs = 0
@@ -190,7 +192,7 @@ class SyncSimulationTest {
         existingDbFile: File? = null,
     ) : AutoCloseable {
         val clock = sim.clockFor(index)
-        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, existingDbFile = existingDbFile)
+        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, existingDbFile = existingDbFile).also { it.sendLimits = sim.sendLimits }
         val db get() = sync.db
         val articles = ArticleRepository(db, FtsSearch(sync.driver), SyncScheduler {}, clock, Dispatchers.Unconfined)
         val feeds = FeedRepository(
@@ -215,6 +217,15 @@ class SyncSimulationTest {
      * non-atomic revision check), which the legacy watch absorbs — under the same interruptions,
      * including at every migration and legacy-watch step.
      */
+    /**
+     * The same, with every send split into deltas of a few rows and the full texts in body files, interrupted around the
+     * upload of those too.
+     */
+    @Test
+    fun devicesConvergeWithSplitSendsAndBodyFiles() {
+        for (seed in listOf(11, 23)) runSimulation(seed, operations = 400, sendLimits = SPLIT)
+    }
+
     @Test
     fun devicesConvergeFromAPreDeltaCloudWithAnOlderBuildStillWriting() {
         runSimulation(53, operations = 300, legacyStart = true)
@@ -655,8 +666,9 @@ class SyncSimulationTest {
         legacyStart: Boolean = false,
         skew: Skew = Skew.NONE,
         clonesAndGaps: Boolean = false,
+        sendLimits: SendLimits? = null,
     ) = runBlocking {
-        val sim = Sim(seed, skew)
+        val sim = Sim(seed, skew, sendLimits)
         val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it, if (clonesAndGaps) sim.listedCloud else sim.cloud) }
         try {
             var oldBuildWrites = 0
@@ -716,6 +728,10 @@ class SyncSimulationTest {
             assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
             if (legacyStart) assertTrue(oldBuildWrites > 0, "seed $seed: no older build wrote")
             if (clonesAndGaps) assertTrue(sim.clones > 0, "seed $seed: no clone wrote ($stats)")
+            if (sendLimits != null) {
+                assertTrue(sim.cloud.written.count { BodyFileName.parse(it) != null } > 10, "seed $seed: hardly any body file ($stats)")
+                assertTrue(written.count { it.kind == TransportFileKind.DELTA } > sim.syncs * 3 / 2, "seed $seed: hardly any send was split ($stats)")
+            }
             quiesce(sim, devices, seed)
 
             val dumps = devices.map { dump(it) }
@@ -735,6 +751,7 @@ class SyncSimulationTest {
                 assertEquals(0L, device.sync.capture().full_pending)
                 assertNull(device.sync.state(SYNC_STATE_KS_ATTEMPT))
             }
+            if (sendLimits != null) checkBodiesOfHiddenArticles(sim, devices, seed)
         } finally {
             devices.forEach { it.close() }
             sim.scope.cancel()
@@ -806,7 +823,7 @@ class SyncSimulationTest {
             else -> null
         }
         // One raw draw reduced by the hook count, so adding a hook point never changes how far the stream advances.
-        val crashAt = if (r.nextInt(4) == 0) CRASH_POINTS[Math.floorMod(r.nextInt(), CRASH_POINTS.size)] else null
+        val crashAt = if (r.nextInt(4) == 0) sim.crashPoints.let { it[Math.floorMod(r.nextInt(), it.size)] } else null
         val other = devices.filter { it !== device }[r.nextInt(devices.size - 1)]
         val interleaveAt = if (r.nextInt(6) == 0) listOf(SyncHookPoint.BEFORE_BASE_UPLOAD, SyncHookPoint.BEFORE_GC_DELETE)[r.nextInt(2)] else null
         var interleaved = false
@@ -902,12 +919,19 @@ class SyncSimulationTest {
     }
 
     private fun checkOracle(sim: Sim, device: Device, seed: Int) {
-        val current = groups(device).associate { (key, stamp, value) -> key to (stamp to value) }
+        val current = groups(device).associateBy { it.key }
+        // A hidden article's body may be named without being held: it is then compared by its name.
+        val unheld = device.sync.rows("SELECT id FROM articles WHERE $UNHELD AND NOT $VISIBLE").mapTo(mutableSetOf()) { "article $it body" }
+        assertTrue(unheld.isEmpty() || device.sync.sendLimits != null, "seed $seed: ${device.sync.label} lacks $unheld")
         // A feed's folder group is its raw assignment (ks_feed_folder_raw), compared exactly: the newest
         // write survives whatever happened to the folder since.
         for ((key, expected) in sim.oracle) {
             val actual = current[key]
-            val got = actual?.let { (it.first ?: -1L) to it.second }
+            if (key in unheld) {
+                assertEquals(expected.first to sim.oracleGroups.getValue(key).tie, actual?.let { (it.stamp ?: -1L) to it.tie }, "seed $seed: ${device.sync.label}: $key names another body")
+                continue
+            }
+            val got = actual?.let { (it.stamp ?: -1L) to it.value }
             assertEquals(expected, got, "seed $seed: ${device.sync.label}: $key lost its newest write")
         }
         // feeds.folder_id is the cache resolved from it: the raw folder while that folder is alive, else
@@ -1054,13 +1078,41 @@ class SyncSimulationTest {
                 "SELECT ft.feed_id, ft.tag_id FROM feed_tags ft JOIN tags t ON t.id = ft.tag_id " +
                     "WHERE ft.deleted_at IS NULL AND t.deleted_at IS NULL",
             ),
+            // A body in a body file is fetched only while its article is visible, so a hidden one's may be missing
+            // or an earlier one ([checkBodiesOfHiddenArticles] looks at those).
             "articles" to rows(
-                "SELECT id, feed_id, guid, title, content, summary, body_hash, held_body_hash, " +
-                    "is_read, is_starred, deleted_at IS NULL FROM articles",
+                (if (device.sync.sendLimits == null) "1" else VISIBLE).let { compared ->
+                    "SELECT id, feed_id, guid, title, CASE WHEN $compared THEN content END, CASE WHEN $compared THEN summary END, " +
+                        "body_hash, CASE WHEN $compared THEN held_body_hash END, is_read, is_starred, deleted_at IS NULL FROM articles"
+                },
             ),
             "global_settings" to rows("SELECT key, value FROM global_settings"),
             "search" to device.articles.search("Body", ArticleFilter.All).map { it.article.id }.sorted(),
         )
+    }
+
+    /**
+     * The body of every hidden article is still in the cloud: a device that has only just joined, and each of [devices],
+     * gets the one its row names once it shows the article again.
+     */
+    private suspend fun checkBodiesOfHiddenArticles(sim: Sim, devices: List<Device>, seed: Int) {
+        val newcomer = Device(sim, "newcomer-s$seed")
+        try {
+            val first = newcomer.sync.repo.sync()
+            if (first is Result.Err) fail("seed $seed: the newcomer's sync failed: ${first.exception}")
+            var missing = 0
+            for (device in listOf(newcomer) + devices) {
+                missing += device.sync.rows("SELECT id FROM articles WHERE $UNHELD AND NOT $VISIBLE").size
+                device.sync.driver.execute(null, "UPDATE articles SET is_starred = 1, starred_at = ${sim.now} WHERE NOT $VISIBLE", 0)
+                sim.tick()
+                val result = device.sync.repo.sync()
+                if (result is Result.Err) fail("seed $seed ${device.sync.label}: ${result.exception}")
+                assertEquals(emptyList(), device.sync.rows("SELECT id FROM articles WHERE $UNHELD"), "seed $seed: ${device.sync.label} lacks bodies")
+            }
+            assertTrue(missing > 0, "seed $seed: no hidden article's body was left out")
+        } finally {
+            newcomer.close()
+        }
     }
 
     /** Everyone syncs, with the cloud now consistent, until a whole round changes nothing. */
@@ -1085,12 +1137,26 @@ class SyncSimulationTest {
                 quietRounds = 0
             }
         }
-        fail("seed $seed: the devices never became quiescent")
+        val dumps = devices.map(::dump)
+        val differences = dumps[0].keys.mapNotNull { table ->
+            val rows = dumps.map { it.getValue(table).toSet() }
+            val common = rows.reduce(Set<String>::intersect)
+            if (rows.all { it == common }) null else "$table: ${rows.map { (it - common).take(3) }}"
+        }
+        fail("seed $seed: the devices never became quiescent; last written ${sim.cloud.written.takeLast(5)}; differences: $differences")
     }
 
     private companion object {
-        const val COLUMNS = 10
+        val BODY_CRASH_POINTS = setOf(SyncHookPoint.BEFORE_BODY_UPLOAD, SyncHookPoint.AFTER_BODY_UPLOAD, SyncHookPoint.BEFORE_BODY_STORE)
+
+        /** A few rows a delta beyond the size of an empty file; the feeds' excerpts fit into one, their full texts do not. */
+        val SPLIT = SendLimits(packed = 1_000_000, unpacked = 160_000, inlineBody = 18)
+
+        const val COLUMNS = 11
         const val VISIBLE = "(deleted_at IS NULL OR is_starred = 1)"
+
+        /** An article whose row names a body this device does not hold. */
+        const val UNHELD = "(body_hash IS NOT NULL AND held_body_hash IS NOT body_hash)"
 
         /** The most columns a [groups] query reads. */
         const val GROUP_COLUMNS = 20
@@ -1107,13 +1173,13 @@ class SyncSimulationTest {
          * [SyncHookPoint.BEFORE_STUB_CHECK], a seam for failing to read the downloaded pre-delta file locally, is left
          * out so that adding it left every seed's chosen crash point unchanged, and so is
          * [SyncHookPoint.BEFORE_TRAILING_PENDING], a seam for stopping between caching a newer-schema download and
-         * recording it as awaiting an update. [SyncHookPoint.BEFORE_SEGMENT_MERGE] and
-         * [SyncHookPoint.BEFORE_BODY_STORE] are never reached while no build writes segments and body files.
+         * recording it as awaiting an update. [SyncHookPoint.BEFORE_SEGMENT_MERGE] is never reached while no build
+         * writes segments, and [BODY_CRASH_POINTS] only where body files are written.
          */
         val CRASH_POINTS = SyncHookPoint.entries.filter {
             it != SyncHookPoint.AFTER_UNPACK && it != SyncHookPoint.BEFORE_TRAILING_MERGE &&
                 it != SyncHookPoint.BEFORE_STUB_CHECK && it != SyncHookPoint.BEFORE_TRAILING_PENDING &&
-                it != SyncHookPoint.BEFORE_SEGMENT_MERGE && it != SyncHookPoint.BEFORE_BODY_STORE
+                it != SyncHookPoint.BEFORE_SEGMENT_MERGE && it !in BODY_CRASH_POINTS
         }
     }
 }
