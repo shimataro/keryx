@@ -8,6 +8,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudAuthException
@@ -42,6 +44,15 @@ internal class BodyFetcher(
     private val batchMaxBytes: Int = BATCH_MAX_BYTES,
 ) {
     private val transacter = object : TransacterImpl(driver) {}
+
+    private val _storedBodies = MutableStateFlow(0)
+
+    /**
+     * Grows with every commit that stored bodies: what the reader of an article awaiting its text watches. The listeners of
+     * `articles` are not told for each — no list or count shows a body, and a device that joins stores hundreds of files —
+     * but once by whoever indexes what was stored, for a search that is showing.
+     */
+    val storedBodies: StateFlow<Int> = _storedBodies
 
     /** Where one piece of a body is kept. */
     private data class Place(val seq: Long, val count: Long, val pack: BodyFileName)
@@ -359,7 +370,7 @@ internal class BodyFetcher(
         }
         if (changed) {
             onStored(bodies.mapTo(mutableSetOf()) { it.hash })
-            driver.notifyListeners("articles")
+            _storedBodies.update { it + 1 }
         }
         return changed
     }

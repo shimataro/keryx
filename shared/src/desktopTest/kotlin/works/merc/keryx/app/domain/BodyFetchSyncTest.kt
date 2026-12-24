@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.Query
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
@@ -551,6 +552,32 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("newer", c.content("a1"))
         assertEquals(emptyList(), c.wanting())
         assertTrue(c.outbox().any { it.pk == "a1" }, "the edit is still to be sent")
+    }
+
+    /** What the lists show does not change with a text: they are read again once, when the texts are searchable, not per file. */
+    @Test
+    fun theListsAreToldOfFetchedTextsOnceAndTheReaderOfEach() = runTest {
+        val cloud = newCloud()
+        val packs = (1..3).map { cloud.plantBodies(it.toLong(), storedBody("text$it") to null) }
+        cloud.base(*(1..3).flatMap { listOf(article("a$it", "fx", namesContent = "text$it"), placeRow(storedBody("text$it"), packs[it - 1])) }.toTypedArray())
+        var told = 0
+        val toldAtStores = mutableListOf<Int>()
+        val storedAtStores = mutableListOf<Int>()
+        lateinit var c: SyncDevice
+        c = plainDevice("c", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_BODY_STORE) {
+                toldAtStores += told
+                storedAtStores += c.repo.storedBodies.value
+            }
+        })
+        val listener = Query.Listener { told++ }
+        c.driver.addListener("articles", listener = listener)
+        c.syncOk()
+        c.driver.removeListener("articles", listener = listener)
+        assertEquals(1, toldAtStores.distinct().size)
+        assertEquals(toldAtStores.first() + 1, told)
+        assertEquals(listOf(0, 1, 2), storedAtStores.map { it - storedAtStores.first() })
+        assertEquals(3, (1..3).sumOf { c.searchIds("text$it").size })
     }
 
     @Test

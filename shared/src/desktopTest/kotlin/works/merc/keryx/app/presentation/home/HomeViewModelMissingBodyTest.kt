@@ -25,12 +25,15 @@ import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.domain.BodyFileName
 import works.merc.keryx.app.domain.BodyProblem
+import works.merc.keryx.app.domain.FakeCloudStorage
 import works.merc.keryx.app.domain.FeedIdentitySql
+import works.merc.keryx.app.domain.plantBodies
 import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
+import works.merc.keryx.app.platform.StoredBody
 import java.lang.reflect.Proxy
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -103,9 +106,12 @@ class HomeViewModelMissingBodyTest {
         throw UnsupportedOperationException(method.name)
     } as CloudStorage
 
+    /** What is connected, while [connected]. */
+    private var storage: CloudStorage = failing
+
     private fun runVmTest(settingsDir: String? = null, body: suspend TestScope.(HomeViewModel) -> Unit) = runTest(scheduler) {
         try {
-            val made = newHomeViewModel(driver, db, settingsDir = settingsDir, cloudProvider = { check(!lookupFails) { "database is locked" }; failing.takeIf { connected } }).also { fixture = it }
+            val made = newHomeViewModel(driver, db, settingsDir = settingsDir, cloudProvider = { check(!lookupFails) { "database is locked" }; storage.takeIf { connected } }, syncTempDir = AppDirs.tempDir()).also { fixture = it }
             backgroundScope.launch { made.vm.articles.collect {} }
             testScheduler.runCurrent()
             body(made.vm)
@@ -160,6 +166,21 @@ class HomeViewModelMissingBodyTest {
         testScheduler.advanceUntilIdle()
         assertEquals(BodyProblem.NOT_CONNECTED, vm.header().problem)
         assertTrue(asked.isEmpty())
+    }
+
+    /** The lists hear of it only once it is searchable, which here never comes. */
+    @Test
+    fun aFetchedTextIsShownBeforeItIsIndexed() {
+        val cloud = FakeCloudStorage()
+        val name = cloud.plantBodies(7, StoredBody(hash("a1"), ArticleBody.KIND_CONTENT, text("a1").encodeToByteArray()) to null)
+        driver.execute(null, "UPDATE ks_body_location SET pack = '${name.fileName}' WHERE hash = '${hash("a1")}'", 0)
+        storage = cloud
+        runVmTest { vm ->
+            driver.failQuery = { "ks_search_pending" in it }
+            vm.selectArticle(vm.row("a1"))
+            testScheduler.advanceUntilIdle()
+            assertEquals(text("a1"), assertIs<ReaderContent.Full>(vm.readerContent.value).article.content)
+        }
     }
 
     /** Nothing is chosen at launch, so nothing else would start the fetch. */

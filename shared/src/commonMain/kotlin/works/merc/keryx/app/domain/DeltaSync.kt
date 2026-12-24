@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -1817,6 +1818,9 @@ internal class DeltaSync(
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
+
+    /** [BodyFetcher.storedBodies]. */
+    val storedBodies: StateFlow<Int> get() = bodyFetcher.storedBodies
 
     /** Fetches the body [hash] of an article the user opened ([BodyFetcher.fetchOne]); may run beside a sync. */
     suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? =

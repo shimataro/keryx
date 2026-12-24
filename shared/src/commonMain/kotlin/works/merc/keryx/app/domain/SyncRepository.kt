@@ -363,6 +363,12 @@ class SyncRepository(
     suspend fun <T> withConnectionHeld(block: () -> T): T = connectionMutex.withLock { block() }
 
     /**
+     * Grows whenever texts fetched by a sync or by [fetchBody] are stored: an article awaiting its text is to be read again.
+     * The queries of `articles` run again only once, when the texts are searchable.
+     */
+    val storedBodies: StateFlow<Int> get() = engine.storedBodies
+
+    /**
      * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device
      * ([Articles.isBodyMissing]), at once: beside a running sync, and on any network, since the user asked for it. Returns
      * `null` once it is stored, else why it could not be had; the next sync tries again either way.
