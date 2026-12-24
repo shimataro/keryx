@@ -2347,10 +2347,9 @@ mutex で直列化する（このため両者は `suspend`）。日次 pass の�
 再構築が 1 つのアトミックなトランザクションであることと `busy_timeout` の待機に依存するが、これは再構築が
 `busy_timeout` 以内に終わる場合にだけ成り立つ（上記を参照）。
 
-desktop の起動時は `main.kt` の `runBlocking` から `FtsManager.ensureIndexed()`（初回作成 + 未索引行の増分
-投入）を呼ぶ（索引不在のままウィンドウを開かせないため）。ライタ mutex はコルーチンベースで、この時点では
-直前にディスパッチされた `.opml` インポートが短時間だけ保持し得るのみなので、メインスレッドで待っても
-デッドロックしない。Android は代わりに、より軽い `ensureIndexedIfTableAbsent()` をプロセス起動のたびに
+desktop の起動時は、`main.kt` がウィンドウを開く前にテーブルを作り（`FtsManager.createTable()`。索引不在のままウィンドウを
+開かせないため）、欠けている行はバックグラウンドで索引に入れる（`backfillSearchIndex()`）。トランザクションの間に休みを入れるので、
+行が多いと 1 分ほどかかることがあるためである。Android は代わりに、より軽い `ensureIndexedIfTableAbsent()` をプロセス起動のたびに
 呼ぶ（理由は [db-schema.ja.md](db-schema.ja.md) の `articles_fts` 節「起動時」を参照）。Apple の SDK は
 `KeryxSdk.start` でテーブルを作り（best effort）、欠けている行は `prepareSearchIndex()` が補完する。
 

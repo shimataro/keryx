@@ -17,10 +17,13 @@ import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.AppNotificationLevel
+import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.InfoDialogText
 import works.merc.keryx.app.core.NotificationText
+import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
 import works.merc.keryx.app.domain.ArticleRepository
@@ -99,6 +102,24 @@ class StartupTasksTest {
 
     private val center get() = koin.get<NotificationCenter>()
     private val controller get() = koin.get<OpmlTransferController>()
+
+    @Test
+    fun theSearchIndexBackfillFailsWithoutEndingTheLaunchAndIndexesWhatIsMissing() = runBlocking {
+        // No articles_fts table: indexing fails.
+        val broken = koinApplication { modules(module { single { FtsManager(driver) } }) }.koin
+        driver.execute(null, "DROP TABLE articles_fts", 0)
+        val db = KeryxDatabase(driver)
+        db.insertFeed("f1")
+        db.articlesQueries.insert(
+            id = "a1", feed_id = "f1", guid = "a1", url = "https://ex.com/a1", title = "Pangolin", summary = null, content = "text",
+            author = null, published_at = 1, thumbnail_url = null, is_read = 0, read_at = null, is_starred = 0, starred_at = null,
+            cached_at = 0, search_text = "text", updated_at = 0, created_at = 0,
+        )
+        backfillSearchIndex(broken)
+        broken.get<FtsManager>().createTable()
+        backfillSearchIndex(broken)
+        assertEquals(listOf("a1"), FtsSearch(driver).search("Pangolin", ArticleFilter.All).map { it.id })
+    }
 
     // --- warnIfAppTranslocated ---
 

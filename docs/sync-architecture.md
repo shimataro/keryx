@@ -2432,10 +2432,9 @@ outlasts `busy_timeout`, a raw `SQLiteException` no caller catches. Searches are
 serialized: they still rely on the rebuild being one atomic transaction plus the `busy_timeout` wait, which holds
 only while the rebuild finishes within `busy_timeout` (see above).
 
-On desktop startup, `FtsManager.ensureIndexed()` (initial creation + unindexed row incremental insert) is called
-from a `runBlocking` in `main.kt` — the window must not open on an absent index. The writer mutex is
-coroutine-based and, that early, can only be held briefly by an `.opml` import dispatched moments before, so
-blocking the main thread on it cannot deadlock. Android instead calls the cheaper `ensureIndexedIfTableAbsent()`
+On desktop startup, `main.kt` creates the table (`FtsManager.createTable()`) before the window opens, which must not
+open on an absent index, and indexes the rows missing from it in the background (`backfillSearchIndex()`): with the pauses
+between its transactions, many of them can take a minute. Android instead calls the cheaper `ensureIndexedIfTableAbsent()`
 on every process start (see "On startup" in [db-schema.md](db-schema.md)'s `articles_fts` section for why). The
 Apple SDK creates the table in `KeryxSdk.start` (best effort) and backfills it from `prepareSearchIndex()`.
 

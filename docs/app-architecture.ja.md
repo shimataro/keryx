@@ -362,8 +362,8 @@ Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `o
   （`domain/StartupMaintenanceTasks.kt` の `maybeRebuildFtsIndex`。`lastFtsRebuiltAt` + `ActivityCenter`
   のアイドル状態がゲート。desktop の `StartupTasks.kt` と Android の起動処理の両方から呼ばれる）が、
   増分投入では古いままの内容を再索引する。
-- **起動時。** desktop の起動時は `FtsManager.ensureIndexed()` がテーブルを初回作成し未索引行を
-  バックフィルする。Android は軽量版 `ensureIndexedIfTableAbsent()` をプロセス起動のたびに呼ぶ
+- **起動時。** desktop はウィンドウを開く前にテーブルを作り（`FtsManager.createTable()`）、未索引行を
+  バックグラウンドでバックフィルする。Android は軽量版 `ensureIndexedIfTableAbsent()` をプロセス起動のたびに呼ぶ
   （理由は db-schema.ja.md の `articles_fts` 節参照）。Apple の SDK は `KeryxSdk.start` でテーブルを作り、
   欠けている行は `prepareSearchIndex()` が補完するので、テーブルの有無はシーンが active になるかどうかに
   左右されない。
