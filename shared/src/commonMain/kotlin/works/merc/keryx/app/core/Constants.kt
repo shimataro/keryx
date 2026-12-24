@@ -547,6 +547,9 @@ const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"
 
+/** The files of its generation this device has seen named by no base, and the bases it has seen (JSON; see `domain/UnreferencedFiles`). */
+const val SYNC_STATE_KS_UNREFERENCED = "ks_unreferenced"
+
 /**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
  * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same

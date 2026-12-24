@@ -179,14 +179,6 @@ class SyncSimulationTest {
         }
     }
 
-    /** [inner] whose listings leave out the transport files [hidden] accepts, as a lagging listing would. */
-    private class MissingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
-        override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
-            is Result.Ok -> Result.Ok(r.value.filterNot { TransportFileName.parse(it.name) != null && hidden(it.name) })
-            is Result.Err -> r
-        }
-    }
-
     private class Device(
         val sim: Sim,
         label: String,

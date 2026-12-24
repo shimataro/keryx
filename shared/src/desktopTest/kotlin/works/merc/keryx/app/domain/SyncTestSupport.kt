@@ -737,3 +737,11 @@ internal fun storedBody(text: String, kind: Long = ArticleBody.KIND_CONTENT): St
 /** The `body_locations` row saying [pack] has piece [seq] of the [count] of [body]. */
 internal fun placeRow(body: StoredBody, pack: BodyFileName, seq: Long = 0, count: Long = 1): String =
     "INSERT INTO body_locations (hash, seq, count, pack) VALUES ('${body.hash}', $seq, $count, '${pack.fileName}')"
+
+/** [inner] whose listings leave out the transport files [hidden] accepts, as a lagging listing would. */
+internal class MissingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
+    override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
+        is Result.Ok -> Result.Ok(r.value.filterNot { (TransportFileName.parseAny(it.name) ?: BodyFileName.parse(it.name)) != null && hidden(it.name) })
+        is Result.Err -> r
+    }
+}

@@ -27,6 +27,7 @@ import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS_AT_ONCE
+import works.merc.keryx.app.core.KS_STALE_DELETE_MAX_PER_SYNC
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
@@ -62,6 +63,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.SYNC_STATE_KS_UNREFERENCED
 import works.merc.keryx.app.core.SYNC_STATE_LAST_SYNCED_AT
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
@@ -413,7 +415,7 @@ internal class DeltaSync(
      * pointer with more than one revision ([duplicatePointer], see [deleteDuplicatePointers]).
      *
      * [copies] holds every listing entry of each listed delta, duplicates included, for its server-side times
-     * ([seen], and garbage collection's age check, [listedCopiesOldEnough]); [baseCopies] the same for each listed
+     * ([seen], and garbage collection's age check, [listedCopiesOldEnough]); [baseCopies] the same for each listed segment and
      * base, for the age garbage collection requires of a base it deletes a delta on the account of; [serverNow] is the
      * server's time of the listing ([listingServerNow]), which a fold dates its base by — `null` when unknown.
      */
@@ -3093,6 +3095,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_RECEIVED_AT_EARLIER)
             deleteState(SYNC_STATE_KS_RECEIVED_SERVER_AT)
             deleteState(SYNC_STATE_KS_BASES)
+            deleteState(SYNC_STATE_KS_UNREFERENCED)
             deleteState(SYNC_STATE_KS_OWN_LISTED)
             deleteState(SYNC_STATE_KS_OWN_WRITTEN)
             db.sync_bookkeepingQueries.clearCursors()
@@ -3240,7 +3243,7 @@ internal class DeltaSync(
         val revs = mutableMapOf<String, MutableMap<TransportFileName, MutableSet<String>>>()
         // Every listing entry of each delta, by generation, for its server-side times (duplicates included).
         val copies = mutableMapOf<String, MutableMap<TransportFileName, MutableList<CloudFileEntry>>>()
-        // The same for each base of the current generation, for garbage collection's age check of a covering base.
+        // The same for each base and segment of the current generation, for garbage collection's age checks.
         val baseCopies = mutableMapOf<TransportFileName, MutableList<CloudFileEntry>>()
         for (entry in entries) {
             // Anything that does not match the pattern is not ours, and is ignored.
@@ -3256,7 +3259,7 @@ internal class DeltaSync(
             revs.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableSetOf() } += entry.rev
             if (name.kind == TransportFileKind.DELTA) {
                 copies.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableListOf() } += entry
-            } else if (name.kind == TransportFileKind.BASE && name.generation == generation) {
+            } else if (name.generation == generation) {
                 baseCopies.getOrPut(name) { mutableListOf() } += entry
             }
         }
@@ -4987,7 +4990,7 @@ internal class DeltaSync(
             }
         }
         collectGarbage(cloud, listing, listedAll())
-        return Result.Ok(Unit)
+        return collectSegments(cloud, listing, downloads, onCopiesFound)
     }
 
     /**
@@ -5205,6 +5208,61 @@ internal class DeltaSync(
             val r = cloud.delete(cloudPathOf(delta.fileName))
             if (r is Result.Err) Log.warn(TAG, "GC: deleting delta $delta failed: ${r.exception.message}")
         }
+    }
+
+    /**
+     * Deletes the segments no base names any more: those of bases that are gone, once a fold made one of them, and those of
+     * a fold or a send that never got as far as its base. A listing can miss a base for a while, and deleting a segment it
+     * names would leave it unusable, with changes whose deltas are gone; so a segment goes only once
+     *
+     * - every listed base has been read, and every base a listing ever showed this device and this one does not is looked up
+     *   by name and found gone — else no segment is newly taken for unnamed;
+     * - it has been seen unnamed for [KS_DELTA_GRACE_MS] by the server's clock ([UnreferencedFiles]), the time every other
+     *   device's new base has to be listed here; and
+     * - every listed copy of it is that old itself.
+     *
+     * A fold still running elsewhere could name it only if it took in a base replaced longer ago than that. Best effort, as
+     * [collectGarbage].
+     */
+    private suspend fun collectSegments(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
+    ): Result<Unit> {
+        val serverNow = listing.serverNow ?: return Result.Ok(Unit)
+        val cache = loadBases().toMutableMap()
+        fun unnamed(): List<TransportFileName> {
+            val named = listing.bases.keys.flatMapTo(mutableSetOf()) { cache[it.fileName]?.parts?.keys.orEmpty() }
+            return listing.segments.keys.filter { it.fileName !in named }
+        }
+        if (unnamed().isNotEmpty()) {
+            for (name in listing.bases.keys.filter { it.fileName !in cache }) {
+                if (!compactionAllowed()) return Result.Ok(Unit)
+                cache[name.fileName] = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) })
+                    .valueOrElse { return it } ?: return Result.Ok(Unit)
+            }
+            saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
+        }
+        val before = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
+        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val hidden = (before.bases - listed).filterTo(mutableSetOf()) { name ->
+            currentCoroutineContext().ensureActive()
+            cloud.metadata(cloudPathOf(name)).let { it is Result.Err || it is Result.Ok && it.value != null }
+        }
+        val known = before.copy(bases = listed + hidden)
+        // While a base is hidden, what is on record stays as it is: none of it is named by a base seen since.
+        val record = if (hidden.isEmpty()) known.seen(unnamed().map { it.fileName }, serverNow) else known
+        if (record != before) setState(SYNC_STATE_KS_UNREFERENCED, record.encode())
+        val due = record.due(serverNow, KS_DELTA_GRACE_MS)
+        val segments = unnamed().filter { it.fileName in due && listedCopiesOldEnough(listing.baseCopies[it].orEmpty()) }
+        for (segment in segments.sortedBy { it.fileName }.take(KS_STALE_DELETE_MAX_PER_SYNC)) {
+            currentCoroutineContext().ensureActive()
+            testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, segment.fileName)
+            val r = cloud.delete(cloudPathOf(segment.fileName))
+            if (r is Result.Err) Log.warn(TAG, "GC: deleting segment $segment failed: ${r.exception.message}")
+        }
+        return Result.Ok(Unit)
     }
 
     // ---- State helpers ----
