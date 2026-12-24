@@ -318,12 +318,12 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * a's sync receives b's delta, and the fold file the receive leaves (kept as the send's except-file) cannot be
-     * removed once the send is done: the sync completes — compaction, collection and `last_synced_at` included — and
+     * a's sync receives b's delta, and the fold file of that receive cannot be removed once the
+     * receive is done: the sync completes — compaction, collection and `last_synced_at` included — and
      * what a sent reaches b.
      */
     @Test
-    fun aSyncCompletesWhenItsReceiveFoldFileCannotBeRemovedAfterTheSend() = runTest {
+    fun aSyncCompletesWhenItsReceiveFoldFileCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val (a, b) = firstDeviceSynced(cloud)
         b.syncOk()
