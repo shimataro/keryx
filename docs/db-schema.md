@@ -396,7 +396,8 @@ External content mode keeps only the index, referencing `articles.search_text` f
   with `SQLITE_BUSY`, and `ArticleRepository.search` then returns no results (see
   [sync-architecture.md](sync-architecture.md) "FTS5 Handling").
 
-**On startup, `FtsManager.ensureIndexed()` creates the table on first run and backfills any missing rows.**
+**On startup, the table is created if absent and any missing rows are backfilled.** Desktop creates it
+(`FtsManager.createTable()`) before the window opens and backfills in the background (`backfillSearchIndex()`).
 Android instead calls the cheaper `ensureIndexedIfTableAbsent()` on every process start (`WorkManager` wakeups
 included, up to ~96 times/day): once the table exists it is a no-op, rather than re-running `indexMissing()`'s
 `O(articles)` scan on every wakeup. The Apple SDK creates the table in `KeryxSdk.start`

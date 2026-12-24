@@ -241,7 +241,7 @@ headroom:
     (each `upsertParsed` notifies `watchAll`), so an "M of N" progress readout
     improves the wait experience at **zero** change to total time. This is the
     model axis-2 change.
-11. **Time to first window.** `FtsManager.ensureIndexed()` and the `HomeViewModel`
+11. **Time to first window.** Opening the database and the `HomeViewModel`
     pre-warm both run synchronously in `main.kt` *before* `application {}`,
     delaying the window itself. Showing the window first with a skeleton is the
     opposite trade — legitimate to propose, but the pre-warm is a deliberate

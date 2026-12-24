@@ -405,7 +405,8 @@ INSERT INTO articles_fts(articles_fts) VALUES('rebuild');
   `busy_timeout` 以内に書き込みロックを手放す場合に限る。それより長く待った検索は `SQLITE_BUSY` で失敗し、
   `ArticleRepository.search` は結果なしを返す（[sync-architecture.ja.md](sync-architecture.ja.md) の「FTS5 の扱い」を参照）。
 
-**起動時に `FtsManager.ensureIndexed()` が、テーブルが無ければ作成し、未登録の記事を補完する。**
+**起動時に、テーブルが無ければ作成し、未登録の記事を補完する。** デスクトップはウィンドウを開く前にテーブルを作り
+（`FtsManager.createTable()`）、補完はバックグラウンドで行う（`backfillSearchIndex()`）。
 Android はこれより軽い `ensureIndexedIfTableAbsent()` をプロセス起動のたびに呼び（`WorkManager` のウェイクアップ含め
 1日最大約96回）。テーブルが既にあれば、毎回 `indexMissing()` の `O(記事数)` スキャンを再実行せず、即座に no-op で返る。Apple の SDK は `KeryxSdk.start` でテーブルを作る（`createTable()`、
 best effort）ので、シーンが active になる前に行った購読にも索引を入れる先のテーブルがあり、active になってから

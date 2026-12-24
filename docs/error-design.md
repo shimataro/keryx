@@ -43,6 +43,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The Apple SDK's search-index setup (`KeryxSdk.start`'s `createTable()` and `prepareSearchIndex()`). A
   failure leaves search without the missing rows until the next launch or refresh creates and fills the
   table again; propagating it from `start` would keep the whole app from opening.
+- Desktop's indexing at launch of the articles missing from the search index (`backfillSearchIndex`). A failure leaves them for the
+  next refresh, sync or launch; propagating it, from before the window, would keep the whole app from opening.
 - Android's search-index setup before a background refresh (`FeedRefreshWorker`'s
   `createSearchTableIfAbsent()`, and the backfill it starts). A failure leaves the table for the next run or launch to create, as above;
   propagating it would retry the whole cycle, skipping a refresh and sync that do not need the table.
