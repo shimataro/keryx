@@ -165,8 +165,8 @@ internal class BodyFetcher(
      * Fetches every body a visible article wants, the newest articles' first, one body file after another, and returns
      * whether it stored any (the caller then indexes them). [mayTransfer] is asked before each download; once it says no,
      * the rest waits. A file whose contents were found unusable is not downloaded again until that may have changed
-     * ([UnusableBodyFiles]); this alone goes by it, never [fetchOne], [read], or whether a body is lost. [reread] is asked for more places when a body has none that can be used, and returns whether
-     * it looked at anything new.
+     * ([UnusableBodyFiles]); this alone goes by it, never [fetchOne], [read], or whether a body is lost.
+     * [reread] is asked for more places when a body has none that can be used, and returns whether it looked at anything new.
      */
     suspend fun fetchWanted(
         cloud: CloudStorage,
@@ -208,7 +208,8 @@ internal class BodyFetcher(
     /**
      * Fetches the body [hash] alone, from the places known of it, and returns `null` once it is held (or no article wants
      * it any more), else why it could not be had; a failure of this device's own is logged and told as one. The other
-     * bodies wanted that its file holds are stored as well, behind it. Safe to run beside a sync: what is stored is found by its hash, in one transaction, and both store the same.
+     * bodies wanted that its file holds are stored as well, behind it. Safe to run beside a sync: what is stored is found by
+     * its hash, in one transaction, and both store the same.
      *
      * [onStored] is called right after each commit that stored something, with the hashes, before anyone hears of it: whoever
      * asked need not wait for the other bodies, and may be cancelled by the very change it sees.
