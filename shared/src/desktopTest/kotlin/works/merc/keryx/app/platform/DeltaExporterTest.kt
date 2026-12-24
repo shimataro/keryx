@@ -250,10 +250,8 @@ class DeltaExporterTest {
         val delta = newPath()
         val exported = assertNotNull(DeltaExporter.exportDelta(local.absolutePath, delta, meta()))
         assertEquals(2L, exported.rowCounts["articles"], "the counts are of what the file holds")
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, meta())
+        TransportFixtures.firstBase(local, full, meta())
 
         for (file in listOf(delta, full)) {
             assertEquals(listOf<String?>("a1", "a2"), ids(file, "articles"))
@@ -267,10 +265,8 @@ class DeltaExporterTest {
     fun anOrphanIsSentInFullOnceItsFeedIsThere() {
         val local = capturingDb(*seedRows, article("orphan", "f9", content = "x"))
         exec(local, feed("f9"))
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, meta())
+        TransportFixtures.firstBase(local, full, meta())
         assertEquals(listOf<String?>("a1", "a2", "orphan"), ids(full, "articles"))
     }
 
@@ -298,36 +294,31 @@ class DeltaExporterTest {
         val all = listOf("hidden|c|null", "plain|c|null", "starred|c|null", "undeleted|null|s")
         assertEquals(all, bodies(heavy))
 
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, meta())
-        assertEquals(all, bodies(full))
+        TransportFixtures.firstBase(local, full, meta())
+        assertEquals(listOf("hidden|null|null", "plain|null|null", "starred|null|null", "undeleted|null|null"), bodies(full))
     }
 
     @Test
-    fun aFullSendCarriesEveryRowWithItsBodyAndTheCopysHighWaterMark() {
+    fun aFirstBaseCarriesEveryRowNamingItsBodyAndTheHighWaterMark() {
         val local = capturingDb(*seedRows)
         exec(local, "UPDATE articles SET is_read = 1, read_at = 200 WHERE id = 'a1'")
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val dest = newPath()
-        val export = DeltaExporter.exportFull(copy, dest, meta())
+        val export = TransportFixtures.firstBase(local, dest, meta())
         assertEquals(maxSeq(local), export.highWaterSeq)
         assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(deltaName(DEV_A, 1))))
-        assertEquals(TransportFixtures.dump(local), TransportFixtures.dump(File(dest)))
-        assertEquals(listOf("<p>one</p>", "<p>two</p>"), query(File(dest), "SELECT content FROM articles ORDER BY id").map { it[0] })
+        val rows = "SELECT id, title, is_read, read_at, body_kind, body_hash FROM articles ORDER BY id"
+        assertEquals(query(local, rows), query(File(dest), rows))
+        assertEquals(listOf<String?>(null, null), query(File(dest), "SELECT content FROM articles").map { it[0] })
     }
 
     @Test
-    fun aFullSendOfAnEmptyOutboxStillWritesEveryRow() {
+    fun aFirstBaseOfAnEmptyOutboxStillHasEveryRow() {
         val local = TransportFixtures.localDb(*seedRows)
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val dest = newPath()
-        val export = DeltaExporter.exportFull(copy, dest, meta())
+        val export = TransportFixtures.firstBase(local, dest, meta())
         assertNull(export.highWaterSeq)
-        assertEquals(2L, export.rowCounts["articles"])
+        assertEquals(listOf<String?>("a1", "a2"), ids(dest, "articles"))
     }
 
     // ---- A feed's folder is sent as its raw assignment ----
@@ -382,10 +373,8 @@ class DeltaExporterTest {
         assertEquals(listOf("d1", "100"), feedFolderIn(delta))
         assertEquals(listOf(listOf("d1", "200")), query(File(delta), "SELECT id, deleted_at FROM folders"))
 
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, meta(2))
+        TransportFixtures.firstBase(local, full, meta(2))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(full, ValidationTarget.Transport(deltaName(DEV_A, 2))))
         assertEquals(listOf("d1", "100"), feedFolderIn(full))
     }
@@ -485,10 +474,8 @@ class DeltaExporterTest {
         assertEquals(TransportValidation.Valid, TransportFiles.validate(delta, ValidationTarget.Transport(deltaName(DEV_A, 1))))
         assertEquals(stored, feedFolderIn(delta)[0])
 
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, meta(2))
+        TransportFixtures.firstBase(local, full, meta(2))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(full, ValidationTarget.Transport(deltaName(DEV_A, 2))))
         assertEquals(stored, feedFolderIn(full)[0])
     }
@@ -521,10 +508,8 @@ class DeltaExporterTest {
         assertEquals(TransportValidation.Valid, TransportFiles.validate(delta, ValidationTarget.Transport(deltaName(DEV_A, 1))))
         assertNull(feedFolderIn(delta)[0])
 
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val full = newPath()
-        DeltaExporter.exportFull(copy, full, meta(2))
+        TransportFixtures.firstBase(local, full, meta(2))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(full, ValidationTarget.Transport(deltaName(DEV_A, 2))))
         assertNull(feedFolderIn(full)[0])
     }
@@ -584,10 +569,8 @@ class DeltaExporterTest {
         assertEquals(emptyList(), query(File(delta), "SELECT v2_id, id FROM folder_v2_edges"))
         assertEquals(emptyList(), query(File(delta), "SELECT v2_id, id FROM tag_v2_edges"))
 
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val dest = newPath()
-        DeltaExporter.exportFull(copy, dest, meta(2))
+        TransportFixtures.firstBase(local, dest, meta(2))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(deltaName(DEV_A, 2))))
         assertEquals(
             listOf(listOf("p", "d-elsewhere"), listOf("p", "d1")),
@@ -648,22 +631,12 @@ class DeltaExporterTest {
         assertNotNull(DeltaExporter.exportDelta(local.absolutePath, delta, meta()))
         assertEquals(emptyList(), query(File(delta), "SELECT a, b FROM feed_edges"))
 
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
         val dest = newPath()
-        DeltaExporter.exportFull(copy, dest, meta(2))
+        TransportFixtures.firstBase(local, dest, meta(2))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(deltaName(DEV_A, 2))))
         assertEquals(
             listOf(listOf("fa", "fb"), listOf("fa", "fc")),
             query(File(dest), "SELECT a, b FROM feed_edges ORDER BY a, b"),
         )
-    }
-
-    @Test
-    fun theCopyKeepsTheOutbox() {
-        val local = capturingDb(*seedRows)
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(local.absolutePath, copy)
-        assertEquals(maxSeq(local), maxSeq(File(copy)))
     }
 }

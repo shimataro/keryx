@@ -456,6 +456,9 @@ data class TransportFileName(
         /** Parses [name], or returns `null` for anything that is not exactly a segment's name. */
         fun parseSegment(name: String): TransportFileName? = parse(name, SyncFileNames.SEGMENT)
 
+        /** Parses [name] as that of any file of a generation: a delta, a base or a segment. */
+        fun parseAny(name: String): TransportFileName? = parse(name) ?: parseSegment(name)
+
         private fun parse(name: String, pattern: Regex): TransportFileName? {
             val match = pattern.matchEntire(name) ?: return null
             val (generation, token, device, number, createdAt, hash) = match.destructured

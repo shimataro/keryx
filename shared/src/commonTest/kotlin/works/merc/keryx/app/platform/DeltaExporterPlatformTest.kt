@@ -1,11 +1,15 @@
 package works.merc.keryx.app.platform
 
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.domain.VectorHead
+import works.merc.keryx.app.domain.BodyFileName
+import works.merc.keryx.app.domain.BasePart
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportMeta
 import works.merc.keryx.app.domain.TransportSchema
 import works.merc.keryx.app.tempFilePath
+import kotlin.test.assertFailsWith
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,9 +18,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
- * [DeltaExporter] through each platform's [TransportConnections] actual (JDBC on desktop, the system
- * sqlite3 on Apple): the `ATTACH`, the busy timeout pragma, the transaction and the `VACUUM INTO`
- * copy. The export rules themselves are covered in depth by desktopTest's `DeltaExporterTest`.
+ * [DeltaExporter] and [BaseExporter] through each platform's [TransportConnections] actual (JDBC on desktop, the system
+ * sqlite3 on Apple): the `ATTACH`, the busy timeout pragma and the transaction. The export rules themselves are covered in depth by desktopTest's `DeltaExporterTest`.
  *
  * The "live" database here is a stand-in with the synced tables, `sync_outbox`,
  * `ks_feed_folder_raw` (a feed's folder is exported from its raw assignment), `ks_v2_edge` and `ks_feed_edge` only.
@@ -88,7 +91,7 @@ class DeltaExporterPlatformTest {
     fun aBodyTooLargeForTheDeltaIsNamedInsteadOfWriting() {
         val heavy = "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)"
         val export = assertNotNull(DeltaExporter.exportDelta(liveDb(*rows, heavy), newPath("ks-delta-"), meta(TransportFileKind.DELTA), DeltaScope(inlineBodyBytes = 3)))
-        assertEquals(listOf(NeededBody("a1", "h")), export.bodiesNeeded)
+        assertEquals(listOf(NeededBody("a1", bodyHash!!, 4)), export.bodiesNeeded)
     }
 
     @Test
@@ -99,16 +102,42 @@ class DeltaExporterPlatformTest {
         assertFalse(FileIO.exists(dest))
     }
 
+    /** The files of a first base: the rows in segments, the texts in no body file kept beside until they are, the rest in the base. */
     @Test
-    fun aFullSendFromACopyCarriesBodies() {
-        val live = liveDb(*rows)
-        val copy = newPath("ks-copy-")
-        DeltaExporter.copyForFullSend(live, copy)
-        val dest = newPath("ks-full-")
-        val export = DeltaExporter.exportFull(copy, dest, meta(TransportFileKind.BASE))
-        assertEquals(1L, export.highWaterSeq)
-        val name = TransportFileName(gen, TransportFileKind.BASE, dev, 1, 1_000, "0123456789ab")
-        assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(name)))
-        assertEquals(listOf(listOf("a1", "body")), query(dest, "SELECT id, content FROM articles"))
+    fun aFirstBaseIsCutFromOneSnapshot() {
+        val more = "INSERT INTO articles (id, feed_id, guid, url, title, is_read, is_starred, cached_at, updated_at, created_at) VALUES ('a2', 'f1', 'g2', 'u2', 'T2', 0, 0, 1, 1, 1)"
+        val hash = "0123456789abcdef0123456789abcdef"
+        val live = liveDb(*rows, more, "UPDATE articles SET body_hash = '$hash', held_body_hash = '$hash' WHERE id = 'a1'")
+        val snapshot = newPath("ks-snapshot-")
+        val taken = BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), listOf(VectorHead(dev, 1, "ab".repeat(32))), emptySet())
+        assertNotNull(taken.highWaterSeq)
+        assertEquals(listOf(hash to 4L), BaseExporter.leftovers(snapshot))
+        assertEquals("body", BaseExporter.readLeftovers(snapshot, listOf(hash)).single().bytes.decodeToString())
+        assertFailsWith<IllegalStateException> { BaseExporter.placeLeftovers(snapshot, live, emptySet()) }
+        val pack = BodyFileName(1, hash)
+        TransportConnections.open(live, TransportOpenMode.READ_WRITE).use {
+            it.exec("INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('$hash', 0, 1, '${pack.fileName}')")
+        }
+        assertFailsWith<IllegalStateException> { BaseExporter.placeLeftovers(snapshot, live, emptySet()) }
+        BaseExporter.placeLeftovers(snapshot, live, setOf(pack))
+
+        val segment = newPath("ks-segment-")
+        val first = assertNotNull(BaseExporter.segment(snapshot, segment, meta(TransportFileKind.SEGMENT), after = null, maxBytes = 1))
+        assertEquals(1L to "a1", first.rows to first.lastId)
+        assertEquals(listOf(listOf("a1", null, hash)), query(segment, "SELECT id, content, body_hash FROM articles"))
+        assertEquals(listOf(listOf(hash, pack.fileName)), query(segment, "SELECT hash, pack FROM body_locations"))
+        val segmentName = meta(TransportFileKind.SEGMENT).fileName("ab".repeat(32))
+        assertEquals(TransportValidation.Valid, TransportFiles.validate(segment, ValidationTarget.Transport(segmentName)))
+        assertEquals("a2", BaseExporter.segment(snapshot, segment, meta(TransportFileKind.SEGMENT), after = "a1", maxBytes = 1)?.lastId)
+        assertNull(BaseExporter.segment(snapshot, segment, meta(TransportFileKind.SEGMENT), after = "a2", maxBytes = 1))
+        assertFalse(FileIO.exists(segment))
+
+        val base = newPath("ks-base-")
+        BaseExporter.directory(snapshot, base, meta(TransportFileKind.BASE), listOf(BasePart(segmentName, 9, 2)))
+        val name = meta(TransportFileKind.BASE).fileName("cd".repeat(32))
+        assertEquals(TransportValidation.Valid, TransportFiles.validate(base, ValidationTarget.Transport(name)))
+        assertEquals(emptyList(), query(base, "SELECT id FROM articles"))
+        assertEquals(mapOf(segmentName.fileName to 9L), TransportFiles.readCoverage(base, name).parts)
+        assertEquals(mapOf(dev to 1L), TransportFiles.readCoverage(base, name).vector)
     }
 }

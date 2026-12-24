@@ -524,8 +524,11 @@ DELETE FROM sync_cursor;
 insertBodyLocation:
 INSERT OR IGNORE INTO ks_body_location (hash, seq, count, pack) VALUES (?, ?, ?, ?);
 
-bodyPieces:
-SELECT seq, pack FROM ks_body_location WHERE hash = ? AND count = ?;
+bodyPlaces:
+SELECT * FROM ks_body_location WHERE hash IN ?;
+
+hasBodyLocations:
+SELECT EXISTS (SELECT 1 FROM ks_body_location);
 
 lastOutboxSeq:
 SELECT MAX(seq) AS seq FROM sync_outbox;

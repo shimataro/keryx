@@ -18,7 +18,7 @@ const val SETTINGS_TAB_UPDATES = "updates"
 
 /**
  * SQLite `busy_timeout`, applied everywhere the DB is opened (main driver, `DatabaseMerger`'s ATTACH
- * connection, `DeltaExporter`'s export connection and its `VACUUM INTO`). Lets a reader/writer wait out — rather than error
+ * connection, `DeltaExporter`'s and `BaseExporter`'s export connection). Lets a reader/writer wait out — rather than error
  * on `SQLITE_BUSY` against — the brief write lock held by an incremental FTS insert, a full index
  * rebuild, or a sync merge on another connection.
  */
@@ -515,6 +515,12 @@ const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
  * once it is.
  */
 const val SYNC_STATE_KS_LEFT_OUT = "ks_left_out"
+
+/**
+ * When the first try of the reset under way was made (Unix millis, this device's clock), until one succeeds: a reset sends
+ * the bodies held here anew, and a later try takes over the body files made since.
+ */
+const val SYNC_STATE_KS_RESET_SINCE = "ks_reset_since"
 
 /**
  * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing

@@ -149,32 +149,32 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * The first device's full send fails building its copy of the database, which then cannot be removed either: the
-     * sync fails with the full send's failure.
+     * The first device's send fails taking its snapshot of the database, which then cannot be removed either: the sync
+     * fails with the send's failure.
      */
     @Test
-    fun aFailedFullSendKeepsItsFailureWhenItsCopyCannotBeRemoved() = runTest {
+    fun aFailedFirstBaseKeepsItsFailureWhenItsSnapshotCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
-        val blocker = blockRemoval(File(a.tempDir, "ks-full-copy.db-journal"))
-        assertStorageFailure(a.repo.sync(), "Building the full send failed")
+        val blocker = blockRemoval(File(a.tempDir, "ks-first-base.db-journal"))
+        assertStorageFailure(a.repo.sync(), "Building the first base failed")
         assertTrue(blocker.isDirectory, "the removal did fail")
         unblock(blocker)
         a.syncOk()
     }
 
     /**
-     * The first device's full send fails exporting its file, which then cannot be removed either: the sync fails with the
-     * full send's failure.
+     * The first device's send fails writing the base itself, which then cannot be removed either: the sync fails with the
+     * send's failure.
      */
     @Test
-    fun aFailedFullSendKeepsItsFailureWhenItsFileCannotBeRemoved() = runTest {
+    fun aFailedFirstBaseKeepsItsFailureWhenItsFileCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
         val blocker = blockRemoval(File(a.tempDir, "ks-send.db-journal"))
-        assertStorageFailure(a.repo.sync(), "Building the full send failed")
+        assertStorageFailure(a.repo.sync(), "Building the first base failed")
         assertTrue(blocker.isDirectory, "the removal did fail")
         unblock(blocker)
         a.syncOk()

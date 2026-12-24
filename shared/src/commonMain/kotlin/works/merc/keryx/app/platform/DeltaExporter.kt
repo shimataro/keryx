@@ -32,7 +32,7 @@ data class DeltaExport(
 )
 
 /** The body [hash] of the article [articleId]. */
-data class NeededBody(val articleId: String, val hash: String)
+data class NeededBody(val articleId: String, val hash: String, val size: Long)
 
 /**
  * How much of the outbox one delta takes.
@@ -46,15 +46,6 @@ data class DeltaScope(
     val inlineBodyBytes: Long = Long.MAX_VALUE,
     val usablePacks: Set<BodyFileName> = emptySet(),
 )
-
-/**
- * A full send written by [DeltaExporter.exportFull].
- *
- * @property highWaterSeq `S` of the copy it was built from, or `null` when the copy's outbox was empty.
- * @property rowCounts rows written per synced table and per identity edge table.
- * @property leftOut the rows left out as [DeltaExportSql.orphans].
- */
-data class FullExport(val highWaterSeq: Long?, val rowCounts: Map<String, Long>, val leftOut: List<DeltaExportSql.LeftOut> = emptyList())
 
 /**
  * Builds the transport files this device sends — see "Sending" in `docs/sync-architecture.md`.
@@ -139,7 +130,7 @@ object DeltaExporter {
                 bytes += row[1]!!.toLong() + (if (large) 0L else body) + (if (feed != null && feeds.add(feed)) row[4]!!.toLong() else 0L)
                 if (keys > 0 && (bytes > maxBytes || neededBytes > NEEDED_MAX_BYTES)) return DeltaExport(first - 1, emptyMap(), keys = keys, bodiesNeeded = needed)
                 if (large) {
-                    needed += NeededBody(row[5]!!, row[6]!!)
+                    needed += NeededBody(row[5]!!, row[6]!!, body)
                     neededBytes += body
                 }
                 keys++
@@ -150,59 +141,11 @@ object DeltaExporter {
     }
 
     /**
-     * Writes a consistent copy of the live database at [localDbPath] to [destPath] with `VACUUM
-     * INTO` (replacing it), the input of [exportFull]. The copy keeps every table — [exportFull]
-     * reads `S` from the copy's `sync_outbox` — and the live database's read lock is held only for
-     * the copy.
-     */
-    fun copyForFullSend(localDbPath: String, destPath: String) {
-        FileIO.delete(destPath)
-        FileIO.delete("$destPath-journal")
-        TransportConnections.open(localDbPath, TransportOpenMode.READ_WRITE).use { connection ->
-            connection.setBusyTimeout()
-            connection.exec(DeltaExportSql.vacuumInto(destPath))
-        }
-    }
-
-    /**
-     * Writes a full send to [destPath] (replacing it), carrying [meta], from [snapshotPath] — a
-     * [copyForFullSend] copy, never the live database: every synced row with its body, plus the rows
-     * they reference ([DeltaExportSql.fullStatements]).
-     *
-     * @param vector the `ks_vector` rows to write in the same transaction — a full send uploaded as a
-     * base (the first device's, a reset's) covers its own delta `1` this way, its chain entry made by
-     * [works.merc.keryx.app.domain.TransportChain.ownEntry]. Device ids must be sync ids, chains well-formed.
-     * @return the export, whose `S` is the copy's outbox high-water mark (`null` for an empty outbox:
-     * a file is still written, since a full send covers every row, not only recorded changes).
-     * @throws IllegalStateException when the result would hold a dangling reference; nothing is left
-     * at [destPath].
-     */
-    fun exportFull(
-        snapshotPath: String,
-        destPath: String,
-        meta: TransportMeta,
-        vector: List<VectorHead> = emptyList(),
-    ): FullExport {
-        require(vector.all { TransportFileName.isSyncId(it.device) && it.seq >= 1 && TransportChain.isChain(it.chain) }) { "Malformed vector" }
-        return checkNotNull(
-            writeTransportFile(destPath, meta, listOf(DeltaExportSql.SOURCE to snapshotPath)) { connection ->
-                val s = connection.highWaterMark()
-                DeltaExportSql.fullStatements.forEach(connection::exec)
-                for (head in vector) {
-                    connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
-                }
-                val leftOut = removeOrphans(connection)
-                FullExport(s, finish(connection), leftOut)
-            },
-        )
-    }
-
-    /**
      * Creates the empty transport file, attaches [attachments] (alias to path) and runs [write] in one
      * transaction. The file is kept only when [write] returns a result; on `null` or a failure it is
      * deleted.
      */
-    private fun <T : Any> writeTransportFile(
+    internal fun <T : Any> writeTransportFile(
         destPath: String,
         meta: TransportMeta,
         attachments: List<Pair<String, String>>,
@@ -211,20 +154,7 @@ object DeltaExporter {
         var result: T? = null
         try {
             TransportFiles.createEmpty(destPath, meta)
-            TransportConnections.open(destPath, TransportOpenMode.READ_WRITE).use { connection ->
-                connection.setBusyTimeout()
-                val attached = mutableListOf<String>()
-                try {
-                    // ATTACH must run outside a transaction.
-                    for ((alias, path) in attachments) {
-                        connection.exec(DeltaExportSql.attach(path, alias))
-                        attached += alias
-                    }
-                    result = connection.transaction { write(connection) }
-                } finally {
-                    attached.asReversed().forEach { alias -> runCatching { connection.exec(DeltaExportSql.detach(alias)) } }
-                }
-            }
+            result = writeAttached(destPath, attachments, write)
             return result
         } finally {
             if (result == null) {
@@ -234,8 +164,25 @@ object DeltaExporter {
         }
     }
 
+    /** Runs [write] in one transaction on the file at [path], with [attachments] (alias to path) attached. */
+    internal fun <T> writeAttached(path: String, attachments: List<Pair<String, String>>, write: (TransportConnection) -> T): T =
+        TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
+            connection.setBusyTimeout()
+            val attached = mutableListOf<String>()
+            try {
+                // ATTACH must run outside a transaction.
+                for ((alias, source) in attachments) {
+                    connection.exec(DeltaExportSql.attach(source, alias))
+                    attached += alias
+                }
+                connection.transaction { write(connection) }
+            } finally {
+                attached.asReversed().forEach { alias -> runCatching { connection.exec(DeltaExportSql.detach(alias)) } }
+            }
+        }
+
     /** Leaves out the [DeltaExportSql.orphans], and returns them. */
-    private fun removeOrphans(connection: TransportConnection): List<DeltaExportSql.LeftOut> =
+    internal fun removeOrphans(connection: TransportConnection): List<DeltaExportSql.LeftOut> =
         DeltaExportSql.orphans.flatMap { orphan ->
             val rows = connection.queryRows(orphan.keyQuery)
             if (rows.isEmpty()) return@flatMap emptyList()
@@ -245,7 +192,7 @@ object DeltaExporter {
         }
 
     /** Closure check, platform cleanup and row counts — the last steps inside the transaction. */
-    private fun finish(connection: TransportConnection): Map<String, Long> {
+    internal fun finish(connection: TransportConnection): Map<String, Long> {
         for (check in DeltaExportSql.closureChecks) {
             check(connection.queryRows(check.query).isEmpty()) {
                 "The exported file would hold a dangling reference (${check.description})"
@@ -257,7 +204,7 @@ object DeltaExporter {
         }
     }
 
-    private fun TransportConnection.highWaterMark(): Long? =
+    internal fun TransportConnection.highWaterMark(): Long? =
         queryRows(DeltaExportSql.HIGH_WATER_MARK_QUERY).firstOrNull()?.firstOrNull()?.toLong()
 
     /**
