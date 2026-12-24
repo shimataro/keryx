@@ -238,7 +238,8 @@ contacted.
 - When you reset the sync data, or when Keryx migrates an earlier-format sync file to the current one, the
   previous data stays in your cloud storage for about 30 days, so you can still recover it by hand, and is
   then deleted automatically when a device running Keryx syncs with that storage — not necessarily in the first such
-  sync, since the deletion can be held over to later syncs (on a mobile data connection, for example). It can stay, and is
+  sync, since the deletion can be held over to later syncs (on a mobile data connection, for example). The text of the
+  articles in it is deleted about 30 days after the rest, so about two months after the reset or migration. It can stay, and is
   then yours to remove by hand, in some cases, such as when no device syncs there any more (for example after you
   disconnect every device), when a reset could not tell which data it replaced (the sync file it repaired was
   unreadable), or when your cloud storage does not report how long ago its files were last changed in a form Keryx
