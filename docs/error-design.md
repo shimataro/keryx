@@ -123,6 +123,9 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
   downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
   all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
+- Reading the row of a selected article whose text is awaited (`HomeViewModel.obtainMissingBody`), after a change to it. A failure shows
+  `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, for as long as the article stays selected;
+  propagating it would end the app, and giving up would leave a text a later sync brings unseen.
 - Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`, started by the commit that stored it, whatever
   becomes of the reader that asked). The text is stored and shown;
   the next `indexMissing()` makes it searchable.
