@@ -483,11 +483,10 @@ last completed a receive from, as `<generation>|<device id>|<millis>`; an earlie
 is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
 every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
 `ks_reset_since` (when the first try of the reset under way was made, until one succeeds: a later try takes over the body files
-made since), `ks_body_places_read` (the listed bases whose places of bodies were read again, comma-separated, so that each is read for
-that once, see "Bodies"),
+made since),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
-wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_body_places_read` (the names of the listed bases and segments whose body places were read again) and
+wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_body_places_read` (the names of the listed bases and segments whose body places were read again, comma-separated, so that each is read for that once) and
 `ks_unusable_body_files` (JSON: the body files a sync does not download again for now, each with the copy's revision and size, the transport schema of the build that checked it, and when;
 for both see "Bodies"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the

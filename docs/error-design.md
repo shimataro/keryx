@@ -123,7 +123,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   creation at their path, which fails what it creates should that deletion fail, so nothing is ever built on a leftover (a fold's compressed copy is overwritten by the next fold's); and a saved file no send records is never uploaded, and is overwritten by the next send of
   its number or removed by the next sync's sweep of saved files.
 - Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
-  downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
+  downloaded or used is logged, and its articles go on wanting their bodies. The next sync tries one that could not be downloaded again; one whose
+  contents are unusable is left alone for up to a day, unless the file or the build changes (`ks_unusable_body_files`). Failing the sync for it would report a sync whose rows
   all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
 - Reading the row of a selected article whose text is awaited (`HomeViewModel.obtainMissingBody`), after a change to it. A failure shows
   `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, or until other texts are stored, for as long as the article stays selected;
