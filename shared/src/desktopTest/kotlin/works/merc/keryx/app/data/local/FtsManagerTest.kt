@@ -14,9 +14,12 @@ import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -885,6 +888,99 @@ class FtsManagerTest {
             driver.close()
         }
     }
+
+    /** Fails if the index does not hold exactly the current text of every article. */
+    private fun SqlDriver.assertIndexMatchesArticles() =
+        execute(null, "INSERT INTO articles_fts(articles_fts, rank) VALUES('integrity-check', 1);", 0)
+
+    /**
+     * Many new rows are indexed in several transactions, and between two of them another connection that does not wait at all can
+     * search and write. What it writes is what gets indexed: an edited text goes in as it is now, and a row a merge has
+     * registered meanwhile waits for the next call.
+     */
+    @Test
+    fun betweenTwoBatchesOthersCanSearchAndWriteAndWhatTheyWriteIsIndexed() {
+        val (file, driver, db) = fileDb()
+        try {
+            db.insertFeed("f1")
+            for (i in 1..4) db.insertArticle("a$i", "f1", "Title $i", "original $i ".repeat(20))
+            var batches = 1
+            val manager = batchManager(driver) {
+                if (++batches != 2) return@batchManager
+                assertEquals(listOf("a1"), FtsSearch(driver).search("original", ArticleFilter.All).map { it.id })
+                DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+                    c.createStatement().use { st ->
+                        st.execute("PRAGMA busy_timeout = 0")
+                        st.execute("UPDATE articles SET content = 'edited', search_text = 'edited' WHERE id = 'a2'")
+                        st.execute("UPDATE articles SET content = 'merged', search_text = '' WHERE id = 'a3'")
+                        st.execute("INSERT INTO ks_search_pending (rowid) SELECT rowid FROM articles WHERE id = 'a3'")
+                    }
+                }
+            }
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            assertEquals(4, batches)
+            val search = FtsSearch(driver)
+            fun found(word: String) = search.search(word, ArticleFilter.All).map { it.id }.toSet()
+            assertEquals(setOf("a1", "a4"), found("original"))
+            assertEquals(setOf("a2"), found("edited"))
+            assertFalse(driver.isIndexed("a3"))
+            runBlocking { manager.indexMissing() }
+            assertEquals(setOf("a3"), found("merged"))
+            driver.assertIndexMatchesArticles()
+        } finally {
+            driver.close()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun anInterruptionBetweenTwoBatchesLeavesTheRestToTheNextCall() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            for (i in 1..5) db.insertArticle("a$i", "f1", "Title $i", "some text $i ".repeat(20))
+            var batches = 1
+            val interrupted = batchManager(driver) { if (++batches == 3) throw CancellationException("stop") }
+            interrupted.createTable()
+            assertFailsWith<CancellationException> { runBlocking { interrupted.indexMissing() } }
+            assertEquals(2, driver.countOf("SELECT COUNT(*) FROM articles_fts_docsize"))
+            runBlocking { FtsManager(driver).indexMissing() }
+            assertEquals(5, driver.countOf("SELECT COUNT(*) FROM articles_fts_docsize"))
+            driver.assertIndexMatchesArticles()
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** An article indexed by its title alone changes over to its text in one transaction, so no search in between misses it. */
+    @Test
+    fun articlesIndexedByTheirTitleAloneAreNeverMissingWhileTheyAreIndexedAnew() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            val ids = setOf("a1", "a2", "a3")
+            for (id in ids) db.insertMergedArticle(id, "f1", "Headline $id", null)
+            driver.execute(null, "UPDATE articles SET body_hash = 'h', body_kind = 2", 0)
+            val seen = mutableListOf<Set<String>>()
+            fun found(word: String) = FtsSearch(driver).search(word, ArticleFilter.All).map { it.id }.toSet()
+            val manager = batchManager(driver) {
+                assertEquals(ids, found("Headline"))
+                seen += found("arrived")
+            }
+            manager.createTable()
+            runBlocking { manager.rebuildIndex() }
+            // The title changes too: what is taken out of the index is the one that was put in.
+            driver.execute(null, "UPDATE articles SET title = 'New ' || title, content = 'x', search_text = '${"arrived ".repeat(20)}'", 0)
+            runBlocking { manager.indexMissing() }
+            assertEquals(listOf(setOf("a1"), setOf("a1", "a2")), seen)
+            assertEquals(ids, found("arrived"))
+            assertEquals(0, driver.countOf("SELECT COUNT(*) FROM ks_search_title_only"))
+            driver.assertIndexMatchesArticles()
+        } finally {
+            driver.close()
+        }
+    }
 }
 
 /** An inline bound small enough for a test body to take the chunked path. */
@@ -941,3 +1037,7 @@ private fun SqlDriver.countOf(sql: String): Long {
     )
     return count
 }
+
+/** A manager that indexes about one of these tests' articles in each transaction. */
+private fun batchManager(driver: SqlDriver, between: suspend () -> Unit) =
+    FtsManager(driver, beforePendingWrite = {}, toPlainText = HtmlText::toPlainText, indexBatchMaxBytes = 200, betweenIndexBatches = between)
