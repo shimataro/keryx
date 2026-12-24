@@ -4160,8 +4160,7 @@ internal class DeltaSync(
      * Unpacks [gz] into [plain] and runs check 3 on it ([unpackSyncFile]): an empty string, or what failed.
      */
     private suspend fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
-        val limits = if (name.kind == TransportFileKind.SEGMENT) SyncFileLimits.PART else SyncFileLimits.WHOLE
-        return unpackSyncFile(gz, plain, name.hash, limits) { testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName) }
+        return unpackSyncFile(gz, plain, name.hash, SyncFileLimits.WHOLE) { testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName) }
     }
 
     /**
@@ -4841,6 +4840,9 @@ internal class DeltaSync(
                 if (excess > 1.0 && export.rows > 1) {
                     target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
                     continue
+                }
+                if (maxOf(fileSize(plain), fileSize(gz)) > maxSendBytes) {
+                    return Result.Err(CloudStorageException("A segment is larger than $maxSendBytes bytes"))
                 }
                 val name = building(plain) {
                     meta.fileName(checkNotNull(ContentDigest.sha256File(plain)) { "The segment cannot be read" })
