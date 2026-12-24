@@ -74,11 +74,14 @@ struct ArticlePagerView: View {
         let isSelected = id == selectedId
         let cached = home.articleContents[id]
         let source = ReaderPageSource.resolve(isSelected: isSelected, loaded: loaded, cached: cached)
+        let header = source.row == nil && isSelected ? (home.readerContent as? ReaderContentHeader)?.row : nil
+        let own = header.flatMap { $0.id == id ? $0 : nil }
+        let feedId = source.feedId ?? own?.feed_id
         return ReaderPageInput(
             row: source.row,
-            revision: source.revision,
-            feedName: source.feedId.flatMap { home.feedsById[$0]?.displayTitle() },
-            feedFaviconUrl: source.feedId.flatMap { home.feedsById[$0]?.favicon_url },
+            revision: source.revision ?? own.map(ObjectIdentifier.init),
+            feedName: feedId.flatMap { home.feedsById[$0]?.displayTitle() },
+            feedFaviconUrl: feedId.flatMap { home.feedsById[$0]?.favicon_url },
             // The loading indicator stays up over a page without its body until it lands or its lookup
             // ends without one — the rule the Compose pager follows too.
             bodyPending: ReaderPagingKt.readerPageBodyPending(
@@ -87,7 +90,9 @@ struct ArticlePagerView: View {
                 unavailable: home.articleContentsUnavailable,
                 readerContent: home.readerContent,
                 selectedId: selectedId
-            )
+            ),
+            header: own,
+            problem: ReaderPagingKt.readerPageProblem(id: id, readerContent: home.readerContent)
         )
     }
 

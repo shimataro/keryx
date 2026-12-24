@@ -3,6 +3,7 @@ package works.merc.keryx.app.presentation.home
 import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.domain.ArticleReaderRow
+import works.merc.keryx.app.domain.BodyProblem
 import works.merc.keryx.app.domain.toReaderRow
 
 /**
@@ -137,3 +138,10 @@ fun readerPageBodyPending(
         !(readerContent is ReaderContent.Header && readerContent.row.id == id && !readerContent.bodyPending)
     else -> id !in unavailable
 }
+
+/**
+ * Why the pager's page of article [id] shows no text, or `null` when it does or still waits for it: known of the selected
+ * article alone, whose text is fetched when it is not on this device ([ReaderContent.Header.problem]).
+ */
+fun readerPageProblem(id: String, readerContent: ReaderContent): BodyProblem? =
+    (readerContent as? ReaderContent.Header)?.takeIf { it.row.id == id }?.problem

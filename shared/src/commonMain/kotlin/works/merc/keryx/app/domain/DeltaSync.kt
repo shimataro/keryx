@@ -1808,10 +1808,22 @@ internal class DeltaSync(
         val stored = bodyFetcher.fetchWanted(
             cloud,
             listing.bodyFiles,
-            mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.DOWNLOADING) } },
+            mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.FETCHING_BODIES) } },
             reread = { rereadBodyLocations(cloud, listing, downloads, bulkTransferAllowed) },
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
+    }
+
+    /** Fetches the body [hash] of an article the user opened ([BodyFetcher.fetchOne]); may run beside a sync. */
+    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String): Result<Boolean> = bodyFetcher.fetchOne(cloud, hash)
+
+    /**
+     * Makes what [fetchOpenedBody] stored searchable. [SYNC_STATE_INDEX_PENDING] stays, so the next sync does it if this
+     * fails or is cut short.
+     */
+    suspend fun indexOpenedBody() {
+        ftsManager.indexMissing()
+        driver.notifyListeners("articles")
     }
 
     /**
