@@ -68,8 +68,7 @@ object OutboxPruneSql {
     /**
      * Deletes [tbl]'s entries whose key's row in [localSource] (aliased `l`, with [extraJoin] after it)
      * equals the cloud's in [cloudSource] (aliased `c`), matched on [key]. Driven from the cloud rows, joined to main by its
-     * primary key and limited to keys with an entry; the outbox has no index on `(tbl, pk)`, so the keys
-     * are computed once and matched with `IN`.
+     * primary key and limited to keys with an entry.
      */
     private fun deleteMatching(
         tbl: String,

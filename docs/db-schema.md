@@ -68,7 +68,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   `(v2_id, id)` in `ks_v2_edge`. Idempotent: running again changes nothing.
 - Version 4 (`3.sqm`) names article bodies (`articles.body_kind`, `body_hash`, `held_body_hash`, see "articles"), has the
   capture trigger of `articles` watch the names instead of the text, and adds `ks_body_location`, `ks_search_title_only` and the
-  indexes `idx_articles_body_unhashed` and `idx_articles_body_wanted`. SQL cannot
+  indexes `idx_articles_body_unhashed`, `idx_articles_body_wanted` and `idx_sync_outbox_key`. SQL cannot
   compute the hash, so `data/local/ArticleBodyHashes` fills the columns of existing rows in batches before the next sync, recording
   nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text.
 - A schema change updates `domain/MergeSchema.EXPECTED_SCHEMAS` (checked by `DatabaseMerger.validateSchema`),

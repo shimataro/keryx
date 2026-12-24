@@ -4575,6 +4575,8 @@ internal class DeltaSync(
         val until = db.sync_bookkeepingQueries.lastOutboxSeq().executeAsOne().seq ?: 0L
         val usable = reusable(listing.bodyFiles).toMutableSet()
         var uploads = 0
+        // The file is larger than its rows: pages are not full, and the feeds and tags have indexes. How much, one delta tells the next.
+        var target = sendLimits.unpacked / 4 * 3
         while (db.sync_bookkeepingQueries.outboxNonEmptyUpTo(until).executeAsOne()) {
             currentCoroutineContext().ensureActive()
             gate.pass().valueOrElse { return it }
@@ -4583,7 +4585,8 @@ internal class DeltaSync(
             setPhase(SyncPhase.PREPARING)
             val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), lastSeq() + 1, clock.nowMillis())
             val plain = FileIO.join(tempDir, "ks-send.db")
-            val export = buildDelta(plain, meta, usable).valueOrElse { return it } ?: break
+            val (export, fitted) = buildDelta(plain, meta, usable, target).valueOrElse { return it } ?: break
+            target = fitted
             if (export.bodiesNeeded.isNotEmpty()) {
                 deleteDbBestEffort(plain)
                 // More than once in a row only when a body changed while it was uploaded.
@@ -4608,18 +4611,18 @@ internal class DeltaSync(
 
     /**
      * Writes the next delta to [plain], of as much of the outbox as fits [sendLimits]; `null` for an empty outbox. How much
-     * that is, is estimated from the rows and then judged by the file: one that came out too large is built again of less.
+     * that is, is estimated from the rows, about [firstTarget] bytes, and then judged by the file: one that came out too large
+     * is built again of less. Returned with the bytes that fitted.
      */
-    private fun buildDelta(plain: String, meta: TransportMeta, usable: Set<BodyFileName>): Result<DeltaExport?> {
+    private fun buildDelta(plain: String, meta: TransportMeta, usable: Set<BodyFileName>, firstTarget: Long): Result<Pair<DeltaExport, Long>?> {
         val limits = sendLimits
-        // The file is larger than its rows: pages are not full, and the feeds and tags have indexes.
-        var target = limits.unpacked / 4 * 3
+        var target = firstTarget
         try {
             while (true) {
                 val export = DeltaExporter.exportDelta(localDbPath, plain, meta, DeltaScope(target, limits.inlineBody, usable)) ?: return Result.Ok(null)
-                if (export.bodiesNeeded.isNotEmpty() || export.keys <= 1) return Result.Ok(export)
+                if (export.bodiesNeeded.isNotEmpty() || export.keys <= 1) return Result.Ok(export to target)
                 val excess = limits.excessOf(plain)
-                if (excess <= 1.0) return Result.Ok(export)
+                if (excess <= 1.0) return Result.Ok(export to target)
                 target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
             }
         } catch (e: CancellationException) {

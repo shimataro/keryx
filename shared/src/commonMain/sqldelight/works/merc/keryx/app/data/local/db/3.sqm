@@ -14,6 +14,9 @@ CREATE INDEX idx_articles_body_unhashed ON articles(held_body_hash)
 CREATE INDEX idx_articles_body_wanted ON articles(body_hash)
     WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash;
 
+-- Whether a key waiting to be sent has a heavy entry is asked for each key a delta takes (domain/DeltaExportSql).
+CREATE INDEX idx_sync_outbox_key ON sync_outbox(tbl, pk, heavy);
+
 -- The body is watched by its name, and the text held by its own, instead of by the text.
 DROP TRIGGER ks_capture_articles_update;
 

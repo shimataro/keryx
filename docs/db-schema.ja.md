@@ -66,7 +66,7 @@
   べき等で、2 度走らせても何も変わらない。
 - バージョン 4（`3.sqm`）は、記事の本文に名前を付け（`articles.body_kind`・`body_hash`・`held_body_hash`。「articles」参照）、
   `articles` の記録用トリガーが文章の代わりに名前を見るようにし、`ks_body_location`・`ks_search_title_only` と、索引
-  `idx_articles_body_unhashed`・`idx_articles_body_wanted` を追加する。SQL ではハッシュを
+  `idx_articles_body_unhashed`・`idx_articles_body_wanted`・`idx_sync_outbox_key` を追加する。SQL ではハッシュを
   計算できないので、既存の行の列は `data/local/ArticleBodyHashes` が次の同期の前に小分けで埋め、何も送信待ちに記録しない。
   まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。
 - スキーマを変えるときは `domain/MergeSchema.EXPECTED_SCHEMAS`（`DatabaseMerger.validateSchema` が参照する）、
