@@ -2,6 +2,7 @@ package works.merc.keryx.app.platform
 
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.domain.ArticleBodyPiecesSql
 import works.merc.keryx.app.domain.MergeSql
 import works.merc.keryx.app.domain.PreDeltaFiles
 import works.merc.keryx.app.domain.SyncFiles
@@ -54,6 +55,23 @@ class TransportBodyNamesTest {
             TransportBodyNames.nameMissing(it, pageSize = 3, chunkBytes = 16)
         }
         assertEquals(bodies.map { ArticleBody.hashOf(it, null) }, rows(file, "SELECT body_hash FROM articles ORDER BY id"))
+    }
+
+    /** A `substr` on the article's own column reads the whole body for every piece, which takes time quadratic in its size. */
+    @Test
+    fun aLargeBodyIsReadOnceToCutIt() {
+        val file = transportFile(name, feed("f1"), article("a1", "f1", content = "x".repeat(40)))
+        val insert = connect(file).use { c ->
+            c.createStatement().use { st ->
+                val cut = ArticleBodyPiecesSql.cut(rowid = 1, bytes = 40, pieceBytes = 16)
+                cut.dropLast(1).forEach(st::execute)
+                st.executeQuery("EXPLAIN QUERY PLAN " + cut.last()).use { rs -> buildList { while (rs.next()) add(rs.getString("detail")) } }
+            }
+        }
+        // The article is the outer loop, run once into registers; only the starts and those registers are read per piece.
+        assertEquals("CO-ROUTINE b", insert.first(), "$insert")
+        assertEquals(listOf(1), insert.indices.filter { "articles" in insert[it] }, "$insert")
+        assertEquals(listOf("SCAN b", "SCAN s"), insert.takeLast(2), "$insert")
     }
 
     @Test

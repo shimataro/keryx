@@ -1,5 +1,6 @@
 package works.merc.keryx.app.data.local
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.runBlocking
 import works.merc.keryx.app.core.ArticleBody
@@ -75,6 +76,43 @@ class ArticleBodyHashesTest {
         assertEquals(4, batches)
         assertNamed("c", ArticleBody.KIND_CONTENT, ArticleBody.hashOf(large, null))
         for (id in listOf("a", "b", "d")) assertEquals(ArticleBody.hashOf(article(id).content, null), article(id).body_hash)
+    }
+
+    @Test
+    fun aLargeBodyIsHashedInPiecesOfAnyLengthAndLeavesNothingBehind() = runBlocking {
+        val lengths = listOf(17, 31, 32, 33, 100)
+        lengths.forEach { insertUnhashed("c$it", content = "\u65e5\u0000".repeat(it).take(it), summary = "s") }
+        insertUnhashed("s", content = null, summary = "s".repeat(40))
+        db.sync_bookkeepingQueries.setCaptureEnabled(1)
+
+        ArticleBodyHashes(driver, inlineBodyMaxBytes = 16).fillMissing()
+
+        for (length in lengths) assertNamed("c$length", ArticleBody.KIND_CONTENT, ArticleBody.hashOf("\u65e5\u0000".repeat(length).take(length), null))
+        assertNamed("s", ArticleBody.KIND_SUMMARY, ArticleBody.hashOf(null, "s".repeat(40)))
+        assertEquals(emptyList(), db.sync_bookkeepingQueries.outboxAll().executeAsList())
+        val left = driver.executeQuery(null, "SELECT (SELECT COUNT(*) FROM sqlite_temp_master) + (SELECT COUNT(*) FROM sync_merging)", { c ->
+            c.next(); QueryResult.Value(c.getLong(0))
+        }, 0).value
+        assertEquals(0L, left)
+    }
+
+    @Test
+    fun aLargeBodyReplacedBeforeItIsHashedKeepsItsOwnHash() = runBlocking {
+        val new = "n".repeat(50)
+        for (id in listOf("fetched", "merged", "gone")) insertUnhashed(id, content = "o".repeat(40))
+        var first = true
+        ArticleBodyHashes(driver, inlineBodyMaxBytes = 16, beforeWrite = {
+            if (first) {
+                first = false
+                driver.execute(null, "UPDATE articles SET content = '$new', body_kind = 2, body_hash = 'fetched', held_body_hash = 'fetched' WHERE id = 'fetched'", 0)
+                driver.execute(null, "UPDATE articles SET content = '$new' WHERE id = 'merged'", 0)
+                driver.execute(null, "UPDATE articles SET content = NULL WHERE id = 'gone'", 0)
+            }
+        }).fillMissing()
+
+        assertNamed("fetched", ArticleBody.KIND_CONTENT, "fetched")
+        assertNamed("merged", ArticleBody.KIND_CONTENT, ArticleBody.hashOf(new, null))
+        assertNull(article("gone").body_hash)
     }
 
     @Test

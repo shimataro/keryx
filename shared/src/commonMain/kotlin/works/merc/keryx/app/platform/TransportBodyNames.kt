@@ -1,6 +1,7 @@
 package works.merc.keryx.app.platform
 
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.domain.ArticleBodyPiecesSql
 
 /**
  * Names the bodies ([ArticleBody]) of a downloaded file that does not name them itself: a transport file before version 4,
@@ -17,8 +18,7 @@ internal object TransportBodyNames {
     /** Most body bytes read in one row, and in one query of several rows. */
     private const val CHUNK_BYTES = 256 * 1024
 
-    /** The body's column of a row: `content`, or else `summary`. */
-    private const val BODY = "CAST(COALESCE(content, summary) AS BLOB)"
+    private const val BODY = ArticleBodyPiecesSql.BODY
 
     /** [nameMissing] for the database at [path], if its articles have the columns; otherwise nothing is done. */
     fun nameMissing(path: String) {
@@ -63,14 +63,13 @@ internal object TransportBodyNames {
 
     /** Hashes the body as its chunks are read, so memory holds one chunk of it, whatever its size. */
     private fun nameLarge(connection: TransportConnection, row: Row, chunkBytes: Int) {
+        ArticleBodyPiecesSql.cut(row.rowid, row.bytes, chunkBytes.toLong()).forEach(connection::exec)
         val hash = ArticleBody.hashOfPieces(row.kind) { update ->
-            for (start in 0 until row.bytes step chunkBytes.toLong()) {
-                update(
-                    connection.queryRows("SELECT hex(substr($BODY, ${start + 1}, $chunkBytes)) FROM articles WHERE rowid = ${row.rowid}")
-                        .single().single().orEmpty().hexToByteArray(),
-                )
+            for (start in ArticleBodyPiecesSql.starts(row.bytes, chunkBytes.toLong())) {
+                update(connection.queryRows(ArticleBodyPiecesSql.read(start, "hex(piece)")).single().single().orEmpty().hexToByteArray())
             }
         }
+        connection.exec(ArticleBodyPiecesSql.DROP)
         store(connection, row, hash)
     }
 

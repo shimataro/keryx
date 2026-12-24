@@ -10,6 +10,7 @@ import platform.Foundation.NSFileManager
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.data.local.ArticleBodyHashes
 import works.merc.keryx.app.data.local.DatabaseDriverFactory
 import works.merc.keryx.app.data.local.DatabaseTooNewException
 import works.merc.keryx.app.data.local.FtsManager
@@ -214,6 +215,25 @@ class AppleDatabaseTest {
                 assertEquals(listOf(listOf<String?>(hex, summary, summary)), raw.queryRowsStrict("SELECT $columns = 's$i'"))
             }
         }
+    }
+
+    @Test
+    fun aLargeUnnamedBodyIsHashedPieceByPieceOnBothConnections() = runTest {
+        val text = "\u65e5\u672c".repeat(20)
+        val driver = open("pieces.db")
+        driver.insertFeed("f1")
+        driver.insertArticle("a1", "f1", "T", "")
+        fun unname() = driver.execute(null, "UPDATE articles SET content = '$text', body_hash = NULL, held_body_hash = NULL", 0)
+        fun hashes() = RawSqliteConnection.open(path("pieces.db")).use { it.queryRowsStrict("SELECT body_hash FROM articles") }
+        val expected = listOf(listOf(ArticleBody.hashOf(text, null)))
+
+        unname()
+        ArticleBodyHashes(driver, inlineBodyMaxBytes = 16).fillMissing()
+        assertEquals(expected, hashes())
+
+        unname()
+        TransportConnections.open(path("pieces.db"), TransportOpenMode.READ_WRITE).use { TransportBodyNames.nameMissing(it, chunkBytes = 16) }
+        assertEquals(expected, hashes())
     }
 
     @Test
