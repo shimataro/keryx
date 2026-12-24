@@ -60,6 +60,8 @@ internal object TransportFixtures {
         "DROP TABLE ks_checkpoint",
         "ALTER TABLE ks_vector DROP COLUMN chain",
         "ALTER TABLE ks_covered DROP COLUMN fork",
+        "DROP TABLE ks_part",
+        "DROP TABLE body_locations",
         "ALTER TABLE articles DROP COLUMN body_kind",
         "ALTER TABLE articles DROP COLUMN body_hash",
         "UPDATE ks_meta SET value = '3' WHERE key = 'format'",

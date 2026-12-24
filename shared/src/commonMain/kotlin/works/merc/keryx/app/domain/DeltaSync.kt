@@ -2282,6 +2282,7 @@ internal class DeltaSync(
             db.sync_bookkeepingQueries.clearOutbox()
             db.sync_bookkeepingQueries.clearApplied()
             db.sync_bookkeepingQueries.clearCursors()
+            db.sync_bookkeepingQueries.clearBodyLocations()
             db.sync_bookkeepingQueries.setCapture(enabled = 0, fullPending = 0)
         }
         sweepPendingFiles()

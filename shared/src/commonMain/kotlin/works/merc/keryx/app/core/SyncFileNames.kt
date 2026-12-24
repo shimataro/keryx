@@ -25,6 +25,20 @@ internal object SyncFileNames {
     )
 
     /**
+     * `ks-<gen>-s-<dev>-<number>-<createdAt>-<hash>.db.gz`, `<hash>` 32 hex digits: a segment, the articles a base names
+     * instead of carrying; the groups are [TRANSPORT]'s. A pattern of its own, so nothing takes a segment for a delta or base.
+     */
+    val SEGMENT = Regex(
+        "^ks-($UUID)-(s)-($UUID)-([1-9][0-9]{0,17})-(0|[1-9][0-9]{0,17})-([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS})\\.db\\.gz$",
+    )
+
+    /**
+     * `ks-p-<createdAt>-<hash>.db.gz`, `<hash>` 32 hex digits: a body file, which belongs to no generation; groups:
+     * creation time, hash.
+     */
+    val BODY_FILE = Regex("^ks-p-(0|[1-9][0-9]{0,17})-([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS})\\.db\\.gz$")
+
+    /**
      * `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json` — an earlier build's form, or with
      * [KS_RETIRED_MARKER_CURRENT_TAG] before the suffix (`ks-<gen>-v4-retired.json`, `ks-<gen>-<new>-v4-retired.json`),
      * the form this build places; group 1 is the retired generation, group 2 `-<new>` (empty in the fixed form), group 3
