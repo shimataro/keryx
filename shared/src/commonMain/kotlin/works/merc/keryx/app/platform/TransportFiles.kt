@@ -426,6 +426,22 @@ object TransportFiles {
             )
         }
 
+    /** The segments the base at [path] names, in name order. */
+    fun segments(path: String): List<TransportFileName> =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { it.partNames() }
+            .map { checkNotNull(TransportFileName.parseSegment(it)) { "Malformed segment name" } }
+
+    /** The ids of the feeds in the file at [path]. */
+    fun feedIds(path: String): Set<String> = ids(path, "SELECT id FROM feeds")
+
+    /** The ids of the feeds the articles in the file at [path] are of. */
+    fun articleFeeds(path: String): Set<String> = ids(path, "SELECT DISTINCT feed_id FROM articles")
+
+    private fun ids(path: String, query: String): Set<String> =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
+            connection.queryRows(query).mapTo(mutableSetOf()) { it.single().orEmpty() }
+        }
+
     private fun TransportConnection.partNames(): List<String> =
         queryRows("SELECT name FROM ks_part ORDER BY name").map { it.single().orEmpty() }
 

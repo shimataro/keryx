@@ -547,7 +547,9 @@ internal object SyncFiles {
             TransportFiles.createEmpty(plain.absolutePath, meta)
             TransportConnections.open(plain.absolutePath, TransportOpenMode.READ_WRITE).use { c -> statements.forEach(c::exec) }
             TransportFixtures.nameBodies(plain.absolutePath)
-            val name = meta.fileName(sha256Hex(plain).take(12))
+            // A delta's and a base's name may carry the 12 digits an earlier build wrote.
+            val hash = sha256Hex(plain)
+            val name = meta.fileName(if (meta.kind == TransportFileKind.SEGMENT) hash else hash.take(12))
             return name to gzip(plain)
         } finally {
             plain.delete()
@@ -683,3 +685,10 @@ internal fun FakeCloudStorage.plantDelta(generation: String, device: String, seq
     return name
 }
 
+/** A segment of [device] in [generation] holding [statements], not planted: its name and bytes. */
+internal fun segmentFile(generation: String, device: String, number: Long, vararg statements: String): Pair<TransportFileName, ByteArray> =
+    SyncFiles.transportFile(TransportMeta(generation, TransportFileKind.SEGMENT, device, number, PLANTED_FILE_TIME_MS), *statements)
+
+/** The `ks_part` row by which a base names [segment]. */
+internal fun partRow(segment: Pair<TransportFileName, ByteArray>): String =
+    "INSERT INTO ks_part (name, size, rows) VALUES ('${segment.first.fileName}', ${segment.second.size}, 1)"
