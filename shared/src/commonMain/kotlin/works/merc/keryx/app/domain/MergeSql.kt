@@ -463,6 +463,15 @@ object MergeSql {
         "INSERT OR IGNORE INTO main.ks_body_location (hash, seq, count, pack) SELECT hash, seq, count, pack FROM cloud.body_locations"
 
     /**
+     * Queues, as heavy, the articles naming a body the file knows a place of that this device does not: recording the place
+     * changes no row, so no capture trigger queues them. For a merge that passes on what it receives ([transportPassedOn]).
+     */
+    private val queueNewBodyLocations: String get() =
+        "INSERT INTO main.sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 FROM main.articles a WHERE a.body_hash IN " +
+            "(SELECT c.hash FROM cloud.body_locations c WHERE NOT EXISTS (SELECT 1 FROM main.ks_body_location l " +
+            "WHERE l.hash = c.hash AND l.seq = c.seq AND l.count = c.count AND l.pack = c.pack))"
+
+    /**
      * The merge statements, in order. They reference only `cloud` tables and columns present both in a
      * pre-delta database migrated to the current local schema and in a transport file, and no
      * device-local table of `cloud` — except that with [preDelta] a feed's raw folder assignment is
@@ -502,4 +511,10 @@ object MergeSql {
      */
     val transport: List<String> =
         recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false) + recordBodyLocations
+
+    /**
+     * [transport] for a file whose changes go on to devices that do not receive it, run with capture on: where its bodies are
+     * goes on too ([queueNewBodyLocations]).
+     */
+    val transportPassedOn: List<String> = transport.dropLast(1) + queueNewBodyLocations + recordBodyLocations
 }
