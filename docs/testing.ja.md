@@ -39,6 +39,9 @@
       マイグレーション経路、バンドルされた `requery` SQLite（ネイティブライブラリ）に対するマージ
       動作。`desktopTest` のスイート全体を移植するものではない——マージ SQL 自体
       （`MergeSql`）は純粋ロジックであり、既に `desktopTest` 側でカバーされているため。
+    - `TransportConnectionsDeviceTest.kt`、`BodyUploaderDeviceTest.kt` — 同期が送るファイル。`CursorWindow` を超える本文と、
+      そのためにライブ DB を読む間も読み手を締め出さないこと。前者は `TransportFixture`（`testing/src/sharedFixture`）の
+      シナリオを実行し、desktop と Apple では `commonTest` の `DeltaExporterPlatformTest` が同じものを実行する。
     - `MergeFailureClassificationDeviceTest.kt` — 例外**クラス**ベースの失敗分類（Android の
       `SQLiteException` は数値エラーコードを持たない。デスクトップの `DatabaseMerger` は JDBC ドライバの
       `resultCode` を読む点と対照的）、および `NoOpDatabaseErrorHandler` の回帰確認（バンドル SQLite の

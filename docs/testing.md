@@ -33,6 +33,9 @@
       migration path, and merge behavior against the bundled `requery` SQLite (a native library);
       not a full port of `desktopTest`'s suites, since the merge SQL itself (`MergeSql`) is pure and already
       covered there.
+    - `TransportConnectionsDeviceTest.kt`, `BodyUploaderDeviceTest.kt` — the files sync sends, with bodies beyond a
+      `CursorWindow`, and that reading the live database for them locks no reader out. The former runs the scenarios of
+      `TransportFixture` (`testing/src/sharedFixture`), as `DeltaExporterPlatformTest` in `commonTest` does on desktop and Apple.
     - `MergeFailureClassificationDeviceTest.kt` — exception-*class*-based failure classification (Android's
       `SQLiteException` carries no numeric result code, unlike the JDBC driver desktop's `DatabaseMerger`
       reads `resultCode` from), and the `NoOpDatabaseErrorHandler` regression (the bundled SQLite's default
