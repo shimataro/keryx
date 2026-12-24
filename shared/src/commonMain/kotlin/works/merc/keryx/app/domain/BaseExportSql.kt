@@ -60,6 +60,17 @@ object BaseExportSql {
         "UPDATE main.articles SET content = NULL, summary = NULL WHERE content IS NOT NULL OR summary IS NOT NULL",
     ) + merged.map { "DELETE FROM main.ks_part WHERE name = '${it.fileName}'" }
 
+    /**
+     * Run after [foldStatements] when every segment was folded in, so that the articles are all there are: a body file none
+     * of them has a text in is named no more.
+     */
+    const val UNUSED_BODY_FILES_STATEMENT: String =
+        "DELETE FROM main.ks_body_file WHERE name NOT IN " +
+            "(SELECT pack FROM main.body_locations WHERE hash IN (SELECT body_hash FROM main.articles))"
+
+    /** How many rows the segments named hold together. */
+    const val PART_ROWS_QUERY: String = "SELECT COALESCE(SUM(rows), 0) FROM ks_part"
+
     /** Adds to a snapshot where its leftover texts are now, [usable] being the files that may be named. */
     fun leftoverPlaceStatements(usable: Collection<BodyFileName>): List<String> = DeltaExportSql.usableStatements(usable) + listOf(
         "INSERT OR IGNORE INTO main.body_locations (hash, seq, count, pack) SELECT l.hash, l.seq, l.count, l.pack " +

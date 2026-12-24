@@ -57,10 +57,20 @@ object BaseExporter {
 
     /**
      * Makes a snapshot of the file at [path] a fold folded its inputs into, the segments [merged] among them: it can then be
-     * cut as [snapshot]'s, every text its articles carried being a leftover.
+     * cut as [snapshot]'s, every text its articles carried being a leftover. With [whole], [merged] are all segments there
+     * are, and the body files nothing names any more are dropped.
      */
-    fun snapshotOfFold(path: String, merged: Collection<TransportFileName>) =
-        DeltaExporter.writeAttached(path, emptyList()) { connection -> BaseExportSql.foldStatements(merged).forEach(connection::exec) }
+    fun snapshotOfFold(path: String, merged: Collection<TransportFileName>, whole: Boolean = false) =
+        DeltaExporter.writeAttached(path, emptyList()) { connection ->
+            BaseExportSql.foldStatements(merged).forEach(connection::exec)
+            if (whole) connection.exec(BaseExportSql.UNUSED_BODY_FILES_STATEMENT)
+        }
+
+    /** How many rows the segments the base (or what a fold has made one of) at [path] names hold together. */
+    fun partRows(path: String): Long =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
+            connection.queryRows(BaseExportSql.PART_ROWS_QUERY).single().single()!!.toLong()
+        }
 
     /** The hashes of the texts [snapshot] kept beside, each with its size. */
     fun leftovers(snapshotPath: String): List<Pair<String, Long>> =
