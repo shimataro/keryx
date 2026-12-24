@@ -296,6 +296,17 @@ internal class BodyFetcher(
     private fun wanted(): List<String> =
         strings("SELECT body_hash FROM articles WHERE $WANTED AND ${articleVisibleSql()} ORDER BY published_at DESC, created_at DESC, id;").distinct()
 
+    /** Whether a body some article wants, a hidden one's included, is not wholly in files of [listed] as far as is known. */
+    fun lacksPlace(listed: Set<BodyFileName>): Boolean {
+        val wanted = strings("SELECT DISTINCT body_hash FROM articles WHERE $WANTED;")
+        if (wanted.isEmpty()) return false
+        val places = places()
+        return wanted.any { hash ->
+            places[hash].orEmpty().filter { it.pack in listed }.groupBy { it.count }
+                .none { (count, cut) -> cut.distinctBy { it.seq }.size.toLong() == count }
+        }
+    }
+
     /** The places of every wanted body. */
     private fun places(): Map<String, List<Place>> {
         val places = mutableMapOf<String, MutableList<Place>>()

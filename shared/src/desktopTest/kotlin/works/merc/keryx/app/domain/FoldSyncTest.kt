@@ -8,6 +8,8 @@ import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.isOk
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -504,6 +506,183 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         assertEquals((0 until 5).map { text(it, 8_000) }, (0 until 5).map { c.content("a${it + 100}") })
         assertEquals((0 until 3).map { text(500 + it) }, (0 until 3).map { c.content("n$it") })
+    }
+
+    /** Lets [days] pass, with a sync that may delete, but folds nothing, every week. */
+    private suspend fun SyncDevice.pass(days: Int) {
+        val limits = foldLimits
+        foldLimits = FoldLimits(due = Long.MAX_VALUE)
+        repeat(days / 6) {
+            now += 6 * MILLIS_PER_DAY
+            fold()
+        }
+        foldLimits = limits
+    }
+
+    /** A library whose first body file a fold has taken out of use; returns it. */
+    private suspend fun SyncDevice.outOfUse(cloud: FakeCloudStorage): BodyFileName {
+        library(12, bytes = 300)
+        syncOk()
+        val first = cloud.packs().single()
+        repeat(10) { edit("a${it + 100}", text(900 + it, 300), at = now) }
+        later()
+        syncOk()
+        fold()
+        replaceRows(2)
+        assertTrue(first.fileName !in cloud.namedPacks())
+        return first
+    }
+
+    /** Waits until the last base naming [pack] has gone. */
+    private suspend fun SyncDevice.untilUnnamed(cloud: FakeCloudStorage, pack: BodyFileName) {
+        var weeks = 0
+        while (cloud.of(TransportFileKind.BASE).any { pack.fileName in cloud.query(it.fileName, "SELECT name FROM ks_body_file") }) {
+            assertTrue(pack in cloud.packs())
+            check(weeks++ < 20)
+            pass(6)
+        }
+    }
+
+    /** A body file nothing names goes a month after the last base naming it, and only then. */
+    @Test
+    fun aBodyFileNothingNamesGoesAfterAMonth() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        val first = a.outOfUse(cloud)
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        assertTrue(first in cloud.packs())
+        a.pass(12)
+        assertTrue(first !in cloud.packs())
+        assertEquals(cloud.namedPacks(), cloud.packs().map { it.fileName }.sorted())
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals((0 until 12).map { text(if (it < 10) 900 + it else it, 300) }, (0 until 12).map { b.content("a${it + 100}") })
+    }
+
+    /** A copy written meanwhile under the same name (an upload repeated late, say) has to be as old itself. */
+    @Test
+    fun aBodyFileWrittenAgainWaitsAnew() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        val first = a.outOfUse(cloud)
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        cloud.files.computeIfPresent(first.fileName) { _, f -> FakeCloudStorage.StoredFile(f.bytes, "again", 0, now) }
+        a.pass(24)
+        assertTrue(first in cloud.packs())
+        a.pass(12)
+        assertTrue(first !in cloud.packs())
+    }
+
+    /** One only a delta names stays, however old: nothing has been folded for months. */
+    @Test
+    fun aBodyFileADeltaNamesStays() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(2)
+        a.syncOk()
+        val packs = cloud.packs().toSet()
+        a.exec(article("big", "f", content = text(800, 20_000)))
+        later()
+        a.syncOk()
+        val pack = (cloud.packs() - packs).single()
+        a.pass(120)
+        assertTrue(pack in cloud.packs())
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals(text(800, 20_000), b.content("big"))
+    }
+
+    /** What a reset replaced stays recoverable by hand, bodies included; they go a month after the last file naming them. */
+    @Test
+    fun bodyFilesOutliveTheGenerationThatNamesThem() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(3)
+        a.syncOk()
+        val (packs, old) = cloud.packs().toSet() to cloud.transportNames().first().generation
+        later()
+        assertTrue(a.repo.resetCloudData().isOk)
+        fun oldFiles() = cloud.transportNames().count { it.generation == old }
+        var months = 0
+        while (oldFiles() > 0) {
+            assertTrue(cloud.packs().containsAll(packs))
+            a.pass(6)
+            check(months++ < 20)
+        }
+        a.pass(24)
+        assertTrue(cloud.packs().containsAll(packs))
+        a.pass(12)
+        assertTrue(cloud.packs().none { it in packs })
+        assertEquals(cloud.namedPacks(), cloud.packs().map { it.fileName }.sorted())
+    }
+
+    /** A reset may have named the file anew since the listing: the pointer is read again before anything goes. */
+    @Test
+    fun aPointerThatChangedKeepsTheBodyFiles() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        val first = a.outOfUse(cloud)
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        val pointer = SYNC_POINTER_PATH.removePrefix("/")
+        var asked = 0
+        cloud.metadataHook = { path ->
+            if (path.removePrefix("/") == pointer && ++asked >= 2) {
+                cloud.files.computeIfPresent(pointer) { _, f -> FakeCloudStorage.StoredFile(f.bytes, "changed-$asked", 0, f.modifiedAt) }
+            }
+        }
+        a.pass(6)
+        a.pass(6)
+        assertTrue(asked >= 2)
+        assertTrue(first in cloud.packs())
+        cloud.metadataHook = null
+        a.pass(12)
+        assertTrue(first !in cloud.packs())
+    }
+
+    /**
+     * A device that never fetched a hidden article's body, and has merged only deltas since it was moved, resets: the new
+     * generation names the file the body is in now, and it is there once the article is visible again.
+     */
+    @Test
+    fun aResetNamesWhereABodyNotHeldIsNow() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val first = cloud.packs().single()
+        val b = reader("b", cloud)
+        b.syncOk()
+        // It came with the others, in the same file.
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        repeat(10) {
+            a.edit("a${it + 100}", text(900 + it, 300), at = now)
+        }
+        later()
+        a.syncOk()
+        b.syncOk()
+        a.fold()
+        repeat(2) {
+            a.exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
+            later()
+            a.syncOk()
+            b.syncOk()
+            a.fold()
+        }
+        assertTrue(first.fileName !in cloud.namedPacks())
+        cloud.files.remove(first.fileName)
+        later()
+        assertTrue(b.repo.resetCloudData().isOk)
+        assertTrue(cloud.namedPacks().all { it in cloud.names() })
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
     }
 
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */

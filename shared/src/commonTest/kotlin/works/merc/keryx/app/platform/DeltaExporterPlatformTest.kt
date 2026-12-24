@@ -109,7 +109,7 @@ class DeltaExporterPlatformTest {
         val hash = "0123456789abcdef0123456789abcdef"
         val live = liveDb(*rows, more, "UPDATE articles SET body_hash = '$hash', held_body_hash = '$hash' WHERE id = 'a1'")
         val snapshot = newPath("ks-snapshot-")
-        val taken = BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), listOf(VectorHead(dev, 1, "ab".repeat(32))), emptySet())
+        val taken = BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), listOf(VectorHead(dev, 1, "ab".repeat(32))), emptySet(), emptySet())
         assertNotNull(taken.highWaterSeq)
         assertEquals(listOf(hash to 4L), BaseExporter.leftovers(snapshot))
         assertEquals("body", BaseExporter.readLeftovers(snapshot, listOf(hash)).single().bytes.decodeToString())

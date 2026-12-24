@@ -13,7 +13,7 @@ class DeltaExportSqlTest {
 
     @Test
     fun everyKindCopiesOnlyTheTransportColumns() {
-        for (statement in delta + BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements) {
+        for (statement in delta + BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements(emptySet())) {
             assertFalse("search_text" in statement, statement)
             assertFalse("etag" in statement || "error_count" in statement, statement)
         }
@@ -89,7 +89,7 @@ class DeltaExportSqlTest {
 
     @Test
     fun aFirstBaseDoesNotDependOnTheOutbox() {
-        assertTrue((BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements).none { "sync_outbox" in it })
+        assertTrue((BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements(emptySet())).none { "sync_outbox" in it })
     }
 
     @Test
