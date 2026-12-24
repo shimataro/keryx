@@ -80,11 +80,15 @@ class SettingsViewModel(
     val meteredSettingSupported = cloudSyncController.meteredSettingSupported
     val meteredSyncMode = cloudSyncController.meteredSyncMode
     val syncDeferredForNetwork = cloudSyncController.syncDeferredForNetwork
+    val leaveConfirmation = cloudSyncController.leaveConfirmation
 
     fun syncNow() = cloudSyncController.syncNow()
     fun connect(type: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) =
         cloudSyncController.connect(type, request)
     fun cancelConnect() = cloudSyncController.cancelConnect()
+    fun askToLeave(to: CloudStorageType? = null) = cloudSyncController.askToLeave(to)
+    fun closeLeaveConfirmation() = cloudSyncController.closeLeaveConfirmation()
+    fun downloadMissingTexts() = cloudSyncController.downloadMissingTexts()
     fun disconnect() = cloudSyncController.disconnect()
     fun reconnect(request: CloudConnectRequest = CloudConnectRequest.NONE) = cloudSyncController.reconnect(request)
     suspend fun reconnectServerUrl(): String? = cloudSyncController.reconnectServerUrl()

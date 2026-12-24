@@ -26,6 +26,7 @@ final class CloudSyncObservable {
     private(set) var canSyncNow: Bool = false
     private(set) var meteredSyncMode: MeteredSyncMode = .deltasOnly
     private(set) var syncDeferredForNetwork: Bool = false
+    private(set) var leaveConfirmation: LeaveConfirmation?
 
     var availableCloudTypes: [CloudStorageType] { controller.availableCloudTypes }
     var meteredSettingSupported: Bool { controller.meteredSettingSupported }
@@ -33,6 +34,13 @@ final class CloudSyncObservable {
     init(controller: CloudSyncController, makeServerController: @escaping (String) -> NextcloudServerController) {
         self.controller = controller
         self.makeServerController = makeServerController
+    }
+
+    /// Closes the question whether to leave the provider. Taken away here at once: SwiftUI would present the
+    /// alert again if it were still set right after its dismissal.
+    func closeLeaveConfirmation() {
+        controller.closeLeaveConfirmation()
+        leaveConfirmation = nil
     }
 
     func startObserving() async {
@@ -52,7 +60,8 @@ final class CloudSyncObservable {
         async let t14: () = observeCanSyncNow()
         async let t15: () = observeMeteredSyncMode()
         async let t16: () = observeSyncDeferredForNetwork()
-        _ = await (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16)
+        async let t17: () = observeLeaveConfirmation()
+        _ = await (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17)
     }
 
     private func observeConnectedType() async {
@@ -113,6 +122,12 @@ final class CloudSyncObservable {
 
     private func observeMeteredSyncMode() async {
         for await v in controller.meteredSyncMode { meteredSyncMode = v }
+    }
+
+    private func observeLeaveConfirmation() async {
+        // The current value, not the one delivered: that may be from before `closeLeaveConfirmation`, and
+        // would open the alert again.
+        for await _ in controller.leaveConfirmation { leaveConfirmation = controller.leaveConfirmation.value }
     }
 
     private func observeSyncDeferredForNetwork() async {

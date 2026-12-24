@@ -913,7 +913,9 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
   device fetches it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. While that cannot be had for now, the
   device stays where it is; one whose files are gone or unusable is passed over. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
-  like any other, and the cloud has it, but for that case, even if no device that ever held it still syncs.
+  like any other, and the cloud has it, but for that case, even if no device that ever held it still syncs. A user about to leave this storage can have it fetched as well:
+  the confirmation of a disconnect or switch counts the articles, hidden ones included, whose bodies are not here, and "Download first" runs a manual
+  sync that fetches those too (`sync(hiddenBodiesToo = true)`; "Disconnect / switch").
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
   metered network too, since the user asked for it. That text is stored first, and shown, and the others wanted of the same file behind it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
   (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found, a fault of this device, a file of a newer version) and what to do. A disconnect, connect or switch stops the fetch, and what it met
@@ -1687,7 +1689,10 @@ again" in [known-issues.md](known-issues.md).
   clearing it fail (a full disk, say), a disconnect still deletes the credentials and the selection, and drops a sync
   waiting for the network with its warning, then reports the failure, while a connect stops there and saves nothing. Choosing
   another provider while one is selected asks for confirmation first, also while the selected one is not shown as
-  connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). As a
+  connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). A body this device
+  does not hold stays in the old storage: rows naming it go to a new one without it, and their articles get it only by connecting to the old one
+  again, or once a device that holds it syncs with the new one. So the question whether to leave (`CloudSyncController.askToLeave`) tells how many
+  articles that concerns and offers to download the bodies first ("Bodies"). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
   teardown tries to delete the stored credentials and to revoke the grant, both best-effort: a store or file that
   cannot be written can keep the credentials, and the grant can stay active at the provider (when the credentials

@@ -244,6 +244,13 @@
     <string name="settings_cloud_switch_confirm_title">%1$s に切り替えますか？</string>
     <string name="settings_cloud_switch_confirm_body">%1$s との連携は解除されます。</string>
     <string name="settings_cloud_switch_confirm_action">切り替える</string>
+    <plurals name="settings_cloud_missing_texts">
+        <item quantity="other">%1$d 件の記事（削除済みの記事を含む）の本文が、この端末にありません。本文は現在のクラウドストレージに残りますが、ほかのクラウドストレージにはコピーされないため、もう一度連携するまで表示できません。</item>
+    </plurals>
+    <string name="settings_cloud_missing_texts_download">先にダウンロード</string>
+    <string name="settings_cloud_missing_texts_download_first">この端末に残すには「先にダウンロード」を選んでください。ダウンロードが終わったら、もう一度この操作をしてください。</string>
+    <string name="settings_cloud_missing_texts_not_now">いまはダウンロードできません。実行中の同期や更新が終わるまでお待ちください。認証の有効期限が切れている場合は、先に連携し直してください。</string>
+    <string name="settings_cloud_missing_texts_some_left">前回のダウンロードでは、一部の本文を取得できませんでした。インターネット接続を確認してもう一度ダウンロードするか、本文が残っている端末を先に同期してください。</string>
     <string name="settings_cloud_reset">同期データをリセット</string>
     <string name="settings_cloud_reconnect">連携し直す</string>
     <string name="settings_cloud_reset_confirm_title">クラウドの同期データをリセットしますか？</string>

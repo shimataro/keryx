@@ -15,6 +15,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,14 +36,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import works.merc.keryx.app.core.CloudStorageType
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.domain.SyncPhase
 import works.merc.keryx.app.platform.isTouchPrimary
+import works.merc.keryx.app.presentation.settings.LeaveConfirmation
+import works.merc.keryx.app.presentation.settings.MissingTextsAdvice
 import works.merc.keryx.app.ui.common.FlatButton
 import works.merc.keryx.app.ui.common.FlatTonalButton
 import works.merc.keryx.app.ui.common.IconButtonKind
+import works.merc.keryx.app.ui.common.KeryxAlertDialog
 import works.merc.keryx.app.ui.common.KeryxConfirmDialog
 import works.merc.keryx.app.ui.common.KeryxIcons
 import works.merc.keryx.app.ui.common.SegmentedControl
@@ -50,6 +55,7 @@ import works.merc.keryx.app.ui.common.SmallSpinner
 import works.merc.keryx.app.ui.common.TooltipIconButton
 import works.merc.keryx.app.resources.Res
 import works.merc.keryx.app.resources.common_abort
+import works.merc.keryx.app.resources.common_cancel
 import works.merc.keryx.app.resources.menu_feed_sync_now
 import works.merc.keryx.app.resources.nextcloud_login_waiting
 import works.merc.keryx.app.resources.settings_cloud_abort_connect_confirm_body
@@ -57,6 +63,11 @@ import works.merc.keryx.app.resources.settings_cloud_abort_connect_confirm_title
 import works.merc.keryx.app.resources.settings_cloud_disconnect_confirm_body
 import works.merc.keryx.app.resources.settings_cloud_disconnect_confirm_title
 import works.merc.keryx.app.resources.settings_cloud_disconnecting
+import works.merc.keryx.app.resources.settings_cloud_missing_texts
+import works.merc.keryx.app.resources.settings_cloud_missing_texts_download
+import works.merc.keryx.app.resources.settings_cloud_missing_texts_download_first
+import works.merc.keryx.app.resources.settings_cloud_missing_texts_not_now
+import works.merc.keryx.app.resources.settings_cloud_missing_texts_some_left
 import works.merc.keryx.app.resources.settings_cloud_phase_archiving
 import works.merc.keryx.app.resources.settings_cloud_phase_checking
 import works.merc.keryx.app.resources.settings_cloud_phase_downloading
@@ -116,14 +127,13 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
     val canSyncNow by vm.canSyncNow.collectAsState()
     val meteredSyncMode by vm.meteredSyncMode.collectAsState()
     val syncDeferredForNetwork by vm.syncDeferredForNetwork.collectAsState()
-    // Confirmation-dialog triggers for the two disruptive cloud-storage actions (disconnect an
-    // established connection, or abort an in-flight OAuth wait). Starting a fresh connect stays
-    // immediate — it's low-risk (just opens a browser).
-    var confirmingDisconnect by remember { mutableStateOf<CloudStorageType?>(null) }
+    // Confirmation-dialog triggers for the disruptive cloud-storage actions. Starting a fresh connect
+    // stays immediate — it's low-risk (just opens a browser).
+    // Leaving a provider — disconnecting it, or switching to another — is asked by the view model, which also
+    // tells what this device would be without.
+    val leaveConfirmation by vm.leaveConfirmation.collectAsState()
+    DisposableEffect(vm) { onDispose { vm.closeLeaveConfirmation() } }
     var confirmingAbortConnect by remember { mutableStateOf<CloudStorageType?>(null) }
-    // Confirms switching from the currently-connected provider to a different one (disconnect old,
-    // connect new). Holds the target (new) provider.
-    var confirmingSwitchTo by remember { mutableStateOf<CloudStorageType?>(null) }
     // Confirms the destructive "reset cloud data" (delete the cloud DB, re-upload local fresh).
     // Unlike the other confirm-triggers, the dialog's title/body/action carry no provider name, so
     // there's nothing to hold onto beyond "is it showing".
@@ -196,13 +206,13 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
                     // confirm the switch first.
                     onSelect = {
                         when {
-                            vm.connectionReplacedBy(type) != null -> confirmingSwitchTo = type
+                            vm.connectionReplacedBy(type) != null -> vm.askToLeave(type)
                             type.requiresServerUrl -> askingServer = ServerDialogRequest(type, ServerDialogKind.CONNECT, "")
                             else -> vm.connect(type)
                         }
                     },
                     onCancel = { confirmingAbortConnect = type },
-                    onDisconnect = { confirmingDisconnect = type },
+                    onDisconnect = { vm.askToLeave() },
                     onResetCloudData = { confirmingResetCloudData = true },
                     onReconnect = {
                         when {
@@ -277,21 +287,19 @@ internal fun CloudSyncTabContent(vm: SettingsViewModel) {
         connectedType = connectedType,
         askingServer = askingServer,
         setAskingServer = { askingServer = it },
-        confirmingDisconnect = confirmingDisconnect,
-        setConfirmingDisconnect = { confirmingDisconnect = it },
+        leaveConfirmation = leaveConfirmation,
         confirmingAbortConnect = confirmingAbortConnect,
         setConfirmingAbortConnect = { confirmingAbortConnect = it },
         confirmingResetCloudData = confirmingResetCloudData,
         setConfirmingResetCloudData = { confirmingResetCloudData = it },
-        confirmingSwitchTo = confirmingSwitchTo,
-        setConfirmingSwitchTo = { confirmingSwitchTo = it },
     )
 }
 
 /**
  * [CloudSyncTabContent]'s dialogs: the server-address dialog and the confirmations for disconnect,
  * abort-connect, reset and switch. Each shows while its value is set; the state stays owned by
- * [CloudSyncTabContent] and is written back through the setters.
+ * [CloudSyncTabContent] and is written back through the setters, except the question whether to leave the
+ * connected provider, which is the view model's.
  */
 @Composable
 private fun CloudSyncDialogs(
@@ -299,14 +307,11 @@ private fun CloudSyncDialogs(
     connectedType: CloudStorageType?,
     askingServer: ServerDialogRequest?,
     setAskingServer: (ServerDialogRequest?) -> Unit,
-    confirmingDisconnect: CloudStorageType?,
-    setConfirmingDisconnect: (CloudStorageType?) -> Unit,
+    leaveConfirmation: LeaveConfirmation?,
     confirmingAbortConnect: CloudStorageType?,
     setConfirmingAbortConnect: (CloudStorageType?) -> Unit,
     confirmingResetCloudData: Boolean,
     setConfirmingResetCloudData: (Boolean) -> Unit,
-    confirmingSwitchTo: CloudStorageType?,
-    setConfirmingSwitchTo: (CloudStorageType?) -> Unit,
 ) {
     askingServer?.let { request ->
         NextcloudServerDialog(
@@ -322,13 +327,30 @@ private fun CloudSyncDialogs(
             },
         )
     }
-    confirmingDisconnect?.let { type ->
-        KeryxConfirmDialog(
-            title = stringResource(Res.string.settings_cloud_disconnect_confirm_title, type.brandLabel()),
-            body = stringResource(Res.string.settings_cloud_disconnect_confirm_body),
-            confirmText = stringResource(type.disconnectLabel()),
-            onConfirm = { vm.disconnect(); setConfirmingDisconnect(null) },
-            onDismiss = { setConfirmingDisconnect(null) },
+    leaveConfirmation?.let { leaving ->
+        val to = leaving.to
+        KeryxAlertDialog(
+            title = if (to == null) {
+                stringResource(Res.string.settings_cloud_disconnect_confirm_title, leaving.from.brandLabel())
+            } else {
+                stringResource(Res.string.settings_cloud_switch_confirm_title, to.brandLabel())
+            },
+            text = { LeaveConfirmationText(leaving, onDownload = vm::downloadMissingTexts) },
+            confirmText = stringResource(
+                if (to == null) leaving.from.disconnectLabel() else Res.string.settings_cloud_switch_confirm_action,
+            ),
+            dismissText = stringResource(Res.string.common_cancel),
+            onConfirm = {
+                vm.closeLeaveConfirmation()
+                when {
+                    to == null -> vm.disconnect()
+                    // The server is asked for only once the switch is confirmed; cancelling that dialog
+                    // leaves the current connection alone.
+                    to.requiresServerUrl -> setAskingServer(ServerDialogRequest(to, ServerDialogKind.SWITCH, ""))
+                    else -> vm.switchTo(to)
+                }
+            },
+            onDismissRequest = { vm.closeLeaveConfirmation() },
         )
     }
     confirmingAbortConnect?.let { type ->
@@ -346,27 +368,41 @@ private fun CloudSyncDialogs(
             onDismiss = { setConfirmingResetCloudData(false) },
         )
     }
-    confirmingSwitchTo?.let { type ->
-        KeryxConfirmDialog(
-            title = stringResource(Res.string.settings_cloud_switch_confirm_title, type.brandLabel()),
-            // Not connectedType, which can be empty while there is still a connection to replace.
-            body = stringResource(
-                Res.string.settings_cloud_switch_confirm_body,
-                vm.connectionReplacedBy(type)?.brandLabel().orEmpty(),
-            ),
-            confirmText = stringResource(Res.string.settings_cloud_switch_confirm_action),
-            onConfirm = {
-                setConfirmingSwitchTo(null)
-                // The server is asked for only once the switch is confirmed; cancelling that dialog
-                // leaves the current connection alone.
-                if (type.requiresServerUrl) {
-                    setAskingServer(ServerDialogRequest(type, ServerDialogKind.SWITCH, ""))
-                } else {
-                    vm.switchTo(type)
-                }
+}
+
+/**
+ * The body of the question whether to leave the connected provider: what leaving does, and, when some articles' texts are only
+ * in its cloud storage, how many and a button that downloads them first.
+ */
+@Composable
+internal fun LeaveConfirmationText(leaving: LeaveConfirmation, onDownload: () -> Unit) {
+    Column {
+        Text(
+            if (leaving.to == null) {
+                stringResource(Res.string.settings_cloud_disconnect_confirm_body)
+            } else {
+                stringResource(Res.string.settings_cloud_switch_confirm_body, leaving.from.brandLabel())
             },
-            onDismiss = { setConfirmingSwitchTo(null) },
         )
+        val advice = leaving.advice ?: return@Column
+        // A plural takes an Int; past its range the exact number says nothing more.
+        val count = leaving.missingTexts.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        Spacer(Modifier.height(12.dp))
+        Text(pluralStringResource(Res.plurals.settings_cloud_missing_texts, count, count))
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(
+                when (advice) {
+                    MissingTextsAdvice.DOWNLOAD_FIRST -> Res.string.settings_cloud_missing_texts_download_first
+                    MissingTextsAdvice.NOT_NOW -> Res.string.settings_cloud_missing_texts_not_now
+                    MissingTextsAdvice.SOME_LEFT -> Res.string.settings_cloud_missing_texts_some_left
+                },
+            ),
+        )
+        Spacer(Modifier.height(8.dp))
+        FlatTonalButton(onClick = onDownload, enabled = leaving.canDownload) {
+            Text(stringResource(Res.string.settings_cloud_missing_texts_download))
+        }
     }
 }
 
