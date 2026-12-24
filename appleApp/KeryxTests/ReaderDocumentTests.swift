@@ -20,7 +20,7 @@ struct ReaderDocumentTests {
         let document = await build(bodyPending: false, problemMessage: "Update Keryx & try again")
         #expect(document.html.contains("The title"))
         #expect(document.html.contains("Update Keryx &amp; try again"))
-        #expect(document.showsProblem)
+        #expect(document.standsIn)
         #expect(!document.bodyPending)
         #expect(document.articleId == "a1")
         #expect(document.headerHtml == nil)
@@ -30,7 +30,6 @@ struct ReaderDocumentTests {
     func aHeaderWithoutAReasonSaysWhetherItsTextIsOnItsWay(bodyPending: Bool) async {
         let document = await build(bodyPending: bodyPending, problemMessage: nil)
         #expect(document.html.contains("The title"))
-        #expect(!document.showsProblem)
         #expect(document.bodyPending == bodyPending)
     }
 
@@ -47,11 +46,13 @@ struct ReaderDocumentTests {
         #expect(hasContent(article: true, header: false))
     }
 
-    /// Choosing the article again takes the reason away while the text is tried again.
+    /// Choosing the article again takes the reason away while the text is tried again; the title may change meanwhile.
     @Test
     func aPagerPageShowingAReasonIsRedrawnOnceTheReasonIsGone() async {
         let shown = await build(bodyPending: false, problemMessage: "Not found")
         #expect(hasContent(over: shown))
         #expect(!hasContent(header: false, over: shown))
+        let triedAgain = await build(bodyPending: true, problemMessage: nil)
+        #expect(hasContent(over: triedAgain))
     }
 }
