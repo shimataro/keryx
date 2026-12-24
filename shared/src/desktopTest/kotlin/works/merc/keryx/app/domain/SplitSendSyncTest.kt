@@ -9,9 +9,12 @@ import works.merc.keryx.app.core.KS_SEND_MAX_BYTES
 import works.merc.keryx.app.core.KS_SEND_MAX_GZ_BYTES
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.platform.TransportConnections
+import works.merc.keryx.app.platform.TransportOpenMode
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,6 +35,7 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
 
     private fun SyncDevice.exec(sql: String) = driver.execute(null, sql, 0)
     private fun SyncDevice.content(id: String) = db.articlesQueries.getById(id).executeAsOne().content
+    private fun SyncDevice.places() = TransportConnections.open(file.absolutePath, TransportOpenMode.READ_ONLY).use { it.queryRows("SELECT pack FROM ks_body_location") }
     private fun FakeCloudStorage.deltas(after: Set<String> = emptySet()) =
         transportNames().filter { it.kind == TransportFileKind.DELTA && it.fileName !in after }.sortedBy { it.number }
     private fun FakeCloudStorage.packs() = names().mapNotNull(BodyFileName::parse)
@@ -275,6 +279,34 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
         later()
         a.syncOk()
         assertEquals(1, cloud.deltas().size)
+    }
+
+    /** A storage may answer a conflict having written nothing: the file is then not in the cloud, whatever its name says. */
+    @Test
+    fun aBodyFileThatConflictedButIsNotThereIsNotTakenForSent() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = started("a", cloud)
+        a.exec(article("large", "f", content = text(1, 200_000)))
+        var refused: String? = null
+        cloud.createHook = { path, _ ->
+            val name = path.substringAfterLast('/')
+            if (refused == null && BodyFileName.parse(name) != null) {
+                refused = name
+                cloud.queueCreateOf(name, Result.Err(SyncConflictException()))
+            }
+        }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertNotNull(refused)
+        assertEquals(emptyList(), cloud.packs())
+        assertEquals(emptyList(), cloud.deltas(), "no row names the body")
+        assertEquals(emptyList(), a.places(), "nor does this device believe it is there")
+        assertTrue(a.outbox().isNotEmpty())
+        later()
+        a.syncOk()
+        assertEquals(1, cloud.packs().size)
+        val b = plainDevice("b", cloud)
+        b.syncOk()
+        assertEquals(text(1, 200_000), b.content("large"))
     }
 
     /** A text that is not the one its name says goes out under its own name, and holds up nothing. */
