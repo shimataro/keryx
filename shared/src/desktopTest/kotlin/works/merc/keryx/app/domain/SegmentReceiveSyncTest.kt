@@ -59,7 +59,8 @@ internal class SegmentReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     private fun SyncDevice.applied() = db.sync_bookkeepingQueries.appliedAll().executeAsList().toSet()
     private fun SyncDevice.cursorOf(device: String) = db.sync_bookkeepingQueries.cursorAll().executeAsList().singleOrNull { it.device == device }?.seq
     private fun SyncDevice.articles() = (1..20).filter { db.articlesQueries.getById("x$it").executeAsOneOrNull() != null }
-    private fun SyncDevice.cached() = dataDir.walk().filter(File::isFile).map { it.name }.toSet()
+    /** The names of the downloads kept for the next sync (`SyncRepository`'s default `syncCacheDir`). */
+    private fun SyncDevice.cached() = File(tempDir, "ks-cache").walk().filter(File::isFile).map { it.name }.toSet()
     private fun trailing(d: SyncDevice) = TrailingReceiveRecord.decode(d.state(SYNC_STATE_KS_TRAILING_RECEIVE))
 
     private fun assertNotReceived(d: SyncDevice, planted: Planted) {
