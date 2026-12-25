@@ -1321,6 +1321,8 @@ internal class DeltaSync(
      *   current generation. A file whose validation finds it unusable is recorded as seen and merged not at all — left in
      *   the generation's files, recoverable by hand until they are deleted — while the files this receive fetched before
      *   it are merged and recorded as usual; the files after it, and those listed later, are received by the next sync.
+     *   An unusable segment of a base is left the same way, alone: the base's own rows and its other segments are merged
+     *   and the base is recorded as seen, once no segment of it is missing any more ([fetchSegments]).
      *   When the merge itself finds the data unusable, which does not tell the file it came from, the files it folded are
      *   merged one by one ([mergeTrailingFetched]), so only a file shown unusable on its own is recorded unmerged.
      * - A file of a newer transport schema ([SchemaVersionException]) is not unusable but needs an updated build: it is
@@ -1382,8 +1384,8 @@ internal class DeltaSync(
         val accumulator = FileIO.join(tempDir, "ks-trailing.db")
         var accumulatorCreated = false
         val fetched = mutableListOf<String>()
-        // The files of [fetched] folded into [accumulator] (not found gone), by name.
-        val folded = mutableMapOf<String, TransportFileName>()
+        // The files of [fetched] folded into [accumulator] (not found gone), by name: each with the segments folded with it.
+        val folded = mutableMapOf<String, List<TransportFileName>>()
         try {
             for (name in unseen) {
                 if (name.kind == TransportFileKind.BASE && (basesSkipped || !bulkTransferAllowed())) {
@@ -1409,11 +1411,11 @@ internal class DeltaSync(
                         onCopiesFound = { addKnownRevs(generation, name.fileName, it) },
                     )
                 } ?: return newer
-                // The segments of a base come with it: what is wrong with one is wrong with the base.
+                // The segments of a base come with it, but for those unusable on their own.
                 val parts = trailingLocalStep(generation) {
-                    if (fetchedFile.valueOrNull == null) Result.Ok(SegmentsReceived.ALL) else fetchSegments(cloud, name, source, downloads, bulkTransferAllowed)
+                    if (fetchedFile.valueOrNull == null) Result.Ok(emptyList()) else fetchSegments(cloud, name, source, downloads, bulkTransferAllowed)
                 } ?: return newer
-                if (parts is Result.Ok && parts.value != SegmentsReceived.ALL) {
+                if (parts is Result.Ok && parts.value == null) {
                     // Left unseen, and with it the generation's record: nothing of it is merged.
                     incompleteBase = true
                     continue
@@ -1460,8 +1462,8 @@ internal class DeltaSync(
                     accumulatorCreated = true
                 }
                 setPhase(SyncPhase.MERGING)
-                trailingLocalStep(generation) { foldWithSegments(accumulator, name, downloads) } ?: return newer
-                folded[name.fileName] = name
+                trailingLocalStep(generation) { foldAll(accumulator, listOf(name) + parts.valueOrNull.orEmpty(), downloads) } ?: return newer
+                folded[name.fileName] = listOf(name) + parts.valueOrNull.orEmpty()
             }
             if (accumulatorCreated) {
                 if (!mergeTrailingFetched(generation, accumulator, fetched, folded, downloads, unusable = null)) return newer
@@ -1515,12 +1517,15 @@ internal class DeltaSync(
      * failure stops there, leaving what was merged so far recorded and the rest to the next sync. A fold equals the files
      * it replaces, so merging them one by one loses nothing, and only a file shown unusable on its own is left unmerged.
      * With one folded file the failure names it, so it is recorded unmerged at once ([settleTrailingFailure]).
+     *
+     * A base with segments is such files too: its own rows are merged first, then each segment, with them since its articles
+     * need their feeds. Its name is recorded with the last, so a failure on the way leaves all of it to the next sync.
      */
     private suspend fun mergeTrailingFetched(
         generation: String,
         accumulator: String,
         fetched: List<String>,
-        folded: Map<String, TransportFileName>,
+        folded: Map<String, List<TransportFileName>>,
         downloads: Downloads,
         unusable: String?,
     ): Boolean {
@@ -1528,29 +1533,30 @@ internal class DeltaSync(
         testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, "")
         val whole = mergeTrailing(accumulator, trailingRecordWith(generation, all))
         val failure = (whole as? Result.Err)?.exception ?: return true
-        if (failure !is CloudDataIncompatibleException || folded.size <= 1) {
+        if (failure !is CloudDataIncompatibleException || folded.values.sumOf { it.size } <= 1) {
             settleTrailingFailure(generation, failure, all)
             return false
         }
-        Log.warn(TAG, "Sync: the fold of ${folded.size} file(s) from left generation $generation holds unusable data; merging them one by one: ${failure.message}")
+        Log.warn(TAG, "Sync: the fold of ${folded.values.sumOf { it.size }} file(s) from left generation $generation holds unusable data; merging them one by one: ${failure.message}")
         // Names found gone since the last file settled, recorded with the next one.
         val pending = mutableListOf<String>()
         for (fileName in fetched) {
-            val name = folded[fileName]
-            if (name == null) {
+            val files = folded[fileName]
+            if (files == null) {
                 pending += fileName
                 continue
             }
             val meta = TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis())
-            trailingLocalStep(generation) {
-                TransportFiles.createEmpty(accumulator, meta)
-                foldWithSegments(accumulator, name, downloads)
-            } ?: return false
-            testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, fileName)
-            when (val alone = mergeTrailing(accumulator, trailingRecordWith(generation, pending + fileName))) {
-                is Result.Ok -> Unit
-                is Result.Err -> {
-                    settleTrailingFailure(generation, alone.exception, pending + fileName)
+            for (file in files) {
+                val names = if (file == files.last()) pending + fileName else emptyList()
+                trailingLocalStep(generation) {
+                    TransportFiles.createEmpty(accumulator, meta)
+                    foldAll(accumulator, listOf(files.first(), file).distinct(), downloads)
+                } ?: return false
+                testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, file.fileName)
+                val alone = mergeTrailing(accumulator, trailingRecordWith(generation, names))
+                if (alone is Result.Err) {
+                    settleTrailingFailure(generation, alone.exception, names, file.fileName)
                     if (alone.exception !is CloudDataIncompatibleException) return false
                 }
             }
@@ -1564,8 +1570,9 @@ internal class DeltaSync(
     }
 
     /**
-     * Downloads every segment of [base], already in [downloads], for a trailing receive, which merges them with it. A segment
-     * found missing, or not started since the network does not allow it, leaves the base for a later sync.
+     * Downloads the segments of [base], already in [downloads], for a trailing receive, which merges them with it, and returns
+     * those there are to merge: one that is unusable is left out, as an unusable file is, and costs neither [base] nor the
+     * others. `null` when one is missing, or not started since the network does not allow it: the base is left for a later sync.
      */
     private suspend fun fetchSegments(
         cloud: CloudStorage,
@@ -1573,19 +1580,31 @@ internal class DeltaSync(
         listing: Listing,
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
-    ): Result<SegmentsReceived> {
+    ): Result<List<TransportFileName>?> {
         val path = checkNotNull(downloads.pathFor(base))
         val segments = TransportFiles.segments(path)
-        if (segments.isEmpty()) return Result.Ok(SegmentsReceived.ALL)
-        val fetched = fetchDeltas(cloud, segments, listing, downloads, mayStart = bulkTransferAllowed).valueOrElse { return it }
-        val missing = fetched.filter { it.second == null }.map { it.first }
-        if (missing.isNotEmpty()) {
-            Log.info(TAG, "Sync: ${missing.size} of the ${segments.size} segments of base $base are not received; leaving the base")
-            return Result.Ok(SegmentsReceived.MISSING)
-        }
+        if (segments.isEmpty()) return Result.Ok(emptyList())
         val feeds = TransportFiles.feedIds(path)
-        val dangling = segments.firstOrNull { !TransportFiles.articleFeeds(checkNotNull(downloads.pathFor(it))).all(feeds::contains) }
-        return if (dangling == null) Result.Ok(SegmentsReceived.ALL) else danglingSegment(dangling, base)
+        val usable = mutableListOf<TransportFileName>()
+        var missing = 0
+        val fetched = fetchEach(
+            cloud, segments, listing, downloads, mayStart = bulkTransferAllowed, stopAt = { it !is CloudDataIncompatibleException },
+        )
+        for ((segment, result) in fetched) {
+            when {
+                result is Result.Err && result.exception !is CloudDataIncompatibleException -> return result
+                result is Result.Err ->
+                    Log.warn(TAG, "Sync: segment $segment of base $base is unusable; leaving it unmerged: ${result.exception.message}")
+                result.valueOrNull == null -> missing++
+                !TransportFiles.articleFeeds(checkNotNull(downloads.pathFor(segment))).all(feeds::contains) -> danglingSegment(segment, base)
+                else -> usable += segment
+            }
+        }
+        if (missing > 0) {
+            Log.info(TAG, "Sync: $missing of the ${segments.size} segments of base $base are not received; leaving the base")
+            return Result.Ok(null)
+        }
+        return Result.Ok(usable)
     }
 
     /** The failure for a [segment] with articles of a feed its [base] does not have. */
@@ -1594,11 +1613,9 @@ internal class DeltaSync(
         return Result.Err(CloudDataIncompatibleException("Cloud file is corrupt"))
     }
 
-    /** Folds [name] and its segments, all in [downloads], into the fold file of a trailing receive: rows only. */
-    private fun foldWithSegments(accumulator: String, name: TransportFileName, downloads: Downloads) {
-        for (file in listOf(name) + TransportFiles.segments(checkNotNull(downloads.pathFor(name)))) {
-            TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(file)), file, extendVector = false, coverage = false)
-        }
+    /** Folds [files], all in [downloads], into the fold file of a trailing receive: rows only. */
+    private fun foldAll(accumulator: String, files: List<TransportFileName>, downloads: Downloads) {
+        for (file in files) TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(file)), file, extendVector = false, coverage = false)
     }
 
     /** The trailing-receive record with [names] added to [generation]'s seen names (kept as is when it is not recorded). */
@@ -1611,14 +1628,19 @@ internal class DeltaSync(
     /**
      * What a failed trailing merge or fetch leaves: for unusable cloud data, [fetched] recorded as seen, merged not at
      * all — a file found unusable with only files found gone before it, or the one file a merge was of; for anything
-     * else, nothing (the next sync tries again).
+     * else, nothing (the next sync tries again). [unmerged] is what the log names.
      */
-    private fun settleTrailingFailure(generation: String, failure: KeryxException, fetched: List<String>) {
+    private fun settleTrailingFailure(
+        generation: String,
+        failure: KeryxException,
+        fetched: List<String>,
+        unmerged: String = "${fetched.size} file(s) of this receive",
+    ) {
         if (failure !is CloudDataIncompatibleException) {
             Log.warn(TAG, "Sync: receiving from left generation $generation failed; the next sync tries again: ${failure.message}")
             return
         }
-        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving ${fetched.size} file(s) of this receive unmerged: ${failure.message}")
+        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving $unmerged unmerged: ${failure.message}")
         db.transaction {
             val record = trailingRecord().toMutableMap()
             val seen = record[generation]
@@ -4029,14 +4051,14 @@ internal class DeltaSync(
     ): Result<List<Pair<TransportFileName, BaseCoverage?>>> =
         Result.Ok(
             buildList {
-                for ((name, fetched) in fetchEach(cloud, names, listing, downloads, mayStart, onCopiesFound, stopAtFailure = true)) {
+                for ((name, fetched) in fetchEach(cloud, names, listing, downloads, mayStart, onCopiesFound, stopAt = { true })) {
                     add(name to fetched.valueOrElse { return it })
                 }
             },
         )
 
     /**
-     * [fetchDeltas], but with each file's own result; without [stopAtFailure] a failure keeps no other download from starting.
+     * [fetchDeltas], but with each file's own result; only a failure [stopAt] holds for keeps further downloads from starting.
      * All downloads are over when this returns; only an exception one ended with is not thrown before the sequence gets there.
      */
     private suspend fun fetchEach(
@@ -4046,7 +4068,7 @@ internal class DeltaSync(
         downloads: Downloads,
         mayStart: suspend () -> Boolean = { true },
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
-        stopAtFailure: Boolean = false,
+        stopAt: (KeryxException) -> Boolean = { false },
     ): Sequence<Pair<TransportFileName, Result<BaseCoverage?>>> {
         val sorted = names.sortedBy { it.fileName }
         // Allocated here, one by one, so the downloads below never touch [downloads].
@@ -4070,7 +4092,7 @@ internal class DeltaSync(
                             } catch (e: Throwable) {
                                 kotlin.Result.failure(e)
                             }
-                            if (stopAtFailure && outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
+                            if (outcome.isFailure || (outcome.getOrNull() as? Fetched.Failed)?.let { stopAt(it.error.exception) } == true) stop.value = true
                             name to outcome
                         }
                     }

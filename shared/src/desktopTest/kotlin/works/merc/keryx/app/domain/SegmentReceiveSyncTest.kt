@@ -240,23 +240,79 @@ internal class SegmentReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf(1, 2), c.articles(), "the new generation has them through a")
     }
 
-    @Test
-    fun aDamagedSegmentOfALeftGenerationLeavesOnlyItsBaseUnmerged() = runTest {
+    /** a, which left generation g1 for one of its own. */
+    private suspend fun TestScope.leftGeneration(hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> }): Triple<FakeCloudStorage, SyncDevice, String> {
         val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud)
+        val a = plainDevice("a", cloud, hook = hook)
         a.syncOk()
         val g1 = generationOf(cloud)
         cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
         now += 60_000
         a.syncOk()
+        return Triple(cloud, a, g1)
+    }
+
+    @Test
+    fun anUnusableSegmentOfALeftGenerationLeavesOnlyItselfUnmerged() = runTest {
+        val (cloud, a, g1) = leftGeneration()
         // The first by name, so it is folded before the damaged one is met.
         cloud.plantBase(g1, "00000000-ffff-4fff-bfff-ffffffffffff", emptyMap(), feed("fGood"))
-        val planted = cloud.plantSegmented(g1, listOf(article("x1", "fx")), feed("fx"))
+        val rows = listOf(article("x1", "fx"), article("x2", "fUnknown"), article("x3", "fx"))
+        val planted = cloud.plantSegmented(g1, rows, feed("fx"))
         cloud.put(planted.segments[0].first.fileName, "not gzip".encodeToByteArray())
+        // The last by name.
+        cloud.plantDelta(g1, "ffffffff-ffff-4fff-bfff-ffffffffffff", 1, feed("fDelta"))
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fGood"), "what was fetched before is merged")
-        assertFalse(a.db.hasFeed("fx"))
-        assertTrue(planted.base.fileName in trailing(a).getValue(g1), "seen, unmerged: ${trailing(a)}")
+        assertTrue(a.db.hasFeed("fx"), "the base's own rows are merged")
+        assertEquals(listOf(3), a.articles(), "and the segment that is sound")
+        assertTrue(a.db.hasFeed("fDelta"), "and what comes after")
+        assertTrue(planted.base.fileName in trailing(a).getValue(g1), "seen: ${trailing(a)}")
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(listOf(3), c.articles(), "the new generation has it through a")
+    }
+
+    /**
+     * An unusable segment does not make its base count as received while another segment is still missing: what the missing one
+     * holds would never be merged.
+     */
+    @Test
+    fun aBaseOfALeftGenerationWithAnUnusableSegmentStillWaitsForAMissingOne() = runTest {
+        val (cloud, a, g1) = leftGeneration()
+        val planted = cloud.plantSegmented(g1, listOf(article("x1", "fx"), article("x2", "fx")), feed("fx"))
+        cloud.put(planted.segments[0].first.fileName, "not gzip".encodeToByteArray())
+        val (late, bytes) = planted.segments[1]
+        cloud.files.remove(late.fileName)
+        now += 60_000
+        a.syncOk()
+        assertFalse(planted.base.fileName in trailing(a).getValue(g1))
+        cloud.put(late.fileName, bytes)
+        now += 60_000
+        a.syncOk()
+        assertEquals(listOf(2), a.articles())
+        assertTrue(planted.base.fileName in trailing(a).getValue(g1))
+    }
+
+    /** Forced by overwriting the fold file: a fold of files that passed validation merges cleanly. */
+    @Test
+    fun aSegmentWhoseOwnMergeFindsItUnusableLeavesOnlyItselfUnmerged() = runTest {
+        lateinit var device: SyncDevice
+        var unusable: Set<String>? = null
+        val (cloud, a, g1) = leftGeneration { point, name ->
+            if (point == SyncHookPoint.BEFORE_TRAILING_MERGE && unusable?.contains(name) == true) {
+                File(device.tempDir, "ks-trailing.db").writeBytes("not a database".encodeToByteArray())
+            }
+        }
+        device = a
+        val planted = cloud.plantSegmented(g1, listOf(article("x1", "fx"), article("x2", "fx")), feed("fx"))
+        // The merge of everything, then the one of the first segment.
+        unusable = setOf("", planted.segments[0].first.fileName)
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fx"))
+        assertEquals(listOf(2), a.articles())
+        assertTrue(planted.base.fileName in trailing(a).getValue(g1), "seen: ${trailing(a)}")
     }
 }
