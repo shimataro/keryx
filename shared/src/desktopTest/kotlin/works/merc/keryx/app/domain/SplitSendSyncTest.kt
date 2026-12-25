@@ -256,12 +256,15 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
         // One that never stops changing is left to a later sync, which the sync itself does not fail for.
         limit = 1_000
         edit(++edits)
+        val syncedAt = a.repo.lastSyncedAt()
         later()
         a.syncOk()
         assertTrue(a.outbox().isNotEmpty() && edits < 20)
+        assertEquals(syncedAt, a.repo.lastSyncedAt(), "a sync with something left to send is not a completed one")
         limit = 0
         later()
         a.syncOk()
+        assertEquals(now, a.repo.lastSyncedAt())
         later()
         b.syncOk()
         assertEquals(a.content("large"), b.content("large"))

@@ -226,6 +226,13 @@ internal sealed interface SyncOutcome {
     data class CompletedNeedingUpdate(val cause: SchemaVersionException) : SyncOutcome
 
     /**
+     * The sync received all there was, but sent only part of the outbox: a body kept changing while it was uploaded. Nothing
+     * that relies on everything received being sent on is done — the pre-delta file stays, no receipt is placed — and
+     * `last_synced_at` is not recorded; the next sync sends the rest. [needsUpdate] as [CompletedNeedingUpdate.cause].
+     */
+    data class LeftRowsToSend(val needsUpdate: SchemaVersionException?) : SyncOutcome
+
+    /**
      * The sync stopped before a bulk transfer — a base download, a full send, the pre-delta
      * `keryx.db.gz`, or a join that leads to them — because its `bulkTransferAllowed` said no
      * ("Network Gate" in `docs/sync-architecture.md`). Nothing was left half done: a receive
@@ -814,6 +821,7 @@ internal class DeltaSync(
         // A left generation's file only a newer build can merge, which this sync completing still reports.
         var needsUpdate: SchemaVersionException? = null
         var receivedAll = false
+        var sentAll = false
         try {
             val received = receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
                 .valueOrElse { return it }
@@ -850,16 +858,21 @@ internal class DeltaSync(
                 if (countAfterLegacy) onReceived()
                 return it.orUpdateFirst(needsUpdate)
             }
-            listing.deltaNames += sent
-            // Only now that what was merged from the pre-delta files has gone out with a send, or before with a first base:
-            // until then they are the only copy another device can find.
-            val finished = legacy.finish(cloud, handoff, bulkTransferAllowed)
-            if (countAfterLegacy && handoff.complete) onReceived()
-            if (finished.valueOrElse { return it } == LegacyCloudFile.Settled.DEFERRED) {
-                return deferred("archiving the pre-delta file")
+            listing.deltaNames += sent.files
+            sentAll = sent.all
+            if (sentAll) {
+                // Only now that what was merged from the pre-delta files has gone out with a send, or before with a first base:
+                // until then they are the only copy another device can find.
+                val finished = legacy.finish(cloud, handoff, bulkTransferAllowed)
+                if (countAfterLegacy && handoff.complete) onReceived()
+                if (finished.valueOrElse { return it } == LegacyCloudFile.Settled.DEFERRED) {
+                    return deferred("archiving the pre-delta file")
+                }
+                // Only now that what the trailing receive merged has gone out with the send.
+                markReceivedGenerations(cloud, generation, listing)
+            } else if (countAfterLegacy) {
+                onReceived()
             }
-            // Only now that what the trailing receive merged has gone out with the send.
-            markReceivedGenerations(cloud, generation, listing)
             // What this sync's receive merged is not recorded again, and the record as the receive's prune left it
             // ([dropUnlisted]) decides which bases compaction's downloads record.
             applied = appliedNames()
@@ -876,6 +889,7 @@ internal class DeltaSync(
             downloads.deleteAllBestEffort()
             pruneMergedFromCache(listing)
         }
+        if (!sentAll) return Result.Ok(SyncOutcome.LeftRowsToSend(needsUpdate))
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
         return Result.Ok(needsUpdate?.let(SyncOutcome::CompletedNeedingUpdate) ?: SyncOutcome.Completed)
     }
@@ -4615,12 +4629,16 @@ internal class DeltaSync(
      */
     private fun sendIsFull(): Boolean = db.sync_bookkeepingQueries.captureState().executeAsOne().full_pending == 1L
 
+    /** The [files] a send uploaded, and whether they hold [all] there was to send. */
+    private class Sent(val files: List<TransportFileName>, val all: Boolean)
+
     /**
      * "Sending": sends the outbox as it is now, in as many deltas as [sendLimits] makes of it — one, nearly always — each committed
      * before the next is built, so what an interruption leaves is only what has not been sent. A body too large for a delta
-     * goes into a body file first ([BodyUploader]). Once all of it is sent, so is what a join queued. Returns what was sent.
+     * goes into a body file first ([BodyUploader]). Once all of it is sent, so is what a join queued. Returns what was sent: not [Sent.all]
+     * when a body kept changing while it was uploaded, so that it and the rows after it are left to the next sync.
      */
-    private suspend fun sendDeltas(cloud: CloudStorage, generation: String, listing: Listing): Result<List<TransportFileName>> {
+    private suspend fun sendDeltas(cloud: CloudStorage, generation: String, listing: Listing): Result<Sent> {
         val sent = mutableListOf<TransportFileName>()
         val full = sendIsFull()
         val until = db.sync_bookkeepingQueries.lastOutboxSeq().executeAsOne().seq ?: 0L
@@ -4637,7 +4655,7 @@ internal class DeltaSync(
                 // More than once in a row only when a body changed while it was uploaded.
                 if (uploads++ == MAX_BODY_UPLOADS_PER_DELTA) {
                     Log.warn(TAG, "Sync: the bodies to send keep changing; the next sync sends them")
-                    return Result.Ok(sent)
+                    return Result.Ok(Sent(sent, all = false))
                 }
                 setPhase(SyncPhase.UPLOADING)
                 usable += bodyUploader.upload(cloud, export.bodiesNeeded, usable, sendLimits).valueOrElse { return it }
@@ -4651,7 +4669,7 @@ internal class DeltaSync(
             if (name != null) sent += name
         }
         if (full) db.sync_bookkeepingQueries.clearFullPending()
-        return Result.Ok(sent)
+        return Result.Ok(Sent(sent, all = true))
     }
 
     /**

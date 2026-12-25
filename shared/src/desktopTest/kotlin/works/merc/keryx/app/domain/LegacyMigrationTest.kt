@@ -1337,6 +1337,30 @@ class LegacyMigrationTest {
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
     }
 
+    /** As above, when the send ended with rows left because a body kept changing under it. */
+    @Test
+    fun aWriteOverTheStubStaysInPlaceWhileASendLeavesRowsUnsent() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        val stop = a.keepChangingABody("lf1")
+        cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("late")))
+        val receives = a.repo.completedReceives.value.count
+
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("late") && a.outbox().isNotEmpty())
+        assertEquals(receives + 1, a.repo.completedReceives.value.count, "received everything, though it did not send it all")
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+        stop()
+        a.syncOk()
+        assertTrue(a.outbox().isEmpty())
+        assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("late"))
+    }
+
     /** The first listing of the copies fails, so the first base goes out without what one found only after it holds. */
     @Test
     fun aCopyFoundAfterTheFirstBaseKeepsItsNameUntilWhatItHeldIsSent() = slowTest {

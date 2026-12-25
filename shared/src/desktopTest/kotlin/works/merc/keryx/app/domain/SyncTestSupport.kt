@@ -724,6 +724,33 @@ internal fun FakeCloudStorage.plantBodies(createdAt: Long, vararg bodies: Pair<S
 internal fun storedBody(text: String, kind: Long = ArticleBody.KIND_CONTENT): StoredBody =
     text.encodeToByteArray().let { StoredBody(ArticleBody.hashOf(kind, it), kind, it) }
 
+/**
+ * Gives this device an article of [feedId], [id], whose body goes into a body file and is changed again each time one has
+ * been uploaded, so that no sync gets to send it before what is returned is called.
+ */
+internal fun SyncDevice.keepChangingABody(feedId: String, id: String = "changing"): () -> Unit {
+    sendLimits = SendLimits(packed = 120_000, unpacked = 300_000, inlineBody = 5_000)
+    fun text(n: Int) = "body $n ".repeat(2_000)
+    driver.execute(null, TransportFixtures.article(id, feedId, content = text(0)), 0)
+    val hook = repo.testHook
+    var changing = true
+    var edits = 0
+    repo.testHook = { point, name ->
+        hook?.invoke(point, name)
+        if (changing && point == SyncHookPoint.AFTER_BODY_UPLOAD) {
+            edits++
+            val hash = storedBody(text(edits)).hash
+            driver.execute(
+                null,
+                "UPDATE articles SET content = '${text(edits)}', body_hash = '$hash', held_body_hash = '$hash', " +
+                    "body_updated_at = ${1_000 + edits} WHERE id = '$id'",
+                0,
+            )
+        }
+    }
+    return { changing = false }
+}
+
 /** The `body_locations` row saying [pack] has piece [seq] of the [count] of [body]. */
 internal fun placeRow(body: StoredBody, pack: BodyFileName, seq: Long = 0, count: Long = 1): String =
     "INSERT INTO body_locations (hash, seq, count, pack) VALUES ('${body.hash}', $seq, $count, '${pack.fileName}')"
