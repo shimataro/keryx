@@ -54,6 +54,14 @@ class BodyFilesTest {
     }
 
     @Test
+    fun everyByteValueIsStoredAsItIs() {
+        val bytes = ByteArray(2 * 256) { it.toByte() }
+        val body = StoredBody(ArticleBody.hashOf(ArticleBody.KIND_CONTENT, bytes), ArticleBody.KIND_CONTENT, bytes)
+        val file = file(body)
+        assertContentEquals(bytes, BodyFiles.readPiece(file.absolutePath, BodyFiles.pieces(file.absolutePath).single()))
+    }
+
+    @Test
     fun aBodySplitOverTwoFilesIsValidInEach() {
         val body = body("x".repeat(2 * BodyFileSchema.PIECE_BYTES))
         val first = file().also { BodyFiles.add(it.absolutePath, body, untilSeq = 1) }

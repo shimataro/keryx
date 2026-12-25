@@ -8,6 +8,7 @@ import co.touchlab.sqliter.sqlite3.SQLITE_OPEN_CREATE
 import co.touchlab.sqliter.sqlite3.SQLITE_OPEN_READONLY
 import co.touchlab.sqliter.sqlite3.SQLITE_OPEN_READWRITE
 import co.touchlab.sqliter.sqlite3.SQLITE_ROW
+import co.touchlab.sqliter.sqlite3.sqlite3_bind_blob
 import co.touchlab.sqliter.sqlite3.sqlite3_busy_timeout
 import co.touchlab.sqliter.sqlite3.sqlite3_close_v2
 import co.touchlab.sqliter.sqlite3.sqlite3_column_bytes
@@ -29,6 +30,7 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
@@ -36,6 +38,7 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 
 /** A failure from the system sqlite3, carrying its (extended) result code. */
@@ -72,6 +75,19 @@ internal class RawSqliteConnection private constructor(private val db: CPointer<
             val message = err.value?.toKString() ?: sqlite3_errmsg(db)?.toKString().orEmpty()
             sqlite3_free(err.value)
             throw SqliteException(sqlite3_extended_errcode(db), message)
+        }
+    }
+
+    /** Runs the one statement [sql], whose only parameter is [blob] (not empty). */
+    fun exec(sql: String, blob: ByteArray) {
+        query(sql) { stmt ->
+            blob.usePinned { pinned ->
+                // No destructor (SQLITE_STATIC): the bytes stay where they are until the statement has run.
+                val bound = sqlite3_bind_blob(stmt, 1, pinned.addressOf(0), blob.size, null)
+                if (bound != SQLITE_OK || sqlite3_step(stmt) != SQLITE_DONE) {
+                    throw SqliteException(sqlite3_extended_errcode(db), sqlite3_errmsg(db)?.toKString().orEmpty())
+                }
+            }
         }
     }
 

@@ -33,6 +33,10 @@ private class RequeryTransportConnection(private val db: SQLiteDatabase) : Trans
         db.execSQL(sql)
     }
 
+    override fun exec(sql: String, blob: ByteArray) {
+        db.execSQL(sql, arrayOf(blob))
+    }
+
     override fun queryRows(sql: String): List<List<String?>> =
         db.rawQuery(sql, null).use { cursor ->
             buildList {
