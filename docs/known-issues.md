@@ -2022,41 +2022,6 @@ storage, say) could then not clean up: it has nothing to receive that would coun
 Either a lookup on Google Drive that proves a file absent, or the merge rule described under "Sync: a cache cleanup made while
 disconnected deletes articles on every device" above, by which a later `cached_at` on another device undoes a cleanup's deletion.
 
-## Sync: a body that comes back without its text can stay without it
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: open. Needs an article whose body went from X to Y on one device while another device, which knew X by its name
-only, made the later change.
-
-### Symptom
-
-An article is shown without its text, or with an older one, on a device that never held X, although X is the body every device
-agrees on. Its title, link, star and read state are right.
-
-### Cause
-
-A row can name a body whose text the device does not hold yet (`held_body_hash`; "Bodies" in
-[sync-architecture.md](sync-architecture.md)). If that device then refreshes the feed and gets a new title but no `content`, the
-row keeps the name X and takes a new `body_updated_at`, and is sent without the text, with the places of its body files the device
-knows. It may know none: it can have the name from a row that only stars the article, while the delta carrying the text is not in its
-listing yet; or the body file it knows may be deleted by then. When another device had replaced X by Y in between, X
-wins, but merging or folding in Y dropped the text of X the delta carried, as last-write-wins does with a value that lost, and a
-base that takes in every segment keeps no place of a body no article names. The last row then brings only the name.
-`ArticleBodyNameMergeTest.aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne` shows it for a text in the row, and
-`aBodyThatComesBackIsNeverLeftWithoutItsPlaceEither` that the text or its place is kept where the last row brings either. The text of
-Y is never put under the name X.
-
-### Why it is not closed
-
-Going through the inputs of one fold a second time would find the text only while the file with it is among them. The text comes
-back when a refresh on a device that names X fetches it, since storing a text this way is recorded and sent, or when a device that
-still holds it, and whose own row names X, sends the article with its text.
-
-### What a real fix would need
-
-That no device makes a later version of a body whose text it does not hold.
-
 ## Sync: a feed subscribed at another feed's former URL is merged with it
 
 **Triage**: `Fixable with a redesign`
