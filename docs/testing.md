@@ -33,6 +33,9 @@
       migration path, and merge behavior against the bundled `requery` SQLite (a native library);
       not a full port of `desktopTest`'s suites, since the merge SQL itself (`MergeSql`) is pure and already
       covered there.
+    - `TransportConnectionsDeviceTest.kt`, `BodyUploaderDeviceTest.kt` — the files sync sends, with bodies beyond a
+      `CursorWindow`, and that reading the live database for them locks no reader out. The former runs the scenarios of
+      `TransportFixture` (`testing/src/sharedFixture`), as `DeltaExporterPlatformTest` in `commonTest` does on desktop and Apple.
     - `MergeFailureClassificationDeviceTest.kt` — exception-*class*-based failure classification (Android's
       `SQLiteException` carries no numeric result code, unlike the JDBC driver desktop's `DatabaseMerger`
       reads `resultCode` from), and the `NoOpDatabaseErrorHandler` regression (the bundled SQLite's default
@@ -595,7 +598,10 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   (`SyncHookPoint`):
   - Sending (`SplitSendSyncTest`): one delta while all fits, several within the limits otherwise; a body never sent after the row naming it;
     a body beyond a delta in body files first; a send or an upload stopped between files, or halfway through a body, going on without sending any
-    again; a body file about to expire not relied on; a join sending only what the cloud lacks.
+    again; a body file about to expire not relied on; a join sending only what the cloud lacks. A conflict answered with nothing
+    written is not taken for sent, for a body file here and for a segment in `FirstBaseSyncTest`. `LargeBodySyncTest`: bodies of
+    several MiB read for sending on every path through a stand-in for Android's `CursorWindow`, which refuses a row beyond 2 MiB, and one edited between two reads.
+    `BodyUploaderPackingTest`: how full body files are, whatever the text packs to.
   - A generation's first base (`FirstBaseSyncTest`): the directory last, rows alone beyond one file, a body beyond one file, a stop at
     any step, a body changed during the upload, a reset.
   - Receiving (`SegmentReceiveSyncTest`): segments missing, late, damaged, repeated or of a feed the base does not hold; a base

@@ -9,8 +9,8 @@ package works.merc.keryx.app.domain
  * tag name but different ids simply both stay. Every field group is resolved with the same
  * last-write-wins order and value tie-break as [MergeSql] ([SyncLww]), which makes folding
  * idempotent, commutative and associative, and merging a fold equal to merging its inputs one by
- * one. Only whether the text of a body that lost and came back is still there can depend on the order ("Sync: a body that
- * comes back without its text can stay without it" in `docs/known-issues.md`); the body's name never does.
+ * one. Only whether the text of a body that lost is still there when a later row names it again without a text could depend
+ * on the order, and no device writes such a row (`articles.insert`); the body's name never does.
  *
  * There are no special cases on top of the groups: an article's star ([SyncLww.ARTICLE_STAR]) and
  * deletion ([SyncLww.ARTICLE_DELETION]) are two independent groups, resolved like any other. The columns no group keys fold by the

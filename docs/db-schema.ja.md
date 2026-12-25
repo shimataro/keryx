@@ -66,7 +66,7 @@
   べき等で、2 度走らせても何も変わらない。
 - バージョン 4（`3.sqm`）は、記事の本文に名前を付け（`articles.body_kind`・`body_hash`・`held_body_hash`。「articles」参照）、
   `articles` の記録用トリガーが文章の代わりに名前を見るようにし、`ks_body_location`・`ks_search_title_only` と、索引
-  `idx_articles_body_unhashed`・`idx_articles_body_wanted` を追加する。SQL ではハッシュを
+  `idx_articles_body_unhashed`・`idx_articles_body_wanted`・`idx_sync_outbox_key` を追加する。SQL ではハッシュを
   計算できないので、既存の行の列は `data/local/ArticleBodyHashes` が次の同期の前に小分けで埋め、何も送信待ちに記録しない。
   まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。
 - スキーマを変えるときは `domain/MergeSchema.EXPECTED_SCHEMAS`（`DatabaseMerger.validateSchema` が参照する）、
@@ -203,7 +203,9 @@
   ままで、どのマージグループのキーでもない。列が NULL 可なのは `2.sqm` が追加するからにすぎず、どの書き込みも値を入れる。
 - フィード更新が、保存済みの本文の順位を下げることはない。`insert` は、取得した記事に `content` が無ければ保存済みの
   `content` を残し（全文配信から要約配信に変わったフィード）、本文がまったく無ければ保存済みの `summary` を残す。
-  タイトル・URL などの列は取得した値にする。`search_text` は残した本文のものを保つ。これはマージ自身の優先順位と同じで
+  タイトル・URL などの列は取得した値にする。ただし、名指す文章がまだ届いておらず、取得した記事にも採用する本文が
+  無い間は、これらの列もそのままにする。スタンプが進むと、クラウドからもう消えたかもしれない文章を名指す行が、より
+  新しい本文に勝ってしまうためである。`search_text` は残した本文のものを保つ。これはマージ自身の優先順位と同じで
   ある: `content` を要約に置き換えた端末は、他のどの端末のマージも受け付けない本文を持つことになる。空白だけの
   `content` は NULL として保存し、Atom の `<summary>` を `content` の代わりにすることもない。
 - `content` は `summary` より優先して表示。本文があるのにまだこの端末に無い記事は、開いたときに文章を取得する。本文の無い記事の場合、その場にローカライズされた「本文なし」の
@@ -310,7 +312,7 @@
 書き込みが行われた予約と、そのポインタに `"created":true` が付いていたかどうかと、`"replaced"` に何が付いていたか
 （フィールドが無ければ `-`、`null`、または世代 ID）と、その形式（以前のビルドが作った記録には無い——形式 3）。書き込みの結果が分かるまで残し、応答が
 失われた作成も見つけられるように、見つからなければ同じポインタをその予約で送り直して確定させられるようにする。[sync-architecture.ja.md](sync-architecture.ja.md) の
-「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_left_out`（JSON: フィードかタグが無いため送信から除いた行）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、`ks_feed_edge` の辺を一度送信待ちに加えた世代と端末 ID。`<世代>|<端末 ID>` の形。[sync-architecture.ja.md](sync-architecture.ja.md) の「送信」参照）, `ks_bases`（JSON:
+「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_left_out`（JSON: フィードかタグが無いため送信から除いた行）, `ks_reset_since`（実行中のリセットを最初に試みた時刻）, `ks_body_places_read`（本文のありかを読み直した、一覧にあるベース）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、`ks_feed_edge` の辺を一度送信待ちに加えた世代と端末 ID。`<世代>|<端末 ID>` の形。[sync-architecture.ja.md](sync-architecture.ja.md) の「送信」参照）, `ks_bases`（JSON:
 この端末が自分の世代のベースについて知っていること）, `ks_unreferenced`（JSON: 一覧に見え、消えたと分かっていないベースと、どのベースも挙げない区分・本文ファイルと、それぞれ初めてそう見えたサーバー時刻）,
 `ks_rewritten_rows`（この端末が最後に区分を書き直した後の、区分の行数の合計）, `ks_lost_body_files`（なくなった本文ファイルのうち、この端末が中の本文を
 ほかのファイルへ入れたもの。この 3 つは [sync-architecture.ja.md](sync-architecture.ja.md) の「ベースとガベージコレクション」参照）,

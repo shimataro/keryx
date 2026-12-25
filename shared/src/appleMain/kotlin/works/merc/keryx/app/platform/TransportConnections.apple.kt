@@ -20,6 +20,8 @@ actual object TransportConnections {
 private class RawTransportConnection(private val db: RawSqliteConnection) : TransportConnection {
     override fun exec(sql: String) = db.exec(sql)
 
+    override fun exec(sql: String, blob: ByteArray) = db.exec(sql, blob)
+
     override fun queryRows(sql: String): List<List<String?>> = db.queryRowsStrict(sql)
 
     override fun <T> transaction(block: () -> T): T {

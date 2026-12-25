@@ -46,8 +46,8 @@ object BodyFiles {
                     val data = body.bytes.copyOfRange(from, minOf(from + BodyFileSchema.PIECE_BYTES, body.bytes.size))
                     connection.exec(
                         "INSERT OR IGNORE INTO bodies (hash, kind, size, seq, count, data) VALUES " +
-                            "('${body.hash}', ${body.kind}, ${body.bytes.size}, $seq, ${pieceCount(body.bytes.size)}, " +
-                            "X'${if (data.isEmpty()) "00" else data.toHexString()}')",
+                            "('${body.hash}', ${body.kind}, ${body.bytes.size}, $seq, ${pieceCount(body.bytes.size)}, ?)",
+                        blob = if (data.isEmpty()) byteArrayOf(0) else data,
                     )
                 }
                 // Android's own table (DeltaExportSql.platformCleanupStatements): it carries the device's locale.

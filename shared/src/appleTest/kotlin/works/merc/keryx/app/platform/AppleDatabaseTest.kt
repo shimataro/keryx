@@ -323,6 +323,7 @@ class AppleDatabaseTest {
         val cloud = open(name)
         cloud.insertFeed("cloud-feed")
         cloud.insertArticle("cloud-article", "cloud-feed", "From an older build", "")
+        cloud.execute(null, "UPDATE articles SET content = 'new text', updated_at = 2", 0)
         cloud.close()
         drivers -= cloud
         RawSqliteConnection.open(path(name)).use { db ->
@@ -364,6 +365,39 @@ class AppleDatabaseTest {
         assertTrue("deleted_updated_at" in cloudColumns)
         RawSqliteConnection.open(path("main.db")).use { db ->
             assertEquals(1, db.queryLong("SELECT count(*) FROM articles WHERE id = 'cloud-article' AND deleted_at IS NULL"))
+        }
+    }
+
+    /**
+     * An older cloud file's articles name no body. The merge has them name what they hold first, so that a text newer than
+     * the one held here takes its place under its own name.
+     */
+    @Test
+    fun theBodiesOfAnOlderCloudFileAreNamedAndReplaceOlderOnes() {
+        val local = open("main.db")
+        local.insertFeed("cloud-feed")
+        local.insertArticle("cloud-article", "cloud-feed", "Held here", "")
+        val old = ArticleBody.hashOf("old text", null)
+        local.execute(
+            null,
+            "UPDATE articles SET content = 'old text', body_updated_at = 1, body_kind = ${ArticleBody.KIND_CONTENT}, body_hash = '$old', held_body_hash = '$old'",
+            0,
+        )
+        local.close()
+        drivers.clear()
+        writeVersion1CloudFile("cloud-v1.db")
+
+        DatabaseMerger.merge(path("main.db"), path("cloud-v1.db"), KeryxDatabase.Schema.version, MergeSql.all)
+
+        val new = ArticleBody.hashOf("new text", null)
+        RawSqliteConnection.open(path("main.db")).use { db ->
+            assertEquals(
+                1,
+                db.queryLong(
+                    "SELECT count(*) FROM articles WHERE content = 'new text' AND body_kind = ${ArticleBody.KIND_CONTENT} " +
+                        "AND body_hash = '$new' AND held_body_hash = '$new'",
+                ),
+            )
         }
     }
 

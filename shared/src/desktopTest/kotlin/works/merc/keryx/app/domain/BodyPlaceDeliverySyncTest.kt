@@ -1,0 +1,128 @@
+package works.merc.keryx.app.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
+import works.merc.keryx.app.core.MILLIS_PER_MINUTE
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.domain.TransportFixtures.article
+import works.merc.keryx.app.insertFeed
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Whoever knows where a body is tells the others, and nobody names a body file that may be gone by then ("Bodies" in `docs/sync-architecture.md`). */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
+
+    private fun TestScope.plainDevice(label: String, cloud: FakeCloudStorage, hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> }) =
+        device(label, cloud, compactionAllowed = { false }, hook = hook).also { it.sendLimits = LIMITS }
+
+    private val body = Random(5).let { r -> String(CharArray(200_000) { 'a' + r.nextInt(26) }) }
+
+    private fun SyncDevice.exec(sql: String) = driver.execute(null, sql, 0)
+    private fun SyncDevice.content(id: String = "x") = db.articlesQueries.getById(id).executeAsOneOrNull()?.content
+    private fun FakeCloudStorage.packs() = names().filter { BodyFileName.parse(it) != null }
+    private fun later() { now += MILLIS_PER_MINUTE }
+
+    /**
+     * b sends an article whose text is in a body file, then its star, which only names the body; a's listing shows the star's
+     * delta alone, and a makes a new generation of what it has: nothing there says where the text is.
+     */
+    private suspend fun TestScope.generationWithoutThePlace(cloud: FakeCloudStorage, others: suspend () -> Unit = {}): SyncDevice {
+        val b = plainDevice("b", cloud)
+        b.db.insertFeed("f", now = 1)
+        b.syncOk()
+        val a = plainDevice("a", cloud)
+        a.syncOk()
+        later()
+        val before = cloud.names()
+        b.exec(article("x", "f", content = body))
+        b.syncOk()
+        val withPlace = (cloud.names() - before.toSet()).single { TransportFileName.parse(it) != null }
+        later()
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'x'")
+        b.syncOk()
+        others()
+        a.cloudOverride = { MissingListing(cloud) { it == withPlace } }
+        later()
+        a.syncOk()
+        assertNull(a.content())
+        // The pointer is gone: a leaves the generation for a new one, and goes on receiving from the one it left.
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        a.syncOk()
+        assertNull(a.content())
+        a.cloudOverride = null
+        later()
+        return a
+    }
+
+    private suspend fun TestScope.assertANewDeviceGetsTheText(cloud: FakeCloudStorage) {
+        later()
+        val n = plainDevice("n", cloud)
+        n.syncOk()
+        assertEquals(body, n.content())
+    }
+
+    @Test
+    fun aPlaceReceivedFromALeftGenerationIsPassedOn() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = generationWithoutThePlace(cloud)
+        a.syncOk()
+        assertEquals(body, a.content(), "received afterwards")
+        assertANewDeviceGetsTheText(cloud)
+    }
+
+    @Test
+    fun aJoiningDeviceSaysWhereABodyItDoesNotHoldIs() = slowTest {
+        val cloud = FakeCloudStorage()
+        var fetching = false
+        val c = plainDevice("c", cloud) { point, _ -> if (point == SyncHookPoint.BEFORE_BODY_STORE && !fetching) throw SimulatedCrash() }
+        c.syncOkOrCrash()
+        generationWithoutThePlace(cloud) { c.syncOkOrCrash() }
+        assertNull(c.content())
+        fetching = true
+        c.syncOk()
+        assertANewDeviceGetsTheText(cloud)
+    }
+
+    private suspend fun SyncDevice.syncOkOrCrash() {
+        try {
+            syncOk()
+        } catch (_: SimulatedCrash) {
+        }
+    }
+
+    /** a stands still for weeks after its body file went up, and by then the file is deleted: what names it is not taken for sent. */
+    @Test
+    fun aBodyFileGoneWhileTheSendStoodStillIsMadeAnew() = slowTest {
+        for (first in listOf(false, true)) for (point in listOf(SyncHookPoint.BEFORE_SEND_RECORD, SyncHookPoint.BEFORE_SEND_UPLOAD)) {
+            val cloud = FakeCloudStorage()
+            var still = false
+            val a = plainDevice("a", cloud) { at, _ ->
+                if (at == point && still && cloud.packs().isNotEmpty()) {
+                    still = false
+                    now += KS_BODY_FILE_NAMED_WITHIN_MS + 1
+                    cloud.packs().forEach { cloud.files.remove(it) }
+                }
+            }
+            a.db.insertFeed("f", now = 1)
+            if (!first) a.syncOk()
+            a.exec(article("x", "f", content = body))
+            still = true
+            assertIs<Result.Err>(a.repo.sync(), "first=$first $point")
+            assertTrue(!still)
+            later()
+            a.syncOk()
+            assertANewDeviceGetsTheText(cloud)
+        }
+    }
+
+    private companion object {
+        val LIMITS = SendLimits(packed = 150_000, unpacked = 240_000, inlineBody = 5_000)
+    }
+}

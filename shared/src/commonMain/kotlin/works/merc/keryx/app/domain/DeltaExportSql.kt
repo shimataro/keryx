@@ -35,10 +35,11 @@ object DeltaExportSql {
     fun detach(alias: String): String = "DETACH DATABASE $alias"
 
     /**
-     * The outbox high-water mark `S` of the source: `MAX(sync_outbox.seq)`, NULL (no row) when the
+     * The outbox high-water mark `S` of the source: the `seq` of its last entry, or of the [maxEntries]th; NULL when the
      * outbox is empty. Read inside the export's transaction, so it and the rows come from one snapshot.
      */
-    const val HIGH_WATER_MARK_QUERY: String = "SELECT MAX(seq) FROM $SOURCE.sync_outbox"
+    fun highWaterMarkQuery(maxEntries: Int): String =
+        "SELECT MAX(seq) FROM (SELECT seq FROM $SOURCE.sync_outbox ORDER BY seq LIMIT $maxEntries)"
 
     /**
      * The tables whose rows count towards a file's row counts: the synced tables, then the identity
@@ -166,19 +167,26 @@ object DeltaExportSql {
     /** Temp: the bodies asked about ([locatedStatement]) whose every piece is in a file of [USABLE]. */
     internal const val LOCATED = "ks_located"
 
-    /** Temp: every outbox key once, by its first entry's `seq`, `heavy` if any entry is. */
+    /** Temp: every outbox key looked at once, by its first entry's `seq`, `heavy` if any entry of it in the whole outbox is. */
     private const val SEND_KEY = "ks_send_key"
 
-    /** Run before [deltaStatements] and [keyQuery], in the same transaction; [usable] are the body files that may be named. */
-    fun preparationStatements(usable: Collection<BodyFileName>): List<String> = buildList {
+    /**
+     * Run before [deltaStatements] and [keyQuery], in the same transaction, for the keys with an outbox entry up to [last];
+     * [usable] are the body files that may be named.
+     */
+    fun preparationStatements(last: Long, usable: Collection<BodyFileName>): List<String> = buildList {
         addAll(usableStatements(usable))
+        add("CREATE TEMP TABLE $SEND_KEY (first INTEGER PRIMARY KEY, tbl TEXT, pk TEXT, pk2 TEXT, heavy INTEGER)")
+        add(
+            "INSERT INTO $SEND_KEY SELECT k.first, k.tbl, k.pk, k.pk2, k.heavy OR (k.tbl = 'articles' AND EXISTS " +
+                "(SELECT 1 FROM $SOURCE.sync_outbox o WHERE o.tbl = 'articles' AND o.pk = k.pk AND o.heavy = 1)) " +
+                "FROM (SELECT MIN(seq) AS first, tbl, pk, pk2, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox WHERE seq <= $last GROUP BY tbl, pk, pk2) k",
+        )
         add(
             locatedStatement(
-                "SELECT a.body_hash FROM $SOURCE.articles a WHERE a.id IN (SELECT pk FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND heavy = 1)",
+                "SELECT a.body_hash FROM $SOURCE.articles a WHERE a.id IN (SELECT pk FROM $SEND_KEY WHERE tbl = 'articles' AND heavy = 1)",
             ),
         )
-        add("CREATE TEMP TABLE $SEND_KEY (first INTEGER PRIMARY KEY, tbl TEXT, pk TEXT, pk2 TEXT, heavy INTEGER)")
-        add("INSERT INTO $SEND_KEY SELECT MIN(seq), tbl, pk, pk2, MAX(heavy) FROM $SOURCE.sync_outbox GROUP BY tbl, pk, pk2")
     }
 
     /** Creates [USABLE], filled with [usable], and [LOCATED], empty. */
@@ -248,11 +256,9 @@ object DeltaExportSql {
                 else -> "a.$it"
             }
         }
-        // One aggregate over the outbox rather than an EXISTS per article: the outbox has no index on
-        // (tbl, pk).
         return "INSERT INTO main.articles (${columns(spec)}) " +
             "SELECT $selected FROM " +
-            "(SELECT pk, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox WHERE tbl = 'articles' AND pk IN (${outboxKeys("articles", s)}) GROUP BY pk) k " +
+            "(SELECT pk, heavy FROM $SEND_KEY WHERE tbl = 'articles' AND first <= $s) k " +
             "JOIN ${source("articles").removeSuffix("articles")}a ON a.id = k.pk"
     }
 

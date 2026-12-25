@@ -3,6 +3,7 @@ package works.merc.keryx.app.platform
 import io.requery.android.database.sqlite.SQLiteDatabase
 import works.merc.keryx.app.OutboxPruneFixture
 import works.merc.keryx.app.SCHEMA_V2_STATEMENTS
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.createSchemaDbFile
 import works.merc.keryx.app.deleteDbFiles
@@ -137,10 +138,28 @@ class DatabaseMergerDeviceTest {
         val localFile = createSchemaDbFile().also { cleanup += it }
         val cloudFile = createSchemaDbFile().also { cleanup += it }
         seedFolder(cloudFile.absolutePath, "cloud-folder", "From Old Cloud")
-        // Roll the cloud DB back to a genuinely v1-shaped schema (undoing db/3.sqm and db/2.sqm, then db/1.sqm's
-        // `articles` columns) so migrateCloudIfOlder's real KeryxDatabase.Schema.migrate from version 1
-        // call has actual work to do, rather than re-creating objects that already exist (which
-        // would fail).
+        rollBackToVersion1(cloudFile)
+
+        DatabaseMerger.merge(
+            localDbPath = localFile.absolutePath,
+            cloudDbPath = cloudFile.absolutePath,
+            localSchemaVersion = SCHEMA_VERSION,
+            mergeStatements = listOf(folderMergeStatement),
+        )
+
+        assertEquals(setOf("From Old Cloud"), folderNames(localFile.absolutePath))
+        val cloudVersionAfter = SQLiteDatabase.openOrCreateDatabase(cloudFile.absolutePath, null, NoOpDatabaseErrorHandler)
+            .use { it.userVersion() }
+        assertEquals(SCHEMA_VERSION, cloudVersionAfter, "the cloud file itself is migrated in place, matching the desktop actual")
+    }
+
+    /**
+     * Rolls [cloudFile] back to a genuinely v1-shaped schema (undoing db/3.sqm and db/2.sqm, then db/1.sqm's
+     * `articles` columns) so migrateCloudIfOlder's real KeryxDatabase.Schema.migrate from version 1
+     * call has actual work to do, rather than re-creating objects that already exist (which
+     * would fail).
+     */
+    private fun rollBackToVersion1(cloudFile: File) {
         SQLiteDatabase.openOrCreateDatabase(cloudFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
             db.execSQL("DROP INDEX idx_articles_body_unhashed")
             db.execSQL("DROP INDEX idx_articles_body_wanted")
@@ -163,18 +182,37 @@ class DatabaseMergerDeviceTest {
             db.execSQL("ALTER TABLE articles DROP COLUMN held_body_hash")
             db.execSQL("PRAGMA user_version=1")
         }
+    }
 
-        DatabaseMerger.merge(
-            localDbPath = localFile.absolutePath,
-            cloudDbPath = cloudFile.absolutePath,
-            localSchemaVersion = SCHEMA_VERSION,
-            mergeStatements = listOf(folderMergeStatement),
-        )
+    /**
+     * An older cloud file's articles name no body. The merge has them name what they hold first, so that a text newer than
+     * the one held here takes its place under its own name.
+     */
+    @Test
+    fun theBodiesOfAnOlderCloudFileAreNamedAndReplaceOlderOnes() {
+        val localFile = createSchemaDbFile().also { cleanup += it }
+        val cloudFile = createSchemaDbFile().also { cleanup += it }
+        fun seed(file: File, text: String, at: Long) = SQLiteDatabase.openOrCreateDatabase(file.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
+            db.execSQL("INSERT INTO feeds (id, url, title, updated_at, created_at) VALUES ('f1', 'https://a', 'A', 1, 1)")
+            val hash = ArticleBody.hashOf(text, null)
+            db.execSQL(
+                "INSERT INTO articles (id, feed_id, guid, url, title, content, cached_at, updated_at, created_at, body_updated_at, body_kind, body_hash, held_body_hash) " +
+                    "VALUES ('a1', 'f1', 'g', 'u', 'T', '$text', 1, $at, 1, $at, ${ArticleBody.KIND_CONTENT}, '$hash', '$hash')",
+            )
+        }
+        seed(localFile, "old text", at = 1)
+        seed(cloudFile, "new text", at = 2)
+        rollBackToVersion1(cloudFile)
 
-        assertEquals(setOf("From Old Cloud"), folderNames(localFile.absolutePath))
-        val cloudVersionAfter = SQLiteDatabase.openOrCreateDatabase(cloudFile.absolutePath, null, NoOpDatabaseErrorHandler)
-            .use { it.userVersion() }
-        assertEquals(SCHEMA_VERSION, cloudVersionAfter, "the cloud file itself is migrated in place, matching the desktop actual")
+        DatabaseMerger.merge(localFile.absolutePath, cloudFile.absolutePath, SCHEMA_VERSION, MergeSql.all)
+
+        SQLiteDatabase.openOrCreateDatabase(localFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
+            val hash = ArticleBody.hashOf("new text", null)
+            assertEquals(
+                listOf("new text|${ArticleBody.KIND_CONTENT}|$hash|$hash"),
+                db.rows("SELECT content || '|' || body_kind || '|' || body_hash || '|' || held_body_hash FROM articles"),
+            )
+        }
     }
 
     /**

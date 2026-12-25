@@ -371,7 +371,8 @@ hotspot. Only macOS drawing the cursor so that its visible tip is the hotspot wo
 found it (see "What a real fix would need"). It is limited in size where data is large: an ordinary sync merges only
 the few rows that changed, and a base is merged segment by segment, each at most a few MiB and in a transaction of its own
 ("Receiving" in [sync-architecture.md](sync-architecture.md)). What can still hold the lock long is a receive of very many
-deltas no base covers yet, which are folded and merged at once, and the merge of a pre-delta database.
+deltas no base covers yet, which are folded and merged at once, a receive from a generation this device has left, whose base is folded
+with all its segments and merged at once, and the merge of a pre-delta database.
 
 ### Symptom
 
@@ -385,8 +386,8 @@ settings write handed off by the UI is reported as a local-write failure in the 
 `DatabaseMerger.merge` runs every `MergeSql` statement inside one transaction on its dedicated connection,
 so the write lock is held from the first statement to the commit or rollback, and the time grows with the
 number of rows merged. A segment or an ordinary receive is short. The deltas of one receive are folded into one
-file, though, and their number is bounded only by the folds other devices make; a pre-delta database holds every synced row. With
-enough of either, the merge exceeds `busy_timeout`. A constraint failure whose verdict needs the deferred re-run (a FOREIGN KEY failure with
+file, though, and their number is bounded only by the folds other devices make; the base of a left generation and a pre-delta database hold every synced row. With
+enough of any, the merge exceeds `busy_timeout`. A constraint failure whose verdict needs the deferred re-run (a FOREIGN KEY failure with
 violations already in main, and on Android any constraint failure with violations already in main) holds
 it longer still, since the remaining statements run a second time; other constraint failures do not re-run
 (see "Merge Failure Classification" in [sync-architecture.md](sync-architecture.md)).
@@ -2021,41 +2022,6 @@ storage, say) could then not clean up: it has nothing to receive that would coun
 Either a lookup on Google Drive that proves a file absent, or the merge rule described under "Sync: a cache cleanup made while
 disconnected deletes articles on every device" above, by which a later `cached_at` on another device undoes a cleanup's deletion.
 
-## Sync: a body that comes back without its text can stay without it
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: open. Needs an article whose body went from X to Y on one device while another device, which knew X by its name
-only, made the later change.
-
-### Symptom
-
-An article is shown without its text, or with an older one, on a device that never held X, although X is the body every device
-agrees on. Its title, link, star and read state are right.
-
-### Cause
-
-A row can name a body whose text the device does not hold yet (`held_body_hash`; "Bodies" in
-[sync-architecture.md](sync-architecture.md)). If that device then refreshes the feed and gets a new title but no `content`, the
-row keeps the name X and takes a new `body_updated_at`, and is sent without the text, with the places of its body files the device
-knows. It may know none: it can have the name from a row that only stars the article, while the delta carrying the text is not in its
-listing yet; or the body file it knows may be deleted by then. When another device had replaced X by Y in between, X
-wins, but merging or folding in Y dropped the text of X the delta carried, as last-write-wins does with a value that lost, and a
-base that takes in every segment keeps no place of a body no article names. The last row then brings only the name.
-`ArticleBodyNameMergeTest.aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne` shows it for a text in the row, and
-`aBodyThatComesBackIsNeverLeftWithoutItsPlaceEither` that the text or its place is kept where the last row brings either. The text of
-Y is never put under the name X.
-
-### Why it is not closed
-
-Going through the inputs of one fold a second time would find the text only while the file with it is among them. The text comes
-back when a refresh on a device that names X fetches it, since storing a text this way is recorded and sent, or when a device that
-still holds it, and whose own row names X, sends the article with its text.
-
-### What a real fix would need
-
-That no device makes a later version of a body whose text it does not hold.
-
 ## Sync: a feed subscribed at another feed's former URL is merged with it
 
 **Triage**: `Fixable with a redesign`
@@ -2087,28 +2053,6 @@ is not known there yet. The edge set only grows, so the merge is never undone on
 Synced evidence of when a feed held which URL (a stamped URL history per feed), so that a collision counts only when both
 held the URL at the same time — a transport format change and a redesign of feed identity discovery, as in
 "Sync: a feed identity collision no device observes leaves two feeds".
-
-## Sync: a change to a row whose feed or tag was missing is not sent when it arrives
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: open. Needs an article or a tag link in the local database whose feed or tag does not exist there, which foreign keys
-rule out; only a row written while they were not enforced, by an early desktop version, could be one. None has been observed.
-
-### Symptom
-
-Such a row is left out of what the device sends (step 1 of "Sending" in [sync-architecture.md](sync-architecture.md)) and counts as sent.
-Should another device's change later bring the missing feed or tag, the article or tag link appears on this device only,
-until it makes a full send (when it joins again, or after a reset).
-
-### Why it is not closed
-
-Before, the row failed every export, which kept all of the device's changes from being sent. Keeping its outbox entry instead would
-make every sync try to send again with nothing to send.
-
-### What a real fix would need
-
-A merge or a subscription that adds a feed or tag queueing the rows already waiting for it, with a record of the rows left out.
 
 ## Cloud sync: a very large feed list can make one sync file larger than a provider takes in one upload
 

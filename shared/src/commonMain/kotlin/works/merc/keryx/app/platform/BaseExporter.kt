@@ -128,11 +128,25 @@ object BaseExporter {
 
     /** Those of the bodies [hashes] whose text the articles of the delta at [path] carry. */
     fun carriedBodies(path: String, hashes: Collection<String>): List<StoredBody> =
-        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
-            hashes.filter(BodyFiles::isHash).chunked(KEYS_AT_ONCE).flatMap { some ->
-                connection.queryRows(BaseExportSql.carriedBodiesQuery(some)).map { StoredBody(it[0]!!, it[1]!!.toLong(), it[2].orEmpty().hexToByteArray()) }
-            }.distinctBy { it.hash }
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { carriedBodies(it, hashes) }
+
+    /** [carriedBodies] over an open [connection]. */
+    internal fun carriedBodies(connection: TransportConnection, hashes: Collection<String>): List<StoredBody> =
+        connection.bodies("articles", BaseExportSql.CARRIED_BODY, hashes, BaseExportSql::carriedBodiesQuery)
+
+    /**
+     * The bodies [query] finds for [hashes], some hashes at a time — per row its rowid, the body's hash and kind, and the size
+     * of its text, the BLOB [blob] of [table] —, each body once.
+     */
+    private fun TransportConnection.bodies(table: String, blob: String, hashes: Collection<String>, query: (List<String>) -> String): List<StoredBody> =
+        buildList {
+            for (some in hashes.filter(BodyFiles::isHash).distinct().chunked(KEYS_AT_ONCE)) {
+                val rows = queryRows(query(some)).map { BodyRow(it[0]!!.toLong(), it[1]!!, it[2]!!.toLong(), it[3]!!.toLong()) }.distinctBy { it.hash }
+                forEachBlob(table, blob, rows, BodyRow::rowid, BodyRow::size) { row, bytes -> add(StoredBody(row.hash, row.kind, bytes)) }
+            }
         }
+
+    private class BodyRow(val rowid: Long, val hash: String, val kind: Long, val size: Long)
 
     /** The body files the transport file at [path] names as places of its articles' bodies. */
     fun namedBodyFiles(path: String): Set<String> =
@@ -142,13 +156,13 @@ object BaseExporter {
 
     /** The texts of [hashes] kept in the snapshot at [snapshotPath]. */
     fun readLeftovers(snapshotPath: String, hashes: Collection<String>): List<StoredBody> =
-        TransportConnections.open(snapshotPath, TransportOpenMode.READ_ONLY).use { connection ->
-            hashes.flatMap { hash ->
-                check(BodyFiles.isHash(hash)) { "Malformed hash" }
-                connection.queryRows("SELECT kind, hex(data) FROM ${BaseExportSql.LEFTOVER} WHERE hash = '$hash'")
-                    .map { StoredBody(hash, it[0]!!.toLong(), it[1].orEmpty().hexToByteArray()) }
-            }
-        }
+        TransportConnections.open(snapshotPath, TransportOpenMode.READ_ONLY).use { readLeftovers(it, hashes) }
+
+    /** [readLeftovers] over an open [connection]. */
+    internal fun readLeftovers(connection: TransportConnection, hashes: Collection<String>): List<StoredBody> {
+        check(hashes.all(BodyFiles::isHash)) { "Malformed hash" }
+        return connection.bodies(BaseExportSql.LEFTOVER, "data", hashes, BaseExportSql::leftoversQuery)
+    }
 
     /**
      * Records in the snapshot at [snapshotPath] where the texts it kept beside are by now, from the live database at

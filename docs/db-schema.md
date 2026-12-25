@@ -68,7 +68,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   `(v2_id, id)` in `ks_v2_edge`. Idempotent: running again changes nothing.
 - Version 4 (`3.sqm`) names article bodies (`articles.body_kind`, `body_hash`, `held_body_hash`, see "articles"), has the
   capture trigger of `articles` watch the names instead of the text, and adds `ks_body_location`, `ks_search_title_only` and the
-  indexes `idx_articles_body_unhashed` and `idx_articles_body_wanted`. SQL cannot
+  indexes `idx_articles_body_unhashed`, `idx_articles_body_wanted` and `idx_sync_outbox_key`. SQL cannot
   compute the hash, so `data/local/ArticleBodyHashes` fills the columns of existing rows in batches before the next sync, recording
   nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text.
 - A schema change updates `domain/MergeSchema.EXPECTED_SCHEMAS` (checked by `DatabaseMerger.validateSchema`),
@@ -175,7 +175,9 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   because `2.sqm` adds it; every write sets it.
 - A refresh never lowers a stored body's rank. `insert` keeps the stored `content` when the fetch has none (a feed that
   went from full text to excerpts), and the stored `summary` when the fetch has no body at all; the title, URL and the
-  other columns are still taken. `search_text` stays with the body that is kept. This is the merge's own precedence: a
+  other columns are still taken — except while the row waits for the text it names and the fetch brings no body it takes:
+  then they stay as they are, since the later stamp would make the row win over a newer body with a text that may be gone
+  from the cloud by then. `search_text` stays with the body that is kept. This is the merge's own precedence: a
   device that replaced its `content` with a summary would hold a body no other device's merge accepts. Blank `content`
   is stored as NULL, and an Atom entry's `<summary>` is never taken for its content.
 - `content` is displayed in preference to `summary`. If the article has no body, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically. An article whose body exists but is not here yet is not one without a body: opening it fetches the text.
@@ -282,7 +284,7 @@ create-only pointer write was made under, whether that pointer carried `"created
 made (format 3), kept until the write's
 outcome is known, so a creation whose response was lost is still found, or else settled by sending the same pointer
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_server_at`
-(the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
+(the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_reset_since` (when the first try of the reset under way was made), `ks_body_places_read` (the listed bases whose places of bodies were read again), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_unreferenced` (JSON: the bases listed that are not known to be gone, and the segments and body files no base names with the server's time each was first seen so),
 `ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost body files whose bodies this
 device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)),

@@ -113,6 +113,36 @@ class ArticleUpsertTest {
         }
     }
 
+    /**
+     * A row whose body's text is not here must not win over newer bodies with a later stamp: the body it names may have been
+     * replaced everywhere, and be gone, by then.
+     */
+    @Test
+    fun whileTheNamedTextIsNotHereANewTitleWaitsForIt() {
+        val (driver, db) = inMemoryDb()
+        try {
+            var now = 1000L
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { now })
+            db.insertFeed("f1")
+            fun stored() = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne()
+            fun fetch(title: String, content: String? = null, summary: String? = null, url: String? = "u") {
+                now += 100
+                repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = title, content = content, summary = summary, url = url)))
+            }
+            fetch("A", summary = "old")
+            val named = ArticleBody.hashOf("named", null)
+            driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = '$named', body_updated_at = 5000", 0)
+
+            fetch("B", summary = "excerpt", url = "v")
+            assertEquals(listOf("A", "u", named, 5000L), stored().let { listOf(it.title, it.url, it.body_hash, it.body_updated_at) })
+
+            fetch("C", content = "named")
+            assertEquals(listOf("C", named, named, 5001L), stored().let { listOf(it.title, it.body_hash, it.held_body_hash, it.body_updated_at) })
+        } finally {
+            driver.close()
+        }
+    }
+
     @Test
     fun fetchingAnUnchangedBodyThatHasNoHashYetRecordsNothing() {
         val (driver, db) = inMemoryDb()

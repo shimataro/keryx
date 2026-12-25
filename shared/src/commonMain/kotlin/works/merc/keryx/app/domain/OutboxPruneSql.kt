@@ -19,7 +19,7 @@ package works.merc.keryx.app.domain
  *    ([SyncLww.ARTICLE_BODY]) equals C's becomes `heavy = 0`, so the delta carries a light row.
  *
  * Only equality is tested; no winner is decided here. Bodies are compared by their names (`body_kind`, `body_hash`); an
- * entry that would send a body goes only when C carries its text or the place of it in a body file.
+ * entry that would send a body, or where it is, goes only when C carries as much ([bodyCarried]).
  *
  * **Why this is safe.** R equal to C means R carries nothing the cloud's versions do not already add up to: C
  * is what they add up to, folded onto canonical ids (or, for `feed_tags`, one of the versions). Merging and folding
@@ -68,8 +68,7 @@ object OutboxPruneSql {
     /**
      * Deletes [tbl]'s entries whose key's row in [localSource] (aliased `l`, with [extraJoin] after it)
      * equals the cloud's in [cloudSource] (aliased `c`), matched on [key]. Driven from the cloud rows, joined to main by its
-     * primary key and limited to keys with an entry; the outbox has no index on `(tbl, pk)`, so the keys
-     * are computed once and matched with `IN`.
+     * primary key and limited to keys with an entry.
      */
     private fun deleteMatching(
         tbl: String,
@@ -128,17 +127,24 @@ object OutboxPruneSql {
     /** The bodies C says the place of every piece of: some pieces alone would not give another device the body. */
     private const val PLACED = "SELECT p.hash FROM cloud.body_locations p GROUP BY p.hash, p.count HAVING COUNT(DISTINCT p.seq) = p.count"
 
+    /** A place this device knows for R's body and the file does not say. */
+    private const val PLACE_NOT_THERE =
+        "SELECT 1 FROM main.ks_body_location p WHERE p.hash = l.body_hash AND NOT EXISTS (SELECT 1 FROM cloud.body_locations x " +
+            "WHERE x.hash = p.hash AND x.seq = p.seq AND x.count = p.count AND x.pack = p.pack)"
+
     /**
-     * Given two rows that name the same body: whether a heavy row of this device would add nothing, since C has the text or
-     * says which body files do, or R has not.
+     * Given two rows that name the same body: whether a heavy row of this device would add nothing. It would carry the text,
+     * so C must have that or say which body files do; or, where R does not hold the text, every place this device knows, any
+     * of which can be the only one left — other devices may have learned of none, or only of a file that is gone.
      */
     private val bodyCarried: String =
-        "(${RowFold.hasText("c")} OR c.body_hash IN ($PLACED) OR NOT ${DeltaExportSql.holdsBody("l")})"
+        "(${RowFold.hasText("c")} OR CASE WHEN ${DeltaExportSql.holdsBody("l")} THEN c.body_hash IN ($PLACED) " +
+            "ELSE NOT EXISTS ($PLACE_NOT_THERE) END)"
 
     /**
      * Articles are compared in the form a send would carry: with no heavy entry the key goes out as a
      * light row, whose `content` and `summary` are NULL, so they are not compared: it names the same body as C.
-     * With a heavy entry C must carry the body's text, or its place, too.
+     * With a heavy entry C must carry the body's text, or its places, too ([bodyCarried]).
      *
      * The entry also stays unless the file holds a row under this very id. An article's canonical id is
      * the smallest id present for its key, so a row folded onto an id the cloud never held (this device's

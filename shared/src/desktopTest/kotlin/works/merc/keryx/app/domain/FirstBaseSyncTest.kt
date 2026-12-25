@@ -2,11 +2,13 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
@@ -14,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** A new generation's first base: body files, then segments, then the directory naming them, then the pointer. */
@@ -148,6 +151,32 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
             b.syncOk()
             assertEquals((0 until 60).map { text(it, 8_000) }, (0 until 60).map { b.content("a${it + 100}") }, "$stopAt")
         }
+    }
+
+    /** A storage may answer a conflict having written nothing: no base may then name the segment. */
+    @Test
+    fun aSegmentThatConflictedButIsNotThereIsNotTakenForSent() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = plainDevice("a", cloud)
+        a.library(30)
+        var refused: String? = null
+        cloud.createHook = { path, _ ->
+            val name = path.substringAfterLast('/')
+            if (refused == null && TransportFileName.parseSegment(name) != null) {
+                refused = name
+                cloud.queueCreateOf(name, Result.Err(SyncConflictException()))
+            }
+        }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertNotNull(refused)
+        assertEquals(emptyList(), cloud.names().filter { TransportFileName.parseSegment(it) != null })
+        assertEquals(emptyList(), cloud.transportNames(), "no base without its segment")
+        assertTrue(SYNC_POINTER_PATH.removePrefix("/") !in cloud.names())
+        later()
+        a.syncOk()
+        val b = plainDevice("b", cloud)
+        b.syncOk()
+        assertEquals((0 until 30).map { text(it, 8_000) }, (0 until 30).map { b.content("a${it + 100}") })
     }
 
     /** What changes while the bodies are uploaded is named by the rows, so its body goes up before them too. */

@@ -41,6 +41,12 @@ interface TransportConnection : AutoCloseable {
     /** Runs one statement, discarding any rows. */
     fun exec(sql: String)
 
+    /**
+     * Runs the one statement [sql], whose only parameter (`?`) is [blob], which must not be empty. Large data goes this way, not
+     * into the statement's text: Android's SQLite keeps the texts of the last 20 operations, which can fill a small heap.
+     */
+    fun exec(sql: String, blob: ByteArray)
+
     /** Every row of [sql], each column as text (`null` for SQL NULL). */
     fun queryRows(sql: String): List<List<String?>>
 
