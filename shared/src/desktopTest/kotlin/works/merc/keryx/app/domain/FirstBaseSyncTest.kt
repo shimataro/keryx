@@ -48,6 +48,8 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
     private fun FakeCloudStorage.query(name: String, sql: String) = SyncFiles.query(checkNotNull(bytesOf(name)), sql).map { it.joinToString("|") }
     private fun FakeCloudStorage.bodiesIn(packs: Collection<BodyFileName>) = packs.flatMap { query(it.fileName, "SELECT hash, seq FROM bodies") }
 
+    private fun unpackedSize(packed: ByteArray): Long = SyncFiles.gunzip(packed).let { plain -> plain.length().also { plain.delete() } }
+
     private fun later() { now += 60_000 }
 
     @Test
@@ -77,7 +79,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf("60"), cloud.query(base.fileName, "SELECT SUM(rows) FROM ks_part"))
         for (name in cloud.packs().map { it.fileName } + segments.map { it.fileName }) {
             val packed = checkNotNull(cloud.bytesOf(name))
-            assertTrue(packed.size <= LIMITS.packed && SyncFiles.gunzip(packed).length() <= LIMITS.unpacked, "$name: ${packed.size}")
+            assertTrue(packed.size <= LIMITS.packed && unpackedSize(packed) <= LIMITS.unpacked, "$name: ${packed.size}")
         }
         assertTrue(a.outbox().isEmpty())
 
@@ -99,7 +101,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncOk()
         val segments = cloud.segments()
         assertTrue(segments.size > 2, "${segments.size}")
-        segments.forEach { assertTrue(SyncFiles.gunzip(checkNotNull(cloud.bytesOf(it.fileName))).length() <= LIMITS.unpacked) }
+        segments.forEach { assertTrue(unpackedSize(checkNotNull(cloud.bytesOf(it.fileName))) <= LIMITS.unpacked) }
         assertEquals(1_500, segments.flatMap { cloud.query(it.fileName, "SELECT id FROM articles") }.distinct().size)
         val b = plainDevice("b", cloud)
         b.syncOk()

@@ -73,7 +73,12 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals((1L..deltas.size).map { it + 1 }, deltas.map { it.number }, "one after another")
         for (name in deltas) {
             val packed = checkNotNull(cloud.bytesOf(name.fileName))
-            assertTrue(packed.size <= LIMITS.packed && SyncFiles.gunzip(packed).length() <= LIMITS.unpacked, "$name: ${packed.size}")
+            val plain = SyncFiles.gunzip(packed)
+            try {
+                assertTrue(packed.size <= LIMITS.packed && plain.length() <= LIMITS.unpacked, "$name: ${packed.size}")
+            } finally {
+                plain.delete()
+            }
         }
         // The read change came last, but its row goes out with its body all the same: the body's own change is not sent yet.
         assertEquals(listOf("1|1"), deltas.take(1).flatMap { cloud.articles(it, "is_read, content IS NOT NULL") }.take(1))
@@ -268,7 +273,7 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
         val a = started("a", cloud)
         a.exec(article("large", "f", content = text(1, 200_000)))
         cloud.queueCreate(Result.Err(CloudStorageException("offline")))
-        assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
         assertEquals(emptyList(), cloud.deltas())
         assertTrue(a.outbox().isNotEmpty())
         assertTrue(a.tempDir.list().orEmpty().none { "bodies" in it })
