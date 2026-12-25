@@ -72,6 +72,21 @@ class BodyFilesTest {
         assertIs<TransportValidation.Corrupt>(BodyFiles.validate(file.absolutePath, name))
     }
 
+    /** One body cut in two ways is whole twice, and each time has to be the one its hash names. */
+    @Test
+    fun aSecondCutThatDoesNotMakeTheBodyUpIsCorrupt() {
+        for ((end, valid) in listOf("7874" to true, "5858" to false)) {
+            val file = file(body("text"))
+            connect(file).use { c ->
+                c.createStatement().use {
+                    it.execute("INSERT INTO bodies (hash, kind, size, seq, count, data) SELECT hash, kind, size, 0, 2, X'7465' FROM bodies WHERE count = 1")
+                    it.execute("INSERT INTO bodies (hash, kind, size, seq, count, data) SELECT hash, kind, size, 1, 2, X'$end' FROM bodies WHERE count = 1")
+                }
+            }
+            assertEquals(valid, BodyFiles.validate(file.absolutePath, name) == TransportValidation.Valid)
+        }
+    }
+
     @Test
     fun aDamagedOrForeignFileIsCorruptAndANewerOneTooNew() {
         for (broken in listOf(

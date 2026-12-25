@@ -57,8 +57,9 @@ object BodyFiles {
 
     /**
      * The checks on the unpacked body file at [path] downloaded as [name], whose header and hash have been checked: its
-     * version, its tables, its values, its identity, and that every body held whole is the one its hash names. A body whose
-     * pieces are in several files can only be checked once they are together ([StoredBody.matches]).
+     * version, its tables, its values, its identity, and that every body held whole, in each cut it is whole in, is the one
+     * its hash names. A body whose pieces are in several files can only be checked once they are together
+     * ([StoredBody.matches]).
      */
     fun validate(path: String, name: BodyFileName): TransportValidation =
         try {
@@ -90,9 +91,10 @@ object BodyFiles {
         for ((hash, pieces) in pieces(connection).groupBy { it.hash }) {
             // Also of a body held in part, whose bytes cannot be checked here.
             if (!HASH.matches(hash)) return TransportValidation.Corrupt("bodies holds a malformed hash")
-            val whole = pieces.groupBy { it.count }.values.firstOrNull { it.size.toLong() == it.first().count } ?: continue
-            val problem = whole.any { it.kind != whole.first().kind || it.size != whole.first().size } ||
-                read(connection, whole.sortedBy { it.seq })?.matches != true
+            val problem = pieces.groupBy { it.count }.values.filter { it.size.toLong() == it.first().count }.any { whole ->
+                whole.any { it.kind != whole.first().kind || it.size != whole.first().size } ||
+                    read(connection, whole.sortedBy { it.seq })?.matches != true
+            }
             if (problem) return TransportValidation.Corrupt("bodies holds a body that is not the one $hash names")
         }
         return TransportValidation.Valid
