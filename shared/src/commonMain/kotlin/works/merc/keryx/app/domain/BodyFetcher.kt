@@ -51,6 +51,10 @@ internal class BodyFetcher(
 
         /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
         var unreachable = false
+
+        /** How many files could not be downloaded though they are there and the storage answers. */
+        var refused = 0
+            private set
         private var next = 0
 
         /** The unpacked file, downloading it first; `null` when it cannot be had. */
@@ -74,9 +78,10 @@ internal class BodyFetcher(
                 val entry = listed[name]
                 val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz") else cloud.download(cloudPathOf(name.fileName), "$path.gz")
                 if (downloaded is Result.Err) {
-                    // Not there is this file's failure alone; anything else would meet the next file as well.
+                    // With an answer about the file, the failure may be its alone — it surely is when the file is not there —
+                    // but not that of several in one call. Without one, the next file would fail as well.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
-                    if (lookup !is Result.Ok || lookup.value != null) unreachable = true
+                    if (lookup !is Result.Ok || lookup.value != null && ++refused >= MAX_REFUSED) unreachable = true
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
                 }
@@ -151,16 +156,30 @@ internal class BodyFetcher(
         private var stored = false
 
         suspend fun run(wanted: List<String>, mayTransfer: suspend () -> Boolean): Boolean {
-            // Until which body a file is kept: the last one with a piece of several in it. Whole ones are stored at once.
-            val lastUse = mutableMapOf<BodyFileName, Int>()
-            wanted.forEachIndexed { i, hash -> places[hash].orEmpty().filter { it.count > 1 }.forEach { lastUse[it.pack] = i } }
-            for ((index, hash) in wanted.withIndex()) {
+            var order = wanted
+            var lastUse = lastUse(order)
+            var index = 0
+            var shuffled = false
+            while (index < order.size) {
                 currentCoroutineContext().ensureActive()
-                fetch(hash, mayTransfer)
+                fetch(order[index], mayTransfer)
                 if (stopped) break
+                // After a refusal the rest goes in any order: the same files refused at every sync would otherwise stop each
+                // one at the same place, and never let it reach the others.
+                if (files.refused > 0 && !shuffled) {
+                    order = order.subList(0, index + 1) + order.subList(index + 1, order.size).shuffled()
+                    lastUse = lastUse(order)
+                    shuffled = true
+                }
                 files.discard(files.unpacked.keys.filter { (lastUse[it] ?: -1) <= index })
+                index++
             }
             return stored
+        }
+
+        /** Until which body of [order] a file is kept: the last one with a piece of several in it. Whole ones are stored at once. */
+        private fun lastUse(order: List<String>): Map<BodyFileName, Int> = buildMap {
+            order.forEachIndexed { i, hash -> places[hash].orEmpty().filter { it.count > 1 }.forEach { put(it.pack, i) } }
         }
 
         /** Stores [hash] from the first places whose files can all be had, unless an earlier body's file already did. */
@@ -327,6 +346,9 @@ internal class BodyFetcher(
     private companion object {
         const val TAG = "BodyFetcher"
         const val BATCH_MAX_BYTES = 4 * 1024 * 1024
+
+        /** How many files may be refused in one call before the storage is taken not to serve any. */
+        const val MAX_REFUSED = 3
 
         /**
          * How many choices of places that do not make a body up are tried in one call: each reads the whole body, and their

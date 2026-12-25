@@ -241,16 +241,35 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(texts[1], c.content("b1"))
     }
 
+    /** Plants body files of one article each, the first the newest article's, and a base naming them; returns the files. */
+    private fun FakeCloudStorage.plantOnePerArticle(count: Int): List<BodyFileName> {
+        val packs = (1..count).map { plantBodies(it.toLong(), storedBody("t$it") to null) }
+        base(*(1..count).flatMap { listOf(article("a$it", "fx", namesContent = "t$it", createdAt = 100L - it), placeRow(storedBody("t$it"), packs[it - 1])) }.toTypedArray())
+        return packs
+    }
+
+    /** Makes every download of a body file [failing] accepts fail, though the file is there; returns the names requested. */
+    private fun FakeCloudStorage.failBodies(failing: (String) -> Boolean): MutableList<String> {
+        val requested = mutableListOf<String>()
+        downloadHook = { name ->
+            if (BodyFileName.parse(name) != null) {
+                requested += name
+                if (failing(name)) queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+            }
+        }
+        return requested
+    }
+
     @Test
-    fun aFailedDownloadStopsTheFetchWithoutFailingTheSync() = runTest {
+    fun anUnreachableStorageStopsTheFetchWithoutFailingTheSync() = runTest {
         val cloud = newCloud()
-        val packs = (1..3).map { cloud.plantBodies(it.toLong(), storedBody("t$it") to null) }
-        cloud.base(*(1..3).flatMap { listOf(article("a$it", "fx", namesContent = "t$it"), placeRow(storedBody("t$it"), packs[it - 1])) }.toTypedArray())
+        cloud.plantOnePerArticle(3)
         val requested = mutableListOf<String>()
         cloud.downloadHook = { name ->
             if (BodyFileName.parse(name) != null) {
                 requested += name
                 cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+                cloud.queueMetadata(Result.Err(CloudStorageException("HTTP 503")))
             }
         }
         val c = plainDevice("c", cloud)
@@ -261,6 +280,45 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncOk()
         assertEquals(emptyList(), c.wanting())
+    }
+
+    @Test
+    fun aFileThatAloneCannotBeDownloadedHoldsUpNoOther() = runTest {
+        val cloud = newCloud()
+        val body = storedBody("in two files")
+        val broken = cloud.plantBodies(1, body to null, storedBody("only here") to null)
+        val copy = cloud.plantBodies(2, body to null)
+        val other = cloud.plantBodies(3, storedBody("other") to null)
+        cloud.base(
+            article("a1", "fx", namesContent = "only here", createdAt = 3), article("a2", "fx", namesContent = "in two files", createdAt = 2),
+            article("a3", "fx", namesContent = "other", createdAt = 1),
+            placeRow(storedBody("only here"), broken), placeRow(body, broken), placeRow(body, copy), placeRow(storedBody("other"), other),
+        )
+        val requested = cloud.failBodies { it == broken.fileName }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(listOf("a1"), c.wanting())
+        assertEquals("in two files" to "other", c.content("a2") to c.content("a3"))
+        assertEquals(1, requested.count { it == broken.fileName }, "it is not asked for twice in one sync")
+    }
+
+    /** Several failures in a row stop a sync's fetch, but the same files must not do so in every sync. */
+    @Test
+    fun filesThatNeverCanBeDownloadedDoNotKeepTheOthersAwayForever() = runTest {
+        val cloud = newCloud()
+        val packs = cloud.plantOnePerArticle(8)
+        val broken = packs.take(4).map { it.fileName }
+        val requested = cloud.failBodies { it in broken }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertTrue(requested.count { it in broken } <= 3, "a storage that serves no file is not asked for each")
+        // Each sync reaches a given file with a chance of at least 1 in 4.
+        repeat(200) {
+            if (c.wanting().size == 4) return@repeat
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals(listOf("a1", "a2", "a3", "a4"), c.wanting())
     }
 
     @Test
