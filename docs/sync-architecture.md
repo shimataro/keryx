@@ -268,6 +268,8 @@ revision check, create-only). How each kind of file stays within it:
 Two things are not cut, and can make a file larger: a single row (an article's title and URL, say), and the directory: with very many feeds it can pass 4 MiB. Receivers take a delta, base or segment of up to
 `MAX_SYNC_DB_SIZE_BYTES` (1 GiB, a bound against damaged files), and a body file of up to `KS_RECEIVE_MAX_GZ_BYTES` /
 `KS_RECEIVE_MAX_BYTES` (16 / 64 MiB), four times what is sent, so that a later build can write larger ones.
+A segment beyond what receivers take is not uploaded, since a base naming it would keep every device from joining: the send
+fails as a storage error, and a fold that needs one is not tried again until the app restarts.
 
 A base is one *logical* file: it is written after its segments and counts as received only once every one of them is
 merged, so everything said below of "a base" — what it covers, the cursors, clones, receipts — holds for it with its
@@ -629,7 +631,7 @@ Everything below runs under `SyncRepository`'s `mutex`.
    Then **fetch the bodies** visible articles name and this device does not hold (see "Bodies").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
-7. Record `last_synced_at`.
+7. Record `last_synced_at`, unless the send left rows behind ("Sending").
 
 An automatic sync on a network that allows deltas only stops before any bulk transfer these steps would start, and
 records nothing in step 7 (see "Network Gate" below).
@@ -812,6 +814,10 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      one, each committed before the next is built, so an interruption leaves only what has not been sent. How much fits is
      estimated from the rows and then judged by the file: one too large is built again of less. Each delta is closed by
      itself (check 9). What fits one delta, as nearly every sync does, is one upload.
+   - **Rows left behind.** When a body to upload is changed again and again while it is uploaded
+     (`MAX_BODY_UPLOADS_PER_DELTA`, 5 times), its row and those after it stay in the outbox for the next sync. Such a sync
+     (`SyncOutcome.LeftRowsToSend`) finishes nothing that waits for the send: it leaves the pre-delta file in place, places no
+     receipt marker, and records no `last_synced_at`, since what it merged from there may not have gone out yet.
    - **Full send** (when joining) — the same deltas. The transaction that joins queues every row and edge this device holds
      (`domain/JoinQueueSql`: edges, then the rows others refer to, then articles, newest first, as `heavy`); the receive that
      follows drops what the cloud has ("Redundant outbox entries are dropped"), so a device with nothing new sends nothing;
@@ -866,7 +872,12 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   file, and stores every wanted body a file holds. A body is found, checked and stored by its hash alone — never by article or feed id — in
   the rows still naming it, so a re-keyed article gets its own, and one edited meanwhile keeps the newer. Nothing of it
   is recorded for sending. A body that cannot be had fails no sync: the article keeps wanting it, and the next one tries
-  again. With no usable place known, the listed bases' segments are read again for their places, newest base first.
+  again. With no usable place known, the listed bases and their segments are read again for their places, newest base first,
+  each file on its own: what one says is used though another cannot be had.
+  A file that is gone costs only itself. One the storage refuses, though it is not known to be gone, is passed over, and
+  `KS_BODY_FETCH_MAX_REFUSED` (3) of them end the fetch for this sync, and as many the search for places. From the first one
+  on, the rest is taken in random order, and a base ends its turn at a refusal, the last allowed one being left to a base
+  taken at random, so that the same files refused at every sync never keep the others from being reached for good.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device fetches it. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
   like any other, and the cloud has it, even if no device that ever held it still syncs.
@@ -1216,9 +1227,11 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
     brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
     transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
-    transfer ("Network Gate"), while deltas are still received on a restricted one; and unusable cloud data offers no
+    transfer ("Network Gate"), while deltas are still received on a restricted one, and it stays unseen while a segment of it is
+    missing or waits for such a network (the base and its other segments are merged all the same); and unusable cloud data offers no
     reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
-    are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync;
+    are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync, while of a
+    base with an unusable segment only that segment is left out;
     when the merge itself finds the data unusable, which does not tell the file it came from, nothing is recorded for it
     yet: each file it folded is merged alone, in fetch order, recording its name — a file whose own merge finds the
     data unusable is recorded as seen and merged not at all, and the next goes on, while a transient failure stops there
