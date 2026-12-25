@@ -1073,6 +1073,124 @@ class CloudSyncControllerTest {
         assertEquals("AT2", (googleDriveTokenStorage.load().valueOrNull as? OAuthTokens)?.accessToken)
     }
 
+    /** An article whose text is only in the cloud storage. */
+    private fun insertAwaiting(id: String) {
+        driver.execute(null, "INSERT OR IGNORE INTO feeds (id, url, title, created_at, updated_at) VALUES ('f', 'u', 'F', 0, 0)", 0)
+        driver.execute(
+            null,
+            "INSERT INTO articles (id, feed_id, guid, url, title, cached_at, updated_at, created_at, body_kind, body_hash, deleted_at) " +
+                "VALUES ('$id', 'f', '$id', 'u', 't', 0, 0, 0, 2, 'hash-$id', 1)",
+            0,
+        )
+    }
+
+    private fun connectedController(
+        activityCenter: ActivityCenter = ActivityCenter(),
+        dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        syncCloudProvider: () -> CloudStorage? = { null },
+    ) = newController(
+        tokenStorage = FakeTokenStorage().apply { save(OAuthTokens("AT")) }, activityCenter = activityCenter, dispatcher = dispatcher,
+        syncCloudProvider = syncCloudProvider,
+    )
+
+    @Test
+    fun leavingAProviderIsAskedWithTheNumberOfTextsThisDeviceWouldBeWithout() = runTest {
+        val controller = connectedController()
+        controller.askToLeave()
+        val plain = checkNotNull(controller.leaveConfirmation.value)
+        assertEquals(listOf(CloudStorageType.DROPBOX, null, 0L, null), plain.run { listOf(from, to, missingTexts, advice) })
+
+        insertAwaiting("a")
+        insertAwaiting("b")
+        controller.askToLeave(CloudStorageType.ONEDRIVE)
+        val asked = checkNotNull(controller.leaveConfirmation.value)
+        assertEquals(CloudStorageType.DROPBOX to CloudStorageType.ONEDRIVE, asked.from to asked.to)
+        assertEquals(2L to MissingTextsAdvice.DOWNLOAD_FIRST, asked.missingTexts to asked.advice)
+
+        controller.closeLeaveConfirmation()
+        assertNull(controller.leaveConfirmation.value)
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "asking leaves nothing")
+    }
+
+    @Test
+    fun nothingIsAskedWithoutAProviderToLeave() = runTest {
+        val controller = newController()
+        controller.askToLeave()
+        controller.askToLeave(CloudStorageType.DROPBOX)
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    @Test
+    fun aDownloadIsOfferedOnlyWhileASyncCanStart() = runTest {
+        val activity = ActivityCenter()
+        val controller = connectedController(activityCenter = activity)
+        insertAwaiting("a")
+        val running = CompletableDeferred<Unit>()
+        val sync = launch { activity.trackSync { running.await() } }
+        testScheduler.runCurrent()
+
+        controller.askToLeave()
+        val asked = checkNotNull(controller.leaveConfirmation.value)
+        assertEquals(false to MissingTextsAdvice.NOT_NOW, asked.canDownload to asked.advice)
+        controller.downloadMissingTexts()
+        assertEquals(asked, controller.leaveConfirmation.value, "still open")
+
+        driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+        insertAwaiting("b")
+        insertAwaiting("c")
+        running.complete(Unit)
+        sync.join()
+        testScheduler.advanceUntilIdle()
+        assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "follows the end of the sync")
+    }
+
+    /** The download itself never leaves the provider; asked again, the question tells that some could not be had. */
+    @Test
+    fun aDownloadClosesTheQuestionAndTheNextOneTellsWhatIsLeft() = runTest {
+        var asked = 0
+        val controller = connectedController(syncCloudProvider = { asked++; null })
+        insertAwaiting("a")
+        controller.askToLeave()
+        controller.downloadMissingTexts()
+        testScheduler.advanceUntilIdle()
+        assertTrue(asked > 0, "a sync ran")
+        assertNull(controller.leaveConfirmation.value)
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+
+        controller.askToLeave()
+        assertEquals(MissingTextsAdvice.SOME_LEFT, controller.leaveConfirmation.value?.advice)
+        controller.closeLeaveConfirmation()
+
+        driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+        controller.askToLeave()
+        controller.downloadMissingTexts()
+        testScheduler.advanceUntilIdle()
+        insertAwaiting("b")
+        controller.askToLeave()
+        assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "the last download got them all")
+    }
+
+    /** Closed while the number is still being read, it must not appear afterwards. */
+    @Test
+    fun aQuestionClosedBeforeItAppearedStaysClosed() = runTest {
+        val dispatcher = HoldingDispatcher()
+        val controller = connectedController(dispatcher = dispatcher)
+        controller.askToLeave()
+        assertNull(controller.leaveConfirmation.value, "the number is not known yet")
+        controller.closeLeaveConfirmation()
+        dispatcher.release()
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    @Test
+    fun leavingIsAskedThoughTheNumberCannotBeRead() = runTest {
+        val controller = connectedController()
+        driver.execute(null, "DROP INDEX idx_articles_body_wanted", 0)
+        controller.askToLeave()
+        assertEquals(0L, controller.leaveConfirmation.value?.missingTexts)
+    }
+
     @Test
     fun switchToFailureLeavesLocalOnly() {
         val dropboxTokenStorage = FakeTokenStorage(OAuthTokens("AT"))

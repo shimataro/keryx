@@ -40,6 +40,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -131,6 +132,37 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         val c = plainDevice("c", cloud)
         c.syncOk()
         assertEquals("one" to "two", c.content("one") to c.content("two"))
+    }
+
+    /** For a user about to leave the storage: from then on this device can hand on every text to the next one. */
+    @Test
+    fun aSyncForAllTextsFetchesThoseOfHiddenArticlesAndTheyReachTheNextStorage() = runTest {
+        val cloud = newCloud()
+        val hidden = storedBody("hidden")
+        val gone = storedBody("gone")
+        val file = cloud.plantBodies(1, hidden to null)
+        cloud.base(
+            article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9),
+            article("gone", "fx", namesContent = "gone", deletedAt = 9, deletedUpdatedAt = 9),
+            placeRow(hidden, file), placeRow(gone, BodyFileName(1, 1, "0".repeat(TRANSPORT_HASH_HEX_DIGITS))),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(2L, c.repo.countMissingTexts())
+
+        assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true))
+        assertEquals("hidden", c.content("hidden"))
+        assertEquals(1L, c.repo.countMissingTexts(), "the one the storage does not have either")
+        assertTrue(c.outbox().isEmpty())
+
+        val next = FakeCloudStorage()
+        c.repo.clearSyncFailureState()
+        c.cloudOverride = { next }
+        c.syncOk()
+        val d = plainDevice("d", next)
+        d.syncOk()
+        assertIs<Result.Ok<Unit>>(d.repo.sync(hiddenBodiesToo = true))
+        assertEquals("hidden", d.content("hidden"))
     }
 
     @Test
