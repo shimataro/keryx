@@ -979,6 +979,50 @@ class FeedRepositoryTest {
         }
     }
 
+    /** An article awaiting its text keeps its title until that is here; a 304 from then on would keep the old one for good. */
+    @Test
+    fun aTitleHeldBackWhileTheTextIsAwaitedIsFetchedAgainOnceTheTextIsHere(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            fun rss(title: String, etag: String) = newRepo(
+                db, driver,
+                fetcherWith {
+                    if (it.headers[HttpHeaders.IfNoneMatch] == etag) respond("", HttpStatusCode.NotModified)
+                    else respond(feedXml(title), HttpStatusCode.OK, headersOf(HttpHeaders.ETag, etag))
+                },
+            )
+            rss("Old", "etag-1").subscribeFeed("https://ex.com/feed")
+            val feed = db.feedsQueries.getByUrl("https://ex.com/feed").executeAsOne()
+            suspend fun refresh() = assertIs<Result.Ok<Int>>(rss("New", "etag-2").refreshFeed(db.feedsQueries.getById(feed.id).executeAsOne()))
+            fun title() = db.articlesQueries.getByFeedAndGuid(feed.id, "held").executeAsOne().title
+            fun setAwaiting(visible: Boolean) = driver.execute(
+                null, "UPDATE articles SET body_kind = 2, body_hash = 'named', deleted_at = ${if (visible) "NULL" else "5"}, is_starred = 0", 0,
+            )
+
+            setAwaiting(visible = true)
+            repeat(2) {
+                refresh()
+                assertEquals("Old" to "etag-1", title() to db.fetchStateOf(feed.id)?.etag)
+            }
+            driver.execute(null, "UPDATE articles SET content = 'full', held_body_hash = body_hash", 0)
+            refresh()
+            assertEquals("New" to "etag-2", title() to db.fetchStateOf(feed.id)?.etag)
+
+            // The text of a hidden article is not fetched: waiting for it would fetch the feed in full for good.
+            driver.execute(null, "UPDATE articles SET title = 'Old', held_body_hash = NULL", 0)
+            driver.execute(null, "UPDATE feed_fetch_state SET etag = 'etag-1'", 0)
+            setAwaiting(visible = false)
+            refresh()
+            assertEquals("Old" to "etag-2", title() to db.fetchStateOf(feed.id)?.etag)
+        } finally {
+            driver.close()
+        }
+    }
+
+    private fun feedXml(title: String) =
+        "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>F</title><item><guid>held</guid><title>$title</title>" +
+            "<link>https://ex.com/a</link><description>excerpt</description></item></channel></rss>"
+
     /**
      * A feed's whole apply phase is one transaction, so SQLDelight defers `notifyQueries` to its
      * commit: the feed's `feeds` writes and its article upsert produce a *single* notification round

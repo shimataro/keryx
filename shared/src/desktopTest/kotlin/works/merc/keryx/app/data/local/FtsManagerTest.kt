@@ -19,6 +19,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -948,6 +949,24 @@ class FtsManagerTest {
             runBlocking { FtsManager(driver).indexMissing() }
             assertEquals(5, driver.countOf("SELECT COUNT(*) FROM articles_fts_docsize"))
             driver.assertIndexMatchesArticles()
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** SQLite's locks are not fair: without a pause the next transaction would take the lock before a waiting writer gets it. */
+    @Test
+    fun otherWritersGetAPauseBetweenTwoTransactions() = runTest {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            for (i in 1..4) db.insertArticle("a$i", "f1", "Title $i", "some text $i ".repeat(20))
+            val started = mutableListOf(testScheduler.currentTime)
+            val manager = batchManager(driver) { started += testScheduler.currentTime }
+            manager.createTable()
+            manager.indexMissing()
+            assertEquals(4, started.size)
+            assertTrue(started.zipWithNext().all { (a, b) -> b - a >= FtsManager.INDEX_BATCH_PAUSE_MS }, "$started")
         } finally {
             driver.close()
         }

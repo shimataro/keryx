@@ -378,8 +378,8 @@ Manages `articles_fts` (FTS5 trigram, `content='articles'`) via raw SQL. Not inc
   (`maybeRebuildFtsIndex` in commonMain's `domain/StartupMaintenanceTasks.kt`, gated on
   `lastFtsRebuiltAt` + `ActivityCenter` idle, called from both desktop's `StartupTasks.kt` and
   Android's startup path), which re-indexes content that incremental indexing left stale.
-- **Startup.** On desktop startup, `FtsManager.ensureIndexed()` creates the table on first run and
-  backfills any missing rows; Android calls the cheaper `ensureIndexedIfTableAbsent()` instead on
+- **Startup.** Desktop creates the table (`FtsManager.createTable()`) before its window opens and
+  backfills any missing rows in the background; Android calls the cheaper `ensureIndexedIfTableAbsent()` instead on
   every process start (see db-schema.md's `articles_fts` section for why). The Apple SDK creates the table in
   `KeryxSdk.start` and backfills it from `prepareSearchIndex()`, so the table does not depend on the scene
   becoming active.

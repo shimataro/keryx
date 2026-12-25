@@ -558,7 +558,9 @@ Compose 版から SwiftUI アプリへの一度きりの移行（SwiftUI アプ�
 新着なしとして空を返す。更新後の ETag / Last-Modified は `feeds` テーブルに保存する。
 
 304 応答は `FetchedFeed.notModified` で区別され、`FeedRepository` は保存済みの検証子を書き換えない。
-そのため次回も同じ条件付きヘッダを送れる。
+そのため次回も同じ条件付きヘッダを送れる。表示中で本文を待っている記事
+（[sync-architecture.ja.md](sync-architecture.ja.md) の「本文」）が、フィードの示した新しい題名などを取り込めなかった間も
+保存しない。以後 304 が返ると、古い題名が残り続けるためである。
 
 更新経路の `feeds` への書き込みはすべて「実際に値が変わったとき」だけに絞ってある。記事一覧クエリは
 `feeds` を結合しているので、SQLDelight は `feeds` への書き込みのたびにこれを再実行する。何も変わらない
@@ -620,9 +622,9 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 この5ステップのシーケンスとは別に、FTS の初回作成・未索引行の増分投入は、`runStartupTasks` /
 `runAndroidStartupTasks` に到達するより前に、プロセスにつき一度だけ実行される:
 
-- **デスクトップ。** `FtsManager.ensureIndexed()` が担う: `application {}` の前に `runBlocking`
-  でブロックして待つ（最初のウィンドウ表示が遅れるだけで済み、かつ `main.kt` はプロセスにつき
-  一度しか走らないので許容できる）。
+- **デスクトップ。** `main.kt` が `application {}` の前にテーブルを作り（`FtsManager.createTable()`）、
+  欠けている行の投入（`backfillSearchIndex()`）はアプリスコープで best effort で起動する。行が多くても
+  最初のウィンドウの表示を遅らせないためである。
 - **Android。** `KeryxApplication.onCreate` はこれを共有のアプリスコープ `CoroutineScope` 上で
   fire-and-forget で起動する — `Application.onCreate` をブロックすると Android の全コールド
   スタートが遅延してしまうため。完了前の短い間に検索が実行された場合は、失敗するのではなく
@@ -637,10 +639,10 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 - **Apple。** `KeryxSdk.start` がテーブルを作る（`FtsManager.createTable()`。best effort で、失敗はログに
   残す）ので、前面に許可アラートが出るなどしてシーンが active にならない起動でもテーブルはある。そのあと
   シーンが active になると `AppModel` が `prepareSearchIndex()` を呼び、欠けている行を補完する。
-- **より軽量な版を呼ぶ理由。** ここで呼ぶのは `ensureIndexed()` ではなく、より軽量な
+- **より軽量な版を呼ぶ理由。** ここで呼ぶのは、`indexMissing()` をいつも呼ぶものではなく、より軽量な
   `FtsManager.ensureIndexedIfTableAbsent()` である: `Application.onCreate` は `FeedRefreshWorker`
   を走らせるための `WorkManager` の起床でも実行される（プラットフォームの最短間隔 15 分なら
-  1日最大 ~96 回。「Android での実装」節を参照）ため、`ensureIndexed()` が呼ぶ `indexMissing()`
+  1日最大 ~96 回。「Android での実装」節を参照）ため、`indexMissing()`
   の `O(記事数)` スキャンをそのたびに払うわけにはいかない。`ensureIndexedIfTableAbsent()` は
   テーブルが一度作成・バックフィルされた後は `sqlite_master` を1回引くだけの no-op になる。
 - 新着記事の索引付けは、`RefreshCycleRunner` の更新 / 同期でのホットパス `indexMissing()` 呼び出しと、

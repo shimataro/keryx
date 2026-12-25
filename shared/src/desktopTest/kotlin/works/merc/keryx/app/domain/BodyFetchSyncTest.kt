@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
@@ -595,6 +596,47 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
     }
 
+    /** The reader sees the text as soon as it is committed, by a read of its own, and may move on before the fetch gets to say so. */
+    @Test
+    fun theOthersOfAFileAreStoredThoughTheReaderMovedOnRightAfterTheCommitOfItsText() = runTest {
+        val cloud = newCloud()
+        lateinit var fetch: Deferred<BodyProblem?>
+        val c = plainDevice("c", cloud, hook = { point, _ -> if (point == SyncHookPoint.AFTER_BODY_STORE) fetch.cancel().also { yield() } })
+        c.syncOk()
+        val bodies = (1..4).map { storedBody("needle$it") }
+        c.wantBodies(bodies, cloud.plantBodies(1, *bodies.map { it to null }.toTypedArray()))
+        fetch = async(start = CoroutineStart.LAZY) { c.repo.fetchBody(bodies.first().hash) }
+        assertFailsWith<CancellationException> { fetch.await() }
+        testScheduler.runCurrent()
+        assertEquals(emptyList(), c.wanting())
+        assertEquals(4, (1..4).sumOf { c.searchIds("needle$it").size })
+    }
+
+    @Test
+    fun movingOnToAnotherArticleStopsTheDownload() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        val reached = CompletableDeferred<Unit>()
+        var stopped = false
+        cloud.downloadHook = { name ->
+            if (name == pack.fileName) {
+                reached.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    stopped = true
+                }
+            }
+        }
+        val fetch = async { c.repo.fetchBody(storedBody("needle").hash) }
+        reached.await()
+        fetch.cancel()
+        testScheduler.runCurrent()
+        assertTrue(stopped)
+        assertNull(c.content("a1"))
+        assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
+    }
+
     /** Articles (each called by its body's hash) that name [bodies], kept in [pack], without holding them. */
     private fun SyncDevice.wantBodies(bodies: List<StoredBody>, pack: BodyFileName) = db.transaction {
         db.insertFeed("wanting")
@@ -621,7 +663,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         val reads = CountingSqlDriver(c.driver)
         val fetcher = BodyFetcher(reads, c.tempDir.absolutePath, clock = { now })
 
-        assertNull(fetcher.fetchOne(cloud, opened.hash) {})
+        assertNull(fetcher.fetchOne(cloud, opened.hash, {}, {}))
         assertTrue(reads.rows < 20, "${reads.rows} rows read")
         fetcher.fetchWanted(cloud, emptyMap(), mayTransfer = { false })
         fetcher.lacksPlace(emptySet())

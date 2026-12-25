@@ -123,6 +123,7 @@ object DeltaExporter {
         var keys = 0
         var after = 0L
         while (true) {
+            exec(DeltaExportSql.locatePage(after, KEY_PAGE))
             val page = queryRows(DeltaExportSql.keyQuery(after, KEY_PAGE))
             for (row in page) {
                 val first = row[0]!!.toLong()

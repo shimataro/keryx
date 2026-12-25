@@ -43,6 +43,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The Apple SDK's search-index setup (`KeryxSdk.start`'s `createTable()` and `prepareSearchIndex()`). A
   failure leaves search without the missing rows until the next launch or refresh creates and fills the
   table again; propagating it from `start` would keep the whole app from opening.
+- Desktop's indexing at launch of the articles missing from the search index (`backfillSearchIndex`). A failure leaves them for the
+  next refresh, sync or launch; propagating it, from before the window, would keep the whole app from opening.
 - Android's search-index setup before a background refresh (`FeedRefreshWorker`'s
   `createSearchTableIfAbsent()`, and the backfill it starts). A failure leaves the table for the next run or launch to create, as above;
   propagating it would retry the whole cycle, skipping a refresh and sync that do not need the table.
@@ -121,10 +123,11 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   creation at their path, which fails what it creates should that deletion fail, so nothing is ever built on a leftover (a fold's compressed copy is overwritten by the next fold's); and a saved file no send records is never uploaded, and is overwritten by the next send of
   its number or removed by the next sync's sweep of saved files.
 - Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
-  downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
+  downloaded or used is logged, and its articles go on wanting their bodies. The next sync tries one that could not be downloaded again; one whose
+  contents are unusable is left alone for up to a day, unless the file or the build changes (`ks_unusable_body_files`). Failing the sync for it would report a sync whose rows
   all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
 - Reading the row of a selected article whose text is awaited (`HomeViewModel.obtainMissingBody`), after a change to it. A failure shows
-  `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, for as long as the article stays selected;
+  `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, or until other texts are stored, for as long as the article stays selected;
   propagating it would end the app, and giving up would leave a text a later sync brings unseen.
 - Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`, started by the commit that stored it, whatever
   becomes of the reader that asked). The text is stored and shown;
@@ -132,7 +135,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 
 Fetching the body of an opened article (`SyncRepository.fetchBody`) is a user's request, so its failure is shown: the reader names the cause and the next
 step in place of the text (`BodyProblem`: `NOT_CONNECTED`, `SIGN_IN_NEEDED`, `UNREACHABLE`, `NOT_FOUND`, `LOCAL_FAULT`, `NEWER_VERSION`), and choosing the article again
-retries. `LOCAL_FAULT` covers whatever kept this device from saving the text — a full disk, or a DB access that failed, as when a merge held the write lock
+retries. So do a connect, disconnect or switch, and the first receive completed over the connection, which may tell where the text is: a reason found before says
+nothing about what holds since. `LOCAL_FAULT` covers whatever kept this device from saving the text — a full disk, or a DB access that failed, as when a merge held the write lock
 past `busy_timeout` —, which is logged rather than thrown: the article's header is on screen, and the next sync stores the text all the same. It posts no notification.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An

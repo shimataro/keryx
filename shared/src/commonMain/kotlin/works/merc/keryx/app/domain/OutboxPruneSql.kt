@@ -124,8 +124,14 @@ object OutboxPruneSql {
         setOf("id") + DeltaExportSql.LIGHT_NULL_COLUMNS,
     )
 
-    /** The bodies C says the place of every piece of: some pieces alone would not give another device the body. */
-    private const val PLACED = "SELECT p.hash FROM cloud.body_locations p GROUP BY p.hash, p.count HAVING COUNT(DISTINCT p.seq) = p.count"
+    /**
+     * The bodies C says the place of every piece of, in files other than [gone]: some pieces alone would not give another
+     * device the body, nor would a file that is not in the cloud any more.
+     */
+    private fun placed(gone: Collection<BodyFileName>): String =
+        "SELECT p.hash FROM cloud.body_locations p" +
+            (if (gone.isEmpty()) "" else " WHERE p.pack NOT IN (${gone.joinToString { "'${it.fileName}'" }})") +
+            " GROUP BY p.hash, p.count HAVING COUNT(DISTINCT p.seq) = p.count"
 
     /** A place this device knows for R's body and the file does not say. */
     private const val PLACE_NOT_THERE =
@@ -137,8 +143,8 @@ object OutboxPruneSql {
      * so C must have that or say which body files do; or, where R does not hold the text, every place this device knows, any
      * of which can be the only one left — other devices may have learned of none, or only of a file that is gone.
      */
-    private val bodyCarried: String =
-        "(${RowFold.hasText("c")} OR CASE WHEN ${DeltaExportSql.holdsBody("l")} THEN c.body_hash IN ($PLACED) " +
+    private fun bodyCarried(gone: Collection<BodyFileName>): String =
+        "(${RowFold.hasText("c")} OR CASE WHEN ${DeltaExportSql.holdsBody("l")} THEN c.body_hash IN (${placed(gone)}) " +
             "ELSE NOT EXISTS ($PLACE_NOT_THERE) END)"
 
     /**
@@ -151,20 +157,20 @@ object OutboxPruneSql {
      * own row is the smaller one) equals the cloud's mapped row in every column; dropping its entry would
      * leave the id on this device alone, and no other device would ever re-key onto it.
      */
-    private val articles: String = deleteMatching(
+    private fun articles(gone: Collection<BodyFileName>): String = deleteMatching(
         tbl = "articles",
         cloudSource = FeedIdentitySql.cloudArticles,
         localSource = "main.articles l",
         key = "id",
         condition = """
             $lightComparableEqual
-              AND (c.id NOT IN ($heavyArticleKeys) OR $bodyCarried)
+              AND (c.id NOT IN ($heavyArticleKeys) OR ${bodyCarried(gone)})
               AND c.id IN (SELECT r.id FROM cloud.articles r)
         """.trimIndent(),
     )
 
     /** Step 2 of the object KDoc: heavy article entries whose body the cloud already carries go light. */
-    private val downgradeArticles: String =
+    private fun downgradeArticles(gone: Collection<BodyFileName>): String =
         """
         UPDATE main.sync_outbox SET heavy = 0
         WHERE tbl = 'articles' AND heavy = 1 AND pk IN (
@@ -173,7 +179,7 @@ object OutboxPruneSql {
             JOIN main.articles l ON l.id = c.id
             WHERE c.id IN ($heavyArticleKeys)
               AND ${equalOn(SyncLww.ARTICLE_BODY.columns, emptySet())}
-              AND $bodyCarried
+              AND ${bodyCarried(gone)}
         )
         """.trimIndent()
 
@@ -208,7 +214,11 @@ object OutboxPruneSql {
         "DELETE FROM main.sync_outbox WHERE tbl = '$edges' AND (pk, pk2) IN (SELECT e.v2_id, e.id FROM cloud.$edges e)"
     }
 
-    /** The statements, deletions before the downgrade (a deleted key needs no downgrade). */
-    val statements: List<String> =
-        listOf(folders, feeds, tags, articles, downgradeArticles, feedTags, globalSettings) + v2Edges
+    /**
+     * The statements, deletions before the downgrade (a deleted key needs no downgrade). [gone] are the body files the file
+     * names that the listing does not show: a send that stood still for weeks can leave a row naming one, and the device it
+     * came from receives that row too. A file only missing from a lagging listing costs a text sent twice.
+     */
+    fun statements(gone: Collection<BodyFileName> = emptyList()): List<String> =
+        listOf(folders, feeds, tags, articles(gone), downgradeArticles(gone), feedTags, globalSettings) + v2Edges
 }

@@ -86,6 +86,22 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals((0 until 60).map { text(it, 8_000) }, (0 until 60).map { b.content("a${it + 10}") })
     }
 
+    /** Rows that hardly pack make the deltas smaller; those after them go out in as few files as if they had come alone. */
+    @Test
+    fun theDeltasGrowAgainOnceTheRowsPackWellAgain() = slowTest {
+        suspend fun deltas(first: Int): Int {
+            val cloud = FakeCloudStorage()
+            val a = started("a", cloud).also { it.sendLimits = SendLimits(packed = 100_000, unpacked = 1_000_000, inlineBody = 50_000) }
+            repeat(first) { a.exec(article("r${it + 100}", "f", content = text(it, 8_000))) }
+            repeat(300) { a.exec(article("s${it + 100}", "f", content = "$it".padEnd(5_000))) }
+            a.syncOk()
+            return cloud.deltas().count { name -> cloud.articles(name).any { it.startsWith("s") } }
+        }
+        val alone = deltas(0)
+        val behind = deltas(60)
+        assertTrue(alone > 1 && behind <= alone + 4, "$behind deltas instead of $alone")
+    }
+
     /** An article changed again behind the part a delta takes: what the first delta writes names a body it carries. */
     @Test
     fun aRowIsNeverSentBeforeTheBodyItNames() = runTest {

@@ -866,21 +866,24 @@ class FeedRepository(
             // Read only after the redirect's first write, never in a transaction without one.
             val redirect = redirectTarget?.let { completeRedirect(feed.id, it, sameHostRedirect, now, prepared) }
 
+            val rows = redirect?.merge?.recounted ?: prepared
+            val inserted = articleRepository.insertPrepared(rows)
             // After the redirect's handling, so a merge that moved this feed's fetch state onto the canonical
             // feed has already run and the validators go to the row that is left. A 304 carries no
             // validators, so writing them back would erase the ones that produced it. They belong to the url
             // the feed holds now when it moved onto the redirect's target, and otherwise to the url it was
             // fetched from; the write itself checks that the row still holds that url (upsertValidators), so
-            // a merge that moved the feed onto another url since the snapshot leaves them unwritten.
+            // a merge that moved the feed onto another url since the snapshot leaves them unwritten. So are they while
+            // an article could not take its new title, for the server would answer 304 once it can.
             if (!fetched.notModified &&
-                (fetched.etag != state?.etag || fetched.lastModified != state?.last_modified)
+                (fetched.etag != state?.etag || fetched.lastModified != state?.last_modified) &&
+                !articleRepository.heldBackAnyOf(rows)
             ) {
                 val validatorsUrl = redirectTarget?.takeIf { redirect?.urlMoved == true } ?: feed.url
                 fetchStates.upsertValidators(
                     etag = fetched.etag, last_modified = fetched.lastModified, feed_id = feed.id, url = validatorsUrl,
                 )
             }
-            val inserted = articleRepository.insertPrepared(redirect?.merge?.recounted ?: prepared)
             // A feed unsubscribed since the snapshot (by the user or a sync merge, during the fetch)
             // announces no new articles: the user no longer follows it. Its articles are still stored,
             // hidden with it. Read under the same write lock as the insert, so an unsubscribe commits

@@ -9,7 +9,7 @@ paths:
   - "**/BackgroundRefreshLoop.kt"  # calls maybeRebuildFtsIndex on each background cycle
   - "**/FeedRefreshWorker.kt"      # Android WorkManager wakeup, calls maybeRebuildFtsIndex
   - "**/StartupMaintenanceTasks.kt" # maybeRebuildFtsIndex itself (daily idle heal, commonMain)
-  - "**/main.kt"                   # ensureIndexed() called at startup, before application {}
+  - "**/main.kt"                   # createTable() called at startup, before application {}
   - "**/KeryxApplication.kt"       # ensureIndexedIfTableAbsent() called on every Android process start
   - "**/KeryxSdk.kt"               # Apple: createTable() in start(), prepareSearchIndex()
   - "**/*.sq"                      # do NOT add articles_fts to a .sq file
@@ -48,10 +48,10 @@ it is still bodiless — indexed with `''`, it would never be revisited once its
 `rebuildIndex()` indexes such rows anyway and clears that table in its transaction (the remaining
 gap is in `docs/known-issues.md`, "Delta sync: a row's search tokens are not replaced when its
 text changes"). The pending list is committed state, so a pass that was interrupted is picked up by
-the next `indexMissing()` (startup's `ensureIndexed()` included). Any new path that writes
+the next `indexMissing()` (startup's backfill included). Any new path that writes
 `articles_fts` without going through `indexMissing()` / `rebuildIndex()` must keep the same
-recompute-then-skip-pending order. On startup, `FtsManager.ensureIndexed()` creates the table on first
-run and backfills any missing rows. The Apple SDK's `KeryxSdk.start` creates the table (best effort, logged on
+recompute-then-skip-pending order. On startup, desktop's `main.kt` creates the table
+(`FtsManager.createTable()`) before the window opens and backfills any missing rows in the background (`backfillSearchIndex()`). The Apple SDK's `KeryxSdk.start` creates the table (best effort, logged on
 failure) so it exists even when the scene never becomes active, and `prepareSearchIndex()` backfills the rows
 once it is. Android's `KeryxApplication.onCreate` calls the
 cheaper `FtsManager.ensureIndexedIfTableAbsent()` instead, once `AppStartup` has opened the database — it also runs on every
@@ -67,10 +67,8 @@ serializes the two writers behind an internal mutex, which is why both are
 `suspend`. The daily pass's idle gate is a lock-free `ActivityCenter` check, so
 without the mutex a refresh starting just after it passes would overlap the
 rebuild. Searches are deliberately *not* serialized (they rely on `'rebuild'`
-being a single atomic statement plus the `busy_timeout` wait), and
-`ensureIndexed()` is called from a `runBlocking` at startup — the mutex is
-coroutine-based and held only briefly by an `.opml` import dispatched moments
-earlier, so blocking the main thread on it cannot deadlock.
+being a single atomic statement plus the `busy_timeout` wait). Never wait for
+`indexMissing()` on the main thread: it pauses between its transactions.
 
 See also: `docs/sync-architecture.md` ("FTS5 Handling") and `docs/db-schema.md`
 (`articles_fts` section).

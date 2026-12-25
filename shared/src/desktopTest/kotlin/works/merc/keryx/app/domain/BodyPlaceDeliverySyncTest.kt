@@ -122,6 +122,59 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** The same while the upload itself stands still: what went up names a file that is gone, and is not taken for sent. */
+    @Test
+    fun aBodyFileGoneWhileTheUploadStoodStillIsMadeAnew() = slowTest {
+        for (first in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val a = plainDevice("a", cloud)
+            a.db.insertFeed("f", now = 1)
+            if (!first) a.syncOk()
+            a.exec(article("x", "f", content = body))
+            var still = true
+            cloud.createHook = { path, _ ->
+                val kind = TransportFileName.parse(path.removePrefix("/"))?.kind
+                if (still && kind == (if (first) TransportFileKind.BASE else TransportFileKind.DELTA)) {
+                    still = false
+                    now += KS_BODY_FILE_NAMED_WITHIN_MS + 1
+                    cloud.packs().forEach { cloud.files.remove(it) }
+                }
+            }
+            assertIs<Result.Err>(a.repo.sync(), "first=$first")
+            assertTrue(!still)
+            later()
+            a.syncOk()
+            assertANewDeviceGetsTheText(cloud)
+        }
+    }
+
+    /** Between two deltas of one send: the second names no file the listing showed before the stop. */
+    @Test
+    fun aBodyFileGoneBetweenTwoDeltasIsMadeAnew() = slowTest {
+        val cloud = FakeCloudStorage()
+        var still = false
+        val a = plainDevice("a", cloud) { at, _ ->
+            if (at == SyncHookPoint.AFTER_SEND_COMMIT && still) {
+                still = false
+                now += KS_BODY_FILE_NAMED_WITHIN_MS + 1
+                cloud.packs().forEach { cloud.files.remove(it) }
+            }
+        }
+        a.db.insertFeed("f", now = 1)
+        a.exec(article("x", "f", content = body))
+        a.syncOk()
+        later()
+        // More than one delta takes, and then the body, whose file the listing shows.
+        repeat(80) { a.exec(article("n$it", "f", content = body.substring(it, it + 4_000))) }
+        a.exec("UPDATE articles SET body_updated_at = body_updated_at + 1 WHERE id = 'x'")
+        still = true
+        assertIs<Result.Err>(a.repo.sync())
+        assertTrue(!still)
+        later()
+        a.syncOk()
+        assertANewDeviceGetsTheText(cloud)
+    }
+
     private companion object {
         val LIMITS = SendLimits(packed = 150_000, unpacked = 240_000, inlineBody = 5_000)
     }

@@ -563,7 +563,9 @@ between two checks.
 `FeedFetcher` sends `If-None-Match` (ETag) / `If-Modified-Since` (Last-Modified), and returns empty on 304 (no new articles). Updated ETag / Last-Modified values are saved in the `feeds` table.
 
 A 304 answer is flagged as `FetchedFeed.notModified`, and `FeedRepository` then leaves the stored
-validators alone, so the next poll sends the same conditional headers again.
+validators alone, so the next poll sends the same conditional headers again. It also leaves them alone while a visible
+article of the feed that awaits its text ("Bodies" in [sync-architecture.md](sync-architecture.md)) could not take a new title or other
+header value the feed gave: answered 304 from then on, it would keep the old one.
 
 Every `feeds` write on the refresh path is also guarded on the value actually changing. The
 article-list query joins `feeds`, so SQLDelight re-runs it on any `feeds` write; a refresh where
@@ -601,9 +603,9 @@ its own KDoc for why):
 Separately from that five-step sequence, FTS initial creation + unindexed row incremental insertion
 runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even reached:
 
-- **Desktop.** `FtsManager.ensureIndexed()`, blocked on with `runBlocking` before `application {}`
-  (acceptable there, since it only delays showing the first window, and `main.kt` runs exactly
-  once per process).
+- **Desktop.** `main.kt` creates the table (`FtsManager.createTable()`) before `application {}`, and
+  launches the insertion of the missing rows (`backfillSearchIndex()`) on the app scope, best effort, so many
+  of them do not hold up the first window.
 - **Android.** `KeryxApplication.onCreate` instead launches `FtsManager.ensureIndexedIfTableAbsent()`
   fire-and-forget on the shared app-scope `CoroutineScope` — blocking `Application.onCreate` would
   delay every Android cold start instead of just the first window, and a search performed in the
@@ -621,7 +623,7 @@ runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even
   `AppModel` then calls `prepareSearchIndex()` once the scene is active, which backfills the missing rows.
 - **Why the cheaper variant.** `Application.onCreate` also runs on every `WorkManager` wakeup that
   starts the process to run `FeedRefreshWorker` (up to ~96 times/day at the platform's 15-minute
-  minimum interval, see "Android Implementation" above) — `ensureIndexed()`'s `indexMissing()`
+  minimum interval, see "Android Implementation" above) — the `indexMissing()`
   call is an `O(articles)` scan, which `ensureIndexedIfTableAbsent()` skips entirely (a single
   `sqlite_master` lookup) once the table has already been created and backfilled once.
 - New articles keep getting indexed as normal through the hot-path `indexMissing()` calls in

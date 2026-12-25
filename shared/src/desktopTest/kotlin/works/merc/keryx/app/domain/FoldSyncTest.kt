@@ -17,6 +17,7 @@ import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.core.NetworkCondition
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -703,12 +704,59 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     @Test
     fun aResetNamesWhereABodyNotHeldIsNow() = slowTest {
         val cloud = FakeCloudStorage()
+        val b = reader("b", cloud)
+        bodyMovedUnseenBy(b, cloud)
+        assertTrue(b.repo.resetCloudData().isOk)
+        assertTheMovedBodyIsKept(b, cloud)
+    }
+
+    /**
+     * b replaces a retired generation, and the receive before that, whose failure does not hold it up, cannot read the bases. Nor
+     * can what is to find out where the body is: the network turns metered as that lists the files and back at the next
+     * listing, or the storage goes on failing. b stays in the generation until it knows.
+     */
+    @Test
+    fun aRepairWaitsUntilItKnowsWhereABodyNotHeldIsNow() = slowTest {
+        for (metered in listOf(true, false)) {
+            val cloud = FakeCloudStorage()
+            val network = Net()
+            val b = device("b", cloud, compactionAllowed = { false }, automaticSyncScopeFlow = network.flow).also { it.sendLimits = LIMITS }
+            bodyMovedUnseenBy(b, cloud)
+            val generation = generationOf(cloud)
+            cloud.plantMarker(generation)
+            val bases = cloud.of(TransportFileKind.BASE).map { it.fileName }
+            var listings = 0
+            cloud.listHook = { network.set(if (++listings == 3 && metered) METERED else NetworkCondition.UNRESTRICTED) }
+            cloud.downloadHook = { if (it in bases && (listings < 3 || !metered)) cloud.queueDownload(Result.Err(CloudStorageException("simulated"))) }
+            val result = b.repo.sync(SyncTrigger.AUTOMATIC)
+            assertEquals(metered, result.isOk, "$result")
+            assertTrue(listings >= 3)
+            assertEquals(generation, generationOf(cloud), "metered=$metered")
+            cloud.listHook = null
+            cloud.downloadHook = null
+            network.set(NetworkCondition.UNRESTRICTED)
+            later()
+            b.syncOk()
+            assertTrue(generation != generationOf(cloud))
+            assertTheMovedBodyIsKept(b, cloud)
+        }
+    }
+
+    private suspend fun assertTheMovedBodyIsKept(b: SyncDevice, cloud: FakeCloudStorage) {
+        assertTrue(cloud.namedPacks().all { it in cloud.names() })
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+    }
+
+    /** Leaves [b] without the text of the hidden article a111, which a fold of another device has moved: b knows only the file it is gone from. */
+    private suspend fun TestScope.bodyMovedUnseenBy(b: SyncDevice, cloud: FakeCloudStorage) {
         val a = folder("a", cloud)
         a.library(12, bytes = 300)
         a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
         a.syncOk()
         val first = cloud.packs().single()
-        val b = reader("b", cloud)
         b.syncOk()
         // It came with the others, in the same file.
         b.exec("INSERT INTO sync_merging DEFAULT VALUES")
@@ -731,12 +779,6 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(first.fileName !in cloud.namedPacks())
         cloud.files.remove(first.fileName)
         later()
-        assertTrue(b.repo.resetCloudData().isOk)
-        assertTrue(cloud.namedPacks().all { it in cloud.names() })
-        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
-        later()
-        b.syncOk()
-        assertEquals(text(11, 300), b.content("a111"))
     }
 
     /** Nothing names the files a fold's bodies went into before its base does: one that stood still for weeks may name none. */

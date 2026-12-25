@@ -171,23 +171,30 @@ object DeltaExportSql {
     private const val SEND_KEY = "ks_send_key"
 
     /**
-     * Run before [deltaStatements] and [keyQuery], in the same transaction, for the keys with an outbox entry up to [last];
-     * [usable] are the body files that may be named.
+     * Run before [locatePage], [keyQuery] and [deltaStatements], in the same transaction, for the keys with an outbox entry up
+     * to [last]; [usable] are the body files that may be named.
      */
     fun preparationStatements(last: Long, usable: Collection<BodyFileName>): List<String> = buildList {
         addAll(usableStatements(usable))
         add("CREATE TEMP TABLE $SEND_KEY (first INTEGER PRIMARY KEY, tbl TEXT, pk TEXT, pk2 TEXT, heavy INTEGER)")
         add(
+            // By `seq`, whatever index there is: how much waits behind [last] must not matter.
             "INSERT INTO $SEND_KEY SELECT k.first, k.tbl, k.pk, k.pk2, k.heavy OR (k.tbl = 'articles' AND EXISTS " +
                 "(SELECT 1 FROM $SOURCE.sync_outbox o WHERE o.tbl = 'articles' AND o.pk = k.pk AND o.heavy = 1)) " +
-                "FROM (SELECT MIN(seq) AS first, tbl, pk, pk2, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox WHERE seq <= $last GROUP BY tbl, pk, pk2) k",
-        )
-        add(
-            locatedStatement(
-                "SELECT a.body_hash FROM $SOURCE.articles a WHERE a.id IN (SELECT pk FROM $SEND_KEY WHERE tbl = 'articles' AND heavy = 1)",
-            ),
+                "FROM (SELECT MIN(seq) AS first, tbl, pk, pk2, MAX(heavy) AS heavy FROM $SOURCE.sync_outbox NOT INDEXED WHERE seq <= $last GROUP BY tbl, pk, pk2) k",
         )
     }
+
+    /** The next [limit] keys whose first entry is after [after]. */
+    private fun page(after: Long, limit: Int): String = "(SELECT * FROM $SEND_KEY WHERE first > $after ORDER BY first LIMIT $limit)"
+
+    /**
+     * Adds to [LOCATED] the bodies of the same page as [keyQuery], before which it runs, so that for the keys looked at it is
+     * complete. By the page: the name of a body is behind the text in its row, and reading it for every key that waits would
+     * read all their texts for each delta.
+     */
+    fun locatePage(after: Long, limit: Int): String =
+        locatedStatement("SELECT a.body_hash FROM ${page(after, limit)} k JOIN $SOURCE.articles a ON a.id = k.pk WHERE k.tbl = 'articles' AND k.heavy = 1")
 
     /** Creates [USABLE], filled with [usable], and [LOCATED], empty. */
     internal fun usableStatements(usable: Collection<BodyFileName>): List<String> = buildList {
@@ -230,7 +237,7 @@ object DeltaExportSql {
             "CASE WHEN k.heavy = 1 AND ${holdsBody("a")} AND a.body_hash NOT IN (SELECT hash FROM $LOCATED) " +
             "THEN LENGTH(CAST(COALESCE(a.content, a.summary) AS BLOB)) ELSE 0 END, " +
             "f.id, ${rowBytes("feeds", "f")}, a.id, a.body_hash " +
-            "FROM (SELECT * FROM $SEND_KEY WHERE first > $after ORDER BY first LIMIT $limit) k " +
+            "FROM ${page(after, limit)} k " +
             "LEFT JOIN $SOURCE.articles a ON k.tbl = 'articles' AND a.id = k.pk " +
             "LEFT JOIN $SOURCE.feeds f ON f.id = CASE k.tbl WHEN 'articles' THEN a.feed_id WHEN 'feed_tags' THEN k.pk END " +
             "ORDER BY k.first"

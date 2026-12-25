@@ -3,6 +3,9 @@ package works.merc.keryx.app.platform
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.domain.BodyFileName
+import works.merc.keryx.app.domain.DeltaExportSql
 import works.merc.keryx.app.domain.MergeSql
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportFixtures
@@ -638,5 +641,45 @@ class DeltaExporterTest {
             listOf(listOf("fa", "fb"), listOf("fa", "fc")),
             query(File(dest), "SELECT a, b FROM feed_edges ORDER BY a, b"),
         )
+    }
+
+    /** The places are looked up a page of keys at a time; they must be known for every key the delta takes. */
+    @Test
+    fun aBodyThatIsInABodyFileIsLeftOutWhereverItsKeyIs() {
+        val pack = BodyFileName(1, 1, "ab".repeat(16))
+        val local = capturingDb(feed("f"), *Array(450) { article("a${it + 100}", "f", content = "text $it") })
+        exec(local, *Array(450) { "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('${ArticleBody.hashOf("text $it", null)}', 0, 1, '${pack.fileName}')" })
+        exec(local, "DELETE FROM ks_body_location WHERE hash = '${ArticleBody.hashOf("text 300", null)}'")
+        val delta = newPath()
+        val export = assertNotNull(DeltaExporter.exportDelta(local.absolutePath, delta, meta(), DeltaScope(usablePacks = setOf(pack))))
+        assertEquals(450L, export.rowCounts["articles"])
+        assertEquals(listOf(listOf("a400")), query(File(delta), "SELECT id FROM articles WHERE content IS NOT NULL"))
+        assertEquals(listOf(listOf("449")), query(File(delta), "SELECT COUNT(*) FROM body_locations"))
+    }
+
+    /** Whatever waits in the outbox, a delta looks at the entries it may take, by their `seq`. */
+    @Test
+    fun theOutboxIsReadByItsSequence() {
+        val local = capturingDb(*seedRows)
+        val statement = DeltaExportSql.preparationStatements(5, emptySet()).single { "GROUP BY" in it }
+        val plan = TransportConnections.open(newPath(), TransportOpenMode.CREATE).use { connection ->
+            connection.exec("ATTACH DATABASE '${local.absolutePath}' AS ${DeltaExportSql.SOURCE}")
+            connection.queryRows("EXPLAIN QUERY PLAN ${statement.substringAfter("INSERT INTO ks_send_key ")}").map { it[3].orEmpty() }
+        }
+        assertTrue(plan.any { it.startsWith("SEARCH src.sync_outbox USING INTEGER PRIMARY KEY") }, "$plan")
+    }
+
+    /** The articles are looked at, under the write lock, only for a place this device does not know. */
+    @Test
+    fun aFileWithNoNewPlaceOfABodyCostsNoWalkOverTheArticles() {
+        val local = capturingDb(*seedRows)
+        val statement = MergeSql.transportPassedOn.single { "'articles', a.id, 1" in it }
+        val plan = TransportConnections.open(local.absolutePath, TransportOpenMode.READ_WRITE).use { connection ->
+            connection.exec("ATTACH DATABASE '${TransportFixtures.transportFile(deltaName(DEV_A, 1)).absolutePath}' AS cloud")
+            connection.queryRows("EXPLAIN QUERY PLAN $statement").map { it[3].orEmpty() }
+        }
+        val places = plan.indexOfFirst { it.startsWith("SCAN c") }
+        val articles = plan.indexOfFirst { it.startsWith("SCAN a") }
+        assertTrue(places in 0..<articles, "the articles in a loop inside that over the places: $plan")
     }
 }

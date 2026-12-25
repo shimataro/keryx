@@ -9,6 +9,7 @@ import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.SystemClock
 import works.merc.keryx.app.domain.NotificationCenter
 import works.merc.keryx.app.domain.newNotification
+import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.domain.runMaintenanceStep
 import works.merc.keryx.app.domain.runStartupMaintenance
 import works.merc.keryx.app.platform.FileIO
@@ -29,6 +30,9 @@ internal suspend fun runStartupTasks(koin: Koin) {
     runMaintenanceStep("staleSelfReplaceCleanup") { cleanUpStaleSelfReplaceArtifacts(koin.get<InstallLocation>()) }
     runStartupMaintenance(koin)
 }
+
+/** Indexes the articles missing from the search index; best effort, as the next refresh, sync or launch indexes them too. */
+internal suspend fun backfillSearchIndex(koin: Koin) = runMaintenanceStep("searchIndexBackfill") { koin.get<FtsManager>().indexMissing() }
 
 /**
  * Reads an OPML file opened through a file association and asks Settings ▸ Data to import it (see
