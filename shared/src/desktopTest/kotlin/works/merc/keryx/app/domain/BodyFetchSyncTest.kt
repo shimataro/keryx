@@ -591,6 +591,19 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
+    fun aPlaceTheBaseItselfHasIsUsedInTheSameSyncThoughNoSegmentIsThere() = runTest {
+        val (cloud, c) = wantingAPlace()
+        val pack = cloud.plantBodies(1, storedBody("text") to null)
+        // Reads the bases there are, so that the one below is the only one left.
+        now += 60_000
+        c.syncOk()
+        cloud.base(placeRow(storedBody("text"), pack), partRow(segmentFile(generationOf(cloud), x, 1, article("b1", "fx", content = "b1"))))
+        now += 60_000
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
     fun segmentsThatAreNeverServedDoNotKeepTheOthersOfTheirBaseFromBeingReadForever() = runTest {
         val (cloud, c) = wantingAPlace()
         val generation = generationOf(cloud)
@@ -599,8 +612,11 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             segmentFile(generation, x, 6, article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
         segments.forEach { (name, bytes) -> cloud.put(name.fileName, bytes) }
         cloud.base(*segments.map(::partRow).toTypedArray())
-        cloud.refuse(segments.take(5).map { it.first })
-        // After the first refusal each sync reaches the readable one with a chance of at least 1 in 5.
+        val asked = cloud.refuse(segments.take(5).map { it.first })
+        now += 60_000
+        c.syncOk()
+        assertTrue(asked.get() <= 3, "asked for ${asked.get()} files that are not served")
+        // Each sync reaches the readable one with a chance of at least 1 in 6.
         repeat(200) {
             if (c.wanting().isEmpty()) return@repeat
             now += 60_000

@@ -1794,7 +1794,8 @@ internal class DeltaSync(
 
         /** How many of them for a reason that may be the storage's, or this device's, rather than the file's. */
         var refused = 0
-        val ended get() = refused >= KS_BODY_FETCH_MAX_REFUSED
+        val refusalsLeft get() = KS_BODY_FETCH_MAX_REFUSED - refused
+        val ended get() = refusalsLeft <= 0
     }
 
     /**
@@ -1836,8 +1837,8 @@ internal class DeltaSync(
     }
 
     /**
-     * Records the places in the segments of [base] not [read] yet and in [base] itself, whose name is recorded as read once all
-     * of them are; returns whether any file was read that had not been. A base with a file missing is passed over from then on.
+     * Records the places in [base] itself and in its segments not [read] yet, and its name as read once all of them are;
+     * returns whether [base] could be read, which may have told new places. With a segment missing it is passed over from then on.
      */
     private suspend fun readPlacesOfBase(
         cloud: CloudStorage,
@@ -1855,29 +1856,26 @@ internal class DeltaSync(
             setState(SYNC_STATE_KS_BODY_PLACES_READ, recorded.joinToString(","))
         }
         val segments = TransportFiles.segments(checkNotNull(downloads.pathFor(base))).filter { it.fileName !in read }
-        var left = segments.filter { it !in search.passedOver }
-        val got = mutableSetOf<TransportFileName>()
+        // In any order from the start, since several are asked for at once.
+        val left = segments.filter { it !in search.passedOver }.shuffled().toMutableList()
+        var got = 0
         while (left.isNotEmpty() && !search.ended && bulkTransferAllowed()) {
-            val names = if (search.refused > 0) listOf(left.random()) else left.take(KS_DOWNLOAD_CONCURRENCY)
+            // No more at once than may still be refused.
+            val names = left.take(minOf(KS_DOWNLOAD_CONCURRENCY, search.refusalsLeft))
+            left.subList(0, names.size).clear()
             val done = readPlaces(cloud, names, listing, downloads, search)
-            // Those a refusal kept from being asked for stay.
-            left = left.filter { it !in done && it !in search.passedOver }
             if (done.isNotEmpty()) record(done)
-            got += done
+            got += done.size
             // Only their places were wanted.
             done.forEach(downloads::discard)
         }
-        if (got.size == segments.size) {
-            record(listOf(base))
-            return true
-        }
-        search.passedOver += base
-        return got.isNotEmpty()
+        if (got == segments.size) record(listOf(base)) else search.passedOver += base
+        return true
     }
 
     /**
-     * Downloads [names] and records the places they have; returns those it did for. Each that could not be read is passed over
-     * by [search] from then on, and the first of them refused ends this: the names after it are left as they were.
+     * Downloads [names] and records the places they have; returns those it did for. Each of the others is passed over by
+     * [search] from then on.
      */
     private suspend fun readPlaces(
         cloud: CloudStorage,
@@ -1892,12 +1890,8 @@ internal class DeltaSync(
             // Not there, or not usable, is this file's failure alone.
             if (failure != null && failure !is CloudDataIncompatibleException && failure !is SchemaVersionException) search.refused++
         }
-        // Several at once; a failure of one ends that, and the rest are asked for one by one.
-        val together = if (names.size > 1) fetchDeltas(cloud, names, listing, downloads).valueOrNull?.toMap() else null
-        val refusedBefore = search.refused
-        return names.filter { name ->
-            if (search.refused > refusedBefore) return@filter false
-            val coverage = if (together != null) together[name] else fetch(cloud, name, listing, downloads).valueOrElse {
+        return fetchEach(cloud, names, listing, downloads).toList().filter { (name, fetched) ->
+            val coverage = fetched.valueOrElse {
                 passOver(name, it.exception)
                 return@filter false
             }
@@ -1908,7 +1902,7 @@ internal class DeltaSync(
             val recorded = mergeTransportFile(checkNotNull(downloads.pathFor(name)), listOf(MergeSql.recordBodyLocations))
             if (recorded is Result.Err) passOver(name, recorded.exception)
             recorded is Result.Ok
-        }
+        }.map { it.first }
     }
 
     /**
@@ -4029,7 +4023,28 @@ internal class DeltaSync(
         downloads: Downloads,
         mayStart: suspend () -> Boolean = { true },
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
-    ): Result<List<Pair<TransportFileName, BaseCoverage?>>> {
+    ): Result<List<Pair<TransportFileName, BaseCoverage?>>> =
+        Result.Ok(
+            buildList {
+                for ((name, fetched) in fetchEach(cloud, names, listing, downloads, mayStart, onCopiesFound, stopAtFailure = true)) {
+                    add(name to fetched.valueOrElse { return it })
+                }
+            },
+        )
+
+    /**
+     * [fetchDeltas], but with each file's own result; without [stopAtFailure] a failure keeps no other download from starting.
+     * All downloads are over when this returns; only an exception one ended with is not thrown before the sequence gets there.
+     */
+    private suspend fun fetchEach(
+        cloud: CloudStorage,
+        names: Collection<TransportFileName>,
+        listing: Listing,
+        downloads: Downloads,
+        mayStart: suspend () -> Boolean = { true },
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
+        stopAtFailure: Boolean = false,
+    ): Sequence<Pair<TransportFileName, Result<BaseCoverage?>>> {
         val sorted = names.sortedBy { it.fileName }
         // Allocated here, one by one, so the downloads below never touch [downloads].
         val paths = sorted.filter { downloads.pathFor(it) == null }.associateWith { downloads.newPath() }
@@ -4052,7 +4067,7 @@ internal class DeltaSync(
                             } catch (e: Throwable) {
                                 kotlin.Result.failure(e)
                             }
-                            if (outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
+                            if (stopAtFailure && outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
                             name to outcome
                         }
                     }
@@ -4068,19 +4083,18 @@ internal class DeltaSync(
         for ((name, outcome) in outcomes) {
             (outcome.getOrNull() as? Fetched.Valid)?.let { downloads.record(name, it.path) }
         }
-        val result = sorted.map { name ->
+        return sorted.asSequence().map { name ->
             val outcome = outcomes[name]
-            when {
-                name !in paths -> name to TransportFiles.readCoverage(checkNotNull(downloads.pathFor(name)), name)
-                outcome == null -> name to null
+            name to when {
+                name !in paths -> Result.Ok(TransportFiles.readCoverage(checkNotNull(downloads.pathFor(name)), name))
+                outcome == null -> Result.Ok(null)
                 else -> when (val fetched = outcome.getOrThrow()) {
-                    is Fetched.Valid -> name to fetched.coverage
-                    Fetched.Gone -> name to null
-                    is Fetched.Failed -> return fetched.error
+                    is Fetched.Valid -> Result.Ok(fetched.coverage)
+                    Fetched.Gone -> Result.Ok(null)
+                    is Fetched.Failed -> fetched.error
                 }
             }
         }
-        return Result.Ok(result)
     }
 
     /**
