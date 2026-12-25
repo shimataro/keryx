@@ -16,6 +16,7 @@ import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import works.merc.keryx.app.insertFeed
 import java.io.File
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -314,5 +315,31 @@ internal class SegmentReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(a.db.hasFeed("fx"))
         assertEquals(listOf(2), a.articles())
         assertTrue(planted.base.fileName in trailing(a).getValue(g1), "seen: ${trailing(a)}")
+    }
+
+    /** Whatever a device that folds makes of such a base, none of the articles in its segments may be missing from the result. */
+    @Test
+    fun aFoldNeverLosesTheArticlesOfABasesSegments() = runTest {
+        val cloud = FakeCloudStorage()
+        // In the generation before the base is: it sends none of the articles itself.
+        val folding = device("folding", cloud, compactionAllowed = { true })
+        folding.syncOk()
+        val generation = generationOf(cloud)
+        val planted = cloud.plantSegmented(generation, (1..3).map { article("x$it", "fx", content = "body $it") }, feed("fx"))
+        // More than the base's own size: enough to fold.
+        val text = Random(1).let { r -> String(CharArray(60_000) { 'a' + r.nextInt(26) }) }
+        cloud.plantDelta(generation, x, 2, feed("fx"), article("x4", "fx", content = text))
+        val before = cloud.names()
+        repeat(2) {
+            now += 60_000
+            folding.syncOk()
+        }
+        // A base made of it, if there is one, says it holds all this one does.
+        if ((cloud.names() - before).mapNotNull(TransportFileName::parse).any { it.kind == TransportFileKind.BASE }) {
+            cloud.files.remove(planted.base.fileName)
+        }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals((1..4).toList(), c.articles())
     }
 }
