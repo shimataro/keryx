@@ -1019,6 +1019,73 @@ class FeedRepositoryTest {
         }
     }
 
+    /**
+     * A refresh leaves the validators as they were while an article cannot take its new title. What it stored for the others is
+     * still newer than what a subscription fetched before it.
+     */
+    @Test
+    fun writePrefetchedSubscriptionKeepsWhatARefreshThatLeftTheValidatorsStored(): Unit = runBlocking {
+        for (batch in listOf(null, SubscribeBatch())) {
+            val (driver, db) = inMemoryDb()
+            try {
+                val url = "https://ex.com/feed"
+                var answer = heldAndOtherXml("Old", "old text") to "etag-1"
+                val repo = newRepo(db, driver, fetcherWith { respond(answer.first, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, answer.second)) })
+                repo.subscribeFeed(url)
+                val id = db.feedsQueries.getByUrl(url).executeAsOne().id
+                driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = 'named' WHERE guid = 'held'", 0)
+
+                val prefetched = repo.prefetchSubscription(url, batch)
+                // The batch's own write of the same feed in between: the refresh is newer than that as well.
+                if (batch != null) repo.writePrefetchedSubscription(repo.prefetchSubscription(url, batch), batch = batch)
+                val etag = db.fetchStateOf(id)?.etag
+                answer = heldAndOtherXml("New", "new text") to "etag-2"
+                assertIs<Result.Ok<Int>>(repo.refreshFeedById(id))
+                assertEquals(etag, db.fetchStateOf(id)?.etag)
+                repo.writePrefetchedSubscription(prefetched, batch = batch)
+
+                assertEquals("new text", db.articlesQueries.getByFeedAndGuid(id, "other").executeAsOne().summary, "batch=${batch != null}")
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    /** As [aTitleHeldBackWhileTheTextIsAwaitedIsFetchedAgainOnceTheTextIsHere], when subscribing again is what met the new title. */
+    @Test
+    fun aTitleHeldBackBySubscribingAgainIsFetchedOnceTheTextIsHere(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            val url = "https://ex.com/feed"
+            var answer = feedXml("Old") to "etag-1"
+            val repo = newRepo(
+                db, driver,
+                fetcherWith {
+                    if (it.headers[HttpHeaders.IfNoneMatch] == answer.second) respond("", HttpStatusCode.NotModified)
+                    else respond(answer.first, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, answer.second))
+                },
+            )
+            repo.subscribeFeed(url)
+            val id = db.feedsQueries.getByUrl(url).executeAsOne().id
+            driver.execute(null, "UPDATE articles SET content = NULL, summary = NULL, body_kind = 2, body_hash = 'named', held_body_hash = NULL", 0)
+            answer = feedXml("New") to "etag-2"
+            repo.subscribeFeed(url)
+            fun title() = db.articlesQueries.getByFeedAndGuid(id, "held").executeAsOne().title
+            assertEquals("Old", title())
+
+            driver.execute(null, "UPDATE articles SET content = 'full', held_body_hash = body_hash", 0)
+            repo.refreshFeedById(id)
+            assertEquals("New", title())
+        } finally {
+            driver.close()
+        }
+    }
+
+    private fun heldAndOtherXml(title: String, text: String) = feedXml(title).replace(
+        "</channel>",
+        "<item><guid>other</guid><title>Other</title><link>https://ex.com/b</link><description>$text</description></item></channel>",
+    )
+
     private fun feedXml(title: String) =
         "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>F</title><item><guid>held</guid><title>$title</title>" +
             "<link>https://ex.com/a</link><description>excerpt</description></item></channel></rss>"
