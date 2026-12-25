@@ -2238,9 +2238,10 @@ Merge SQL (`MergeSql`) key points:
     text, and whether the named text or the row alone came first makes no difference. A transport file has no `held_body_hash`, so a
     text in it is always the one its row names: folding two rows keeps the text of the winning name if either row carries it, and
     otherwise leaves the text out, dropping that of the body that lost; the places of both stay until a fold takes in every segment, which
-    keeps only those of the bodies its articles name. A body that lost and is then named again by a row with neither its text nor a place can
-    therefore stay without it, depending on the order of folding
-    ([known-issues.md](known-issues.md#sync-a-body-that-comes-back-without-its-text-can-stay-without-it)). A device that receives a
+    keeps only those of the bodies its articles name. A body that lost and is then named again by a row with neither its text nor a place would
+    therefore stay without it, depending on the order of folding, so no device writes such a row: while the named text is not here, a
+    refresh leaves the title and the other columns of this group, and with them `body_updated_at`, as they are, unless it brings
+    a body the row takes (`articles.insert`). A device that receives a
     fold without the text keeps the text it already held, but does not get the older text it would have shown meanwhile had the
     files been merged one by one; the synced data is the same either way, and the named text replaces both once it arrives.
     `summary` is dropped to NULL once the article has
