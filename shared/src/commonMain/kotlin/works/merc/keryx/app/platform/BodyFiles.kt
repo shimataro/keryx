@@ -91,7 +91,9 @@ object BodyFiles {
         if (connection.queryRows(SyncValidationSql.pieceViolationQuery("bodies")).isNotEmpty()) {
             return TransportValidation.Corrupt("bodies holds a piece beyond its count")
         }
-        for ((hash, pieces) in pieces(connection).groupBy { it.hash }) {
+        val held = pieces(connection)
+        if (held.size != name.pieces) return TransportValidation.Corrupt("bodies holds ${held.size} pieces, not the ${name.pieces} its name says")
+        for ((hash, pieces) in held.groupBy { it.hash }) {
             val whole = pieces.groupBy { it.count }.values.firstOrNull { it.size.toLong() == it.first().count } ?: continue
             val problem = whole.any { it.kind != whole.first().kind || it.size != whole.first().size } ||
                 read(connection, whole.sortedBy { it.seq })?.matches != true

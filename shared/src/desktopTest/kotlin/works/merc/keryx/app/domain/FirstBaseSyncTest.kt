@@ -2,7 +2,6 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -51,7 +50,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
     private fun later() { now += 60_000 }
 
     @Test
-    fun theDirectoryComesLastAndNamesEverySegment() = runTest {
+    fun theDirectoryComesLastAndNamesEverySegment() = slowTest {
         val cloud = FakeCloudStorage()
         val a = plainDevice("a", cloud)
         a.library(60)
@@ -92,7 +91,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun rowsAloneBeyondOneFileGoIntoSeveralSegments() = runTest {
+    fun rowsAloneBeyondOneFileGoIntoSeveralSegments() = slowTest {
         val cloud = FakeCloudStorage()
         val a = plainDevice("a", cloud)
         a.library(1_500, bytes = 20)
@@ -107,7 +106,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun anEmptyLibraryIsADirectoryAlone() = runTest {
+    fun anEmptyLibraryIsADirectoryAlone() = slowTest {
         val cloud = FakeCloudStorage()
         plainDevice("a", cloud).syncOk()
         assertEquals(1, cloud.bases().size)
@@ -116,7 +115,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun aBodyLargerThanAFileIsCutUp() = runTest {
+    fun aBodyLargerThanAFileIsCutUp() = slowTest {
         val cloud = FakeCloudStorage()
         val a = plainDevice("a", cloud)
         a.db.insertFeed("f", now = 1)
@@ -130,7 +129,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** Wherever it stops, the next sync makes a new generation, and uploads only the bodies not in the cloud yet. */
     @Test
-    fun aFirstSendStoppedAnywhereKeepsTheBodyFilesItHasSent() = runTest {
+    fun aFirstSendStoppedAnywhereKeepsTheBodyFilesItHasSent() = slowTest {
         for (stopAt in STOPS) {
             val cloud = FakeCloudStorage()
             var stop = 2
@@ -153,7 +152,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** What changes while the bodies are uploaded is named by the rows, so its body goes up before them too. */
     @Test
-    fun aBodyChangedDuringTheUploadIsInTheCloudBeforeTheRowNamingIt() = runTest {
+    fun aBodyChangedDuringTheUploadIsInTheCloudBeforeTheRowNamingIt() = slowTest {
         for (editAt in listOf(SyncHookPoint.AFTER_BODY_UPLOAD, SyncHookPoint.BEFORE_SEGMENT_UPLOAD)) {
             val cloud = FakeCloudStorage()
             var edits = 0
@@ -174,7 +173,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** A reset sends the bodies the device holds anew, in case a body file is what is broken, and points at the others. */
     @Test
-    fun aResetSendsWhatItHoldsAnewAndNamesThePlacesOfWhatItDoesNot() = runTest {
+    fun aResetSendsWhatItHoldsAnewAndNamesThePlacesOfWhatItDoesNot() = slowTest {
         val cloud = FakeCloudStorage()
         val a = plainDevice("a", cloud)
         a.library(12)
@@ -203,7 +202,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
-    fun aResetTriedAgainKeepsTheBodyFilesOfTheFirstTry() = runTest {
+    fun aResetTriedAgainKeepsTheBodyFilesOfTheFirstTry() = slowTest {
         val cloud = FakeCloudStorage()
         var stop = 0
         val a = plainDevice("a", cloud) { point, _ -> if (point == SyncHookPoint.BEFORE_SEGMENT_UPLOAD && --stop == 0) throw SimulatedCrash() }
@@ -227,7 +226,7 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
 
     /** A body file old enough to be deleted before the new base protects it is not relied on. */
     @Test
-    fun anOldBodyFileIsNotReliedOnByANewGeneration() = runTest {
+    fun anOldBodyFileIsNotReliedOnByANewGeneration() = slowTest {
         for ((age, again) in listOf(KS_BODY_FILE_REUSE_MS - 60_000 to false, KS_BODY_FILE_REUSE_MS + 60_000 to true)) {
             val cloud = FakeCloudStorage()
             val a = plainDevice("a", cloud)
@@ -241,72 +240,9 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
-    /** A fold takes the segments over by name, neither downloading nor uploading them. */
-    @Test
-    fun aFoldNamesTheSegmentsOfTheBaseItFolds() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud, folds = true)
-        a.library(40)
-        a.syncOk()
-        val segments = cloud.segments()
-        val first = cloud.bases().single()
-        repeat(12) {
-            later()
-            a.exec(article("n$it", "f", content = text(500 + it, 3_000)))
-            a.syncOk()
-        }
-        assertEquals(segments, cloud.segments())
-        val folded = (cloud.bases() - first).maxBy { it.number }
-        assertEquals(segments.map { it.fileName }.sorted(), cloud.query(folded.fileName, "SELECT name FROM ks_part ORDER BY name"))
-        now += 2 * KS_DELTA_GRACE_MS
-        a.syncOk()
-        assertTrue(first !in cloud.bases(), "the folded base goes")
-        val b = plainDevice("b", cloud)
-        b.syncOk()
-        assertEquals((0 until 40).map { text(it, 8_000) }, (0 until 40).map { b.content("a${it + 100}") })
-        assertEquals((0 until 12).map { text(500 + it, 3_000) }, (0 until 12).map { b.content("n$it") })
-    }
-
-    /** The base is only its segments' directory: what counts for folding is all of it. */
-    @Test
-    fun aSmallChangeToALargeLibraryIsNotFolded() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud, folds = true)
-        a.library(1_500, bytes = 20)
-        a.syncOk()
-        repeat(3) {
-            later()
-            a.exec("UPDATE articles SET is_read = 1, read_at = 5 WHERE id = 'a${it + 100}'")
-            a.syncOk()
-        }
-        assertEquals(1, cloud.bases().size)
-    }
-
-    /** A device that was away receives the base another one folded, without the segments it wrote itself. */
-    @Test
-    fun aDeviceDoesNotDownloadItsOwnSegments() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = plainDevice("a", cloud)
-        a.library(40)
-        a.syncOk()
-        val b = plainDevice("b", cloud, folds = true)
-        b.syncOk()
-        repeat(4) { round ->
-            repeat(12) { b.exec(article("n$round-$it", "f", content = text(500 + round * 20 + it, 3_000))) }
-            now += KS_DELTA_GRACE_MS + 60_000
-            b.syncOk()
-        }
-        val downloaded = mutableListOf<String>()
-        cloud.downloadHook = { downloaded += it }
-        a.syncOk()
-        assertTrue(downloaded.any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }, "${downloaded}")
-        assertEquals(emptyList(), downloaded.filter { TransportFileName.parseSegment(it) != null })
-        assertEquals(text(500, 3_000), a.content("n0-0"))
-    }
-
     /** A base a segment is missing from does not hold what it names, so nothing is deleted on its account. */
     @Test
-    fun aBaseLackingASegmentIsNoReasonToDeleteAnything() = runTest {
+    fun aBaseLackingASegmentIsNoReasonToDeleteAnything() = slowTest {
         for (missing in listOf(false, true)) {
             val cloud = FakeCloudStorage()
             var folding = false
@@ -338,14 +274,13 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
             a.syncOk()
             val newest = cloud.bases().maxBy { it.number }
             val named = cloud.query(newest.fileName, "SELECT name FROM ks_part")
-            assertTrue(cloud.names().containsAll(named), "missing: $missing")
-            assertEquals(missing, named.isEmpty())
+            assertTrue(named.isNotEmpty() && cloud.names().containsAll(named), "missing: $missing")
         }
     }
 
     /** The segments a reset left behind go with their generation, and so do those of one that never got a directory. */
     @Test
-    fun theSegmentsOfAGenerationLeftBehindAreDeletedWithIt() = runTest {
+    fun theSegmentsOfAGenerationLeftBehindAreDeletedWithIt() = slowTest {
         val cloud = FakeCloudStorage()
         var stop = false
         val a = plainDevice("a", cloud, folds = true) { point, _ -> if (stop && point == SyncHookPoint.BEFORE_SEND_RECORD) { stop = false; throw SimulatedCrash() } }

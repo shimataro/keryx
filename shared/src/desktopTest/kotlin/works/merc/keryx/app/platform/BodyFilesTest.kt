@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 class BodyFilesTest {
 
-    private val name = BodyFileName(5, "0123456789abcdef".repeat(2))
+    private val name = BodyFileName(5, 1, "0123456789abcdef".repeat(2))
 
     private fun body(text: String, kind: Long = ArticleBody.KIND_CONTENT) =
         text.encodeToByteArray().let { StoredBody(ArticleBody.hashOf(kind, it), kind, it) }
@@ -31,7 +31,7 @@ class BodyFilesTest {
         assertEquals(name, BodyFileName.parse(name.fileName))
         assertNull(TransportFileName.parse(name.fileName))
         assertTrue(isKeryxSyncFileName(name.fileName))
-        for (other in listOf("ks-p-05-${name.hash}.db.gz", "ks-p-5-${name.hash.take(12)}.db.gz", "ks-p-5-${name.hash}.db", "x${name.fileName}")) {
+        for (other in listOf("ks-p-05-1-${name.hash}.db.gz", "ks-p-5-1-${name.hash.take(12)}.db.gz", "ks-p-5-1-${name.hash}.db", "ks-p-5-01-${name.hash}.db.gz", "ks-p-5-${name.hash}.db.gz", "x${name.fileName}")) {
             assertNull(BodyFileName.parse(other), other)
         }
     }
@@ -42,7 +42,8 @@ class BodyFilesTest {
         val bodies = listOf(body(""), body("a\u0000b", ArticleBody.KIND_SUMMARY)) +
             listOf(piece - 1, piece, piece + 1, 3 * piece).map { body("x".repeat(it - 2) + "é") }
         val file = file(*bodies.toTypedArray())
-        assertEquals(TransportValidation.Valid, BodyFiles.validate(file.absolutePath, name))
+        assertEquals(TransportValidation.Valid, BodyFiles.validate(file.absolutePath, name.copy(pieces = 9)))
+        assertIs<TransportValidation.Corrupt>(BodyFiles.validate(file.absolutePath, name.copy(pieces = 8)), "not as many as the name says")
         val byHash = BodyFiles.pieces(file.absolutePath).groupBy { it.hash }
         assertEquals(listOf(1, 1, 1, 1, 2, 3), bodies.map { byHash.getValue(it.hash).size })
         for (body in bodies) {

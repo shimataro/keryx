@@ -52,6 +52,10 @@ internal class BodyUploader(
         val usable: Set<BodyFileName> get() = files
         private val files = usable.toMutableSet()
 
+        /** The files uploaded here, each with its size. */
+        val uploaded: Map<BodyFileName, Long> get() = sizes
+        private val sizes = mutableMapOf<BodyFileName, Long>()
+
         private var pieces = mutableListOf<Pair<StoredBody, Long>>()
         private var bytes = 0L
 
@@ -92,11 +96,20 @@ internal class BodyUploader(
 
         /** Uploads what [add] has left. */
         suspend fun flush(): Result<Unit> {
-            if (pieces.isNotEmpty()) files += uploadPieces(cloud, pieces, limits).valueOrElse { return it }
+            if (pieces.isNotEmpty()) sizes += uploadPieces(cloud, pieces, limits).valueOrElse { return it }
+            files += sizes.keys
             pieces = mutableListOf()
             waiting.clear()
             bytes = 0
             return Result.Ok(Unit)
+        }
+
+        /** Those of [hashes] neither in a file of [usable] nor added since the last [flush]. */
+        fun missing(hashes: Collection<String>): Set<String> {
+            val there = placesOf(hashes.toList())
+            return hashes.filterTo(mutableSetOf()) { hash ->
+                hash !in waiting && there[hash].orEmpty().groupBy { it.second }.none { (count, pieces) -> pieces.size.toLong() == count }
+            }
         }
 
         private fun isThere(there: Map<String, Set<Pair<Long, Long>>>, hash: String, size: Long): Boolean {
@@ -169,8 +182,8 @@ internal class BodyUploader(
         }
     }
 
-    /** Uploads [pieces] in one file, or in as many as it takes to stay within [limits]. */
-    private suspend fun uploadPieces(cloud: CloudStorage, pieces: List<Pair<StoredBody, Long>>, limits: SendLimits): Result<List<BodyFileName>> {
+    /** Uploads [pieces] in one file, or in as many as it takes to stay within [limits], and returns them with their sizes. */
+    private suspend fun uploadPieces(cloud: CloudStorage, pieces: List<Pair<StoredBody, Long>>, limits: SendLimits): Result<Map<BodyFileName, Long>> {
         currentCoroutineContext().ensureActive()
         val plain = FileIO.join(tempDir, "ks-bodies-send.db")
         val gz = "$plain.gz"
@@ -181,7 +194,7 @@ internal class BodyUploader(
                 BodyFiles.addAll(plain, pieces)
                 val hash = checkNotNull(ContentDigest.sha256File(plain)) { "The body file cannot be read" }.lowercase()
                 Gzip.compressFile(plain, gz)
-                BodyFileName(createdAt, hash.take(TRANSPORT_HASH_HEX_DIGITS))
+                BodyFileName(createdAt, pieces.size, hash.take(TRANSPORT_HASH_HEX_DIGITS))
             } catch (e: Exception) {
                 Log.error(TAG, "Building a body file failed", e)
                 return Result.Err(CloudStorageException("Building a body file failed: ${e.message}"))
@@ -200,7 +213,7 @@ internal class BodyUploader(
                 }
             }
             Log.info(TAG, "Sync: sent ${pieces.size} pieces of bodies in $name")
-            return Result.Ok(listOf(name))
+            return Result.Ok(mapOf(name to fileSize(gz)))
         } finally {
             deleteDbBestEffort(plain)
             deleteBestEffort(gz)

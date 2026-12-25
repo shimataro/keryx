@@ -9,10 +9,12 @@ import kotlinx.coroutines.ensureActive
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.articleVisibleSql
 import works.merc.keryx.app.platform.BodyFiles
+import works.merc.keryx.app.platform.BodyPiece
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.StoredBody
 import works.merc.keryx.app.platform.TransportValidation
@@ -130,6 +132,50 @@ internal class BodyFetcher(
         }
     }
 
+    /**
+     * Downloads the body file [name], [listed], and hands the bodies [hashes] to [action], some at a time. Returns whether
+     * all of them were in it, or the failure of [action]; a file that cannot be had is logged ([Files.get]) and no failure.
+     */
+    suspend fun read(
+        cloud: CloudStorage,
+        name: BodyFileName,
+        listed: CloudFileEntry,
+        hashes: Collection<String>,
+        action: suspend (List<StoredBody>) -> Result<Unit>,
+    ): Result<Boolean> {
+        val files = Files(cloud, mapOf(name to listed))
+        try {
+            val path = files.get(name) ?: return Result.Ok(false)
+            val wanted = hashes.toSet()
+            val whole = wholeIn(path) { it in wanted }
+            forEachBatch(path, whole) { batch -> action(batch.filter { it.matches }).valueOrElse { return it } }
+            return Result.Ok(whole.size == wanted.size)
+        } finally {
+            files.discard(listOf(name))
+        }
+    }
+
+    /** The bodies [wanted] accepts that the file at [path] holds whole, each as its pieces in order. */
+    private fun wholeIn(path: String, wanted: (String) -> Boolean): List<List<BodyPiece>> =
+        BodyFiles.pieces(path).filter { wanted(it.hash) }.groupBy { it.hash to it.count }.values
+            .filter { it.size.toLong() == it.first().count }.distinctBy { it.first().hash }
+
+    /** Reads [bodies] ([wholeIn]) from the file at [path], as many at once as [batchMaxBytes] allows and at least one. */
+    private inline fun forEachBatch(path: String, bodies: List<List<BodyPiece>>, action: (List<StoredBody>) -> Unit) {
+        var from = 0
+        while (from < bodies.size) {
+            var until = from
+            var bytes = 0L
+            while (until < bodies.size && (until == from || bytes + bodies[until].first().size <= batchMaxBytes)) {
+                bytes += bodies[until++].first().size
+            }
+            val batch = mutableListOf<StoredBody>()
+            BodyFiles.forEachBody(path, bodies.subList(from, until)) { batch += it }
+            action(batch)
+            from = until
+        }
+    }
+
     /** One walk over the wanted bodies with the [places] known when it began; what it settles is added to [settled]. */
     private inner class Pass(
         private val files: Files,
@@ -176,20 +222,8 @@ internal class BodyFetcher(
 
         /** Stores every wanted body [pack] (unpacked at [path]) holds whole. */
         private suspend fun storeWhole(pack: BodyFileName, path: String) {
-            val whole = BodyFiles.pieces(path).filter { it.hash in open && it.hash !in settled }.groupBy { it.hash to it.count }.values
-                .filter { it.size.toLong() == it.first().count }.distinctBy { it.first().hash }
-            var from = 0
-            while (from < whole.size) {
-                var until = from
-                var bytes = 0L
-                while (until < whole.size && (until == from || bytes + whole[until].first().size <= batchMaxBytes)) {
-                    bytes += whole[until++].first().size
-                }
-                val batch = mutableListOf<StoredBody>()
-                BodyFiles.forEachBody(path, whole.subList(from, until)) { batch += it }
-                store(pack, batch)
-                from = until
-            }
+            val whole = wholeIn(path) { it in open && it !in settled }
+            forEachBatch(path, whole) { store(pack, it) }
         }
 
         /** Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand. */
@@ -261,6 +295,17 @@ internal class BodyFetcher(
     /** The bodies visible articles want, the newest article's first. */
     private fun wanted(): List<String> =
         strings("SELECT body_hash FROM articles WHERE $WANTED AND ${articleVisibleSql()} ORDER BY published_at DESC, created_at DESC, id;").distinct()
+
+    /** Whether a body some article wants, a hidden one's included, is not wholly in files of [listed] as far as is known. */
+    fun lacksPlace(listed: Set<BodyFileName>): Boolean {
+        val wanted = strings("SELECT DISTINCT body_hash FROM articles WHERE $WANTED;")
+        if (wanted.isEmpty()) return false
+        val places = places()
+        return wanted.any { hash ->
+            places[hash].orEmpty().filter { it.pack in listed }.groupBy { it.count }
+                .none { (count, cut) -> cut.distinctBy { it.seq }.size.toLong() == count }
+        }
+    }
 
     /** The places of every wanted body. */
     private fun places(): Map<String, List<Place>> {

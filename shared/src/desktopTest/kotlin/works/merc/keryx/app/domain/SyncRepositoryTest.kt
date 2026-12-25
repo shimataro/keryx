@@ -1897,16 +1897,17 @@ class SyncRepositoryTest {
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
         a.syncOk()
-        // Each send fits, their fold does not.
-        a.repo.maxSendBytes = 450_000
+        // Each send fits, their fold does not: the feeds are in the base itself, which is never split.
+        a.repo.maxSendBytes = 500_000
         for (i in 1..2) {
-            a.driver.execute(null, bigArticle("big$i", "fa", 300_000), 0)
+            a.db.insertFeed("big$i", now = 2)
+            a.driver.execute(null, "UPDATE feeds SET description = '${Random(i).nextBytes(150_000).toHexString()}' WHERE id = 'big$i'", 0)
             a.syncOk()
         }
         val written = cloud.written.mapNotNull(TransportFileName::parse)
         val largest = written.filter { it.kind == TransportFileKind.BASE }.mapNotNull { cloud.bytesOf(it.fileName) }
-            .maxOf { SyncFiles.query(it, "SELECT COUNT(*) FROM articles WHERE content IS NOT NULL").single().single()!!.toInt() }
-        assertTrue(largest < 2, "no base holds both articles")
+            .maxOf { SyncFiles.query(it, "SELECT COUNT(*) FROM feeds WHERE id LIKE 'big%'").single().single()!!.toInt() }
+        assertTrue(largest < 2, "no base holds both feeds")
 
         // It is not tried again at every sync: the inputs would be downloaded and folded for nothing.
         a.db.insertFeed("fa2", now = 3)
@@ -1916,10 +1917,10 @@ class SyncRepositoryTest {
         assertEquals(0, prepared)
 
         val b = device("b", cloud)
-        b.repo.maxSendBytes = 450_000
+        b.repo.maxSendBytes = 500_000
         b.syncOk()
         assertTrue(b.db.hasFeed("fa2"))
-        for (i in 1..2) assertNotNull(b.db.articlesQueries.getById("big$i").executeAsOne().content)
+        for (i in 1..2) assertTrue(b.db.hasFeed("big$i"))
 
         // After a restart it is tried again; within the limit now, it succeeds.
         a.restart()

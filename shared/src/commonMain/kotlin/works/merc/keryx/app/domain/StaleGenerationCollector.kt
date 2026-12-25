@@ -555,17 +555,7 @@ internal class StaleGenerationCollector(
      */
     suspend fun collect(cloud: CloudStorage, doomed: List<String>, pointerRev: String?) {
         if (doomed.isEmpty() || !compactionAllowed()) return
-        if (pointerRev == null) return
-        when (val pointer = cloud.metadata(SYNC_POINTER_PATH)) {
-            is Result.Err -> {
-                Log.warn(TAG, "Stale files: reading the pointer failed: ${pointer.exception.message}")
-                return
-            }
-            is Result.Ok -> if (pointer.value?.rev != pointerRev) {
-                Log.info(TAG, "Stale files: the pointer changed during this sync; deleting nothing")
-                return
-            }
-        }
+        if (!pointerUnchanged(cloud, pointerRev)) return
         for (name in doomed) {
             currentCoroutineContext().ensureActive()
             testHook()?.invoke(SyncHookPoint.BEFORE_STALE_DELETE, name)
@@ -574,6 +564,20 @@ internal class StaleGenerationCollector(
                 is Result.Err -> Log.warn(TAG, "Stale files: deleting $name failed: ${r.exception.message}")
             }
             db.sync_stateQueries.upsert(SYNC_STATE_KS_STALE_DELETE_AFTER, name)
+        }
+    }
+
+    /** Whether the pointer still is [pointerRev], the revision this sync worked with; `false` when that cannot be told. */
+    suspend fun pointerUnchanged(cloud: CloudStorage, pointerRev: String?): Boolean {
+        if (pointerRev == null) return false
+        return when (val pointer = cloud.metadata(SYNC_POINTER_PATH)) {
+            is Result.Err -> {
+                Log.warn(TAG, "Stale files: reading the pointer failed: ${pointer.exception.message}")
+                false
+            }
+            is Result.Ok -> (pointer.value?.rev == pointerRev).also {
+                if (!it) Log.info(TAG, "Stale files: the pointer changed during this sync; deleting nothing")
+            }
         }
     }
 
