@@ -146,13 +146,14 @@ class FtsManager internal constructor(
         var first = true
         // Rows only: they are listed once, not once a batch, and what is indexed is read in the batch's own transaction.
         for (rowids in rowsToIndex().chunked(INDEX_BATCH_ROWS)) {
-            for (batch in cutBySize(rowids)) {
+            var left = rowids
+            while (left.isNotEmpty()) {
                 if (!first) {
                     delay(INDEX_BATCH_PAUSE_MS)
                     betweenIndexBatches()
                 }
                 first = false
-                indexBatch(batch)
+                left = indexBatch(left)
             }
         }
         dropArrivedBodies()
@@ -167,35 +168,31 @@ class FtsManager internal constructor(
         """.trimIndent(),
     ) { it.getLong(0)!! }
 
-    /** Cuts [rowids] into parts of at most [indexBatchMaxBytes] of text each, or one larger row alone. */
-    private fun cutBySize(rowids: List<Long>): List<List<Long>> {
+    /** The first of [rowids] with at most [indexBatchMaxBytes] of text together, or the first alone when it is larger. */
+    private fun fitting(rowids: List<Long>): List<Long> {
         val sizes = rows("SELECT rowid, LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(search_text AS BLOB)) FROM articles WHERE rowid IN (${rowids.joinToString(",")});") {
             it.getLong(0)!! to it.getLong(1)!!
         }.toMap()
-        val parts = mutableListOf(mutableListOf<Long>())
         var bytes = 0L
-        for (rowid in rowids) {
-            val size = sizes[rowid] ?: 0L
-            if (parts.last().isNotEmpty() && bytes + size > indexBatchMaxBytes) {
-                parts += mutableListOf<Long>()
-                bytes = 0
-            }
-            parts.last() += rowid
-            bytes += size
+        val end = rowids.indexOfFirst { rowid ->
+            bytes += sizes[rowid] ?: 0L
+            bytes > indexBatchMaxBytes
         }
-        return parts
+        return if (end < 0) rowids else rowids.take(maxOf(1, end))
     }
 
     /**
-     * Indexes those of [rowids] that still need it, in one transaction, so that a search never misses a row that is being
-     * indexed anew and each row is either wholly done or found again by the next call. Other writers may have run since the
-     * rows were listed, so every condition is checked again here and the text is the row's current one.
+     * Indexes the first of [rowids], as many as [fitting] says and those of them that still need it, in one
+     * transaction, and returns the rest. One transaction, so that a search never misses a row that is being indexed anew and
+     * each row is either wholly done or found again by the next call. Other writers may have run since the rows were listed,
+     * so the sizes are measured and every condition is checked again here, and the text is the row's current one.
      *
      * The rows of `ks_search_title_only` are taken out of the index first: an external-content `'delete'` has to give exactly
      * what was indexed, which is what that table keeps. A row still pending waits.
      */
-    private fun indexBatch(rowids: List<Long>) = transacter.transaction {
-        val batch = rowids.joinToString(",")
+    private fun indexBatch(rowids: List<Long>): List<Long> = transacter.transactionWithResult {
+        val fitting = fitting(rowids)
+        val batch = fitting.joinToString(",")
         driver.execute(
             null,
             """
@@ -215,6 +212,7 @@ class FtsManager internal constructor(
             """.trimIndent(),
             0,
         )
+        rowids.drop(fitting.size)
     }
 
     private fun <T> rows(sql: String, map: (SqlCursor) -> T): List<T> = driver.executeQuery(

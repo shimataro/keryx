@@ -919,7 +919,8 @@ class FtsManagerTest {
             }
             manager.createTable()
             runBlocking { manager.indexMissing() }
-            assertEquals(4, batches)
+            // a2 and a3 are short now, and go together.
+            assertEquals(3, batches)
             val search = FtsSearch(driver)
             fun found(word: String) = search.search(word, ArticleFilter.All).map { it.id }.toSet()
             assertEquals(setOf("a1", "a4"), found("original"))
@@ -931,6 +932,29 @@ class FtsManagerTest {
         } finally {
             driver.close()
             file.delete()
+        }
+    }
+
+    /** The limit holds for the texts as they are when they are indexed, not as they were when the rows were listed. */
+    @Test
+    fun rowsGrownBetweenTwoBatchesAreStillIndexedWithinTheLimit() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            db.insertArticle("a1", "f1", "Title 1", "original ".repeat(25))
+            for (i in 2..3) db.insertArticle("a$i", "f1", "Title $i", "short")
+            val indexed = mutableListOf<Long>()
+            val manager = batchManager(driver) {
+                indexed += driver.countOf("SELECT COUNT(*) FROM articles_fts_docsize")
+                if (indexed.size == 1) driver.execute(null, "UPDATE articles SET search_text = '${"grown ".repeat(25)}' WHERE id != 'a1'", 0)
+            }
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            assertEquals(listOf(1L, 2L), indexed)
+            assertEquals(2, FtsSearch(driver).search("grown", ArticleFilter.All).size)
+            driver.assertIndexMatchesArticles()
+        } finally {
+            driver.close()
         }
     }
 
