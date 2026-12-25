@@ -208,6 +208,10 @@
 ./gradlew :shared:desktopTest :composeApp:desktopTest
 ```
 
+`:shared:desktopTest` は、テストクラスを最大 2 つ、それぞれ別の JVM で同時に実行する（`shared/build.gradle.kts` の
+`maxParallelForks`）。そのため、ここのテストは、ほかのテストが使いうるパスに書き込んではならない。ディレクトリを受け取る
+もの（`SyncRepository` の `tempDir`・`dataDir`）には専用のものを渡すか、`File.createTempFile` を使う。
+
 Android には計装テストスイートが 3 つある。CI に組み込まれていないものもあるので混同
 しやすい:
 

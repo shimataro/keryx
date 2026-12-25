@@ -185,6 +185,10 @@ upgrade has fixed the bug.
 ./gradlew :shared:desktopTest :composeApp:desktopTest
 ```
 
+`:shared:desktopTest` runs up to two test classes at once, each in a JVM of its own (`maxParallelForks` in
+`shared/build.gradle.kts`). So a test there must not write to a path another test may use: pass a directory of its own to
+whatever takes one (`SyncRepository`'s `tempDir` and `dataDir`), or use `File.createTempFile`.
+
 Android has three separate instrumented suites, easy to conflate since not all of them are wired
 into CI:
 

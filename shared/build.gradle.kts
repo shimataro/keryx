@@ -421,6 +421,14 @@ sqldelight {
     }
 }
 
+// The desktop suite is dominated by the sync tests, each of which works on database files of its own, so two test classes
+// can run at once: one JVM ran out of CI's time limit on Windows. Two are enough, since SyncSimulationTest alone takes
+// about half of the suite and a class is never split between them.
+tasks.named<Test>("desktopTest") {
+    // Rounded up, so CI's macOS runner, which has three processors, gets two as well.
+    maxParallelForks = ((Runtime.getRuntime().availableProcessors() + 1) / 2).coerceIn(1, 2)
+}
+
 // SKIE renames these `description` properties to `description_`, since they collide with
 // NSObject's `description`. Swift never reads them, so the rename is accepted and its warning
 // muted. Feeds is SQLDelight-generated and HttpStatusCode is Ktor's, so neither can take
