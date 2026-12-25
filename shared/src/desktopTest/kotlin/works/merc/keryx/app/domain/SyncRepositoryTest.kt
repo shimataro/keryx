@@ -1839,12 +1839,12 @@ class SyncRepositoryTest {
 
     // ---- Files too large for a device to accept ----
 
-    private fun bigArticle(id: String, feed: String, bytes: Int, deletedAt: Long? = null) =
-        TransportFixtures.article(id, feed, content = "x".repeat(bytes), deletedAt = deletedAt, deletedUpdatedAt = deletedAt)
+    private fun bigArticle(id: String, feed: String, bytes: Int) =
+        TransportFixtures.article(id, feed, content = "x".repeat(bytes))
 
-    /** Exactly the limit is sent; a byte more is not, nothing is lost, and shortening the retention gets out of it. */
+    /** Exactly the limit is sent; a byte more is not, and nothing is lost. */
     @Test
-    fun aSendLargerThanTheLimitIsRefusedUntilTheArticlesAreCleanedUp() = runTest {
+    fun aSendLargerThanTheLimitIsRefusedAndKeptForLater() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
@@ -1870,9 +1870,7 @@ class SyncRepositoryTest {
         a.repo.maxSendBytes = size - 1
         assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
 
-        // The cleanup deletes the article: its body is no longer part of what is sent, though deleted only now.
-        a.driver.execute(null, "UPDATE articles SET deleted_at = $now, deleted_updated_at = $now WHERE id = 'big'", 0)
-        a.repo.maxSendBytes = 200_000
+        a.repo.maxSendBytes = size
         a.syncOk()
         assertNull(a.repo.lastSyncError.value)
         assertTrue(a.outbox().isEmpty())
@@ -1931,49 +1929,20 @@ class SyncRepositoryTest {
         assertTrue(cloud.written.count { TransportFileName.parse(it)?.kind == TransportFileKind.BASE } > bases)
     }
 
-    /** The 30 days a deleted article's body stays are not waited for where a file would be too large. */
+    /** The snapshot a first base is cut from does not outlive the files made from it. */
     @Test
-    fun theBodiesOfArticlesJustDeletedAreLeftOutOfAFileTooLargeWithThem() = runTest {
-        val cloud = FakeCloudStorage()
-        fun bodies(kind: TransportFileKind) = cloud.written.filter { TransportFileName.parse(it)?.kind == kind }
-            .sumOf { name -> cloud.bytesOf(name)?.let { SyncFiles.query(it, "SELECT id FROM articles WHERE content IS NOT NULL").size } ?: 0 }
-        // The first device's full send, as a base.
-        val a = device("a", cloud)
-        a.db.insertFeed("fa", now = 1)
-        a.driver.execute(null, bigArticle("old", "fa", 300_000, deletedAt = now), 0)
-        a.repo.maxSendBytes = 200_000
-        a.syncOk()
-        assertEquals(0, bodies(TransportFileKind.BASE))
-        val known = SyncBaseCache.decode(a.state(SYNC_STATE_KS_BASES)).keys
-        assertTrue(known.isNotEmpty() && cloud.names().containsAll(known), "the refused base is not on record")
-
-        // A joining device's full send, and an ordinary delta.
-        val b = device("b", cloud)
-        b.db.insertFeed("fb", now = 2)
-        b.driver.execute(null, bigArticle("oldB", "fb", 300_000, deletedAt = now), 0)
-        b.repo.maxSendBytes = 200_000
-        b.syncOk()
-        b.driver.execute(null, bigArticle("oldB2", "fb", 300_000, deletedAt = now), 0)
-        b.syncOk()
-        assertTrue(b.outbox().isEmpty())
-        assertEquals(0, bodies(TransportFileKind.DELTA))
-        assertEquals(3, TransportFixtures.rows(b.file, "SELECT id FROM articles").size)
-    }
-
-    /** The copy of the whole database a full send is made from does not wait for the upload, which may take an hour. */
-    @Test
-    fun theCopyForAFullSendIsGoneBeforeTheUpload() = runTest {
+    fun theSnapshotOfAFirstBaseIsGoneBeforeTheBaseIsUploaded() = runTest {
         val a = device("a", FakeCloudStorage())
         a.db.insertFeed("fa", now = 1)
         var left: Boolean? = null
-        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) left = File(a.tempDir, "ks-full-copy.db").exists() }
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_UPLOAD) left = File(a.tempDir, "ks-first-base.db").exists() }
         a.syncOk()
         assertEquals(false, left)
     }
 
     /** What a new generation's first base carries is not queued to be sent once more. */
     @Test
-    fun aNewGenerationSendsItsIdentitiesAndExposedBodiesOnce() = runTest {
+    fun aNewGenerationSendsItsIdentitiesAndBodiesOnce() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
@@ -1981,27 +1950,6 @@ class SyncRepositoryTest {
         a.driver.execute(null, TransportFixtures.article("x", "fa", content = "c", isStarred = 1, starredAt = 100, deletedAt = 90, deletedUpdatedAt = 90), 0)
         repeat(2) { a.syncOk() }
         assertEquals(listOf(TransportFileKind.BASE), cloud.written.mapNotNull { TransportFileName.parse(it)?.kind })
-    }
-
-    /** As above for a fold: each delta fits with the body it carries, their base only without them. */
-    @Test
-    fun aFoldTooLargeWithTheBodiesOfArticlesJustDeletedIsMadeWithoutThem() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = device("a", cloud)
-        a.db.insertFeed("fa", now = 1)
-        a.syncOk()
-        a.repo.maxSendBytes = 450_000
-        for (i in 1..2) {
-            a.driver.execute(null, bigArticle("big$i", "fa", 300_000, deletedAt = now), 0)
-            a.syncOk()
-        }
-        a.db.insertFeed("fa2", now = 3)
-        a.syncOk()
-        val base = cloud.written.last { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }
-        assertEquals(
-            listOf(listOf("big1", null), listOf("big2", null)),
-            SyncFiles.query(checkNotNull(cloud.bytesOf(base)), "SELECT id, content FROM articles ORDER BY id"),
-        )
     }
 
     private fun SyncDevice.feedEdges() = TransportFixtures.rows(file, "SELECT a, b FROM ks_feed_edge ORDER BY a, b")
@@ -2076,19 +2024,6 @@ class SyncRepositoryTest {
         repeat(2) { listOf(a, b).forEach { it.syncOk() } }
         assertEquals(written, cloud.written.size, "nothing more to send")
         assertTrue(a.outbox().isEmpty() && b.outbox().isEmpty())
-    }
-
-    /** A cloud an earlier build made too large with bodies nobody sees is made small again by a reset. */
-    @Test
-    fun aResetLeavesTheBodiesOfHiddenArticlesBehind() = runTest {
-        val cloud = FakeCloudStorage()
-        val a = device("a", cloud)
-        a.db.insertFeed("fa", now = 1)
-        a.driver.execute(null, bigArticle("old", "fa", 300_000, deletedAt = 5), 0)
-        a.syncOk()
-        a.repo.maxSendBytes = 200_000
-        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
-        assertNotNull(a.db.articlesQueries.getById("old").executeAsOne().content, "the device keeps its own")
     }
 
     /** A transfer may take an hour: a disconnect stops the sync running it, and one queued behind it, without waiting. */

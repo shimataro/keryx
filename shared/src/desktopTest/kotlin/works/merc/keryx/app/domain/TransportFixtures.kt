@@ -1,5 +1,8 @@
 package works.merc.keryx.app.domain
 
+import works.merc.keryx.app.platform.ContentDigest
+import works.merc.keryx.app.platform.BaseSnapshot
+import works.merc.keryx.app.platform.BaseExporter
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.platform.TransportBodyNames
@@ -246,4 +249,26 @@ internal object TransportFixtures {
 
     fun setting(key: String, value: String, updatedAt: Long = 100) =
         insert("global_settings", mapOf("key" to key, "value" to value, "updated_at" to updatedAt))
+
+    /**
+     * Everything the database [local] holds as a new generation's first base sends it — cut into a segment and the base
+     * itself — folded back into one file at [dest] with [meta].
+     */
+    fun firstBase(local: File, dest: String, meta: TransportMeta): BaseSnapshot {
+        val snapshot = File.createTempFile("keryx-snapshot-", ".db").apply { deleteOnExit() }.absolutePath
+        val part = File.createTempFile("keryx-part-", ".db").apply { deleteOnExit() }.absolutePath
+        val base = meta.copy(kind = TransportFileKind.BASE)
+        val taken = BaseExporter.snapshot(local.absolutePath, snapshot, base, emptyList(), emptySet())
+        TransportFiles.createEmpty(dest, meta)
+        fun add(meta: TransportMeta) = TransportFiles.fold(dest, part, meta.fileName(ContentDigest.sha256File(part)!!), extendVector = false, coverage = false)
+        var after: String? = null
+        while (true) {
+            val segment = meta.copy(kind = TransportFileKind.SEGMENT)
+            after = BaseExporter.segment(snapshot, part, segment, after, maxBytes = 1)?.lastId ?: break
+            add(segment)
+        }
+        BaseExporter.directory(snapshot, part, base, emptyList())
+        add(base)
+        return taken
+    }
 }

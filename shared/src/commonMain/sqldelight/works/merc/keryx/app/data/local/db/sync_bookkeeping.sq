@@ -521,6 +521,21 @@ ON CONFLICT(device) DO UPDATE SET seq = MAX(seq, excluded.seq);
 clearCursors:
 DELETE FROM sync_cursor;
 
+insertBodyLocation:
+INSERT OR IGNORE INTO ks_body_location (hash, seq, count, pack) VALUES (?, ?, ?, ?);
+
+bodyPlaces:
+SELECT * FROM ks_body_location WHERE hash IN ?;
+
+hasBodyLocations:
+SELECT EXISTS (SELECT 1 FROM ks_body_location);
+
+lastOutboxSeq:
+SELECT MAX(seq) AS seq FROM sync_outbox;
+
+outboxNonEmptyUpTo:
+SELECT EXISTS (SELECT 1 FROM sync_outbox WHERE seq <= ?);
+
 -- Disconnect: the places were in that connection's storage.
 clearBodyLocations:
 DELETE FROM ks_body_location;

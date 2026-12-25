@@ -436,6 +436,13 @@ internal class SyncDevice(
     @Volatile
     var cloudOverride: (() -> CloudStorage?)? = null
 
+    /** The size this device splits its sends at instead of the usual one, once set; kept over [restart]. */
+    var sendLimits: SendLimits? = null
+        set(value) {
+            field = value
+            repo.sendLimits = value ?: SendLimits()
+        }
+
     init {
         if (existingDbFile == null) {
             val (f, d, database) = fileDb()
@@ -471,7 +478,7 @@ internal class SyncDevice(
             compactionAllowedFlow = { flowOf(compactionAllowed()) },
             newId = newId,
             publishIdRemaps = publishIdRemaps,
-        )
+        ).also { repo -> sendLimits?.let { repo.sendLimits = it } }
     }
 
     /** A new [SyncRepository] over the same database, as after the process restarted. */

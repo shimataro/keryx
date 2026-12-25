@@ -150,11 +150,13 @@ class LegacyMigrationTest {
         val base = cloud.transportNames().single { it.kind == TransportFileKind.BASE }
         assertEquals(setOf("lf1", "fa"), transportFeeds(cloud, base))
         assertEquals(base.generation, generationOf(cloud))
-        // Order: base, pointer, archive, stub.
-        assertEquals(4, cloud.written.size, "${cloud.written}")
-        assertEquals(listOf(base.fileName, "keryx-sync.json"), cloud.written.take(2))
-        assertTrue(isArchiveMadeAt(cloud.written[2], now), cloud.written[2])
-        assertEquals(CLOUD_DB_GZ_NAME, cloud.written[3])
+        // Order: bodies, segment, base, pointer, archive, stub.
+        assertEquals(6, cloud.written.size, "${cloud.written}")
+        assertNotNull(BodyFileName.parse(cloud.written[0]))
+        assertNotNull(TransportFileName.parseSegment(cloud.written[1]))
+        assertEquals(listOf(base.fileName, "keryx-sync.json"), cloud.written.subList(2, 4))
+        assertTrue(isArchiveMadeAt(cloud.written[4], now), cloud.written[4])
+        assertEquals(CLOUD_DB_GZ_NAME, cloud.written[5])
         assertMigrated(cloud, original, a)
 
         // The next sync is quiet: the pointer and keryx.db.gz are checked, nothing is downloaded.

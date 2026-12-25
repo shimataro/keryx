@@ -149,32 +149,32 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * The first device's full send fails building its copy of the database, which then cannot be removed either: the
-     * sync fails with the full send's failure.
+     * The first device's send fails taking its snapshot of the database, which then cannot be removed either: the sync
+     * fails with the send's failure.
      */
     @Test
-    fun aFailedFullSendKeepsItsFailureWhenItsCopyCannotBeRemoved() = runTest {
+    fun aFailedFirstBaseKeepsItsFailureWhenItsSnapshotCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
-        val blocker = blockRemoval(File(a.tempDir, "ks-full-copy.db-journal"))
-        assertStorageFailure(a.repo.sync(), "Building the full send failed")
+        val blocker = blockRemoval(File(a.tempDir, "ks-first-base.db-journal"))
+        assertStorageFailure(a.repo.sync(), "Building the first base failed")
         assertTrue(blocker.isDirectory, "the removal did fail")
         unblock(blocker)
         a.syncOk()
     }
 
     /**
-     * The first device's full send fails exporting its file, which then cannot be removed either: the sync fails with the
-     * full send's failure.
+     * The first device's send fails writing the base itself, which then cannot be removed either: the sync fails with the
+     * send's failure.
      */
     @Test
-    fun aFailedFullSendKeepsItsFailureWhenItsFileCannotBeRemoved() = runTest {
+    fun aFailedFirstBaseKeepsItsFailureWhenItsFileCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
         val blocker = blockRemoval(File(a.tempDir, "ks-send.db-journal"))
-        assertStorageFailure(a.repo.sync(), "Building the full send failed")
+        assertStorageFailure(a.repo.sync(), "Building the first base failed")
         assertTrue(blocker.isDirectory, "the removal did fail")
         unblock(blocker)
         a.syncOk()
@@ -488,18 +488,20 @@ internal class TemporaryFileCleanupSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * b's first sync makes the full send, which leaves out every row it has just received and so has none, and its
-     * exported file cannot be removed: the empty send is committed all the same, with nothing uploaded.
+     * b has queued only a key whose row is gone, so its send has no row, and its exported file cannot be removed: the empty
+     * send is committed all the same, with nothing uploaded.
      */
     @Test
     fun anEmptySendIsCommittedWhenItsFileCannotBeRemoved() = runTest {
         val cloud = FakeCloudStorage()
         val (_, b) = firstDeviceSynced(cloud)
+        b.syncOk()
+        b.driver.execute(null, "INSERT INTO sync_outbox (tbl, pk) VALUES ('feeds', 'gone')", 0)
         val blocker = File(b.tempDir, "ks-send.db-journal")
         b.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEND_RECORD && !blocker.exists()) blockRemoval(blocker) }
         b.syncOk()
         assertTrue(blocker.isDirectory, "the removal did fail")
-        assertEquals(0L, b.capture().full_pending, "the full send is committed")
+        assertTrue(b.outbox().isEmpty(), "the send is committed")
         val self = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
         assertTrue(cloud.written.mapNotNull(TransportFileName::parse).none { it.device == self }, "nothing of b's uploaded: ${cloud.written}")
         assertTrue(b.db.hasFeed("fa"))
