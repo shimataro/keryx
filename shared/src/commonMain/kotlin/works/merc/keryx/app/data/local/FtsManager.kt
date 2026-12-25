@@ -140,21 +140,28 @@ class FtsManager internal constructor(
      * its old tokens until the next full [rebuildIndex] (the daily healing pass). This is the
      * accepted "temporarily stale" trade-off; the row still matches its previous tokens, so search
      * never regresses to zero hits.
+     *
+     * A search on screen is told once the rows are in ([FtsSearch.indexChanges]).
      */
     suspend fun indexMissing(): Unit = indexWriteMutex.withLock {
         recomputePendingSearchText()
         var first = true
-        // Rows only: they are listed once, not once a batch, and what is indexed is read in the batch's own transaction.
-        for (rowids in rowsToIndex().chunked(INDEX_BATCH_ROWS)) {
-            var left = rowids
-            while (left.isNotEmpty()) {
-                if (!first) {
-                    delay(INDEX_BATCH_PAUSE_MS)
-                    betweenIndexBatches()
+        try {
+            // Rows only: they are listed once, not once a batch, and what is indexed is read in the batch's own transaction.
+            for (rowids in rowsToIndex().chunked(INDEX_BATCH_ROWS)) {
+                var left = rowids
+                while (left.isNotEmpty()) {
+                    if (!first) {
+                        delay(INDEX_BATCH_PAUSE_MS)
+                        betweenIndexBatches()
+                    }
+                    first = false
+                    left = indexBatch(left)
                 }
-                first = false
-                left = indexBatch(left)
             }
+        } finally {
+            // What an interrupted call has indexed is searchable too.
+            if (!first) driver.notifyListeners(FtsSearch.TABLE)
         }
         dropArrivedBodies()
     }
@@ -469,6 +476,7 @@ class FtsManager internal constructor(
                 0,
             )
         }
+        driver.notifyListeners(FtsSearch.TABLE)
     }
 
     internal companion object {

@@ -173,6 +173,9 @@ class ArticleRepository(
      */
     fun watchArticleChanges(): Flow<Long> = articles.countArticles().asFlow().mapToOne(dispatcher)
 
+    /** Emits when articles stored earlier have become searchable: indexing follows the write that [watchArticleChanges] tells of. */
+    fun watchSearchIndexChanges(): Flow<Unit> = ftsSearch.indexChanges
+
     fun watchUnreadCountsByFeed(): Flow<Map<String, Long>> =
         articles.watchUnreadCountsByFeed().asFlow().mapToList(dispatcher)
             .map { rows -> rows.associate { it.feed_id to it.cnt } }

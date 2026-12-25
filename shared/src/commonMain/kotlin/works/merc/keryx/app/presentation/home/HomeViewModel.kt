@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
@@ -800,7 +801,8 @@ class HomeViewModel(
             // doesn't auto-notify. search() absorbs an unavailable index (absent before the first startup catch-up) itself.
             // Debounced: a refresh commits once per fetched feed, and each commit would otherwise
             // re-run the whole FTS query while a search is showing.
-            articleChangeSignal.debounce(SEARCH_ARTICLE_CHANGE_DEBOUNCE_MS),
+            // The index has a signal of its own, since it catches up after the articles are stored (at startup, or after a refresh).
+            merge(articleChangeSignal, articleRepository.watchSearchIndexChanges()).debounce(SEARCH_ARTICLE_CHANGE_DEBOUNCE_MS),
         ) { q, f, _, _ -> q to f }
             .map { (q, f) ->
                 SearchSnapshot(q, f, if (searchTerms(q).isEmpty()) emptyList() else articleRepository.search(q, f))

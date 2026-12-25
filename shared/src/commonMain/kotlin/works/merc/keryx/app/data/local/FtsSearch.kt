@@ -1,8 +1,13 @@
 package works.merc.keryx.app.data.local
 
+import app.cash.sqldelight.Query
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.SEARCH_FALLBACK_RESULT_LIMIT
 import works.merc.keryx.app.core.TRIGRAM_MIN_TERM_LENGTH
@@ -89,6 +94,12 @@ internal fun articleScopeSql(scope: ArticleFilter): ArticleScopeSql = when (scop
  * it can't see terms that were applied as a bolt-on `LIKE` filter.
  */
 class FtsSearch(private val driver: SqlDriver) {
+    /** Emits whenever [FtsManager] has changed the index, which SQLDelight's own queries know nothing of. */
+    val indexChanges: Flow<Unit> = callbackFlow {
+        val listener = Query.Listener { trySend(Unit) }
+        driver.addListener(TABLE, listener = listener)
+        awaitClose { driver.removeListener(TABLE, listener = listener) }
+    }.conflate()
 
     /**
      * Searches articles using all terms in the query and returns matching active articles, with
@@ -224,6 +235,8 @@ class FtsSearch(private val driver: SqlDriver) {
     }
 
     companion object {
+        internal const val TABLE = "articles_fts"
+
         /** Sentinel wrapping the start of a matched span in [FtsHit] markup (ASCII STX, `char(2)`). */
         const val MARK_START: Char = '\u0002'
 
