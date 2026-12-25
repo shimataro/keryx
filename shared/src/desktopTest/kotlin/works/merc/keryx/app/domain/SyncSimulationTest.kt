@@ -1199,11 +1199,12 @@ class SyncSimulationTest {
          * [SyncHookPoint.BEFORE_STUB_CHECK], a seam for failing to read the downloaded pre-delta file locally, is left
          * out so that adding it left every seed's chosen crash point unchanged, and so is
          * [SyncHookPoint.BEFORE_TRAILING_PENDING], a seam for stopping between caching a newer-schema download and
-         * recording it as awaiting an update.
+         * recording it as awaiting an update, and [SyncHookPoint.BEFORE_INDEX_MARK_CLEARED], a seam for storing a body there.
          */
         val CRASH_POINTS = SyncHookPoint.entries.filter {
             it != SyncHookPoint.AFTER_UNPACK && it != SyncHookPoint.BEFORE_TRAILING_MERGE &&
-                it != SyncHookPoint.BEFORE_STUB_CHECK && it != SyncHookPoint.BEFORE_TRAILING_PENDING
+                it != SyncHookPoint.BEFORE_STUB_CHECK && it != SyncHookPoint.BEFORE_TRAILING_PENDING &&
+                it != SyncHookPoint.BEFORE_INDEX_MARK_CLEARED
         }
     }
 }

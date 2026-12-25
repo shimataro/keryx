@@ -123,12 +123,17 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
   downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
   all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
-- Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`). The text is stored and shown;
+- Reading the row of a selected article whose text is awaited (`HomeViewModel.obtainMissingBody`), after a change to it. A failure shows
+  `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, for as long as the article stays selected;
+  propagating it would end the app, and giving up would leave a text a later sync brings unseen.
+- Indexing the body of an article the user opened, once fetched (`DeltaSync.indexOpenedBody`, started by the commit that stored it, whatever
+  becomes of the reader that asked). The text is stored and shown;
   the next `indexMissing()` makes it searchable.
 
 Fetching the body of an opened article (`SyncRepository.fetchBody`) is a user's request, so its failure is shown: the reader names the cause and the next
-step in place of the text (`BodyProblem`: `NOT_CONNECTED`, `SIGN_IN_NEEDED`, `UNREACHABLE`, `NOT_FOUND`), and choosing the article again
-retries. It posts no notification.
+step in place of the text (`BodyProblem`: `NOT_CONNECTED`, `SIGN_IN_NEEDED`, `UNREACHABLE`, `NOT_FOUND`, `LOCAL_FAULT`, `NEWER_VERSION`), and choosing the article again
+retries. `LOCAL_FAULT` covers whatever kept this device from saving the text — a full disk, or a DB access that failed, as when a merge held the write lock
+past `busy_timeout` —, which is logged rather than thrown: the article's header is on screen, and the next sync stores the text all the same. It posts no notification.
 
 Any other DB access propagates as before; a new best-effort one is added to this list, with its reason. (An
 operation the user started — an OPML import or export — that fails is not an exception to this: it is reported
@@ -200,7 +205,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, shown as any storage error), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, and `CloudDownloadNotSavedException`: a download this device could not write to its disk, both shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
@@ -243,6 +248,9 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     revision-checked pointer write would see its own new revision); its retry is the next sync's. Once a read gives up,
     or for a write, the failure is a plain `CloudStorageException` (the marker `CloudTransientException` never leaves
     `data/cloud`). Rate-limit and transient retries are counted separately.
+  - **A download that cannot be saved, every provider** (`data/cloud/CloudFileTransfer.kt`): a failure to open or write the destination file (a
+    full disk, say) is an `IOException` as a dropped connection is, but becomes `CloudDownloadNotSavedException` where the file is written, and is not
+    retried within the operation. It is a `CloudStorageException` with no `ErrorKind` of its own; only an opened article's text tells it apart (`BodyProblem.LOCAL_FAULT`).
   - **How long a transfer may take, every provider** (`data/cloud/CloudFileTransfer.kt`): the 60 s request timeout holds
     for every request except those that carry the contents of a sync data file (a delta, a base, a pre-delta database),
     which can be hundreds of megabytes. Those may take up to `CLOUD_TRANSFER_TIMEOUT_MS` (1 h) as long as data keeps

@@ -6,6 +6,7 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.http.headersOf
 import io.ktor.http.HttpHeaders
 import io.ktor.client.request.prepareGet
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -20,6 +21,8 @@ import io.ktor.utils.io.close
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.Buffer
+import kotlinx.io.RawSink
 import kotlinx.io.readByteArray
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.tempFileWith
@@ -74,6 +77,29 @@ class CloudFileTransferTest {
 
         assertFailsWith<CloudDownloadTooLargeException> {
             client.get("https://example.invalid/x").writeBodyToFile(dest, (payload.size - 1).toLong())
+        }
+    }
+
+    /** A full disk fails the write, or the flush at the end; neither is the connection's failure. */
+    @Test
+    fun aDownloadThatCannotBeWrittenIsToldApartFromAFailedConnection() = runTest {
+        val payload = multiChunkBytes()
+        val client = HttpClient(MockEngine { respond(payload, HttpStatusCode.OK) }) { expectSuccess = false }
+        val full = object : RawSink {
+            var room = 0L
+            override fun write(source: Buffer, byteCount: Long) {
+                if (byteCount > room) throw IOException("No space left on device")
+                room -= byteCount
+                source.skip(byteCount)
+            }
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        for (room in listOf(0L, payload.size - 1L)) {
+            full.room = room
+            assertFailsWith<CloudDownloadNotSavedException>("room for $room") {
+                client.get("https://example.invalid/x").writeBodyToFile("unused", payload.size.toLong()) { full }
+            }
         }
     }
 

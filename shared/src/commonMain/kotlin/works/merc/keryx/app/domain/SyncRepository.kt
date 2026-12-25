@@ -2,6 +2,7 @@ package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -147,7 +148,11 @@ class SyncRepository(
     /** How many [clearSyncFailureState] calls want [mutex] or hold it; see [untilTornDown]. */
     private val teardowns = MutableStateFlow(0)
 
-    /** How many times [clearSyncFailureState] has changed the connection; written under [mutex]. See [resetCloudData]. */
+    /**
+     * Grows when [clearSyncFailureState] begins to change the connection and again when it is done; written under
+     * [connectionMutex], inside [mutex]. Work over a connection is stopped, or its outcome disbelieved, once this is no
+     * longer what it was when the work began: see [resetCloudData] and [fetchBody].
+     */
     private val connectionChanges = MutableStateFlow(0)
 
     /** Held, inside [mutex], while the connection changes; see [withConnectionHeld]. */
@@ -358,22 +363,62 @@ class SyncRepository(
     suspend fun <T> withConnectionHeld(block: () -> T): T = connectionMutex.withLock { block() }
 
     /**
+     * Grows whenever texts fetched by a sync or by [fetchBody] are stored: an article awaiting its text is to be read again.
+     * The queries of `articles` run again only once, when the texts are searchable.
+     */
+    val storedBodies: StateFlow<Int> get() = engine.storedBodies
+
+    /**
      * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device
      * ([Articles.isBodyMissing]), at once: beside a running sync, and on any network, since the user asked for it. Returns
-     * `null` once it is stored, else why it could not be had; the next sync tries again either way. A disconnect stops it.
+     * `null` once it is stored, else why it could not be had; the next sync tries again either way.
+     *
+     * A disconnect, connect or switch stops it, and what it found over the old connection is not told: the credentials being
+     * revoked, say, answer like an expired sign-in. It then begins again with the connection there is once the change is
+     * done — it waits for that change alone, never for a sync.
      */
     suspend fun fetchBody(hash: String): BodyProblem? {
-        // Read first: a change between the two then stops the fetch rather than going unseen.
-        val connection = connectionChanges.value
-        val cloud = cloudProvider() ?: return BodyProblem.NOT_CONNECTED
-        val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash) } ?: return BodyProblem.NOT_CONNECTED
-        return when (fetched) {
-            is Result.Ok -> if (fetched.value) null.also { indexOpenedBody() } else BodyProblem.NOT_FOUND
-            is Result.Err -> if (fetched.exception is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE
+        while (true) {
+            val (connection, cloud) = connectionMutex.withLock { connectionChanges.value to cloudProvider() }
+            if (cloud == null) return BodyProblem.NOT_CONNECTED
+            val problem = fetchBodyOver(connection, cloud, hash)
+            // Grows before anything of the old connection is touched, so a failure the change caused is always seen here.
+            if (problem == null || connectionChanges.value == connection) return problem
         }
     }
 
-    /** In the background: the reader that asked need not wait for it, nor is it cut short when that moves on. */
+    /**
+     * [fetchBody] over the [connection]th connection, [cloud]. It runs in [scope] and answers once the text is stored: the
+     * reader that asked moves on at that moment, and neither storing the other texts of the same file nor indexing them all
+     * may depend on it. A reader that moves on before that stops the fetch.
+     */
+    private suspend fun fetchBodyOver(connection: Int, cloud: CloudStorage, hash: String): BodyProblem? {
+        val answer = CompletableDeferred<BodyProblem?>()
+        val work = scope.launch {
+            var stored = false
+            try {
+                untilConnectionChanges(connection) {
+                    answer.complete(
+                        engine.fetchOpenedBody(cloud, hash) { hashes ->
+                            stored = true
+                            if (hash in hashes) answer.complete(null)
+                        },
+                    )
+                }
+            } finally {
+                if (stored) indexOpenedBody()
+            }
+        }
+        // Stopped by a change of the connection, which the caller sees, or because the app is ending.
+        work.invokeOnCompletion { answer.complete(BodyProblem.UNREACHABLE) }
+        try {
+            return answer.await()
+        } finally {
+            if (!answer.isCompleted) work.cancel()
+        }
+    }
+
+    /** In a job of its own, so that a stopped [fetchBodyOver] still has what it stored indexed. */
     private fun indexOpenedBody() {
         scope.launch {
             runCatchingUnlessCancelled { engine.indexOpenedBody() }
@@ -450,6 +495,7 @@ class SyncRepository(
         try {
             mutex.withLock {
                 connectionMutex.withLock {
+                    connectionChanges.update { it + 1 }
                     _lastSyncError.value = null
                     _lastSyncAuthFailed.value = false
                     _autoSyncSuspended.value = false

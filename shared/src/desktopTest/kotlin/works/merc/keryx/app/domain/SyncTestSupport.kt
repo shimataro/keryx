@@ -714,14 +714,19 @@ internal fun segmentFile(generation: String, device: String, number: Long, varar
 internal fun partRow(segment: Pair<TransportFileName, ByteArray>): String =
     "INSERT INTO ks_part (name, size, rows) VALUES ('${segment.first.fileName}', ${segment.second.size}, 1)"
 
-/** Plants a body file holding [bodies], each whole or only its pieces in the given range, and returns its name. */
-internal fun FakeCloudStorage.plantBodies(createdAt: Long, vararg bodies: Pair<StoredBody, LongRange?>): BodyFileName {
+/** Plants a body file (of schema [version]) holding [bodies], each whole or only its pieces in the given range, and returns its name. */
+internal fun FakeCloudStorage.plantBodies(
+    createdAt: Long,
+    vararg bodies: Pair<StoredBody, LongRange?>,
+    version: Long = TransportSchema.VERSION,
+): BodyFileName {
     val plain = File.createTempFile("keryx-planted-", ".db")
     try {
         BodyFiles.createEmpty(plain.absolutePath, createdAt)
         for ((body, pieces) in bodies) {
             if (pieces == null) BodyFiles.add(plain.absolutePath, body) else BodyFiles.add(plain.absolutePath, body, pieces.first, pieces.last + 1)
         }
+        TransportConnections.open(plain.absolutePath, TransportOpenMode.READ_WRITE).use { it.exec("PRAGMA user_version = $version") }
         val name = BodyFileName(createdAt, BodyFiles.pieces(plain.absolutePath).size, SyncFiles.sha256Hex(plain).take(TRANSPORT_HASH_HEX_DIGITS))
         put(name.fileName, SyncFiles.gzip(plain))
         return name

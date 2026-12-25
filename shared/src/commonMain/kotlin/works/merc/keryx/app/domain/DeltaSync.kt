@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -208,6 +209,9 @@ internal enum class SyncHookPoint {
      * lost where it does so; the join that leaves it is next.
      */
     BEFORE_LEAVING_JOIN,
+
+    /** The search index has caught up with a merge or with stored bodies; clearing the mark that asked for it is next. */
+    BEFORE_INDEX_MARK_CLEARED,
 }
 
 /**
@@ -336,7 +340,7 @@ internal class DeltaSync(
 
     private val bodyUploader = BodyUploader(db, driver, tempDir, clock, testHook = { testHook })
 
-    private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
+    private val bodyFetcher = BodyFetcher(driver, tempDir, clock, testHook = { testHook })
 
     /** Names the bodies stored without a hash, before anything of them is sent or compared. */
     private val bodyHashes = ArticleBodyHashes(driver)
@@ -1815,8 +1819,12 @@ internal class DeltaSync(
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
 
+    /** [BodyFetcher.storedBodies]. */
+    val storedBodies: StateFlow<Int> get() = bodyFetcher.storedBodies
+
     /** Fetches the body [hash] of an article the user opened ([BodyFetcher.fetchOne]); may run beside a sync. */
-    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String): Result<Boolean> = bodyFetcher.fetchOne(cloud, hash)
+    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? =
+        bodyFetcher.fetchOne(cloud, hash, onStored)
 
     /**
      * Makes what [fetchOpenedBody] stored searchable. [SYNC_STATE_INDEX_PENDING] stays, so the next sync does it if this
@@ -1829,7 +1837,7 @@ internal class DeltaSync(
 
     /**
      * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base this has not been done
-     * for, its segments included, and returns whether it did: a device that merged every change through deltas never
+     * for, and from those of its segments, and returns whether it did: a device that merged every change through deltas never
      * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
      * there is left for a later sync, as is any failure (logged): the bodies wait either way.
      */
@@ -1841,11 +1849,11 @@ internal class DeltaSync(
     ): Boolean {
         // Without a body file there is nothing a place could name.
         if (listing.bodyFiles.isEmpty()) return false
-        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val listed = (listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         val read = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it in listed }
         val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return false
         if (!bulkTransferAllowed()) return false
-        val files = when (val result = placesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
+        val files = when (val result = placesOf(cloud, base, read, listing, downloads, bulkTransferAllowed)) {
             is Result.Ok -> result.value ?: return false
             is Result.Err -> {
                 Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
@@ -1858,7 +1866,7 @@ internal class DeltaSync(
                 return false
             }
         }
-        setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + base.fileName).joinToString(","))
+        setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + files.map { it.fileName }).joinToString(","))
         return true
     }
 
@@ -1883,18 +1891,22 @@ internal class DeltaSync(
         }
     }
 
-    /** [base] and its segments, all in [downloads], or `null` when one of them is not there. */
+    /**
+     * [base] and its segments not [read] yet (a segment's contents never change, and a new base keeps most of the one
+     * before it), all in [downloads], or `null` when one of them is not there.
+     */
     private suspend fun placesOf(
         cloud: CloudStorage,
         base: TransportFileName,
+        read: Collection<String>,
         listing: Listing,
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<List<TransportFileName>?> {
         fetch(cloud, base, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
-        val received = fetchSegments(cloud, base, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
-        if (received != SegmentsReceived.ALL) return Result.Ok(null)
-        return Result.Ok(listOf(base) + TransportFiles.segments(checkNotNull(downloads.pathFor(base))))
+        val segments = TransportFiles.segments(checkNotNull(downloads.pathFor(base))).filter { it.fileName !in read }
+        val fetched = fetchDeltas(cloud, segments, listing, downloads, mayStart = bulkTransferAllowed).valueOrElse { return it }
+        return Result.Ok(if (fetched.any { it.second == null }) null else listOf(base) + segments)
     }
 
     /**
@@ -4425,10 +4437,13 @@ internal class DeltaSync(
      * Step 5's indexing: `indexMissing()` recomputes the search_text of the rows a merge registered in
      * `ks_search_pending` before it indexes anything, so they are indexed with their real text. Only
      * once it succeeds is [SYNC_STATE_INDEX_PENDING] cleared; a failure — never the cloud's fault —
-     * leaves it for the next sync to retry.
+     * leaves it for the next sync to retry. It stays, too, if it was set anew meanwhile — an opened article's body
+     * ([fetchOpenedBody]) is stored beside a sync — or if a row is still pending: it has the value read before the indexing
+     * only while nothing was stored since, as every marking changes it ([MARK_INDEX_PENDING_SQL]).
      */
     private suspend fun finishIndexing(): Result<Unit> {
         setPhase(SyncPhase.INDEXING)
+        val mark = state(SYNC_STATE_INDEX_PENDING)
         try {
             ftsManager.indexMissing()
         } catch (e: CancellationException) {
@@ -4439,7 +4454,8 @@ internal class DeltaSync(
         }
         // A search showing re-runs on an `articles` change: now it finds the merged rows indexed.
         driver.notifyListeners("articles")
-        deleteState(SYNC_STATE_INDEX_PENDING)
+        testHook?.invoke(SyncHookPoint.BEFORE_INDEX_MARK_CLEARED, "")
+        if (mark != null) db.sync_stateQueries.deleteOnceNothingToIndex(SYNC_STATE_INDEX_PENDING, mark)
         return Result.Ok(Unit)
     }
 
@@ -5778,7 +5794,9 @@ internal class DeltaSync(
  * The merge statement that marks the search index as behind ([SYNC_STATE_INDEX_PENDING]) in the
  * merge's own transaction, so an indexing failure after the commit is retried by the next sync. Every
  * merge run through `DeltaSync.mergeAndRefresh` — a receive's and the pre-delta migration's — ends
- * with it.
+ * with it, and so does storing bodies ([BodyFetcher]). Each marking counts the value up, so that whoever clears the mark can
+ * tell whether it was set again since it was read.
  */
 internal const val MARK_INDEX_PENDING_SQL =
-    "INSERT OR REPLACE INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_INDEX_PENDING', '1')"
+    "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_INDEX_PENDING', '1') " +
+        "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"

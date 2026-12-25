@@ -190,6 +190,8 @@ fun newHomeViewModel(
     settingsDir: String? = null,
     // The connected cloud storage as the sync repository sees it; none by default.
     cloudProvider: () -> CloudStorage? = { null },
+    // Where the sync repository puts what it downloads; a test that downloads nothing needs none.
+    syncTempDir: String = "unused",
     // What the feed/article/tag/folder repositories run on — overridable so a test can tell their
     // list queries (off the constructing thread in production) from a read the constructor makes itself.
     repositoryDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
@@ -233,7 +235,7 @@ fun newHomeViewModel(
             activityCenter = activityCenter,
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
-            tempDir = "unused",
+            tempDir = syncTempDir,
         )
         val authClient = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
             .also { client -> cleanupOnFailure += { client.close() } }

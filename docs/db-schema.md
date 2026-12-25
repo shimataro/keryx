@@ -287,7 +287,8 @@ again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.
 (the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_reset_since` (when the first try of the reset under way was made), `ks_body_places_read` (the listed bases whose places of bodies were read again), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_unreferenced` (JSON: the bases listed that are not known to be gone, and the segments and body files no base names with the server's time each was first seen so),
 `ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost body files whose bodies this
-device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)),
+device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)), `ks_body_places_read` (the listed bases and segments whose body
+places were read again), `ks_unusable_body_files` (JSON: the body files a sync does not download again for now; for both see "Bodies" there),
 `ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
 time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
@@ -340,7 +341,7 @@ by name or a failed download's lookup by name finds — so the receive that leav
 whose ordinary download failed and that its own listing and lookup by name then miss; a file leaves the value once it is in `sync_applied`
 or covered by a base this device has merged, in the transaction of the receive that drops stale names from `sync_applied` (a sync that
 changes nothing writes nothing); one naming another generation is ignored; see "Receiving
-afterwards" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from a sync merge's commit until the search index has caught up
+afterwards" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from the commit of a sync merge, or of article bodies fetched, which counts its value up, until the search index has caught up
 with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
 `sync_index_pending`) when the cloud connection is disconnected or switched.
 
@@ -386,7 +387,7 @@ External content mode keeps only the index, referencing `articles.search_text` f
 - **Never DROP `articles_fts` on the live DB.** It never leaves the device: transport files are built from the
   synced tables only — see "FTS5 Handling" in [sync-architecture.md](sync-architecture.md).
 - After feed refresh or sync merge, `FtsManager.indexMissing()` **incrementally indexes only unindexed new
-  articles**. Never use a full `'rebuild'` on a hot path — it is `O(total indexed text)` and too heavy to run there.
+  articles**, in short transactions so that other writers and searches get in between. Never use a full `'rebuild'` on a hot path — it is `O(total indexed text)` and too heavy to run there.
 - Full rebuild (`rebuildIndex()` = `'rebuild'`) runs only in the daily idle pass (`local_settings.lastFtsRebuiltAt`
   24h gate + `ActivityCenter` idle), to rebuild stale existing rows whose body text changed since incremental
   indexing.

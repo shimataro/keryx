@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CLOUD_DB_PATH
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SyncConflictException
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import works.merc.keryx.app.tempFilePath
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -36,6 +38,21 @@ import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DropboxStorageTest {
+
+    /** The destination cannot be opened, as on a full disk: not the connection's fault, so not tried again either. */
+    @Test
+    fun aDownloadThisDeviceCannotSaveIsReportedAsSuch() = runTest {
+        var requests = 0
+        val client = HttpClient(
+            MockEngine {
+                requests++
+                respond("data", HttpStatusCode.OK, headersOf("dropbox-api-result", """{"rev":"r1"}"""))
+            },
+        ) { expectSuccess = false }
+        val result = DropboxStorage(client, accessTokenProvider = { Result.Ok("tok") }).download("/x", tempFilePath("keryx-no-dir-") + "/x")
+        assertIs<CloudDownloadNotSavedException>(assertIs<Result.Err>(result).exception)
+        assertEquals(1, requests)
+    }
 
     private fun storage(token: String? = "tok", handler: MockRequestHandler): DropboxStorage {
         val client = HttpClient(MockEngine(handler)) { expectSuccess = false }

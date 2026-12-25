@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformWhile
@@ -37,6 +38,8 @@ import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.OPENED_BODY_FETCH_DELAY_MS
+import works.merc.keryx.app.core.OPENED_BODY_REREAD_INITIAL_MS
+import works.merc.keryx.app.core.OPENED_BODY_REREAD_MAX_MS
 import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
@@ -1398,39 +1401,51 @@ class HomeViewModel(
      * had, [readerContent] shows the header ([ReaderContent.Header.problem]); choosing the article again tries again.
      * Ends what it did for the article before. Only the opened article: a page held ready beside it is not fetched for.
      *
-     * Best effort (docs/error-design.md): a failure of this device's own is logged and shown as a text not found.
+     * A failure of this device's own is logged and shown ([BodyProblem.LOCAL_FAULT]), and ends neither the fetch's turn at
+     * the next change nor the wait for the text: whatever brings it later is shown (docs/error-design.md).
      */
     private fun obtainMissingBody(article: Articles) {
         missingBodyJob?.cancel()
         _missingBodyProblem.value = null
         if (!article.isBodyMissing) return
         missingBodyJob = viewModelScope.launch {
-            runCatchingUnlessCancelled {
-                articleRepository.watchArticleByIdResolved(article.id, dispatcher)
-                    .distinctUntilChanged { a, b -> a?.body_hash == b?.body_hash && a?.isBodyMissing == b?.isBodyMissing }
-                    .transformWhile { now ->
-                        emit(now)
-                        now != null && now.isBodyMissing
-                    }
-                    .collectLatest { now ->
-                        val hash = now?.body_hash
-                        when {
-                            now == null -> Unit
-                            !now.isBodyMissing || hash == null -> showArrivedBody(article.id, now)
-                            else -> {
-                                _missingBodyProblem.value = null
-                                delay(OPENED_BODY_FETCH_DELAY_MS)
-                                val problem = withContext(dispatcher) { syncRepository.fetchBody(hash) }
-                                _missingBodyProblem.value = problem?.let { currentArticleId(article.id) to it }
-                            }
+            syncRepository.storedBodies
+                .flatMapLatest { articleRepository.watchArticleByIdResolved(article.id, dispatcher) }
+                .distinctUntilChanged { a, b -> a?.body_hash == b?.body_hash && a?.isBodyMissing == b?.isBodyMissing }
+                // Below the comparison, so the row read again is always handled: the reason shown is then a new one.
+                .retryWhen { e, attempt ->
+                    Log.warn(TAG, "Reading the selected article failed; trying again", e)
+                    _missingBodyProblem.value = currentArticleId(article.id) to BodyProblem.LOCAL_FAULT
+                    delay(missingBodyRereadWait(attempt))
+                    true
+                }
+                .transformWhile { now ->
+                    emit(now)
+                    now != null && now.isBodyMissing
+                }
+                .collectLatest { now ->
+                    val hash = now?.body_hash
+                    when {
+                        now == null -> Unit
+                        !now.isBodyMissing || hash == null -> showArrivedBody(article.id, now)
+                        else -> {
+                            _missingBodyProblem.value = null
+                            delay(OPENED_BODY_FETCH_DELAY_MS)
+                            val problem = runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.fetchBody(hash) } }
+                                .getOrElse { e ->
+                                    Log.warn(TAG, "Fetching the selected article's text failed", e)
+                                    BodyProblem.LOCAL_FAULT
+                                }
+                            _missingBodyProblem.value = problem?.let { currentArticleId(article.id) to it }
                         }
                     }
-            }.onFailure { e ->
-                Log.warn(TAG, "Fetching the selected article's text failed", e)
-                _missingBodyProblem.value = currentArticleId(article.id) to BodyProblem.NOT_FOUND
-            }
+                }
         }
     }
+
+    /** How long to wait before reading the row of [obtainMissingBody] again after [attempt] failures in a row before this one. */
+    private fun missingBodyRereadWait(attempt: Long): Long =
+        (OPENED_BODY_REREAD_INITIAL_MS shl attempt.coerceAtMost(5).toInt()).coerceAtMost(OPENED_BODY_REREAD_MAX_MS)
 
     /** Shows [now], the row of the selected article [id] with its text, leaving its ids and its read and star state as shown. */
     private fun showArrivedBody(id: String, now: Articles) {

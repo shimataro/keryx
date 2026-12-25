@@ -487,7 +487,9 @@ made since), `ks_body_places_read` (the listed bases whose places of bodies were
 that once, see "Bodies"),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
-wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_body_places_read` (the names of the listed bases and segments whose body places were read again) and
+`ks_unusable_body_files` (JSON: the body files a sync does not download again for now, each with the copy's revision and size, the transport schema of the build that checked it, and when;
+for both see "Bodies"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -764,7 +766,8 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    connection, so SQLDelight's flows must be re-triggered for the UI to reflect it, whatever happens next. Then
    `ftsManager.indexMissing()`, which first recomputes `search_text` for `ks_search_pending` ("FTS5 Handling"),
    `articles`' listeners once more (a search showing then finds the merged rows indexed), and `sync_index_pending` is
-   deleted. If indexing fails, the sync fails with a transient error and the key stays: the next sync — even one with
+   deleted — unless it was set again since the indexing began (every marking counts its value up; an opened article's
+   text is stored beside a sync) or a row is still in `ks_search_pending`, in one conditional statement. If indexing fails, the sync fails with a transient error and the key stays: the next sync — even one with
    nothing to merge — runs `indexMissing()` again, notifies, and deletes the key.
 6. Names no longer listed are dropped from `sync_applied`; if one ever reappears, applying it again is harmless.
    A name a known listed base lists explicitly stays — step 1 would otherwise take it as missing and fetch that base
@@ -875,14 +878,21 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
 - **Fetching** (`domain/BodyFetcher`). After its send a sync fetches the bodies *visible* articles want, the newest first, file by
   file, and stores every wanted body a file holds. A body is found, checked and stored by its hash alone — never by article or feed id — in
   the rows still naming it, so a re-keyed article gets its own, and one edited meanwhile keeps the newer. Nothing of it
-  is recorded for sending. A body that cannot be had fails no sync: the article keeps wanting it, and the next one tries
-  again. With no usable place known, the listed bases' segments are read again for their places, newest base first.
+  is recorded for sending. The lists and counts are told once, when the texts are searchable, since none of them shows a text; an open article waiting for its own
+  is told of each (`SyncRepository.storedBodies`). A body that cannot be had fails no sync: the article keeps wanting it, and the next one tries
+  again. With no usable place known, the listed bases' segments are read again for their places, newest base first, each segment once.
+- **An unusable body file.** One that failed its check, or is of a format only a newer version reads, would be the same if downloaded again. A sync leaves it
+  alone (`domain/UnusableBodyFiles`) until the listing shows another revision or size, the app reads another format, or a day
+  has passed. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
+  only spares downloads: it never counts as a lost body.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device fetches it. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
   like any other, and the cloud has it, even if no device that ever held it still syncs.
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
-  metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
-  (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found) and what to do.
+  metered network too, since the user asked for it. That text is stored first, and shown, and the others wanted of the same file behind it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
+  (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found, a fault of this device, a file of a newer version) and what to do. A disconnect, connect or switch stops the fetch, and what it met
+  over the old connection is not told (credentials being revoked answer like an expired sign-in): once that change is done it begins again
+  with the connection there is, or says that there is none.
 - **A text that is not what its name says** would make every receiver refuse the body file holding it: a sender that finds one while
   building the file makes the article name the text it holds, as an edit would. A body is read in pieces small enough for Android's
   `CursorWindow` (`ArticleBodyReader`, `forEachBlob`), so an edit can fall between two of them; a text that does not match is
@@ -2365,7 +2375,7 @@ synced tables only.
 
 Index maintenance is two-tier:
 
-- **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild (acceptable; they still match old tokens so searches do not regress to zero results).
+- **Hot path (after feed refresh / sync merge)**: `FtsManager.indexMissing()` incrementally indexes only unindexed new articles (O(new rows), does not wipe index). Full rebuild (`'rebuild'`) is O(total indexed text) and heavy, and could reject running searches, so it is not used on hot paths. Indexes of existing articles with updated body text remain stale until the next rebuild (acceptable; they still match old tokens so searches do not regress to zero results). The rows are indexed in transactions of at most 500 rows and 1 MiB of text, 120 ms apart: a first sync can bring tens of thousands, which take minutes to index, and other writers and searches give up after `busy_timeout`. The pause is longer than SQLite's busy handler ever waits between two tries, so that a waiting connection gets one in. Each batch checks again which of its rows still need indexing and reads their current text, so an edit in between is indexed as it is by then, and an interruption leaves whole batches done and the rest to the next call.
 - **`search_text` after a merge.** `search_text` is not synced. The merge registers every article whose body it
   filled in or changed in `ks_search_pending` (in the merge transaction), and a newly inserted article starts with
   `search_text = ''`. `indexMissing()` itself recomputes `search_text` first — under its writer mutex, before it
