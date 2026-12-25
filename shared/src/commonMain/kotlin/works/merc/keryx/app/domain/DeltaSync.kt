@@ -1789,7 +1789,8 @@ internal class DeltaSync(
      * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base this has not been done
      * for, its segments included, and returns whether it did: a device that merged every change through deltas never
      * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
-     * there is left for a later sync, as is any failure (logged): the bodies wait either way.
+     * there, or unusable, is left for a later sync, and an older one read instead: it may stay so forever. Any other
+     * failure ends it until the next sync (logged): the bodies wait either way.
      */
     private suspend fun rereadBodyLocations(
         cloud: CloudStorage,
@@ -1803,23 +1804,36 @@ internal class DeltaSync(
         // A listing can lag, so one not showing a base does not make it unread: a number of those are kept.
         val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
         val read = omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
-        val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return false
-        if (!bulkTransferAllowed()) return false
-        val files = when (val result = placesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
-            is Result.Ok -> result.value ?: return false
-            is Result.Err -> {
-                Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
-                return false
+        for (base in listing.bases.keys.filter { it.fileName !in read }.sortedWith(compareBy({ it.createdAt }, { it.fileName })).asReversed()) {
+            if (!bulkTransferAllowed()) return false
+            when (val result = readPlacesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
+                is Result.Ok -> if (result.value) {
+                    setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + base.fileName).joinToString(","))
+                    return true
+                }
+                is Result.Err -> {
+                    Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
+                    // Only what is wrong with this base alone leaves the others worth reading.
+                    if (result.exception !is CloudDataIncompatibleException && result.exception !is SchemaVersionException) return false
+                }
             }
         }
+        return false
+    }
+
+    /** Records the places [base] and its segments have, and returns whether all of them were there to be read. */
+    private suspend fun readPlacesOf(
+        cloud: CloudStorage,
+        base: TransportFileName,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<Boolean> {
+        val files = placesOf(cloud, base, listing, downloads, bulkTransferAllowed).valueOrElse { return it } ?: return Result.Ok(false)
         for (file in files) {
-            mergeTransportFile(checkNotNull(downloads.pathFor(file)), listOf(MergeSql.recordBodyLocations)).valueOrElse {
-                Log.warn(TAG, "Sync: recording where base $base has its bodies failed; the next sync tries again: ${it.exception.message}")
-                return false
-            }
+            mergeTransportFile(checkNotNull(downloads.pathFor(file)), listOf(MergeSql.recordBodyLocations)).valueOrElse { return it }
         }
-        setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + base.fileName).joinToString(","))
-        return true
+        return Result.Ok(true)
     }
 
     /** [base] and its segments, all in [downloads], or `null` when one of them is not there. */

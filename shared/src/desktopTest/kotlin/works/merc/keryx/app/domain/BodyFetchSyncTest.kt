@@ -443,6 +443,25 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(afterwards, cloud.downloadCount, "the base is not read again")
     }
 
+    /** The newest base may never be all there: its device may have stopped halfway, or a file of it be lost. */
+    @Test
+    fun anOlderBaseIsReadForPlacesWhenTheNewestIsNotAllThere() = runTest {
+        val cloud = newCloud()
+        val generation = generationOf(cloud)
+        val c = plainDevice("c", cloud)
+        cloud.plantDelta(generation, x, 1, feed("fx"), article("a1", "fx", namesContent = "text"))
+        c.syncOk()
+        assertEquals(listOf("a1"), c.wanting())
+
+        val pack = cloud.plantBodies(1, storedBody("text") to null)
+        val older = cloud.base(placeRow(storedBody("text"), pack))
+        val newest = cloud.plantBase(generation, y, mapOf(x to 1L), feed("fx"), partRow(segmentFile(generation, y, 1, article("a1", "fx", namesContent = "text"))))
+        assertTrue(newest.fileName > older.fileName)
+        now += 60_000
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+    }
+
     /** A listing can lag: a base it leaves out once is not gone, and must not be read all over again when it is back. */
     @Test
     fun aBaseReadForPlacesIsNotReadAgainAfterAListingLeftItOut() = runTest {
