@@ -54,13 +54,15 @@ import kotlin.test.fail
  * - nothing is left to send.
  *
  * Deterministic for a seed: ids, clock, operations, delays and interruptions all come from it.
+ *
+ * The runs with clocks apart, clones and listings that miss files are [SyncSimulationFaultTest]'s.
  */
 class SyncSimulationTest {
 
     private class Interrupt : RuntimeException("simulated crash")
 
     /** How far apart the devices' clocks run ([Sim.offsets]). */
-    private enum class Skew { NONE, HOURS, DAYS }
+    internal enum class Skew { NONE, HOURS, DAYS }
 
     private class Sim(seed: Int, skew: Skew = Skew.NONE) {
         val random = Random(seed)
@@ -74,7 +76,7 @@ class SyncSimulationTest {
          * clocks can differ by more than the grace period `KS_DELTA_GRACE_MS`. All from a stream of their own, so the
          * main operation stream is unchanged. Delta sync judges a delta's age, and whether a base's vector implies it,
          * by the server's clock as well as the writing device's, so a skew of days is tolerated. Clones and listings
-         * that miss files are [devicesConvergeWithClonesAndListingsThatMissFiles]'s.
+         * that miss files are [SyncSimulationFaultTest]'s.
          */
         val offsets: List<Long> = when (skew) {
             Skew.NONE -> listOf(0L, 0L, 0L)
@@ -93,7 +95,7 @@ class SyncSimulationTest {
 
         /**
          * The clone and listing-gap decisions, from a stream of their own so the main operation stream is unchanged;
-         * drawn from only by [devicesConvergeWithClonesAndListingsThatMissFiles].
+         * drawn from only by [SyncSimulationFaultTest.devicesConvergeWithClonesAndListingsThatMissFiles].
          */
         val gapRandom = Random(seed * 31 + 17)
 
@@ -214,38 +216,6 @@ class SyncSimulationTest {
      * non-atomic revision check), which the legacy watch absorbs — under the same interruptions,
      * including at every migration and legacy-watch step.
      */
-    /**
-     * The same, with every device on a clock of its own, offset from the shared time by up to half a
-     * day (see [Sim.offsets]), so stamps from different devices interleave out of real-time order and
-     * cross-device ties become possible. The oracle breaks a stamp tie exactly as the merge does.
-     */
-    @Test
-    fun devicesConvergeUnderRandomOperationsWithSkewedClocks() {
-        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.HOURS)
-    }
-
-    /**
-     * The same, with the devices' clocks days apart (see [Sim.offsets]) — further than the grace period between the
-     * fastest and the slowest — so a delta's creation time can be days off the server's when it is written: no change
-     * may be lost to garbage collection or to a vector implying a delta it never folded.
-     */
-    @Test
-    fun devicesConvergeUnderRandomOperationsWithClocksDaysApart() {
-        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.DAYS)
-    }
-
-    /**
-     * The same, with clones and listings that miss files: now and then a device's database is copied and the copy,
-     * whose listing shows nothing written so far, makes a change, syncs once and is never seen again — its delta a
-     * duplicate of a `(device, seq)` the original also writes — and now and then a sync's listing leaves out a random
-     * part of the transport files, the bases folding them included. No change may be lost (transport format 4's
-     * chained vectors, "Bases and Garbage Collection" in `docs/sync-architecture.md`).
-     */
-    @Test
-    fun devicesConvergeWithClonesAndListingsThatMissFiles() {
-        for (seed in listOf(11, 23, 37)) runSimulation(seed, operations = 400, clonesAndGaps = true)
-    }
-
     @Test
     fun devicesConvergeFromAPreDeltaCloudWithAnOlderBuildStillWriting() {
         runSimulation(53, operations = 300, legacyStart = true)
@@ -680,7 +650,7 @@ class SyncSimulationTest {
         return file
     }
 
-    private fun runSimulation(
+    internal fun runSimulation(
         seed: Int,
         operations: Int,
         legacyStart: Boolean = false,
@@ -798,9 +768,8 @@ class SyncSimulationTest {
     }
 
     /**
-     * [devicesConvergeWithClonesAndListingsThatMissFiles]'s chaos, drawn from [Sim.gapRandom]: the next listings leave
-     * out a random part of the transport files (or none), and now and then a clone of a device writes one change and
-     * vanishes.
+     * [SyncSimulationFaultTest]'s chaos, drawn from [Sim.gapRandom]: the next listings leave out a random part of the
+     * transport files (or none), and now and then a clone of a device writes one change and vanishes.
      */
     private suspend fun injectCloneOrGap(sim: Sim, devices: List<Device>) {
         val r = sim.gapRandom
