@@ -197,7 +197,7 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
                     cloud.packs().forEach { cloud.files.remove(it) }
                 }
             }
-            assertIs<Result.Err>(a.repo.sync(), "first=$first")
+            assertIs<CloudStorageException>(a.repo.sync().errorOrNull, "first=$first")
             assertTrue(!still)
             later()
             a.syncOk()

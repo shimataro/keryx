@@ -10,21 +10,23 @@ import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNREFERENCED
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.isOk
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
-import works.merc.keryx.app.core.NetworkCondition
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /** Folding: the deltas' articles into new segments, their texts into body files, everything else taken over by name. */
@@ -856,7 +858,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             cloud.listHook = { network.set(if (++listings == 3 && metered) METERED else NetworkCondition.UNRESTRICTED) }
             cloud.downloadHook = { if (it in bases && (listings < 3 || !metered)) cloud.queueDownload(Result.Err(CloudStorageException("simulated"))) }
             val result = b.repo.sync(SyncTrigger.AUTOMATIC)
-            assertEquals(metered, result.isOk, "$result")
+            if (metered) assertTrue(result.isOk, "$result") else assertIs<CloudStorageException>(result.errorOrNull)
             assertTrue(listings >= 3)
             assertEquals(generation, generationOf(cloud), "metered=$metered")
             cloud.listHook = null
