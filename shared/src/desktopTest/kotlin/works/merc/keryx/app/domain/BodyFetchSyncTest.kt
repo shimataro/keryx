@@ -10,6 +10,7 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import works.merc.keryx.app.platform.StoredBody
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
@@ -625,6 +627,37 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             c.syncOk()
         }
         assertEquals("text", c.content("a1"))
+    }
+
+    /**
+     * The base of a left generation has the only place of a text the device handing over cannot fetch, and the generation is
+     * deleted afterwards: the place is in the new generation too.
+     */
+    @Test
+    fun aPlaceOnlyALeftGenerationHasIsHandedOverToTheNewOne() = runTest {
+        val cloud = newCloud()
+        val left = generationOf(cloud)
+        val d = plainDevice("handing", cloud)
+        d.syncOk()
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        now += 60_000
+        d.syncOk()
+        assertNotEquals(left, generationOf(cloud))
+        val pack = cloud.plantBodies(1, storedBody("text") to null)
+        cloud.plantBase(left, x, mapOf(x to 1L), feed("fx"), article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+        val bytes = checkNotNull(cloud.files.remove(pack.fileName))
+        repeat(2) {
+            now += 60_000
+            d.syncOk()
+        }
+        assertEquals(null, d.content("a1"))
+
+        cloud.files.keys.filter { left in it }.forEach(cloud.files::remove)
+        cloud.files[pack.fileName] = bytes
+        val fresh = plainDevice("fresh", cloud)
+        now += 60_000
+        fresh.syncOk()
+        assertEquals("text", fresh.content("a1"))
     }
 
     @Test
