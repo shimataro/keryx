@@ -134,7 +134,10 @@ internal class BodyFetcher(
             while (true) {
                 val pass = Pass(files, places(), settled)
                 stored = pass.run(wanted() - settled, mayTransfer) || stored
-                if (pass.stopped || (wanted() - settled).isEmpty() || !reread()) return stored
+                if (pass.stopped && !files.unreachable || (wanted() - settled).isEmpty()) return stored
+                // Also after too many refusals: files refused at every sync must not keep the other places from ever being
+                // known. They are used from the next sync on.
+                if (!reread() || files.unreachable) return stored
             }
         } finally {
             files.discard(files.unpacked.keys.toList())

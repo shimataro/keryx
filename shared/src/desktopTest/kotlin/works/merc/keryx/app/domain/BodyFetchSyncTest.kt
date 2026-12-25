@@ -501,6 +501,29 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("text", c.content("a1"))
     }
 
+    /** Enough files are never served to end each sync's fetch; where the other text is, only a base not read yet says. */
+    @Test
+    fun refusedFilesDoNotKeepABodysPlaceFromBeingLookedFor() = runTest {
+        val cloud = newCloud()
+        val c = plainDevice("c", cloud)
+        val packs = (1..5).map { cloud.plantBodies(it.toLong(), storedBody("t$it") to null) }
+        cloud.plantDelta(
+            generationOf(cloud), x, 1, feed("fx"),
+            *(1..5).map { article("a$it", "fx", namesContent = "t$it") }.toTypedArray(),
+            *(1..4).map { placeRow(storedBody("t$it"), packs[it - 1]) }.toTypedArray(),
+        )
+        cloud.failBodies { name -> name in packs.take(4).map { it.fileName } }
+        c.syncOk()
+        cloud.base(placeRow(storedBody("t5"), packs[4]))
+        // Once the place is known, a sync reaches it with a chance of at least 1 in 5.
+        repeat(200) {
+            if (c.wanting().size == 4) return@repeat
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals(listOf("a1", "a2", "a3", "a4"), c.wanting())
+    }
+
     @Test
     fun aBaseNotAllThereIsLookedAtOncePerSync() = runTest {
         val cloud = newCloud()
