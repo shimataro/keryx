@@ -263,7 +263,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     @Test
     fun anUnreachableStorageStopsTheFetchWithoutFailingTheSync() = runTest {
         val cloud = newCloud()
-        cloud.plantOnePerArticle(3)
+        cloud.plantOnePerArticle(5)
         val requested = mutableListOf<String>()
         cloud.downloadHook = { name ->
             if (BodyFileName.parse(name) != null) {
@@ -274,8 +274,8 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         }
         val c = plainDevice("c", cloud)
         c.syncOk()
-        assertEquals(1, requested.size, "the next one would fail too")
-        assertEquals(3, c.wanting().size)
+        assertEquals(3, requested.size, "the next one would fail too")
+        assertEquals(5, c.wanting().size)
         cloud.downloadHook = null
         now += 60_000
         c.syncOk()
@@ -300,6 +300,45 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf("a1"), c.wanting())
         assertEquals("in two files" to "other", c.content("a2") to c.content("a3"))
         assertEquals(1, requested.count { it == broken.fileName }, "it is not asked for twice in one sync")
+    }
+
+    @Test
+    fun aFileTheStorageDoesNotEvenAnswerForHoldsUpNoOther() = runTest {
+        val cloud = newCloud()
+        val broken = cloud.plantOnePerArticle(4).first()
+        cloud.downloadHook = { name ->
+            if (name == broken.fileName) {
+                cloud.queueDownload(Result.Err(CloudStorageException("HTTP 500")))
+                cloud.queueMetadata(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(listOf("a1"), c.wanting())
+    }
+
+    /** All the places of the newest article's text but the last are in files never served: as many as stop a sync's fetch. */
+    @Test
+    fun aBodyInManyRefusedFilesKeepsNeitherTheOthersNorItsLastPlaceAwayForever() = runTest {
+        val cloud = newCloud()
+        val body = storedBody("newest")
+        val packs = (1L..4L).map { cloud.plantBodies(it, body to null, storedBody("filler $it") to null) }
+        val other = cloud.plantBodies(5, storedBody("other") to null)
+        cloud.base(
+            article("a1", "fx", namesContent = "newest", createdAt = 2), article("a2", "fx", namesContent = "other", createdAt = 1),
+            *packs.map { placeRow(body, it) }.toTypedArray(), placeRow(storedBody("other"), other),
+        )
+        val refused = packs.sortedBy { it.fileName }.take(3).map { it.fileName }
+        cloud.failBodies { it in refused }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        // A sync reaches either with a chance of at least 1 in 4.
+        repeat(200) {
+            if (c.wanting().isEmpty()) return@repeat
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals("newest" to "other", c.content("a1") to c.content("a2"))
     }
 
     /** Several failures in a row stop a sync's fetch, but the same files must not do so in every sync. */

@@ -52,7 +52,7 @@ internal class BodyFetcher(
         /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
         var unreachable = false
 
-        /** How many files could not be downloaded though they are there and the storage answers. */
+        /** How many files could not be downloaded, and are not known to be gone. */
         var refused = 0
             private set
         private var next = 0
@@ -78,10 +78,10 @@ internal class BodyFetcher(
                 val entry = listed[name]
                 val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz") else cloud.download(cloudPathOf(name.fileName), "$path.gz")
                 if (downloaded is Result.Err) {
-                    // With an answer about the file, the failure may be its alone — it surely is when the file is not there —
-                    // but not that of several in one call. Without one, the next file would fail as well.
+                    // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
+                    // all, but not that of several in one call.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
-                    if (lookup !is Result.Ok || lookup.value != null && ++refused >= MAX_REFUSED) unreachable = true
+                    if ((lookup !is Result.Ok || lookup.value != null) && ++refused >= MAX_REFUSED) unreachable = true
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
                 }
@@ -156,20 +156,21 @@ internal class BodyFetcher(
         private var stored = false
 
         suspend fun run(wanted: List<String>, mayTransfer: suspend () -> Boolean): Boolean {
-            var order = wanted
+            var order = if (files.refused > 0) wanted.shuffled() else wanted
             var lastUse = lastUse(order)
             var index = 0
-            var shuffled = false
             while (index < order.size) {
                 currentCoroutineContext().ensureActive()
-                fetch(order[index], mayTransfer)
+                val hash = order[index]
+                val refusedBefore = files.refused
+                fetch(hash, mayTransfer)
                 if (stopped) break
-                // After a refusal the rest goes in any order: the same files refused at every sync would otherwise stop each
-                // one at the same place, and never let it reach the others.
-                if (files.refused > 0 && !shuffled) {
-                    order = order.subList(0, index + 1) + order.subList(index + 1, order.size).shuffled()
+                // From a refusal on, everything goes in any order, this body's other places among the rest ([choose] mixes
+                // them as well): in a fixed one, the same files refused at every sync would stop each at the same place,
+                // and never let it reach the others.
+                if (files.refused > refusedBefore) {
+                    order = order.subList(0, index + 1) + (order.subList(index + 1, order.size) + hash).shuffled()
                     lastUse = lastUse(order)
-                    shuffled = true
                 }
                 files.discard(files.unpacked.keys.filter { (lastUse[it] ?: -1) <= index })
                 index++
@@ -182,9 +183,13 @@ internal class BodyFetcher(
             order.forEachIndexed { i, hash -> places[hash].orEmpty().filter { it.count > 1 }.forEach { put(it.pack, i) } }
         }
 
-        /** Stores [hash] from the first places whose files can all be had, unless an earlier body's file already did. */
+        /**
+         * Stores [hash] from the first places whose files can all be had, unless an earlier body's file already did. A refused
+         * file ends it for now: the others get their turn before another place is tried ([run]).
+         */
         private suspend fun fetch(hash: String, mayTransfer: suspend () -> Boolean) {
-            while (hash !in settled) {
+            val refusedBefore = files.refused
+            while (hash !in settled && files.refused == refusedBefore) {
                 val chosen = choose(hash, places[hash].orEmpty(), files) ?: return
                 for (pack in chosen.map { it.pack }.distinct()) {
                     if (pack in files.unpacked) continue
@@ -248,7 +253,8 @@ internal class BodyFetcher(
     /**
      * One place for each piece of the body [hash], all of the same cut, out of [places]: none in a file that could not be had
      * or that lacks the piece, and not all of them together found not to make the body up. `null` when there is no such
-     * choice (left), or after [MAX_MISMATCHES] that did not. A place the listing shows is preferred: one it does not show may be gone.
+     * choice (left), or after [MAX_MISMATCHES] that did not. A place the listing shows is preferred — one it does not show may
+     * be gone — until a file was refused: from then on they are taken in any order ([Pass.run]).
      */
     private fun choose(hash: String, places: List<Place>, files: Files): List<Place>? {
         val rejected = files.rejected[hash].orEmpty()
@@ -259,7 +265,8 @@ internal class BodyFetcher(
             .firstNotNullOfOrNull { (count, cut) ->
                 val bySeq = cut.groupBy { it.seq }
                 if (bySeq.size.toLong() != count) return@firstNotNullOfOrNull null
-                combinations(bySeq.entries.sortedBy { it.key }.map { it.value.sortedWith(order) }).firstOrNull { it !in mismatched }
+                val options = bySeq.entries.sortedBy { it.key }.map { if (files.refused > 0) it.value.shuffled() else it.value.sortedWith(order) }
+                combinations(options).firstOrNull { it !in mismatched }
             }
     }
 
