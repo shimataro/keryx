@@ -31,6 +31,13 @@ private class JdbcTransportConnection(private val connection: Connection) : Tran
         connection.createStatement().use { it.execute(sql) }
     }
 
+    override fun exec(sql: String, blob: ByteArray) {
+        connection.prepareStatement(sql).use {
+            it.setBytes(1, blob)
+            it.execute()
+        }
+    }
+
     override fun queryRows(sql: String): List<List<String?>> =
         connection.createStatement().use { st ->
             st.executeQuery(sql).use { rs ->
