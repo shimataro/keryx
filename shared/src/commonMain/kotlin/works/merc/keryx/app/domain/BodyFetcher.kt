@@ -43,6 +43,9 @@ internal class BodyFetcher(
         val unpacked = mutableMapOf<BodyFileName, String>()
         val failed = mutableSetOf<BodyFileName>()
 
+        /** The places found not to hold what they say, in files that could be had. */
+        val rejected = mutableSetOf<Place>()
+
         /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
         var unreachable = false
         private var next = 0
@@ -116,7 +119,7 @@ internal class BodyFetcher(
     ): Boolean {
         if (wanted().isEmpty()) return false
         val files = Files(cloud, listed)
-        // The bodies settled in this call: stored, or found not to be what their places say.
+        // The bodies settled in this call: found as their hash names them, and stored where still wanted.
         val settled = mutableSetOf<String>()
         try {
             var stored = false
@@ -192,7 +195,11 @@ internal class BodyFetcher(
             }
         }
 
-        /** Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand. */
+        /**
+         * Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand — or rejects the places at
+         * fault, so that others are tried: those whose file has no such piece, or, when the pieces do not make up the body,
+         * which does not tell the wrong one, those another place could stand in for (all of them when there is none).
+         */
         private suspend fun storePieced(hash: String, chosen: List<Place>) {
             val bytes = chosen.map { place ->
                 val path = files.unpacked.getValue(place.pack)
@@ -201,7 +208,12 @@ internal class BodyFetcher(
             val pieces = bytes.filterNotNull().toMap()
             val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
             if (body != null) store(chosen.first().pack, listOf(body))
-            if (settled.add(hash)) Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; the next sync tries again")
+            if (hash in settled) return
+            Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
+            val usable = places[hash].orEmpty().filter { usable(it, files) }
+            files.rejected += chosen.filterIndexed { i, _ -> bytes[i] == null }
+                .ifEmpty { chosen.filter { place -> usable.any { it != place && it.seq == place.seq && it.count == place.count } } }
+                .ifEmpty { chosen }
         }
 
         private suspend fun store(pack: BodyFileName, bodies: List<StoredBody>) {
@@ -214,16 +226,18 @@ internal class BodyFetcher(
     }
 
     /**
-     * One place for each piece of a body, all of the same cut, out of [places], none in a file that could not be had; `null` when some piece has
+     * One place for each piece of a body, all of the same cut, out of the [places] still [usable]; `null` when some piece has
      * none. A place the listing shows is preferred: one it does not show may be gone.
      */
     private fun choose(places: List<Place>, files: Files): List<Place>? {
         val order = compareBy<Place>({ it.pack !in files.listed }, { it.pack.fileName })
-        return places.filter { it.pack !in files.failed }.groupBy { it.count }.toList().sortedBy { it.first }.firstNotNullOfOrNull { (count, cut) ->
+        return places.filter { usable(it, files) }.groupBy { it.count }.toList().sortedBy { it.first }.firstNotNullOfOrNull { (count, cut) ->
             val bySeq = cut.groupBy { it.seq }
             if (bySeq.size.toLong() == count) bySeq.entries.sortedBy { it.key }.map { it.value.minWith(order) } else null
         }
     }
+
+    private fun usable(place: Place, files: Files) = place.pack !in files.failed && place !in files.rejected
 
     /**
      * Stores each of [bodies] in the rows that name it and do not hold it, in one transaction, and registers them for the

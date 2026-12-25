@@ -11,6 +11,7 @@ import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
+import works.merc.keryx.app.platform.StoredBody
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -166,6 +167,41 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         val c = plainDevice("c", cloud)
         c.syncOk()
         assertEquals("text", c.content("a1"))
+    }
+
+    /** A valid file need not hold what a place says it does: only that place is passed over. */
+    @Test
+    fun anotherPlaceOfABodyIsUsedWhenTheFileOfOneDoesNotHoldIt() = runTest {
+        val cloud = newCloud()
+        val body = storedBody("text")
+        val nowhere = storedBody("nowhere")
+        val without = cloud.plantBodies(1, storedBody("other") to null)
+        val with = cloud.plantBodies(2, body to null)
+        cloud.base(
+            article("a1", "fx", namesContent = "text"), article("a2", "fx", namesContent = "nowhere"),
+            placeRow(body, without), placeRow(body, with), placeRow(nowhere, without),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+        assertEquals(listOf("a2"), c.wanting(), "a body no file holds waits")
+    }
+
+    @Test
+    fun anotherPlaceOfAPieceIsUsedWhenThePiecesDoNotMakeUpTheBody() = runTest {
+        val cloud = newCloud()
+        val text = "x".repeat(2 * BodyFileSchema.PIECE_BYTES)
+        val body = storedBody(text)
+        // Its bytes are another body's, which nothing can tell before all the pieces are together.
+        val wrong = StoredBody(body.hash, body.kind, "y".repeat(text.length).encodeToByteArray())
+        val packs = listOf(cloud.plantBodies(1, wrong to 0L..0L), cloud.plantBodies(2, body to 1L..1L), cloud.plantBodies(3, body to 0L..0L))
+        cloud.base(
+            article("a1", "fx", namesContent = text),
+            placeRow(body, packs[0], 0, 2), placeRow(body, packs[1], 1, 2), placeRow(body, packs[2], 0, 2),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(text, c.content("a1"))
     }
 
     @Test
