@@ -21,6 +21,7 @@ import works.merc.keryx.app.domain.IdRemap
 import works.merc.keryx.app.domain.IdRemaps
 import works.merc.keryx.app.domain.loadIdRemap
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertTag
 import works.merc.keryx.app.platform.AppDirs

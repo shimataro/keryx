@@ -8,7 +8,7 @@ package works.merc.keryx.app.domain
  * - every field group is last-write-wins by its own stamp ([SyncLww]); feeds: content (`updated_at`),
  *   folder, sort order, custom title, subscription state; tags / folders: existence (`updated_at`),
  *   name, sort order (and color for tags); articles: body (`body_updated_at`, content always beating
- *   a summary and any body a light row), read, star and deletion (two independent groups; whether an
+ *   a summary and any body none; its text follows the name that wins), read, star and deletion (two independent groups; whether an
  *   article is shown is decided when it is read, not by the merge); feed_tags and global_settings:
  *   their one group;
  * - **a tie on the stamp is decided by the values, never by the side** ([SyncLww]'s canonical
@@ -264,8 +264,14 @@ object MergeSql {
         "CASE WHEN ${cloudWins(group)} THEN c.$column ELSE l.$column END"
 
     /**
-     * Before the articles statement: registers every existing article whose body the merge is about
-     * to change (the body group goes to the cloud with a different content or summary).
+     * Whether main takes the cloud row's text: the row carries it, and it is the body the merged row names. Otherwise main
+     * keeps the text it holds, which `held_body_hash` tells from the one named, until that one arrives in another file.
+     */
+    private val takesText = "(${RowFold.hasText("c")} AND (${cloudWins(SyncLww.ARTICLE_BODY)} OR c.body_hash IS l.body_hash))"
+
+    /**
+     * Before the articles statement: registers every existing article whose text the merge is about
+     * to change.
      */
     private val registerChangedBodies = """
         INSERT OR IGNORE INTO main.ks_search_pending (rowid)
@@ -273,7 +279,7 @@ object MergeSql {
         FROM $cloudArticles
         INNER JOIN main.articles l ON l.id = c.id
         WHERE $articleEligible
-          AND ${SyncLww.wins("c", "l", SyncLww.ARTICLE_BODY)}
+          AND $takesText
           AND (c.content IS NOT l.content OR ${SyncLww.normalizedSummary("c")} IS NOT l.summary);
     """.trimIndent()
 
@@ -294,7 +300,7 @@ object MergeSql {
           AND NOT EXISTS (SELECT 1 FROM main.articles l WHERE l.id = c.id);
     """.trimIndent()
 
-    private val bodyColumns = listOf("url", "title", "summary", "content", "author", "published_at", "thumbnail_url", "body_updated_at")
+    private val bodyColumns = listOf("url", "title", "summary", "content", "author", "published_at", "thumbnail_url", "body_updated_at", "body_kind", "body_hash", "held_body_hash")
 
     /** Every column the articles statement may rewrite on an existing row. */
     private val articleUpdatedColumns = bodyColumns + listOf(
@@ -312,14 +318,14 @@ object MergeSql {
         INSERT INTO main.articles (
             id, feed_id, guid, url, title, summary, content, author, published_at,
             thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at,
-            updated_at, created_at, deleted_at, deleted_updated_at, body_updated_at
+            updated_at, created_at, deleted_at, deleted_updated_at, body_updated_at, body_kind, body_hash, held_body_hash
         )
         SELECT
             c.id, COALESCE(l.feed_id, c.feed_id), COALESCE(l.guid, c.guid),
             ${winner(SyncLww.ARTICLE_BODY, "url")},
             ${winner(SyncLww.ARTICLE_BODY, "title")},
-            CASE WHEN ${cloudWins(SyncLww.ARTICLE_BODY)} THEN ${SyncLww.normalizedSummary("c")} ELSE ${SyncLww.normalizedSummary("l")} END,
-            ${winner(SyncLww.ARTICLE_BODY, "content")},
+            CASE WHEN $takesText THEN ${SyncLww.normalizedSummary("c")} ELSE ${SyncLww.normalizedSummary("l")} END,
+            CASE WHEN $takesText THEN c.content ELSE l.content END,
             ${winner(SyncLww.ARTICLE_BODY, "author")},
             ${winner(SyncLww.ARTICLE_BODY, "published_at")},
             ${winner(SyncLww.ARTICLE_BODY, "thumbnail_url")},
@@ -332,7 +338,10 @@ object MergeSql {
             CASE WHEN l.id IS NULL THEN c.created_at ELSE MIN(c.created_at, l.created_at) END,
             ${winner(SyncLww.ARTICLE_DELETION, "deleted_at")},
             ${winner(SyncLww.ARTICLE_DELETION, "deleted_updated_at")},
-            ${winner(SyncLww.ARTICLE_BODY, "body_updated_at")}
+            ${winner(SyncLww.ARTICLE_BODY, "body_updated_at")},
+            ${winner(SyncLww.ARTICLE_BODY, "body_kind")},
+            ${winner(SyncLww.ARTICLE_BODY, "body_hash")},
+            CASE WHEN $takesText THEN c.body_hash ELSE l.held_body_hash END
         FROM $cloudArticles
         LEFT JOIN main.articles l ON l.id = c.id
         WHERE $articleEligible

@@ -15,13 +15,22 @@ import works.merc.keryx.app.domain.ColumnKind.TEXT
 object MergeSchema {
 
     /**
-     * Schema version 3's synced tables: the current transport version's tables plus
+     * Schema version 3's synced tables: a version-3 transport file's tables plus
      * `articles.search_text`. The device-local bookkeeping tables are not listed: transport files
      * never carry them ([DeltaExportSql] copies the synced tables only). Keep in sync with
      * [MergeSql] and the `.sq` schema files (a test compares this with a freshly created database).
      */
-    private val EXPECTED_TABLES_V3: List<TableSpec> = TransportSchema.SYNCED_TABLES.map { table ->
+    private val EXPECTED_TABLES_V3: List<TableSpec> = TransportSchema.SYNCED_TABLES_V2.map { table ->
         if (table.name == "articles") table.withColumnAfter("cached_at", req("search_text", TEXT)) else table
+    }
+
+    /** Schema version 4: `articles` names its body (`3.sqm`). */
+    private val EXPECTED_TABLES_V4: List<TableSpec> = EXPECTED_TABLES_V3.map { table ->
+        if (table.name == "articles") {
+            table.plus(req("body_kind", INTEGER)).plus(opt("body_hash", TEXT)).plus(opt("held_body_hash", TEXT))
+        } else {
+            table
+        }
     }
 
     /**
@@ -50,6 +59,7 @@ object MergeSchema {
     val EXPECTED_TABLES: Map<Long, List<TableSpec>> = mapOf(
         2L to EXPECTED_TABLES_V2,
         3L to EXPECTED_TABLES_V3,
+        4L to EXPECTED_TABLES_V4,
     )
 
     /**

@@ -7,15 +7,21 @@ import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.test.runTest
 import platform.Foundation.NSFileManager
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
+import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.data.local.ArticleBodyHashes
 import works.merc.keryx.app.data.local.DatabaseDriverFactory
 import works.merc.keryx.app.data.local.DatabaseTooNewException
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.data.remote.ParsedArticle
+import works.merc.keryx.app.domain.ArticleRepository
 import works.merc.keryx.app.domain.IdGenerator
 import works.merc.keryx.app.domain.MergeSql
 import works.merc.keryx.app.domain.OutboxPruneSql
+import works.merc.keryx.app.domain.SyncScheduler
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportMeta
 import works.merc.keryx.app.OutboxPruneFixture
@@ -186,6 +192,50 @@ class AppleDatabaseTest {
         }
     }
 
+    /** The driver binds a text only up to its first NUL: a body cut there would no longer be the one its hash names. */
+    @Test
+    fun aFetchedBodyWithAnEmbeddedNulIsStoredAsItsHashNamesIt() {
+        val driver = open("nul-body.db")
+        driver.insertFeed("f1")
+        val db = KeryxDatabase(driver)
+        val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { 1L })
+        val texts = listOf("a\u0000b", "\u0000", "plain")
+
+        repo.upsertParsed("f1", texts.mapIndexed { i, text -> ParsedArticle(guid = "c$i", title = "T", content = text) })
+        repo.upsertParsed("f1", texts.mapIndexed { i, text -> ParsedArticle(guid = "s$i", title = "T", summary = text) })
+
+        RawSqliteConnection.open(path("nul-body.db")).use { raw ->
+            for ((i, fetched) in texts.withIndex()) {
+                val text = fetched.replace('\u0000', '\uFFFD')
+                val hex = text.encodeToByteArray().toHexString().uppercase()
+                val columns = "hex(CAST(COALESCE(content, summary) AS BLOB)), body_hash, held_body_hash FROM articles WHERE guid"
+                val content = ArticleBody.hashOf(text, null)
+                assertEquals(listOf(listOf<String?>(hex, content, content)), raw.queryRowsStrict("SELECT $columns = 'c$i'"))
+                val summary = ArticleBody.hashOf(null, text)
+                assertEquals(listOf(listOf<String?>(hex, summary, summary)), raw.queryRowsStrict("SELECT $columns = 's$i'"))
+            }
+        }
+    }
+
+    @Test
+    fun aLargeUnnamedBodyIsHashedPieceByPieceOnBothConnections() = runTest {
+        val text = "\u65e5\u672c".repeat(20)
+        val driver = open("pieces.db")
+        driver.insertFeed("f1")
+        driver.insertArticle("a1", "f1", "T", "")
+        fun unname() = driver.execute(null, "UPDATE articles SET content = '$text', body_hash = NULL, held_body_hash = NULL", 0)
+        fun hashes() = RawSqliteConnection.open(path("pieces.db")).use { it.queryRowsStrict("SELECT body_hash FROM articles") }
+        val expected = listOf(listOf(ArticleBody.hashOf(text, null)))
+
+        unname()
+        ArticleBodyHashes(driver, inlineBodyMaxBytes = 16).fillMissing()
+        assertEquals(expected, hashes())
+
+        unname()
+        TransportConnections.open(path("pieces.db"), TransportOpenMode.READ_WRITE).use { TransportBodyNames.nameMissing(it, chunkBytes = 16) }
+        assertEquals(expected, hashes())
+    }
+
     @Test
     fun multibyteTextRoundTripsAndNullStaysNull() {
         val text = "日本語🙂"
@@ -266,7 +316,7 @@ class AppleDatabaseTest {
     }
 
     /**
-     * A schema-version-1 cloud file: the current schema with `2.sqm` undone and `1.sqm`'s two
+     * A schema-version-1 cloud file: the current schema with `3.sqm` and `2.sqm` undone and `1.sqm`'s two
      * columns dropped, `user_version` set back to 1, holding one feed and one article.
      */
     private fun writeVersion1CloudFile(name: String) {
@@ -276,6 +326,7 @@ class AppleDatabaseTest {
         cloud.close()
         drivers -= cloud
         RawSqliteConnection.open(path(name)).use { db ->
+            db.exec("DROP INDEX idx_articles_body_unhashed")
             VERSION_3_TRIGGERS.forEach { db.exec("DROP TRIGGER $it") }
             VERSION_3_VIEWS.forEach { db.exec("DROP VIEW $it") }
             VERSION_3_TABLES.forEach { db.exec("DROP TABLE $it") }
@@ -288,6 +339,9 @@ class AppleDatabaseTest {
             db.exec("ALTER TABLE articles DROP COLUMN deleted_at")
             db.exec("ALTER TABLE articles DROP COLUMN deleted_updated_at")
             db.exec("ALTER TABLE articles DROP COLUMN body_updated_at")
+            db.exec("ALTER TABLE articles DROP COLUMN body_kind")
+            db.exec("ALTER TABLE articles DROP COLUMN body_hash")
+            db.exec("ALTER TABLE articles DROP COLUMN held_body_hash")
             db.exec("PRAGMA user_version = 1")
         }
         assertEquals(1, RawSqliteConnection.userVersionOf(path(name)))

@@ -1,5 +1,7 @@
 package works.merc.keryx.app
 
+import works.merc.keryx.app.core.ArticleBody
+
 /**
  * Platform-independent data for the outbox-prune smoke tests (`OutboxPruneSql`, run through
  * `DatabaseMerger.mergeTransport(main, transport, MergeSql.transport + OutboxPruneSql.statements)`), so that
@@ -22,17 +24,18 @@ object OutboxPruneFixture {
     private const val FEED_F1_URL = "https://ex.com/f1"
     private const val FEED_F2_URL = "https://ex.com/f2"
 
-    private fun article(id: String, content: String?, createdAt: Long, bodyAt: Long): String {
+    private fun article(id: String, content: String?, createdAt: Long, bodyAt: Long, named: String? = content, local: Boolean = true): String {
         val columns = listOf(
             "id", "feed_id", "guid", "url", "title", "summary", "content", "author", "published_at", "thumbnail_url",
             "is_read", "read_at", "is_starred", "starred_at", "cached_at", "updated_at", "created_at",
-            "deleted_at", "deleted_updated_at", "body_updated_at",
-        )
+            "deleted_at", "deleted_updated_at", "body_updated_at", "body_kind", "body_hash",
+        ) + if (local) listOf("held_body_hash") else emptyList()
+        val hash = "'${ArticleBody.hashOf(named, null)}'"
         val values = listOf(
             "'$id'", "'f1'", "'g-$id'", "'https://ex.com/a/$id'", "'Article $id'", "NULL",
             content?.let { "'$it'" } ?: "NULL", "NULL", "50", "NULL",
-            "0", "NULL", "0", "NULL", "10", "20", "$createdAt", "NULL", "NULL", "$bodyAt",
-        )
+            "0", "NULL", "0", "NULL", "10", "20", "$createdAt", "NULL", "NULL", "$bodyAt", "2", hash,
+        ) + if (local) listOf(hash) else emptyList()
         return "INSERT INTO articles (${columns.joinToString(", ")}) VALUES (${values.joinToString(", ")})"
     }
 
@@ -78,10 +81,10 @@ object OutboxPruneFixture {
         feed("f2", FEED_F2_URL, "Cloud f2", 3, null, null),
         "INSERT INTO feed_tags (feed_id, tag_id, deleted_at, updated_at) VALUES ('f1', 't1', NULL, 5), ('f1', 't2', NULL, 3)",
         "INSERT INTO global_settings (key, value, updated_at) VALUES ('k1', 'same', 5), ('k2', 'cloud', 3)",
-        article("a1", null, createdAt = 1, bodyAt = 4),
-        article("a2", "body a2", createdAt = 1, bodyAt = 4),
-        article("a3", "body a3", createdAt = 5, bodyAt = 4),
-        article("a4", "old body a4", createdAt = 1, bodyAt = 3),
+        article("a1", null, createdAt = 1, bodyAt = 4, named = "body a1", local = false),
+        article("a2", "body a2", createdAt = 1, bodyAt = 4, local = false),
+        article("a3", "body a3", createdAt = 5, bodyAt = 4, local = false),
+        article("a4", "old body a4", createdAt = 1, bodyAt = 3, local = false),
     )
 
     /** What is left of the outbox after the merge, sorted as [OUTBOX_QUERY] sorts: the entries of rows that still differ. */

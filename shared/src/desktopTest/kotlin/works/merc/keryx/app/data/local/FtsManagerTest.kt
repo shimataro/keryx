@@ -10,6 +10,7 @@ import works.merc.keryx.app.ftsManager
 import works.merc.keryx.app.ftsManagerIndexed
 import works.merc.keryx.app.awaitConditionBlocking
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -646,12 +647,11 @@ class FtsManagerTest {
             db.insertMergedArticle("a1", "f1", "Nul", "a" + "\u0000" + "x".repeat(SMALL_INLINE_BOUND.toInt() * 2))
             driver.registerPending("a1")
             assertEquals(1L, driver.countOf("SELECT COUNT(*) FROM articles WHERE length(content) = 1"), "length() on the text stops at the NUL")
-            val manager = smallBoundManager(driver)
 
             var contentBytes: Long? = null
             var inlineContent: ByteArray? = ByteArray(0)
             var fits: Long? = null
-            driver.executeQuery(null, manager.pendingRowSql(), { cursor ->
+            driver.executeQuery(null, ArticleBodyReader(driver).rowSql, { cursor ->
                 assertTrue(cursor.next().value)
                 contentBytes = cursor.getLong(0)
                 inlineContent = cursor.getBytes(2)
@@ -704,7 +704,9 @@ class FtsManagerTest {
         try {
             db.insertFeed("f1")
             val content = "<p>before\u0000after gecko</p>"
-            db.insertMergedArticle("a1", "f1", "Nul", content, summary = "s\u0000ummary")
+            db.insertMergedArticle("a1", "f1", "Nul", content)
+            // As v0.30.0 could store it: a write no longer keeps a summary beside a content.
+            driver.execute(null, "UPDATE articles SET summary = ? WHERE id = 'a1'", 1) { bindString(0, "s\u0000ummary") }
             driver.registerPending("a1")
             assertEquals(
                 1L,

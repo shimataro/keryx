@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.HtmlText
@@ -427,7 +428,10 @@ class ArticleRepository(
     internal fun prepareRows(feedId: String, parsed: List<ParsedArticle>): List<PreparedInsert> =
         parsed.map { fetched ->
             // Blank content is no content: stored as "", it would outrank a summary in the merge.
-            val p = if (fetched.content?.isBlank() == true) fetched.copy(content = null) else fetched
+            val p = fetched.copy(
+                content = fetched.content?.takeIf { it.isNotBlank() }?.let(ArticleBody::wellFormed),
+                summary = fetched.summary?.let(ArticleBody::wellFormed),
+            )
             // search_text is the FTS body target: strip HTML so tag names/attributes don't match.
             // content/summary keep their raw HTML for reader rendering.
             val searchText = (p.content ?: p.summary)?.let { HtmlText.toPlainText(it) } ?: ""
@@ -445,6 +449,7 @@ class ArticleRepository(
                 parsed = p,
                 summaryToStore = summaryToStore,
                 searchText = searchText,
+                bodyHash = ArticleBody.hashOf(p.content, summaryToStore),
             )
         }
 
@@ -462,7 +467,7 @@ class ArticleRepository(
         // A function reference takes no named arguments, so the call below is positional, in the
         // column order: id, feed_id, guid, url, title, summary, content, author, published_at,
         // thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at, search_text,
-        // updated_at, created_at.
+        // updated_at, created_at, body_hash.
         val insert = if (overwriteExisting) articles::insert else articles::insertIfAbsent
         for (pi in prepared.rows) {
             val p = pi.parsed
@@ -470,7 +475,7 @@ class ArticleRepository(
                 pi.id, prepared.feedId, p.guid, p.url ?: "", p.title ?: "", pi.summaryToStore, p.content,
                 p.author, p.publishedAtMillis, p.thumbnailUrl,
                 0L, null, 0L, null,
-                prepared.now, pi.searchText, prepared.now, prepared.now,
+                prepared.now, pi.searchText, prepared.now, prepared.now, pi.bodyHash,
             )
         }
         return prepared.newCount
@@ -491,6 +496,8 @@ class ArticleRepository(
         /** [ParsedArticle.summary], or null when [ParsedArticle.content] makes it redundant. */
         val summaryToStore: String?,
         val searchText: String,
+        /** [ArticleBody.hashOf] of what is stored: [ParsedArticle.content], else [summaryToStore]. */
+        val bodyHash: String?,
     )
 
     /**

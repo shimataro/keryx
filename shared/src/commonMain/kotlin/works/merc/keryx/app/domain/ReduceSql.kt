@@ -9,13 +9,14 @@ package works.merc.keryx.app.domain
  * tag name but different ids simply both stay. Every field group is resolved with the same
  * last-write-wins order and value tie-break as [MergeSql] ([SyncLww]), which makes folding
  * idempotent, commutative and associative, and merging a fold equal to merging its inputs one by
- * one.
+ * one. Only whether the text of a body that lost and came back is still there can depend on the order ("Sync: a body that
+ * comes back without its text can stay without it" in `docs/known-issues.md`); the body's name never does.
  *
  * There are no special cases on top of the groups: an article's star ([SyncLww.ARTICLE_STAR]) and
  * deletion ([SyncLww.ARTICLE_DELETION]) are two independent groups, resolved like any other. The columns no group keys fold by the
  * rules [RowFold] shares with the identity steps: `created_at` takes the earliest value, an
- * article's `cached_at` and `updated_at` the latest, and an article's `summary` is dropped once it
- * has `content`.
+ * article's `cached_at` and `updated_at` the latest, an article's `summary` is dropped once it
+ * has `content`, and a body's text follows the row that names it.
  *
  * The identity edge tables (`folder_v2_edges`, `tag_v2_edges`) are a grow-only set and fold by
  * union ([edges]): every edge of `src`, plus the `(v2_id, id)` of every `src` tag or folder row that
@@ -79,7 +80,11 @@ object ReduceSql {
         listOf(RowFold.EARLIEST_CREATED_AT, RowFold.GREATEST_V2_ID),
     )
 
-    private val articles = upsert(table("articles"), RowFold.ARTICLE_GROUPS, RowFold.ARTICLE_EXTRA_ASSIGNMENTS)
+    private val articles = upsert(
+        table("articles"),
+        RowFold.ARTICLE_GROUPS,
+        RowFold.TRANSPORT_TEXT_ASSIGNMENTS + RowFold.ARTICLE_EXTRA_ASSIGNMENTS,
+    )
 
     private val feedTags = upsert(table("feed_tags"), listOf(SyncLww.FEED_TAG))
 
