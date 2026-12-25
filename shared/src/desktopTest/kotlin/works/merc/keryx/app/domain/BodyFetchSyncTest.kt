@@ -591,6 +591,27 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     @Test
+    fun segmentsOfTheNewestBaseThatAreNeverServedDoNotKeepOlderBasesFromBeingReadForever() = runTest {
+        val (cloud, c) = wantingAPlace()
+        val generation = generationOf(cloud)
+        cloud.base(placeRow(storedBody("text"), cloud.plantBodies(1, storedBody("text") to null)))
+        val segments = (1..6).map { segmentFile(generation, x, it.toLong(), article("b$it", "fx", content = "b$it")) }
+        segments.forEach { (name, bytes) -> cloud.put(name.fileName, bytes) }
+        cloud.plantBase(generation, y, mapOf(x to 1L), feed("fx"), *segments.map(::partRow).toTypedArray())
+        val asked = cloud.refuse(segments.map { it.first })
+        now += 60_000
+        c.syncOk()
+        assertTrue(asked.get() <= 3, "asked for ${asked.get()} files that are not served")
+        // Each sync leaves the last refusal to a base taken at random.
+        repeat(200) {
+            if (c.wanting().isEmpty()) return@repeat
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
     fun aPlaceTheBaseItselfHasIsUsedInTheSameSyncThoughNoSegmentIsThere() = runTest {
         val (cloud, c) = wantingAPlace()
         val pack = cloud.plantBodies(1, storedBody("text") to null)

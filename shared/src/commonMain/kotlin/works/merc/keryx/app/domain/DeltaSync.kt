@@ -1804,8 +1804,9 @@ internal class DeltaSync(
      * through deltas never reads the base that says where a body was moved to. Nothing else of the files is merged or recorded.
      *
      * Each file stands for itself: what one says is recorded though another cannot be had, which is left for a later sync and
-     * never keeps the rest from being read. [search] counts those; too many end it for this sync, and after the first the
-     * files are taken in any order, so that the same ones refused at every sync do not stop each at the same place.
+     * never keeps the rest from being read. [search] counts those; too many end it for this sync. After the first each base is
+     * taken at random, and no base may use up what is left before another could be, so that the same files refused at every
+     * sync do not stop each at the same place.
      */
     private suspend fun rereadBodyLocations(
         cloud: CloudStorage,
@@ -1838,7 +1839,8 @@ internal class DeltaSync(
 
     /**
      * Records the places in [base] itself and in its segments not [read] yet, and its name as read once all of them are;
-     * returns whether [base] could be read, which may have told new places. With a segment missing it is passed over from then on.
+     * returns whether [base] could be read, which may have told new places. It ends at a refusal, so that another base can have
+     * its turn ([rereadBodyLocations]); with no segment left to ask for in this sync, [base] is passed over from then on.
      */
     private suspend fun readPlacesOfBase(
         cloud: CloudStorage,
@@ -1859,9 +1861,10 @@ internal class DeltaSync(
         // In any order from the start, since several are asked for at once.
         val left = segments.filter { it !in search.passedOver }.shuffled().toMutableList()
         var got = 0
-        while (left.isNotEmpty() && !search.ended && bulkTransferAllowed()) {
-            // No more at once than may still be refused.
-            val names = left.take(minOf(KS_DOWNLOAD_CONCURRENCY, search.refusalsLeft))
+        val refusedBefore = search.refused
+        while (left.isNotEmpty() && search.refused == refusedBefore && !search.ended && bulkTransferAllowed()) {
+            // Fewer at once than may still be refused, unless that is only one: it is for a base taken at random.
+            val names = left.take(minOf(KS_DOWNLOAD_CONCURRENCY, maxOf(1, search.refusalsLeft - 1)))
             left.subList(0, names.size).clear()
             val done = readPlaces(cloud, names, listing, downloads, search)
             if (done.isNotEmpty()) record(done)
@@ -1869,7 +1872,7 @@ internal class DeltaSync(
             // Only their places were wanted.
             done.forEach(downloads::discard)
         }
-        if (got == segments.size) record(listOf(base)) else search.passedOver += base
+        if (got == segments.size) record(listOf(base)) else if (left.isEmpty()) search.passedOver += base
         return true
     }
 
