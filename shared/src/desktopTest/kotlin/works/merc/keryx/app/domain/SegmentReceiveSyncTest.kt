@@ -179,18 +179,26 @@ internal class SegmentReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val (damaged, planted) = cloudWithSegments(1)
         damaged.put(planted.segments[0].first.fileName, "not gzip".encodeToByteArray())
         val (dangling, _) = cloudWithSegments(1, feed("another"))
-        val (oversized, _) = cloudWithSegments(0)
-        val tooLarge = segmentFile(
-            generationOf(oversized), x, 9, article("x1", "fx"), "UPDATE articles SET title = hex(zeroblob(${KS_RECEIVE_MAX_BYTES / 2}))",
-        )
-        oversized.put(tooLarge.first.fileName, tooLarge.second)
-        oversized.plantBase(generationOf(oversized), x, mapOf(x to 1L), feed("fx"), partRow(tooLarge))
-        for ((label, cloud) in listOf("damaged" to damaged, "dangling" to dangling, "oversized" to oversized)) {
+        for ((label, cloud) in listOf("damaged" to damaged, "dangling" to dangling)) {
             val c = plainDevice(label, cloud)
             assertIs<CloudDataIncompatibleException>(assertIs<Result.Err>(c.repo.sync(), label).exception, label)
             assertEquals(null, c.cursorOf(x), label)
             assertEquals(emptyList(), c.articles(), label)
         }
+    }
+
+    /** A sender never cuts a row, so a segment is as large as its largest article needs: it is no damaged one. */
+    @Test
+    fun aSegmentOfOneHugeArticleIsReceived() = slowTest {
+        val (cloud, _) = cloudWithSegments(0)
+        val huge = segmentFile(
+            generationOf(cloud), x, 9, article("x1", "fx"), "UPDATE articles SET title = hex(zeroblob(${KS_RECEIVE_MAX_BYTES / 2}))",
+        )
+        cloud.put(huge.first.fileName, huge.second)
+        cloud.plantBase(generationOf(cloud), x, mapOf(x to 1L), feed("fx"), partRow(huge))
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(listOf(1), c.articles())
     }
 
     /** c knows the base's feed under a smaller id of the same address: the segment's article goes under c's. */

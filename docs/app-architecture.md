@@ -43,7 +43,7 @@ actuals — see "Apple targets in `:shared`" below.
                   CloudFileTransfer, SecretStoreTokenStorage
     data/cloud/nextcloud/  NextcloudStorage (WebDAV), NextcloudLoginFlow (Login Flow v2), NextcloudServerProbe (status.php), normalizeNextcloudUrl, revokeNextcloudAppPassword — see "Nextcloud (Login Flow v2)" in sync-architecture.md
     data/opml/    OpmlCodec
-    domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql (the sync merge's identity step: moves every row of one tag/folder identity onto its canonical id), TagFolderIdRekey (`KERYX_SCHEMA_CALLBACKS`: the v2→v3 re-key of tags/folders onto their name-derived ids, run by every platform's database driver and by `DatabaseMerger`), FeedIdentitySql (the sync merge's and a redirect merge's feed/article identity step: moves every feed of one identity, and its articles, onto the canonical ids), RowFold (the fold rules the transport fold and the identity steps share), HiddenArticleSql (which article bodies the files sent to the cloud leave out, and which a merge sends again), IdRemapSql/IdRemaps (tag, folder, feed and article id re-keys — see "Id re-keys" below), CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport (interface + CustomUri), AuthorizationLauncher (interface + schemeOf — how OAuthConnectFlow opens the authorize URL; desktop/Android default to the system browser, the Apple app hands it to Swift instead, see "KeryxSdk" below), LoginPageLauncher (interface + BrowserLoginPageLauncher — how Nextcloud's Login Flow v2 shows its sign-in page and gets back from it), OAuthCallbackParams, OAuthUriParser (parseOAuthUri, shared by every `keryx://` and loopback redirect handler), StartupMaintenanceTasks (runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex), BackgroundRefreshLoop (backgroundUpdateLoop — the desktop app's own polling loop, also used by the Apple app's `KeryxSdk.startMaintenance()`; Android has no equivalent, since it schedules through `WorkManager` instead), RefreshCycleRunner (the refresh → notify → sync cycle every refresh path shares), NetworkUsagePolicy (which automatic network work the current network allows — see "Network Gate" in sync-architecture.md), UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller(expect-like interface)/AvailableUpdate/UpdateState (in-app update — see "In-App Update" below)
+    domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql (the sync merge's identity step: moves every row of one tag/folder identity onto its canonical id), TagFolderIdRekey (`KERYX_SCHEMA_CALLBACKS`: the v2→v3 re-key of tags/folders onto their name-derived ids, run by every platform's database driver and by `DatabaseMerger`), FeedIdentitySql (the sync merge's and a redirect merge's feed/article identity step: moves every feed of one identity, and its articles, onto the canonical ids), RowFold (the fold rules the transport fold and the identity steps share), SendLimits (the size a sync file may have), BodyUploader / BodyFetcher (body files, see "Bodies" in sync-architecture.md), IdRemapSql/IdRemaps (tag, folder, feed and article id re-keys — see "Id re-keys" below), CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport (interface + CustomUri), AuthorizationLauncher (interface + schemeOf — how OAuthConnectFlow opens the authorize URL; desktop/Android default to the system browser, the Apple app hands it to Swift instead, see "KeryxSdk" below), LoginPageLauncher (interface + BrowserLoginPageLauncher — how Nextcloud's Login Flow v2 shows its sign-in page and gets back from it), OAuthCallbackParams, OAuthUriParser (parseOAuthUri, shared by every `keryx://` and loopback redirect handler), StartupMaintenanceTasks (runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex), BackgroundRefreshLoop (backgroundUpdateLoop — the desktop app's own polling loop, also used by the Apple app's `KeryxSdk.startMaintenance()`; Android has no equivalent, since it schedules through `WorkManager` instead), RefreshCycleRunner (the refresh → notify → sync cycle every refresh path shares), NetworkUsagePolicy (which automatic network work the current network allows — see "Network Gate" in sync-architecture.md), UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller(expect-like interface)/AvailableUpdate/UpdateState (in-app update — see "In-App Update" below)
     di/           SharedModule (sharedModule + updateModule + presentationModule) and HttpClientFactory [:shared]; AppModule (+ expect platformModule) and ImageLoaderSetup [:composeApp]
     presentation/ [:shared] UI-framework-free screen state shared by every UI: home/ (HomeViewModel — the
                   home screen's filter/selection/article list/search/unread-only/new-article state and
@@ -370,8 +370,7 @@ than the device's own SQLite: AOSP's SQLite build omits FTS5 entirely, so `artic
 
 Manages `articles_fts` (FTS5 trigram, `content='articles'`) via raw SQL. Not included in the SQLDelight schema. `FtsSearch.search()` splits terms by length: 3+-character terms run through `articles_fts MATCH` (rank-ordered), while the trigram tokenizer can't index anything shorter, so a 2-character term is applied as a `LIKE` filter instead — an extra AND clause on the MATCH-narrowed rows when at least one long term is present, or (when every term is that short) a standalone `LIKE` scan over `articles` ordered by `published_at DESC` and capped at `SEARCH_FALLBACK_RESULT_LIMIT` (no FTS rank exists to sort by). Highlight markup for both paths is produced in Kotlin (`markTerms`), not via FTS5's `highlight()`, so short LIKE-matched terms get marked consistently with FTS-matched ones. See the `articles_fts` section in [db-schema.md](db-schema.md) for the exact term-length thresholds.
 - **Never DROP the live DB's `articles_fts`** — it never leaves the device: transport files are built
-  from the synced tables only (`DeltaExporter`), and the full send's `VACUUM INTO` copy is only read
-  from, so nothing needs dropping and concurrent searches never hit `no such table`.
+  from the synced tables only (`DeltaExporter`), so nothing needs dropping and concurrent searches never hit `no such table`.
 - **Hot paths** (feed refresh, sync merge) incrementally index new rows via
   `FtsManager.indexMissing()` — never a full `'rebuild'`, which is O(all indexed text) and would
   block/zero-out concurrent searches.
@@ -446,9 +445,8 @@ a database file it judges corrupt — confirmed by disassembling the bundled AAR
 `platform/AndroidSqliteSupport.kt`).
 
 The same "policy in commonMain, connection in the actual" split applies to `DeltaExporter`, which
-builds the transport files this device sends: `domain/DeltaExportSql` (plain data, like `MergeSql`)
-holds every statement a delta or a full send runs — including the full send's `VACUUM INTO` copy —
-so every platform runs the same statements in the same order. Only the connection differs, supplied
+builds the deltas this device sends (and `BaseExporter`, the segments and directory of a base): `domain/DeltaExportSql` (plain data, like `MergeSql`)
+holds every statement a delta or a first base's snapshot runs, so every platform runs the same statements in the same order. Only the connection differs, supplied
 by the `TransportConnections` `expect` (JDBC, requery's bundled SQLite, `RawSqliteConnection`).
 Android's `android_metadata` table, which requery creates on any writable connection, is dropped from
 every transport file by `DeltaExportSql.platformCleanupStatements` rather than special-cased per platform.
@@ -470,8 +468,8 @@ app-password provider is connected to, which a Nextcloud reconnect offers again.
 sync-architecture.md. `SyncRepository` owns scheduling, the gates and the
 user-facing state, along with debouncing (`SyncScheduler`), and runs the flow itself through `DeltaSync`:
 read the pointer → list → receive (merge each delta and base with `DatabaseMerger`, then recompute pending
-`search_text` and index new articles with `indexMissing`) → send (`DeltaExporter` writes a delta from the
-outbox, or a full send from a `VACUUM INTO` copy) → fold and collect garbage — see "Sync Flow" in
+`search_text` and index new articles with `indexMissing`) → send (`DeltaExporter` writes the
+outbox into deltas, `BodyUploader` large article bodies into body files) → fetch missing article bodies (`BodyFetcher`) → fold and collect garbage — see "Sync Flow" in
 sync-architecture.md. Transport files carry the synced tables only, so the live DB's FTS is untouched. `SyncRepository`'s `localDbPath`
 defaults to `platform/DatabaseFile.kt`'s `databaseFilePath()`, the single `expect` function that
 resolves the live DB's real path per platform (see `db-schema.md`).
@@ -1307,6 +1305,14 @@ coming until the article is chosen again, so the reader's loading indicator goes
 (see "Reader loading indicator" above); every `selectArticle` (choosing it again retries the lookup), the body
 landing, `selectFilter` and a lookup finding the row no longer visible clear the failure.
 
+**An article whose body is not on this device.** Its row can arrive before its text ("Bodies" in
+[sync-architecture.md](sync-architecture.md)). When such an article is selected, `HomeViewModel.obtainMissingBody` waits
+`OPENED_BODY_FETCH_DELAY_MS`, so that running through the list with J/K fetches nothing, and then asks `SyncRepository.fetchBody`. Until it answers the reader shows
+`Header` with `bodyPending` true; afterwards `showArrivedBody` shows the text, or `Header.problem` (`BodyProblem`) says
+why there is none and what to do. Compose words it in `ui/i18n/BodyProblemMessages.kt`, SwiftUI in `NotificationMapping.swift`. A result for an article no longer
+selected is stored but changes nothing on screen, and a pager page picks it up through `ArticleContentCache.arrived`. Only the selected article is fetched, never a neighbour the
+pager keeps ready.
+
 ### Startup: nothing reads the database on the UI thread
 
 Opening the database can mean migrating it, and even an open one can keep a reader waiting behind another
@@ -2050,8 +2056,8 @@ The Apple actuals use system libraries only: CommonCrypto (SHA-1/SHA-256), Secur
 bytes, Keychain), zlib (gzip), Foundation/POSIX (files), AppKit/UIKit (open a URL), and the system
 sqlite3 — through SQLDelight's `NativeSqliteDriver` for the app database, and
 `platform/RawSqliteConnection.kt` (SQLiter's sqlite3 bindings) for the ATTACH merge and the
-transport files (including the full send's `VACUUM INTO` copy), which need one dedicated connection. **No bundled SQLite**: FTS5 with the
-trigram tokenizer and `VACUUM INTO` are present in the system SQLite of every supported OS version
+transport files, which need one dedicated connection. **No bundled SQLite**: FTS5 with the
+trigram tokenizer is present in the system SQLite of every supported OS version
 (the oldest checked is iOS 17.0's 3.39.5, so nothing newer can be relied on), verified by `appleTest` on macOS and the iOS simulator. Tokens go to the Data
 Protection Keychain (`data/cloud/KeychainTokenStorage.kt`; readable after first unlock, no
 plaintext fallback — see "Token Storage" in [sync-architecture.md](sync-architecture.md) for the

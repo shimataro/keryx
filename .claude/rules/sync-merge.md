@@ -10,7 +10,13 @@ paths:
   - "**/TransportFiles*.kt"     # transport validation, prepareForMerge, the stub
   - "**/TransportSchema.kt"     # the delta/base file schema and its migrations
   - "**/TransportConnections*.kt" # per-platform dedicated connection for export/validation
-  - "**/DeltaExport*.kt"        # building deltas and full sends (DeltaExporter / DeltaExportSql)
+  - "**/DeltaExport*.kt"        # building deltas and a first base's snapshot (DeltaExporter / DeltaExportSql)
+  - "**/BaseExporter.kt"        # a base's segments and directory
+  - "**/BodyFile*.kt"           # body files: name, schema, reading and writing
+  - "**/BodyUploader.kt"        # bodies into body files, before the rows naming them
+  - "**/BodyFetcher.kt"         # bodies visible articles want, found and stored by hash alone
+  - "**/OutboxPruneSql.kt"      # which outbox entries a merge makes redundant
+  - "**/UnreferencedFiles.kt"   # when a segment or body file no base names may go
   - "**/CloudStorage.kt"        # the download/upload/create/list/metadata contract
   - "**/DropboxStorage.kt"      # per-provider rev semantics (rev / version / eTag)
   - "**/GoogleDriveStorage.kt"
@@ -34,7 +40,10 @@ requery's `SQLiteDatabase` on Android, and `RawSqliteConnection` (`appleMain`) o
 holds for building and validating transport files (`DeltaExporter`, `TransportFiles`), which go
 through `TransportConnections`' per-platform dedicated connection.
 
-It has two modes: `mergeTransport` for a received delta/base (or the fold of several) — never
+**A body a cloud row names is always in the cloud**: a row is sent only with the text it names or after it, and a body file is
+deleted only once nothing can name it ("Bodies" and "Garbage collection" in `docs/sync-architecture.md`).
+
+It has two modes: `mergeTransport` for a received delta, base or segment (or the fold of several) — never
 `KeryxDatabase.Schema.migrate`, checked against `TransportSchema.VERSION`, an older file brought up by
 `TransportFiles.prepareForMerge` — and `merge`, the pre-delta mode, used only for `keryx.db.gz` (the
 migration and the legacy watch in `LegacyCloudFile`).
