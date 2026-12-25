@@ -194,6 +194,13 @@ class SyncRepository(
             engine.maxSendBytes = value
         }
 
+    /** [DeltaSync.maxSegmentBytes]; for tests only. */
+    internal var maxSegmentBytes: Long
+        get() = engine.maxSegmentBytes
+        set(value) {
+            engine.maxSegmentBytes = value
+        }
+
     /**
      * Runs right before a sync that stopped before a bulk transfer records its deferral; for tests
      * only, to hold the sync at that point while another sync or a disconnect tries to run.

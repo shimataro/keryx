@@ -302,6 +302,9 @@ internal class DeltaSync(
      */
     var maxSendBytes: Long = MAX_SYNC_DB_SIZE_BYTES
 
+    /** The largest segment this device sends, unpacked: what every device still accepts. For tests to lower. */
+    var maxSegmentBytes: Long = SyncFileLimits.PART.unpacked
+
     /** The size the files this device sends are split at. For tests to lower. */
     var sendLimits: SendLimits = SendLimits()
 
@@ -4867,6 +4870,11 @@ internal class DeltaSync(
                 if (excess > 1.0 && export.rows > 1) {
                     target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
                     continue
+                }
+                // One article alone. A base naming a segment no device takes would keep every device from joining.
+                if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.PART.packed) {
+                    Log.error(TAG, "Sync: a segment to send is ${fileSize(plain)} bytes, ${fileSize(gz)} packed, more than a device accepts")
+                    return Result.Err(CloudDataTooLargeException("A segment to send is larger than a device accepts"))
                 }
                 val name = building(plain) {
                     meta.fileName(checkNotNull(ContentDigest.sha256File(plain)) { "The segment cannot be read" })

@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -106,6 +107,24 @@ internal class FirstBaseSyncTest : StaleCloudFilesSyncTestBase() {
         val b = plainDevice("b", cloud)
         b.syncOk()
         assertEquals((0 until 1_500).map { text(it, 20) }, (0 until 1_500).map { b.content("a${it + 100}") })
+    }
+
+    /** A base naming a segment no device takes would keep every device from joining, so the send fails before it. */
+    @Test
+    fun aSegmentLargerThanADeviceAcceptsIsNotUploaded() = runTest {
+        val cloud = FakeCloudStorage()
+        val a = plainDevice("a", cloud)
+        a.db.insertFeed("f", now = 1)
+        a.exec(article("large", "f", title = text(1, 700_000)))
+        a.repo.maxSegmentBytes = 400_000
+        assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertEquals(emptyList(), cloud.names().mapNotNull(TransportFileName::parseSegment))
+        assertEquals(emptyList(), cloud.transportNames())
+
+        a.repo.maxSegmentBytes = Long.MAX_VALUE
+        later()
+        a.syncOk()
+        assertEquals(1, cloud.segments().size)
     }
 
     @Test
