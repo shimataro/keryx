@@ -25,6 +25,7 @@ import works.merc.keryx.app.domain.FeedIdentitySql
 import works.merc.keryx.app.domain.LocalWriteFailureReporter
 import works.merc.keryx.app.domain.NotificationCenter
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest

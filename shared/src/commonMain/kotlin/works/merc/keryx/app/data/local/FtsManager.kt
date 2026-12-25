@@ -30,7 +30,7 @@ import works.merc.keryx.app.core.runCatchingUnlessCancelled
  * @param toPlainText The HTML → plain-text conversion behind `search_text`; a test seam so a
  * conversion failure can be forced.
  * @param inlineBodyMaxBytes Longest body column, in bytes, read inline with its pending batch
- * ([INLINE_BODY_MAX_BYTES] in production); a test seam so the chunked path can be reached with a
+ * ([ArticleBodyReader.INLINE_BODY_MAX_BYTES] in production); a test seam so the chunked path can be reached with a
  * small body.
  * @param pendingBatchMaxBytes Most body bytes read into one pending batch ([PENDING_BATCH_MAX_BYTES] in
  * production); a test seam so a batch can be cut short by the budget with small bodies.
@@ -39,10 +39,12 @@ class FtsManager internal constructor(
     private val driver: SqlDriver,
     private val beforePendingWrite: suspend () -> Unit,
     private val toPlainText: (String) -> String,
-    private val inlineBodyMaxBytes: Long = INLINE_BODY_MAX_BYTES,
+    inlineBodyMaxBytes: Long = ArticleBodyReader.INLINE_BODY_MAX_BYTES,
     private val pendingBatchMaxBytes: Long = PENDING_BATCH_MAX_BYTES,
 ) {
     constructor(driver: SqlDriver) : this(driver, beforePendingWrite = {}, toPlainText = HtmlText::toPlainText)
+
+    private val bodies = ArticleBodyReader(driver, inlineBodyMaxBytes)
 
     /**
      * Opens SQLDelight transactions on [driver]. A raw `BEGIN` would not do: the JVM
@@ -234,44 +236,14 @@ class FtsManager internal constructor(
     }
 
     /**
-     * The per-row read behind [readPendingBatch]. Parameters: 1–2 the inline bound in bytes, 3 the
-     * remaining batch budget in bytes, 4 the article's rowid. Columns: the byte length of `content`, the
-     * byte length of `summary` (each `NULL` for a `NULL` column), then each column's bytes
-     * (`CAST(... AS BLOB)`) — both only when the row *fits*: each column at most the inline bound and
-     * their total (`NULL` counting as 0) at most the remaining budget; otherwise both are `NULL` — and
-     * last whether it fits (1/0). No row comes back when the article is gone.
-     *
-     * The size check and the read are one statement, so a body grown by a concurrent write between
-     * them cannot slip past the bounds. Sizes are measured in bytes (`length(CAST(... AS BLOB))`), not
-     * with `length()` on the text: for TEXT that counts only the characters before the first NUL, so a
-     * multi-MiB body with an early NUL would be read inline and overflow Android's `CursorWindow` on
-     * every call.
-     */
-    internal fun pendingRowSql(): String = """
-        SELECT cl, sl,
-            CASE WHEN fits THEN c END,
-            CASE WHEN fits THEN s END,
-            fits
-        FROM (
-            SELECT cl, sl, c, s,
-                coalesce(cl, 0) <= ? AND coalesce(sl, 0) <= ? AND coalesce(cl, 0) + coalesce(sl, 0) <= ? AS fits
-            FROM (
-                SELECT length(CAST(content AS BLOB)) AS cl, length(CAST(summary AS BLOB)) AS sl,
-                    CAST(content AS BLOB) AS c, CAST(summary AS BLOB) AS s
-                FROM articles WHERE rowid = ?
-            )
-        );
-    """.trimIndent()
-
-    /**
      * Reads the next batch of pending rows after rowid [after]: at most [PENDING_BATCH_SIZE] rows whose
      * bodies total at most [pendingBatchMaxBytes] bytes, so a run of large bodies cannot exhaust the heap.
      * Empty only when no pending row is left after [after].
      *
      * The candidates are listed first without their bodies; each existing article's body is then read
-     * with [pendingRowSql] against the budget still left. A row that does not fit — its total over the
-     * remaining budget, or a column over [inlineBodyMaxBytes] — ends the batch before it, so it heads the
-     * next one; heading a batch, it is read alone, each column in chunks ([readBytesInChunks]) so no
+     * with [ArticleBodyReader.read] against the budget still left. A row that does not fit — its total over the
+     * remaining budget, or a column over the reader's inline bound — ends the batch before it, so it heads the
+     * next one; heading a batch, it is read alone, each column in chunks ([ArticleBodyReader.readBytesInChunks]) so no
      * single cursor row outgrows Android's `CursorWindow`. Every non-empty batch therefore holds at least
      * one row, and the caller's `after` strictly increases. A pending row whose article does not exist
      * costs nothing and is included as such.
@@ -299,7 +271,7 @@ class FtsManager internal constructor(
         val batch = mutableListOf<PendingRow>()
         var remaining = pendingBatchMaxBytes
         for ((rowid, exists) in candidates) {
-            val read = if (exists) readPendingRow(rowid, remaining) else null
+            val read = if (exists) bodies.read(rowid, remaining) else null
             if (read == null) {
                 // No article (or it went away since the listing): the write step only drops the entry,
                 // and only if the article is still absent then.
@@ -315,98 +287,13 @@ class FtsManager internal constructor(
                 batch += PendingRow(
                     rowid,
                     articleExists = true,
-                    content = readBytesInChunks(rowid, "content"),
-                    summary = readBytesInChunks(rowid, "summary"),
+                    content = bodies.readBytesInChunks(rowid, "content"),
+                    summary = bodies.readBytesInChunks(rowid, "summary"),
                 )
             }
             break
         }
         return batch
-    }
-
-    /** One article's body as read by [pendingRowSql]; [content] and [summary] are `null` unless [fits]. */
-    private class PendingBody(val contentBytes: Long?, val summaryBytes: Long?, val content: ByteArray?, val summary: ByteArray?, val fits: Boolean) {
-        val totalBytes: Long get() = (contentBytes ?: 0L) + (summaryBytes ?: 0L)
-    }
-
-    /** Reads the article at [rowid] with [pendingRowSql] against [remaining] bytes; `null` when it is gone. */
-    private fun readPendingRow(rowid: Long, remaining: Long): PendingBody? {
-        var body: PendingBody? = null
-        driver.executeQuery(
-            identifier = null,
-            sql = pendingRowSql(),
-            mapper = { cursor ->
-                if (cursor.next().value) {
-                    body = PendingBody(
-                        contentBytes = cursor.getLong(0),
-                        summaryBytes = cursor.getLong(1),
-                        content = cursor.getBytes(2),
-                        summary = cursor.getBytes(3),
-                        fits = cursor.getLong(4) == 1L,
-                    )
-                }
-                QueryResult.Unit
-            },
-            parameters = 4,
-        ) {
-            bindLong(0, inlineBodyMaxBytes)
-            bindLong(1, inlineBodyMaxBytes)
-            bindLong(2, remaining)
-            bindLong(3, rowid)
-        }
-        return body
-    }
-
-    /**
-     * Reads the stored bytes of one body column of the article at [rowid] (for a row too large to read
-     * inline with its batch — see [readPendingBatch]), in chunks of
-     * [inlineBodyMaxBytes] bytes (`substr` over `CAST(... AS BLOB)`, so offsets and lengths count
-     * bytes), concatenated; `null` when the column is `NULL` or the row is gone.
-     *
-     * The column is read as a BLOB rather than as TEXT: TEXT `substr` stops at the first NUL, which
-     * would truncate a body whose first NUL lies past the first chunk — the conditional update in
-     * [recomputePendingSearchText] compares the stored bytes, so it would never match and the row
-     * would stay pending (and unindexed) forever. Byte chunks also keep a multibyte character split
-     * across a chunk boundary intact; the bytes are decoded once, after assembly ([plainTextOf]).
-     *
-     * The chunks are separate statements, so a concurrent write can leave the result mixed from two
-     * versions (or `null` when the row went away) — harmless, since the conditional update then
-     * matches nothing and the row stays pending.
-     */
-    private fun readBytesInChunks(rowid: Long, column: String): ByteArray? {
-        val chunks = mutableListOf<ByteArray>()
-        var start = 1L
-        while (true) {
-            var chunk: ByteArray? = null
-            driver.executeQuery(
-                identifier = null,
-                // `column` is one of two fixed names chosen by this class, never input.
-                sql = "SELECT substr(CAST($column AS BLOB), ?, ?) FROM articles WHERE rowid = ?;",
-                mapper = { cursor ->
-                    if (cursor.next().value) chunk = cursor.getBytes(0)
-                    QueryResult.Unit
-                },
-                parameters = 3,
-            ) {
-                bindLong(0, start)
-                bindLong(1, inlineBodyMaxBytes)
-                bindLong(2, rowid)
-            }
-            val read = chunk ?: return if (chunks.isEmpty()) null else concat(chunks)
-            chunks += read
-            if (read.size < inlineBodyMaxBytes) return concat(chunks)
-            start += inlineBodyMaxBytes
-        }
-    }
-
-    private fun concat(chunks: List<ByteArray>): ByteArray {
-        val out = ByteArray(chunks.sumOf { it.size })
-        var offset = 0
-        for (c in chunks) {
-            c.copyInto(out, offset)
-            offset += c.size
-        }
-        return out
     }
 
     fun exists(): Boolean {
@@ -489,12 +376,5 @@ class FtsManager internal constructor(
          * converted — could exhaust a small heap; a row larger than this is read and written alone.
          */
         const val PENDING_BATCH_MAX_BYTES = 4L * 1024 * 1024
-
-        /**
-         * Longest body column, in bytes, read inline with its batch; a longer one is read in chunks of
-         * this many bytes ([readBytesInChunks]). A row with both columns at the limit is 1 MiB, well
-         * under Android's 2 MiB `CursorWindow`.
-         */
-        const val INLINE_BODY_MAX_BYTES = 512L * 1024
     }
 }

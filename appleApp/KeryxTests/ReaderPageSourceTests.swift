@@ -19,7 +19,7 @@ struct ReaderPageSourceTests {
             summary: nil, content: "<p>\(id)</p>", author: nil, published_at: nil, thumbnail_url: nil,
             is_read: 0, read_at: nil, is_starred: 0, starred_at: nil, cached_at: 0, search_text: "",
             updated_at: 0, created_at: 0, deleted_at: nil, deleted_updated_at: nil,
-            body_updated_at: nil
+            body_updated_at: nil, body_kind: 2, body_hash: nil, held_body_hash: nil
         )
     }
 

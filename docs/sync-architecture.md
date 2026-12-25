@@ -312,7 +312,7 @@ write, which is left to the next sync.
 
 A delta or base holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,
 `global_settings`) with their synced columns only — `feeds`' fetch state (now `feed_fetch_state`, device-local) and
-`articles.search_text` (recomputed by the receiver) are not in it — and without UNIQUE or foreign-key constraints:
+`articles.search_text` (recomputed by the receiver) and `articles.held_body_hash` (which body this device holds) are not in it — and without UNIQUE or foreign-key constraints:
 a base folds rows from several devices, and a tag or folder name can legitimately be held by two different ids once
 a rename crosses a same-named creation (the name-derived id of a row is the one its original name derived).
 A tag's or folder's `v2_id` — the id it carried before the v2→v3 re-key, NULL for a row created afterwards — travels
@@ -355,6 +355,10 @@ Each file carries `PRAGMA user_version` and:
 - `ks_checkpoint(device, seq, chain)` (version 4, bases only) — the heads of the listed bases this base folded (and
   the losing head of two lineages it met, below), so a later base can tell it folded every copy another base did.
 
+`articles` carries from version 4 `body_kind` (0 none, 1 `summary` only, 2 `content`) and `body_hash`, the name of the
+article's body (`core/ArticleBody`: the first 32 hex digits of the SHA-256 of its kind and text), whether or not the
+text itself, `content` / `summary`, is in the file.
+
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
 creation times in the two names; `BaseCoverage.vectorCutoff`), only while `ks_covered` names no copy of the same
@@ -369,7 +373,8 @@ cursor and the gap search go by sequence, not by file. `ks_covered` therefore st
 `KS_DELTA_GRACE_MS`, deltas past a gap, and forks — rather than growing with every delta ever folded (see "Bases and
 Garbage Collection" for when the vector may extend).
 
-The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, and
+The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, names
+every article's body from its text (`platform/TransportBodyNames`, since SQL cannot compute the hash), and
 leaves `ks_meta.format` at 3, so validation holds a migrated file to version 3's coverage (no chain, fork, `ks_seen`
 or `ks_checkpoint` row). Such a base is received from — a generation of an earlier build, or one this device left —
 but never folded into a version-4 base: its vector says nothing of which copies it folded.
@@ -377,7 +382,7 @@ but never folded into a version-4 base: its vector says nothing of which copies 
 `TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
 `KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
 
-## Local Bookkeeping (schema version 3)
+## Local Bookkeeping
 
 | Object | Purpose |
 | --- | --- |
@@ -401,10 +406,10 @@ records what it writes (the feed identity edge trigger on `ks_feed_edge` alone h
 "Identities of feeds and articles"). An `UPDATE` is recorded only when a synced column actually changed (`OLD.x IS NOT NEW.x OR
 …`), so a refresh that rewrites an unchanged row records nothing. For articles:
 
-- a change to `content`, `summary`, `title`, `url`, `author`, `published_at`, `thumbnail_url` or the body's stamp
-  `body_updated_at` (or an insert) is recorded with `heavy = 1` — the delta carries the article's body;
+- a change to the body's name (`body_kind`, `body_hash`), the name of the text held (`held_body_hash`), `title`, `url`,
+  `author`, `published_at`, `thumbnail_url` or the body's stamp `body_updated_at` (or an insert) is recorded with `heavy = 1` — the delta carries the article's body;
 - a change to the read, star or deletion columns alone is recorded with `heavy = 0` — the delta carries a *light*
-  row, with `content` and `summary` left NULL;
+  row, which names the body with `content` and `summary` left NULL;
 - `cached_at` is recorded only when its day (`cached_at / 86400000`) changes — a refresh bumps it on every article
   still in the feed, and sending that every 30 minutes would dwarf every other change (see "Sync Target Article
   Range" for what this means for cache cleanup);
@@ -797,9 +802,11 @@ sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
   A full send compares its rows with the `EXCEPT` file in that form on both sides, so an earlier build's base that still
   holds the bodies makes nothing go out again. A base drops them once its inputs are folded (`TransportFiles.finalizeBase`), then
   is rewritten without the space they took, before it is hashed. Merging and folding themselves are unchanged. A light row
-  ranks below any body, so a device that has the body keeps it; nothing is removed locally.
+  still names its body, so a device that has the text keeps it; nothing is removed locally.
 - **Sent again.** An article is *exposed* when it is visible although a deletion was recorded for it: deleted but
-  starred, or undeleted. The files may lack its body, so whoever has it sends it:
+  starred, or undeleted. The files may lack its body, so whoever holds the body its row names sends it. A device whose text
+  is another, older one shows that text but does not send it: under the newer name it would pass for a body it is not. Until a device
+  holding the named text sends it, a device without any shows the article without its body.
   - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
     undelete;
   - a merge that makes an article exposed, or changes the star (its time included) or deletion of one that already was,
@@ -1727,7 +1734,8 @@ databases too, which the pre-delta merge never checked.
 Validation and merge failures are classified inside `DatabaseMerger`/`SyncRepository` and returned as `Result.Err`
 (`CloudDataIncompatibleException`, `SchemaVersionException`, or a transient `CloudStorageException`); only
 `CancellationException` propagates. What validation cannot catch is a well-formed file whose content is logically
-wrong — a bug in the writing device; the hash only proves the file is what was uploaded.
+wrong — a bug in the writing device, such as a row whose text is not the one its `body_hash` names (the text is not hashed
+again on receipt); the hash in the file's name only proves the file is what was uploaded.
 
 ### Debouncing
 
@@ -2102,7 +2110,8 @@ Merge SQL (`MergeSql`) key points:
      moving rows or folded into by the same per-group rules, and the moving rows' raw folder assignments fold into the
      canonical feed's raw row by `SyncLww.FEED_FOLDER`, from which the triggers resolve `feeds.folder_id`; (b) the
      articles — of several main rows of one key, the one with the **largest rowid** survives, the others are folded
-     into it and deleted, every remaining row whose id is not its key's canonical id takes it in place (the rowid
+     into it (taking the text its final `body_hash` names from whichever of them holds it — or, where the cloud's row will
+     win the body and comes without its text, the text that row names) and deleted, every remaining row whose id is not its key's canonical id takes it in place (the rowid
      stays), and the articles of moving feeds take the canonical feed id; (c) `feed_tags` move to the canonical feed,
      a link colliding with one it already has folding into it by last-write-wins, and `feed_fetch_state` (device-local)
      keeps the canonical feed's row if it has one, else the smallest moving id's — without its validators, which belong to the url they were fetched from and are dropped by any change of a feed's `url` (see "feed_fetch_state" in [db-schema.md](db-schema.md)); (d) the unsent `sync_outbox` entries
@@ -2136,15 +2145,24 @@ Merge SQL (`MergeSql`) key points:
   the two feeds are one: the URL is left alone (`feeds.updateUrl` writes nothing while another feed holds the target),
   no URL change is announced, and the refresh succeeds rather than failing `UNIQUE(url)` on every cycle.
 - articles, four groups:
-  - **Body** — `content`, `summary`, `title`, `url`, `author`, `published_at`, `thumbnail_url` (and `feed_id` /
-    `guid`, which the local merge never rewrites on an existing row), stamped by `body_updated_at`. A version with
-    `content` outranks one without, and one with any body (`content` or `summary`) outranks one with none, before the
-    stamp is compared; then `body_updated_at`, then the values. So `content` is effectively OR-merged, a summary
-    never replaces content, a light row (NULL `content`/`summary`) never erases a body, and the title, URL, author
-    and the rest always come from the same version as the body. `summary` is dropped to NULL once the article has
+  - **Body** — the body's name (`body_kind`, `body_hash`), `title`, `url`, `author`, `published_at`, `thumbnail_url` (and
+    `feed_id` / `guid`, which the local merge never rewrites on an existing row), stamped by `body_updated_at`.
+    `body_kind` comes first, before the stamp: `content` (2) outranks a `summary` alone (1), which outranks no body (0); then
+    `body_updated_at`, then the values, the body's by its hash. So `content` is effectively OR-merged, a summary never
+    replaces content, and the title, URL, author and the rest always come from the same version as the body. **The text
+    follows the name**: `content` / `summary` are taken from a row that carries the text of the winning name, and otherwise
+    stay as they are, with `held_body_hash` saying which body they are. So in the local merge a light row never erases a text, and
+    whether the named text or the row alone came first makes no difference. A transport file has no `held_body_hash`, so a text in it
+    is always the one its row names: folding two rows keeps the text of the winning name if either row carries it, and
+    otherwise leaves the text out, dropping that of the body that lost. A body that lost and is then named again by a row without its
+    text can therefore stay without it, depending on the order of folding
+    ([known-issues.md](known-issues.md#sync-a-body-that-comes-back-without-its-text-can-stay-without-it)). A device that receives a fold without the text keeps the text it
+    already held, but does not get the older text it would have shown meanwhile had the files been merged one by one; the synced
+    data is the same either way, and the named text replaces both once it arrives. `summary` is dropped to NULL once the article has
     `content`. A refresh's local write follows the same precedence (`articles.insert` keeps the stored `content` when
     the fetch has none), so a device cannot end up holding a body the others' merges refuse. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
-    leaves it), never on a read, star or deletion — so a device that merely opened an article cannot make its older
+    leaves it) — the text fetched is compared with the body the row names, not with the text held, so every device treats one
+    response alike —, never on a read, star or deletion — so a device that merely opened an article cannot make its older
     body beat another device's newer one.
   - **Read** — `is_read` by `read_at`.
   - **Star** — `is_starred` by `starred_at`.
@@ -2230,11 +2248,12 @@ How each `actual` knows the merge transaction is still open differs, since the o
 
 Two versions are in play:
 
-- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 3). Version 3 (`2.sqm`) adds the sync
+- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 4). Version 3 (`2.sqm`) adds the sync
   bookkeeping tables and triggers, moves `feeds`' fetch state into `feed_fetch_state`, rebuilds `tags` / `folders`
   (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
   swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
-  `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`.
+  `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`. Version 4 (`3.sqm`) names article
+  bodies (`articles.body_kind`, `body_hash`, `held_body_hash`; filled in batches before the next sync, not by the migration).
 - **The transport schema** (`user_version` of each delta/base, currently 4). A file older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left

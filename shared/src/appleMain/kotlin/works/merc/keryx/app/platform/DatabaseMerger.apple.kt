@@ -33,7 +33,10 @@ actual object DatabaseMerger {
         cloudDbPath = cloudDbPath,
         supportedVersion = localSchemaVersion,
         mergeStatements = mergeStatements,
-        migrateCloud = { path -> migrateCloudIfOlder(path, localSchemaVersion) },
+        migrateCloud = { path ->
+            migrateCloudIfOlder(path, localSchemaVersion)
+            TransportBodyNames.nameMissing(path)
+        },
         validateCloudSchema = { path -> validateSchema(path, localSchemaVersion) },
     )
 

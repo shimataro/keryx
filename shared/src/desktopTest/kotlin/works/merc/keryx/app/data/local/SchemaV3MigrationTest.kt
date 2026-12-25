@@ -83,14 +83,14 @@ class SchemaV3MigrationTest {
         return file
     }
 
-    /** A version-2 database, seeded by [seed] (raw SQL on the v2 schema), then migrated to 3. */
+    /** A version-2 database, seeded by [seed] (raw SQL on the v2 schema), then migrated to the current version. */
     private fun migratedDb(seed: List<String> = emptyList()): File {
         val file = tempFile()
         val driver = JdbcSqliteDriver("jdbc:sqlite:${file.absolutePath}")
         try {
             driver.createSchemaV2()
             seed.forEach { driver.execute(null, it, 0) }
-            KeryxDatabase.Schema.migrate(driver, 2, 3)
+            KeryxDatabase.Schema.migrate(driver, 2, KeryxDatabase.Schema.version)
         } finally {
             driver.close()
         }
@@ -422,7 +422,7 @@ class SchemaV3MigrationTest {
         DatabaseDriverFactory().createDriver(file).close()
 
         withConnection(file) { conn ->
-            assertEquals(listOf(listOf<Any?>(3)), conn.rows("PRAGMA user_version"))
+            assertEquals(listOf(listOf<Any?>(KeryxDatabase.Schema.version.toInt())), conn.rows("PRAGMA user_version"))
             assertEquals(
                 listOf(listOf<Any?>("tag", "t1", IdGenerator.tagId("T"))),
                 conn.rows("SELECT kind, old_id, new_id FROM ks_id_remap"),
@@ -572,7 +572,7 @@ class SchemaV3MigrationTest {
         DatabaseDriverFactory().createDriver(file).close()
 
         withConnection(file) { conn ->
-            assertEquals(listOf(listOf<Any?>(3)), conn.rows("PRAGMA user_version"))
+            assertEquals(listOf(listOf<Any?>(KeryxDatabase.Schema.version.toInt())), conn.rows("PRAGMA user_version"))
         }
         assertEquals(schemaOf(createdDb()), schemaOf(file))
     }

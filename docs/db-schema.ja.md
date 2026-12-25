@@ -49,7 +49,7 @@
 
 ### スキーマのバージョン
 
-- `PRAGMA user_version`（現在 3）。desktop では `DatabaseDriverFactory` がこれを見て create/migrate を駆動し、Android では
+- `PRAGMA user_version`（現在 4）。desktop では `DatabaseDriverFactory` がこれを見て create/migrate を駆動し、Android では
   `AndroidSqliteDriver` が自身の `onCreate`/`onUpgrade` で駆動する。SQLDelight は最大のマイグレーションファイル + 1 で
   バージョンを導出するので、スキーマを変える場合は `<移行元バージョン>.sqm` を追加する。
 - バージョン 2（`1.sqm`）は `articles.deleted_at` / `deleted_updated_at` を追加する。
@@ -64,6 +64,10 @@
   `KERYX_SCHEMA_CALLBACKS` として配線済み）が、すべてのタグとフォルダーの id を名前から導かれた id
   （`IdGenerator.tagId` / `folderId`）に振り直し、各移動を `ks_id_remap` に、組 `(v2_id, id)` を `ks_v2_edge` に記録する。
   べき等で、2 度走らせても何も変わらない。
+- バージョン 4（`3.sqm`）は、記事の本文に名前を付け（`articles.body_kind`・`body_hash`・`held_body_hash`。「articles」参照）、
+  `articles` の記録用トリガーが文章の代わりに名前を見るようにし、索引 `idx_articles_body_unhashed` を追加する。SQL ではハッシュを
+  計算できないので、既存の行の列は `data/local/ArticleBodyHashes` が次の同期の前に小分けで埋め、何も送信待ちに記録しない。
+  まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。
 - スキーマを変えるときは `domain/MergeSchema.EXPECTED_SCHEMAS`（`DatabaseMerger.validateSchema` が参照する）、
   `domain/TransportSchema`（差分ファイルのスキーマとそのマイグレーション）、記録用トリガーが比較する列の一覧を一緒に
   更新する。同期対象のテーブルや列を新しく足すときは、同じ変更でそのマージのフィールドグループとスタンプも定める:
@@ -165,10 +169,11 @@
 
 `id`(PK), `feed_id`(FK→feeds), `guid`, `url`, `title`, `summary`, `content`, `author`,
 `published_at`, `thumbnail_url`, `is_read`, `read_at`, `is_starred`, `starred_at`, `cached_at`,
-`search_text`, `updated_at`, `created_at`, `deleted_at`, `deleted_updated_at`, `body_updated_at`(NULL可)。
+`search_text`, `updated_at`, `created_at`, `deleted_at`, `deleted_updated_at`, `body_updated_at`(NULL可),
+`body_kind`, `body_hash`, `held_body_hash`。
 `UNIQUE(feed_id, guid)`。
 インデックス: `feed_id`、`is_read`、`is_starred`、および一覧の並び順用の複合インデックス
-`(published_at DESC, created_at DESC, id DESC)`。
+`(published_at DESC, created_at DESC, id DESC)`。部分インデックス `idx_articles_body_unhashed` は、文章のハッシュがまだない行を見つける。
 
 - `id` は `(feed_id, guid)` から **UUIDv5** で決定的に生成する（`IdGenerator.articleId`）。同じ記事は
   全デバイスで同一 ID になるため、同期マージ（記事を `id` で照合する）が既読・スターを後勝ちで
@@ -183,9 +188,15 @@
   集合のうちどれが移ったか、移動がどの id に着いたかを答える（`HomeViewModel`。[app-architecture.ja.md](app-architecture.ja.md)
   の「id の振り直し」参照）。
 - 既読の競合解決は `read_at` で後勝ち。スターは `starred_at` で後勝ちの独立したグループで、削除（後述）とは別に決める。どちらも状態が実際に変わったときだけ打刻される（`updateReadStatus` / `updateStarStatus` が変化を条件にしている）ため、既読の記事を再度開いても `read_at` は更新されない。
+- **本文には名前がある。** `body_kind`（0 なし、1 `summary` だけ、2 `content`）と `body_hash`（種別と文章の SHA-256 の 32 桁。
+  `core/ArticleBody`。本文が無ければ NULL）は、記事が**持つべき**本文の名前で、同期する。`held_body_hash` は端末ローカルで、
+  `content` / `summary` が実際に持つ本文の名前である。文章を伴わずに新しい本文を名指す行をマージが採ると、2 つは食い違う。
+  その間、記事は名指された文章をファイルが運んでくるまで、古い文章を（無ければ本文なしで）表示する。文章を書く処理は、
+  必ず `held_body_hash` も書く。`body_kind` / `body_hash` が変わるのは、行が別の本文を名指すようになるときだけで、すでに名指している
+  本文の文章を入れる場合（フィード更新で取得したときや、同一性の畳み込みで同じ記事の別の行から取るとき）は変えない。
 - `body_updated_at` は本文自身のスタンプで、マージが 1 つの版からまとめて取る `content`・`summary`・`title`・`url`・
   `author`・`published_at`・`thumbnail_url` に対するもの。`insert` / `insertIfAbsent` は新しい行でこれを入れ、本文の列が
-  実際に変わったときだけ進める。既読・スター・削除の書き込みは決して触れないので、記事を開いただけの端末が、自分の
+  実際に変わったときだけ進める（取得した文章は、行の名前 `body_hash` が指す本文と比べる）。既読・スター・削除の書き込みは決して触れないので、記事を開いただけの端末が、自分の
   古い本文で別の端末の新しい本文に勝つことはない。`updated_at` は行の汎用のタイムスタンプ（どの書き込みでも進む）の
   ままで、どのマージグループのキーでもない。列が NULL 可なのは `2.sqm` が追加するからにすぎず、どの書き込みも値を入れる。
 - フィード更新が、保存済みの本文の順位を下げることはない。`insert` は、取得した記事に `content` が無ければ保存済みの

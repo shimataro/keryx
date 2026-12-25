@@ -7,6 +7,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.OutboxPruneFixture
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder
@@ -492,6 +493,26 @@ class OutboxPruneTest {
         DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
 
         assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY))
+    }
+
+    @Test
+    fun aBodyIsStillSentUntilTheCloudHasItsTextAndNotJustItsName() {
+        fun outboxAfter(vararg localArticle: String, cloudHasText: Boolean): List<String> {
+            val local = TransportFixtures.localDb(TransportFixtures.feed("f1"), *localArticle)
+            TransportFixtures.exec(local, "DELETE FROM sync_outbox", "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)")
+            val transport = TransportFixtures.transportFile(
+                TransportFixtures.deltaName(TransportFixtures.DEV_A, 1),
+                TransportFixtures.feed("f1"),
+                if (cloudHasText) TransportFixtures.article("a1", "f1", content = "c") else TransportFixtures.article("a1", "f1", namesContent = "c"),
+            )
+            DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+            return TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY)
+        }
+        val held = TransportFixtures.article("a1", "f1", content = "c")
+        assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false))
+        assertEquals(emptyList(), outboxAfter(held, cloudHasText = true))
+        // A device without the named text has nothing the cloud lacks.
+        assertEquals(emptyList(), outboxAfter(TransportFixtures.article("a1", "f1", namesContent = "c"), cloudHasText = false))
     }
 
     private companion object {
