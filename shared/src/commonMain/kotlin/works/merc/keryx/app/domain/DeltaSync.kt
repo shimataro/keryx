@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_BODY_PLACES_READ_UNLISTED_MAX
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
@@ -1776,82 +1777,138 @@ internal class DeltaSync(
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<Unit> {
-        val unreadable = mutableSetOf<TransportFileName>()
+        val search = PlaceSearch()
         val stored = bodyFetcher.fetchWanted(
             cloud,
             listing.bodyFiles,
             mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.DOWNLOADING) } },
-            reread = { rereadBodyLocations(cloud, listing, downloads, unreadable, bulkTransferAllowed) },
+            reread = { rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed) },
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
 
+    /** What one sync's search for the places of bodies ([rereadBodyLocations]) met, over all its calls. */
+    private class PlaceSearch {
+        /** The bases and segments that could not be read, not asked for again in this sync. */
+        val passedOver = mutableSetOf<TransportFileName>()
+
+        /** How many of them for a reason that may be the storage's, or this device's, rather than the file's. */
+        var refused = 0
+        val ended get() = refused >= KS_BODY_FETCH_MAX_REFUSED
+    }
+
     /**
-     * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base this has not been done
-     * for, its segments included, and returns whether it did: a device that merged every change through deltas never
-     * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
-     * there, or unusable, is left for a later sync, and an older one read instead: it may stay so forever. Any other
-     * failure ends it until the next sync (logged): the bodies wait either way. [unreadable] keeps the bases passed over, so
-     * that a sync calling this several times looks at each once.
+     * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base with a file this has not
+     * been done for, itself or one of its segments, and returns whether it read any: a device that merged every change
+     * through deltas never reads the base that says where a body was moved to. Nothing else of the files is merged or recorded.
+     *
+     * Each file stands for itself: what one says is recorded though another cannot be had, which is left for a later sync and
+     * never keeps the rest from being read. [search] counts those; too many end it for this sync, and after the first the
+     * files are taken in any order, so that the same ones refused at every sync do not stop each at the same place.
      */
     private suspend fun rereadBodyLocations(
         cloud: CloudStorage,
         listing: Listing,
         downloads: Downloads,
-        unreadable: MutableSet<TransportFileName>,
+        search: PlaceSearch,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Boolean {
         // Without a body file there is nothing a place could name.
         if (listing.bodyFiles.isEmpty()) return false
-        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
-        // A listing can lag, so one not showing a base does not make it unread: a number of those are kept.
-        val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
-        val read = omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
-        for (base in listing.bases.keys.filter { it.fileName !in read && it !in unreadable }.sortedWith(compareBy({ it.createdAt }, { it.fileName })).asReversed()) {
-            if (!bulkTransferAllowed()) return false
-            when (val result = readPlacesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
-                is Result.Ok -> if (result.value) {
-                    setState(SYNC_STATE_KS_BODY_PLACES_READ, (read + base.fileName).joinToString(","))
-                    return true
-                }
-                is Result.Err -> {
-                    Log.warn(TAG, "Sync: reading where base $base has its bodies failed; the next sync tries again: ${result.exception.message}")
-                    // Only what is wrong with this base alone leaves the others worth reading.
-                    if (result.exception !is CloudDataIncompatibleException && result.exception !is SchemaVersionException) return false
-                }
+        while (!search.ended && bulkTransferAllowed()) {
+            val read = placesRead(listing)
+            val bases = listing.bases.keys.filter { it.fileName !in read && it !in search.passedOver }
+            val base = when {
+                bases.isEmpty() -> return false
+                search.refused > 0 -> bases.random()
+                else -> bases.maxWith(compareBy({ it.createdAt }, { it.fileName }))
             }
-            unreadable += base
+            if (readPlacesOfBase(cloud, base, read, listing, downloads, search, bulkTransferAllowed)) return true
         }
         return false
     }
 
-    /** Records the places [base] and its segments have, and returns whether all of them were there to be read. */
-    private suspend fun readPlacesOf(
-        cloud: CloudStorage,
-        base: TransportFileName,
-        listing: Listing,
-        downloads: Downloads,
-        bulkTransferAllowed: suspend () -> Boolean,
-    ): Result<Boolean> {
-        val files = placesOf(cloud, base, listing, downloads, bulkTransferAllowed).valueOrElse { return it } ?: return Result.Ok(false)
-        for (file in files) {
-            mergeTransportFile(checkNotNull(downloads.pathFor(file)), listOf(MergeSql.recordBodyLocations)).valueOrElse { return it }
-        }
-        return Result.Ok(true)
+    /** The names in [SYNC_STATE_KS_BODY_PLACES_READ]. A listing can lag, so one not showing a file does not make it unread: a number of those are kept. */
+    private fun placesRead(listing: Listing): List<String> {
+        val listed = (listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
+        val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
+        return omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
     }
 
-    /** [base] and its segments, all in [downloads], or `null` when one of them is not there. */
-    private suspend fun placesOf(
+    /**
+     * Records the places in the segments of [base] not [read] yet and in [base] itself, whose name is recorded as read once all
+     * of them are; returns whether any file was read that had not been. A base with a file missing is passed over from then on.
+     */
+    private suspend fun readPlacesOfBase(
         cloud: CloudStorage,
         base: TransportFileName,
+        read: List<String>,
         listing: Listing,
         downloads: Downloads,
+        search: PlaceSearch,
         bulkTransferAllowed: suspend () -> Boolean,
-    ): Result<List<TransportFileName>?> {
-        fetch(cloud, base, listing, downloads).valueOrElse { return it } ?: return Result.Ok(null)
-        val received = fetchSegments(cloud, base, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
-        if (received != SegmentsReceived.ALL) return Result.Ok(null)
-        return Result.Ok(listOf(base) + TransportFiles.segments(checkNotNull(downloads.pathFor(base))))
+    ): Boolean {
+        if (readPlaces(cloud, listOf(base), listing, downloads, search).isEmpty()) return false
+        val recorded = read.toMutableList()
+        fun record(names: Collection<TransportFileName>) {
+            recorded += names.map { it.fileName }
+            setState(SYNC_STATE_KS_BODY_PLACES_READ, recorded.joinToString(","))
+        }
+        val segments = TransportFiles.segments(checkNotNull(downloads.pathFor(base))).filter { it.fileName !in read }
+        var left = segments.filter { it !in search.passedOver }
+        val got = mutableSetOf<TransportFileName>()
+        while (left.isNotEmpty() && !search.ended && bulkTransferAllowed()) {
+            val names = if (search.refused > 0) listOf(left.random()) else left.take(KS_DOWNLOAD_CONCURRENCY)
+            val done = readPlaces(cloud, names, listing, downloads, search)
+            // Those a refusal kept from being asked for stay.
+            left = left.filter { it !in done && it !in search.passedOver }
+            if (done.isNotEmpty()) record(done)
+            got += done
+            // Only their places were wanted.
+            done.forEach(downloads::discard)
+        }
+        if (got.size == segments.size) {
+            record(listOf(base))
+            return true
+        }
+        search.passedOver += base
+        return got.isNotEmpty()
+    }
+
+    /**
+     * Downloads [names] and records the places they have; returns those it did for. Each that could not be read is passed over
+     * by [search] from then on, and the first of them refused ends this: the names after it are left as they were.
+     */
+    private suspend fun readPlaces(
+        cloud: CloudStorage,
+        names: List<TransportFileName>,
+        listing: Listing,
+        downloads: Downloads,
+        search: PlaceSearch,
+    ): List<TransportFileName> {
+        fun passOver(name: TransportFileName, failure: KeryxException?) {
+            Log.warn(TAG, "Sync: where $name has its bodies could not be read; a later sync tries again: ${failure?.message ?: "it is not in the cloud"}")
+            search.passedOver += name
+            // Not there, or not usable, is this file's failure alone.
+            if (failure != null && failure !is CloudDataIncompatibleException && failure !is SchemaVersionException) search.refused++
+        }
+        // Several at once; a failure of one ends that, and the rest are asked for one by one.
+        val together = if (names.size > 1) fetchDeltas(cloud, names, listing, downloads).valueOrNull?.toMap() else null
+        val refusedBefore = search.refused
+        return names.filter { name ->
+            if (search.refused > refusedBefore) return@filter false
+            val coverage = if (together != null) together[name] else fetch(cloud, name, listing, downloads).valueOrElse {
+                passOver(name, it.exception)
+                return@filter false
+            }
+            if (coverage == null) {
+                passOver(name, null)
+                return@filter false
+            }
+            val recorded = mergeTransportFile(checkNotNull(downloads.pathFor(name)), listOf(MergeSql.recordBodyLocations))
+            if (recorded is Result.Err) passOver(name, recorded.exception)
+            recorded is Result.Ok
+        }
     }
 
     /**

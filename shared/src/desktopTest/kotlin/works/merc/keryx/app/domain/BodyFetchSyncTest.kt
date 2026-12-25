@@ -524,6 +524,109 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(listOf("a1", "a2", "a3", "a4"), c.wanting())
     }
 
+    /** A device that knows of article a1 through a delta, not where its text is, and the cloud it syncs with. */
+    private suspend fun TestScope.wantingAPlace(): Pair<FakeCloudStorage, SyncDevice> {
+        val cloud = newCloud()
+        val c = plainDevice("c", cloud)
+        cloud.plantDelta(generationOf(cloud), x, 1, feed("fx"), article("a1", "fx", namesContent = "text"))
+        c.syncOk()
+        return cloud to c
+    }
+
+    private fun FakeCloudStorage.refuse(names: Collection<TransportFileName>): AtomicInteger {
+        val asked = AtomicInteger()
+        downloadHook = { name ->
+            if (names.any { it.fileName == name }) {
+                asked.incrementAndGet()
+                queueDownload(Result.Err(CloudStorageException("HTTP 500")))
+            }
+        }
+        return asked
+    }
+
+    @Test
+    fun anOlderBaseIsReadForPlacesWhenTheNewestIsRefused() = runTest {
+        val (cloud, c) = wantingAPlace()
+        cloud.base(placeRow(storedBody("text"), cloud.plantBodies(1, storedBody("text") to null)))
+        cloud.refuse(listOf(cloud.plantBase(generationOf(cloud), y, mapOf(x to 1L), feed("fx"))))
+        now += 60_000
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
+    fun basesThatAreNeverServedDoNotKeepTheOthersFromBeingReadForever() = runTest {
+        val (cloud, c) = wantingAPlace()
+        cloud.base(placeRow(storedBody("text"), cloud.plantBodies(1, storedBody("text") to null)))
+        val asked = cloud.refuse((1..4).map { cloud.plantBase(generationOf(cloud), "${it}fffffff-ffff-4fff-bfff-ffffffffffff", mapOf(x to 1L), feed("fx")) })
+        now += 60_000
+        c.syncOk()
+        assertTrue(asked.get() <= 3, "a storage that serves none is not asked for each")
+        // Each sync reaches the readable one with a chance of at least 1 in 4.
+        repeat(200) {
+            if (c.wanting().isEmpty()) return@repeat
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
+    fun thePlacesInTheSegmentsThatAreThereAreUsedThoughOneIsMissing() = runTest {
+        for (refused in listOf(false, true)) {
+            val (cloud, c) = wantingAPlace()
+            val generation = generationOf(cloud)
+            val pack = cloud.plantBodies(1, storedBody("text") to null)
+            val segments = listOf(
+                segmentFile(generation, x, 1, article("b1", "fx", content = "b1")), segmentFile(generation, x, 2, article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack)),
+                segmentFile(generation, x, 3, article("b3", "fx", content = "b3")),
+            )
+            segments.forEach { (name, bytes) -> cloud.put(name.fileName, bytes) }
+            cloud.base(*segments.map(::partRow).toTypedArray())
+            if (refused) cloud.refuse(listOf(segments[0].first)) else cloud.files.remove(segments[0].first.fileName)
+            now += 60_000
+            c.syncOk()
+            assertEquals("text", c.content("a1"), "refused: $refused")
+        }
+    }
+
+    @Test
+    fun segmentsThatAreNeverServedDoNotKeepTheOthersOfTheirBaseFromBeingReadForever() = runTest {
+        val (cloud, c) = wantingAPlace()
+        val generation = generationOf(cloud)
+        val pack = cloud.plantBodies(1, storedBody("text") to null)
+        val segments = (1..5).map { segmentFile(generation, x, it.toLong(), article("b$it", "fx", content = "b$it")) } +
+            segmentFile(generation, x, 6, article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+        segments.forEach { (name, bytes) -> cloud.put(name.fileName, bytes) }
+        cloud.base(*segments.map(::partRow).toTypedArray())
+        cloud.refuse(segments.take(5).map { it.first })
+        // After the first refusal each sync reaches the readable one with a chance of at least 1 in 5.
+        repeat(200) {
+            if (c.wanting().isEmpty()) return@repeat
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
+    fun aSegmentReadForPlacesIsNotDownloadedForThemAgain() = runTest {
+        val (cloud, c) = wantingAPlace()
+        val generation = generationOf(cloud)
+        cloud.plantBodies(1, storedBody("other") to null)
+        val kept = segmentFile(generation, x, 1, article("a1", "fx", namesContent = "text"))
+        val missing = segmentFile(generation, x, 2, article("b1", "fx", content = "b1"))
+        cloud.put(kept.first.fileName, kept.second)
+        cloud.base(partRow(kept), partRow(missing))
+        val downloads = AtomicInteger()
+        cloud.downloadHook = { if (it == kept.first.fileName) downloads.incrementAndGet() }
+        repeat(3) {
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals(1, downloads.get())
+    }
+
     @Test
     fun aBaseNotAllThereIsLookedAtOncePerSync() = runTest {
         val cloud = newCloud()

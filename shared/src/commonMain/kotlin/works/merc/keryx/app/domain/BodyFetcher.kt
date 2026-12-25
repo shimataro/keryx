@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -81,7 +82,7 @@ internal class BodyFetcher(
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
                     // all, but not that of several in one call.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
-                    if ((lookup !is Result.Ok || lookup.value != null) && ++refused >= MAX_REFUSED) unreachable = true
+                    if ((lookup !is Result.Ok || lookup.value != null) && ++refused >= KS_BODY_FETCH_MAX_REFUSED) unreachable = true
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
                 }
@@ -356,9 +357,6 @@ internal class BodyFetcher(
     private companion object {
         const val TAG = "BodyFetcher"
         const val BATCH_MAX_BYTES = 4 * 1024 * 1024
-
-        /** How many files may be refused in one call before the storage is taken not to serve any. */
-        const val MAX_REFUSED = 3
 
         /**
          * How many choices of places that do not make a body up are tried in one call: each reads the whole body, and their

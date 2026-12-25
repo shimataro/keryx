@@ -523,9 +523,12 @@ const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
  */
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
+/** How many body files — and, looking for places, bases and segments — a sync may be refused before it takes the storage not to serve any. */
+const val KS_BODY_FETCH_MAX_REFUSED = 3
+
 /**
- * The names (comma-separated) of the bases whose body places this device has read again for a body it had no place for
- * (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once: every listed one, and the last
+ * The names (comma-separated) of the bases and segments whose body places this device has read again for a body it had no place
+ * for (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once: every listed one, and the last
  * [KS_BODY_PLACES_READ_UNLISTED_MAX] the listing did not show.
  */
 const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
