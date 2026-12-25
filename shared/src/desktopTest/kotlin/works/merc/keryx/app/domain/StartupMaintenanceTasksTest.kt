@@ -22,6 +22,7 @@ import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.UpdateDownloader
 import works.merc.keryx.app.di.sharedModule
+import works.merc.keryx.app.emptyTempDir
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
@@ -78,7 +79,7 @@ class StartupMaintenanceTasksTest {
         val syncRepository = SyncRepository(
             driver = driver, db = db, ftsManager = FtsManager(driver), cloudProvider = { null }, clock = clock,
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), activityCenter = activityCenter,
-            notificationCenter = NotificationCenter(), localDbPath = "unused", tempDir = "unused",
+            notificationCenter = NotificationCenter(), localDbPath = "unused", tempDir = "unused", dataDir = emptyTempDir(),
         )
         return koinApplication {
             modules(

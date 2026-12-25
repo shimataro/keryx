@@ -25,6 +25,7 @@ import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
+import works.merc.keryx.app.emptyTempDir
 import works.merc.keryx.app.ftsManagerIndexed
 import works.merc.keryx.app.singleProviderCloudSession
 import java.io.IOException
@@ -125,6 +126,7 @@ class RefreshCycleRunnerFixtures(private val settingsDir: String) : AutoCloseabl
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
             tempDir = "unused",
+            dataDir = emptyTempDir(),
         )
         val authClient = httpClient { respond("{}", HttpStatusCode.OK) }
         val cloudSession = singleProviderCloudSession(
